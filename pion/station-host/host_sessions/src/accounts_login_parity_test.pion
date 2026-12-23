@@ -44,7 +44,8 @@ test "parity(accounts-login): ANSI stripping, device code/URL extraction, claude
   debug_assert(utf8_tail.length() <= 6 && utf8_tail.ends_with("abc"), "UTF-8 safe tail")
 }
 
-test "parity(accounts-login): ProfileLogins submit_code validation, workspace isolation, overview_json, and tick expiry" {
+test "parity(accounts-login): ProfileLogins submit_code validation, workspace isolation, overview_json, and tick expiry" (w : World) {
+  station_sys::set_world(w)
   let logins = open_profile_logins("/tmp/nonexistent-login-parity")
   let now = 1800000000000L
   let child = match station_sys::proc_spawn(1L, station_sys::SpawnOptions::{
@@ -72,6 +73,8 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
     url: Some("https://claude.ai/oauth/authorize?client_id=c&state=good_state"),
     user_code: None,
     error: None,
+    callback_error: None,
+    cli_missing: false,
     started_at: now,
     expires_at: now + 60000L,
     created: None,
@@ -95,9 +98,9 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   logins.pending.set(p.id, p)
 
   // 1. `overview_json` exposes login to ws-1 owner, hides from read-only viewer and cross-workspace ws-2.
-  let v_w1 = host_mesh::Viewer::{ sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
-  let v_ro = host_mesh::Viewer::{ sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
-  let v_w2 = host_mesh::Viewer::{ sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
+  let v_w1 = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let v_ro = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
+  let v_w2 = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
   debug_assert(logins.overview_json(viewer=Some(v_w1)).length() == 1, "ws-1 owner sees active login")
   debug_assert(logins.overview_json(viewer=Some(v_ro)).length() == 0, "read-only viewer does not see active login")
   debug_assert(logins.overview_json(viewer=Some(v_w2)).length() == 0, "ws-2 owner does not see ws-1 login")
@@ -144,14 +147,15 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   debug_assert(!logins.pending.contains("lg-codex-2"), "dropped login removed from pending map")
 }
 
-test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fail, drop on done, active guard, and fail-closed non-ENOENT" {
-  let root = "/tmp/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fail, drop on done, active guard, and fail-closed non-ENOENT" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-kiro-backup-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let home = root + "/homes/k1"
   let kdata = kiro_data_dir(home)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kiro data dir")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "orig-db".to_bytes(), mode=384), "write orig db")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3-wal", "orig-wal".to_bytes(), mode=384), "write orig wal")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3-shm", "orig-shm".to_bytes(), mode=384), "write orig shm")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "orig-db".to_bytes(), 384, false), "write orig db")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3-wal", "orig-wal".to_bytes(), 384, false), "write orig wal")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3-shm", "orig-shm".to_bytes(), 384, false), "write orig shm")
 
   // 1. Set aside moves db + wal + shm to .before-sign-in.
   debug_assert(kiro_set_aside(kdata).is_ok(), "kiro_set_aside succeeds")
@@ -166,7 +170,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   kiro_unmark_active(kdata)
 
   // 3. Failed/cancelled re-login that wrote partial new DB restores original byte-for-byte.
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "partial-failed".to_bytes(), mode=384), "write partial")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "partial-failed".to_bytes(), 384, false), "write partial")
   debug_assert(kiro_finish_aside(kdata, false).is_ok(), "kiro_finish_aside(false) restores")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3") == Ok("orig-db".to_bytes()), "original db restored")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3-wal") == Ok("orig-wal".to_bytes()), "original wal restored")
@@ -174,7 +178,7 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
 
   // 4. Successful re-login drops .before-sign-in and keeps new DB.
   debug_assert(kiro_set_aside(kdata).is_ok(), "set aside again")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "fresh-db".to_bytes(), mode=384), "write fresh db")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "fresh-db".to_bytes(), 384, false), "write fresh db")
   debug_assert(kiro_finish_aside(kdata, true).is_ok(), "kiro_finish_aside(true) drops backup")
   debug_assert(station_sys::read_file_strict(kdata + "/data.sqlite3") == Ok("fresh-db".to_bytes()), "fresh db kept")
   debug_assert(station_sys::lstat_raw(kdata + "/data.sqlite3.before-sign-in").is_none(), "backup dropped")
@@ -197,8 +201,33 @@ test "parity(accounts-login): Kiro .before-sign-in backup, restore on cancel/fai
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" {
-  let root = "/tmp/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "parity(accounts-login): only agy sign-ins select the Google OAuth menu in agy 1.5.30" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-login-agy-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  for scenario in [("agy", false), ("agy", true), ("codex", false)] {
+    let (runtime, enterprise) = scenario
+    for inherited in ["AGY_UNIFIED_LOGIN=1", ""] {
+      let env : Array[String] = []
+      if inherited != "" { env.push(inherited) }
+      match prepare_cli_login_spec(root, "profile", runtime, root + "/home", "", "", enterprise, 1L, env, words) {
+        Ok((_, _, _, kiro, agy)) => profile_login_finalize_pty_parts(kiro, agy, false)
+        Err((_, e)) => panic("prepare " + runtime + " sign-in: " + e)
+      }
+      let flags : Array[String] = []
+      for entry in env {
+        if entry.starts_with("AGY_UNIFIED_LOGIN=") { flags.push(entry) }
+      }
+      let expected = if runtime == "agy" { "AGY_UNIFIED_LOGIN=0" } else { inherited }
+      debug_assert(flags.join(",") == expected, runtime + " sign-in expected " + expected + ", got " + flags.join(","))
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI stripping, and Claude --claudeai --email" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-login-pty-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -221,13 +250,13 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   let khome = root + "/homes/kiro-1"
   let kdata = kiro_data_dir(khome)
   debug_assert(station_sys::mkdir_p(kdata), "mkdir kdata")
-  debug_assert(station_sys::write_file_atomic(kdata + "/data.sqlite3", "old-kiro".to_bytes(), mode=384), "seed old kiro")
+  debug_assert(station_sys::write_file_mode(kdata + "/data.sqlite3", "old-kiro".to_bytes(), 384, false), "seed old kiro")
   debug_assert(kiro_set_aside(kdata).is_ok(), "set aside")
   let ks = KiroLoginSteps::new("google", kdata)
   ks.aside_set = true
   let kp = ProfileLogin::{
     id: "kiro-1", runtime: "kiro", service: "", home: khome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 10L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -276,7 +305,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   ap.state = "verifying"
   ast.project = Some("my-gcp-proj")
   let tok_json = "{\"token\":{\"access_token\":\"agy-tok-1\"},\"auth_method\":\"enterprise\",\"project_id\":\"my-gcp-proj\",\"id_token_email\":\"lin@example.com\"}"
-  debug_assert(station_sys::write_file_atomic(agy_stage_token_path(astage), tok_json.to_bytes(), mode=384), "write staged agy token")
+  debug_assert(station_sys::write_file_mode(agy_stage_token_path(astage), tok_json.to_bytes(), 384, false), "write staged agy token")
   logins.pending.set(ap.id, ap)
   let gen_before_existing = door.tokens.login_generation_of("agy-1")
   let mut settled_existing = false
@@ -291,7 +320,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   let fresh_tmp = root + "/homes/new-agy-tmp"
   let fresh_stage = root + "/run/agy-login/agy-fresh-2"
   debug_assert(station_sys::mkdir_p(fresh_tmp) && station_sys::mkdir_p(fresh_stage + "/.gemini/antigravity-cli"), "mkdir fresh agy dirs")
-  debug_assert(station_sys::write_file_atomic(agy_stage_token_path(fresh_stage), tok_json.to_bytes(), mode=384), "write fresh staged token")
+  debug_assert(station_sys::write_file_mode(agy_stage_token_path(fresh_stage), tok_json.to_bytes(), 384, false), "write fresh staged token")
   let ast_fresh = AgyLoginSteps::new(true, fresh_stage)
   let ap_fresh = ProfileLogin::{
     ..ap, id: "agy-fresh", home: fresh_tmp, fresh: true, state: "verifying", created: None, create_error: None, agy: Some(ast_fresh),
@@ -327,14 +356,14 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   //     must NOT unlink or overwrite the newer login's data.sqlite3!
   let race_dir = root + "/homes/kiro-race/kiro/data/kiro-cli"
   debug_assert(station_sys::mkdir_p(race_dir), "mkdir kiro race dir")
-  debug_assert(station_sys::write_file_atomic(race_dir + "/data.sqlite3", "orig-v0".to_bytes(), mode=384), "seed orig-v0")
+  debug_assert(station_sys::write_file_mode(race_dir + "/data.sqlite3", "orig-v0".to_bytes(), 384, false), "seed orig-v0")
   let gen1 = match kiro_begin_aside(race_dir) { Ok(g) => g; Err(e) => panic("gen1: " + e) }
   // Login 1 cancelled -> schedules async finalize for gen1 (not run yet!).
   debug_assert(kiro_schedule_finalize(race_dir, gen1, false, ""), "schedule gen1 finalize")
   // Before gen1's worker runs, login 2 starts on the same dir -> drains gen1 synchronously and starts gen2!
   let gen2 = match kiro_begin_aside(race_dir) { Ok(g) => g; Err(e) => panic("gen2: " + e) }
   debug_assert(gen2 > gen1, "gen2 advanced past gen1")
-  debug_assert(station_sys::write_file_atomic(race_dir + "/data.sqlite3", "new-login2-token".to_bytes(), mode=384), "login 2 writes new token")
+  debug_assert(station_sys::write_file_mode(race_dir + "/data.sqlite3", "new-login2-token".to_bytes(), 384, false), "login 2 writes new token")
   // Now the LATE worker for gen1 finally wakes up and tries to run!
   debug_assert(!kiro_run_scheduled_finalize(race_dir, gen1), "late gen1 worker MUST skip after gen2 superseded it")
   debug_assert(station_sys::read_file_strict(race_dir + "/data.sqlite3") == Ok("new-login2-token".to_bytes()), "late gen1 worker must NOT overwrite login 2 token")
@@ -346,7 +375,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   // 5. Claude `--claudeai --email` command & email resolution.
   let chome = root + "/homes/claude-1"
   debug_assert(station_sys::mkdir_p(chome), "mkdir claude home")
-  debug_assert(station_sys::write_file_atomic(chome + "/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}".to_bytes(), mode=384), "write .claude.json")
+  debug_assert(station_sys::write_file_mode(chome + "/.claude.json", "{\"oauthAccount\":{\"emailAddress\":\"lin@example.com\"}}".to_bytes(), 384, false), "write .claude.json")
   debug_assert(claude_email_for_profile(chome, "My Claude") == "lin@example.com", "reads email from .claude.json")
   let (cprog, cargs) = claude_login_command("lin@example.com")
   debug_assert(cprog == "claude" && cargs == ["auth", "login", "--claudeai", "--email", "lin@example.com"], "claude --claudeai --email args")
@@ -356,8 +385,9 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its page, a Pi too old, its check and quota" {
-  let root = "/tmp/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its page, a Pi too old, its check and quota" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let now = 1800000000000L
@@ -383,7 +413,7 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&state=s1"
   let pp = ProfileLogin::{
     id: "pi-1", runtime: "pi", service: "", home: phome, fresh: false, workspace: "ws-1",
-    state: "starting", url: None, user_code: None, error: None, started_at: now, expires_at: now + 60000L,
+    state: "starting", url: None, user_code: None, error: None, callback_error: None, cli_missing: false, started_at: now, expires_at: now + 60000L,
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 30L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
@@ -502,8 +532,9 @@ fn fake_ultra_harness() -> station_drivers::UltraHarness {
   }
 }
 
-test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follow the harness's entry" {
-  let root = "/tmp/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follow the harness's entry" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-login-ultra-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let h = fake_ultra_harness()
   let env : Array[String] = []
@@ -527,4 +558,14 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
   debug_assert(field(at(Some("stale")), "detail") == words.tr("station.profile.ultraRefreshFailed", [("runtime", "Hermes Agent")]) + "\nstale", "could not renew names it")
   debug_assert(ultra_too_old(h, words) == words.tr("station.login.ultraTooOld", [("runtime", "Hermes Agent"), ("version", "2.0")]), "too old")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "overview base profiles reuse only the same workspace, role and home scope" {
+  let a = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "a", email: "a@example.com", name: "A", role: "owner", workspace: "one", home: true, device: "d", lock_base: None, lock_proof: None }
+  let key = profile_projection_key(Some(a))
+  debug_assert(key == profile_projection_key(Some(host_mesh::Viewer::{..a, device: "other"})), "same profiles across devices")
+  debug_assert(key != profile_projection_key(None), "station view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, role: "member"})), "member view")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, workspace: "two"})), "other workspace")
+  debug_assert(key != profile_projection_key(Some(host_mesh::Viewer::{..a, home: false})), "joined workspace")
 }

@@ -1,0 +1,215 @@
+// `apply_delta_file` streams: the old files read a window at a time and the output written a piece at a time make
+// the same bytes as patching the whole blobs in memory, across file and window boundaries and backward seeks.
+
+import "crypto"
+import "flate"
+import "station_ops"
+
+// One bspatch record: `x` diff bytes against old at the cursor, `y` extra bytes, then the old cursor moved by `z`.
+struct DsRecord {
+  x : Int
+  y : Int
+  z : Int64
+}
+
+fn ds_pattern(n : Int, seed : Int) -> Bytes {
+  let b = Bytes::new(n)
+  for i in 0..<n { b[i] = ((i * 31 + seed * 7 + (i / 13)) & 0xFF).to_byte() }
+  b
+}
+
+// The whole-buffer patch (`shared/delta.ts` `patch`), as the reference.
+fn ds_reference(old : Bytes, recs : Array[DsRecord], diff : Bytes, extra : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  let mut p = 0L
+  let mut di = 0
+  let mut ei = 0
+  for r in recs {
+    for i in 0..<r.x {
+      let at = p + i.to_int64()
+      let ob = if at >= 0L && at < old.length().to_int64() { old[at.to_int()].to_int() & 0xFF } else { 0 }
+      out.push((((diff[di].to_int() & 0xFF) + ob) & 0xFF).to_byte())
+      di = di + 1
+    }
+    p = p + r.x.to_int64()
+    for _ in 0..<r.y {
+      out.push(extra[ei])
+      ei = ei + 1
+    }
+    p = p + r.z
+  }
+  arr_to_bytes(out)
+}
+
+// A delta over `files` (each `(name, bytes)`) with `recs`, its diff and extra bytes, the stream cut into `chunk`-byte
+// deflated chunks.
+fn ds_delta(files : Array[(String, Bytes)], recs : Array[DsRecord], diff : Bytes, extra : Bytes, chunk : Int) -> (Bytes, Int64) {
+  let stream : Array[Byte] = []
+  let mut di = 0
+  let mut ei = 0
+  let mut made = 0L
+  for r in recs {
+    write_u64_le(stream, r.x.to_int64())
+    write_u64_le(stream, r.y.to_int64())
+    write_u64_le(stream, r.z)
+    for _ in 0..<r.x {
+      stream.push(diff[di])
+      di = di + 1
+    }
+    for _ in 0..<r.y {
+      stream.push(extra[ei])
+      ei = ei + 1
+    }
+    made = made + r.x.to_int64() + r.y.to_int64()
+  }
+  let old_parts : Array[Byte] = []
+  for f in files {
+    for i in 0..<f.1.length() { old_parts.push(f.1[i]) }
+  }
+  let old = arr_to_bytes(old_parts)
+  let d : Array[Byte] = []
+  let magic = "SFDELTA1".to_bytes()
+  for i in 0..<magic.length() { d.push(magic[i]) }
+  write_u32_le(d, files.length().to_int64())
+  for f in files {
+    let name = f.0.to_bytes()
+    write_u16_le(d, name.length())
+    for i in 0..<name.length() { d.push(name[i]) }
+  }
+  write_u32_le(d, 0L)
+  write_u64_le(d, old.length().to_int64())
+  let old_hash = crypto::sha256(old)
+  for i in 0..<32 { d.push(old_hash[i]) }
+  write_u32_le(d, 0L)
+  write_u64_le(d, made)
+  let raw = arr_to_bytes(stream)
+  let mut at = 0
+  while at < raw.length() {
+    let end = if at + chunk < raw.length() { at + chunk } else { raw.length() }
+    let piece = Bytes::new(end - at)
+    for i in at..<end { piece[i - at] = raw[i] }
+    let packed = flate::deflate_compress_default(piece)
+    write_u32_le(d, piece.length().to_int64())
+    write_u32_le(d, packed.length().to_int64())
+    for i in 0..<packed.length() { d.push(packed[i]) }
+    at = end
+  }
+  write_u32_le(d, 0L)
+  write_u32_le(d, 0L)
+  (arr_to_bytes(d), made)
+}
+
+fn ds_case() -> (Array[(String, Bytes)], Array[DsRecord], Bytes, Bytes) {
+  let files = [("a.bin", ds_pattern(37, 1)), ("lib/b.bin", ds_pattern(0, 2)), ("c.bin", ds_pattern(53, 3))]
+  // (forward, a backward seek across a file boundary, a jump past the old blob's end, reads off both ends)
+  let recs = [
+    DsRecord::{ x: 20, y: 5, z: 3L },
+    DsRecord::{ x: 30, y: 0, z: -40L },
+    DsRecord::{ x: 25, y: 9, z: 70L },
+    DsRecord::{ x: 11, y: 4, z: -200L },
+    DsRecord::{ x: 6, y: 0, z: 0L },
+  ]
+  let mut nd = 0
+  let mut ne = 0
+  for r in recs {
+    nd = nd + r.x
+    ne = ne + r.y
+  }
+  (files, recs, ds_pattern(nd, 9), ds_pattern(ne, 11))
+}
+
+test "delta: a window at a time in and a piece at a time out make what the whole-buffer patch makes" {
+  let (files, recs, diff, extra) = ds_case()
+  let old_parts : Array[Byte] = []
+  for f in files {
+    for i in 0..<f.1.length() { old_parts.push(f.1[i]) }
+  }
+  let want = ds_reference(arr_to_bytes(old_parts), recs, diff, extra)
+  for chunk in [5, 17, 1000] {
+    for io in [1L, 3L, 8L, 64L, 1048576L] {
+      let mem = MemFs::new()
+      for f in files { let _ = mem.put_file("/app/" + f.0, f.1) }
+      let (delta, made) = ds_delta(files, recs, diff, extra, chunk)
+      let _ = mem.put_file("/tmp/d", delta)
+      let mut appends = 0
+      let base = mem.ops()
+      let fs = station_ops::OpsFs::{
+        ..base,
+        append_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+          appends = appends + 1
+          assert_true(data.length().to_int64() <= io)
+          (base.append_bytes)(path, data, mode)
+        },
+      }
+      match apply_delta_file(fs, "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(made), io_bytes=io) {
+        Ok(m) => {
+          assert_true(m.size == want.length().to_int64())
+          assert_true(m.sha256 == crypto::sha256_hex(want))
+        }
+        Err(e) => panic("chunk " + chunk.to_string() + " io " + io.to_string() + ": " + e)
+      }
+      match (base.read_bytes)("/tmp/out") {
+        Ok(got) => assert_true(got == want)
+        Err(_) => panic("no output")
+      }
+      if io < want.length().to_int64() { assert_true(appends > 1) }
+    }
+  }
+}
+
+test "delta: a cut stream, a changed old file or a wrong old blob leaves no output" {
+  let (files, recs, diff, extra) = ds_case()
+  let (delta, made) = ds_delta(files, recs, diff, extra, 17)
+  // (a stream cut before its end chunk)
+  let cut = Bytes::new(delta.length() - 12)
+  for i in 0..<cut.length() { cut[i] = delta[i] }
+  let m1 = MemFs::new()
+  for f in files { let _ = m1.put_file("/app/" + f.0, f.1) }
+  let _ = m1.put_file("/tmp/d", cut)
+  assert_true(apply_delta_file(m1.ops(), "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(made), io_bytes=8L).is_err())
+  assert_true((m1.ops().read_bytes)("/tmp/out").is_err())
+  // (an old file shorter as it is read than as it was listed)
+  let m2 = MemFs::new()
+  for f in files { let _ = m2.put_file("/app/" + f.0, f.1) }
+  let _ = m2.put_file("/tmp/d", delta)
+  let base2 = m2.ops()
+  let fs2 = station_ops::OpsFs::{
+    ..base2,
+    read_range: fn(path : String, at : Int64, len : Int64) -> Result[Bytes, station_ops::FsErr] {
+      let got = (base2.read_range)(path, at, len)?
+      if path == "/app/c.bin" && got.length() > 1 { Ok(Bytes::new(got.length() - 1)) } else { Ok(got) }
+    },
+  }
+  match apply_delta_file(fs2, "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(made), io_bytes=8L) {
+    Ok(_) => panic("a changed old file must be refused")
+    Err(e) => assert_true(e.contains("changed") || e.contains("sha256"))
+  }
+  assert_true((base2.read_bytes)("/tmp/out").is_err())
+  // (old bytes that are not the delta's)
+  let m3 = MemFs::new()
+  for f in files { let _ = m3.put_file("/app/" + f.0, f.1) }
+  let _ = m3.put_file("/app/a.bin", ds_pattern(37, 5))
+  let _ = m3.put_file("/tmp/d", delta)
+  match apply_delta_file(m3.ops(), "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(made)) {
+    Ok(_) => panic("a wrong old blob must be refused")
+    Err(e) => assert_true(e.contains("sha256"))
+  }
+  assert_true((m3.ops().read_bytes)("/tmp/out").is_err())
+}
+
+test "delta: an empty output is still written, as an empty file" {
+  let files = [("a.bin", ds_pattern(5, 1))]
+  let (delta, made) = ds_delta(files, [], Bytes::new(0), Bytes::new(0), 17)
+  assert_true(made == 0L)
+  let mem = MemFs::new()
+  let _ = mem.put_file("/app/a.bin", files[0].1)
+  let _ = mem.put_file("/tmp/d", delta)
+  match apply_delta_file(mem.ops(), "/app", "/tmp/d", "/tmp/out", expected_raw_size=Some(0L)) {
+    Ok(m) => assert_true(m.size == 0L && m.sha256 == crypto::sha256_hex(Bytes::new(0)))
+    Err(e) => panic(e)
+  }
+  match (mem.ops().read_bytes)("/tmp/out") {
+    Ok(b) => assert_true(b.length() == 0)
+    Err(_) => panic("an empty output must be a file")
+  }
+}

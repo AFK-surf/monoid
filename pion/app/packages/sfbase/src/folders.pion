@@ -1,0 +1,210 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+
+///|
+/// A folder a tidy-up plan makes: its name and the prompt it starts with ("" none).
+#derive(Eq)
+pub struct OrganizeFolder {
+  pub name : String
+  pub note : String
+}
+
+#derive(Eq)
+pub struct OrganizeMove {
+  pub station : String
+  pub thread : Double
+  pub name : String
+  pub title : String
+}
+
+pub struct OrganizeApplied {
+  pub applied : Int
+  pub failed : Int
+  pub failed_moves : Array[OrganizeMove]
+  pub skipped : Int
+  pub undo : Array[codec::Json]
+}
+
+///|
+/// What a tidy-up plan asks: the folders it makes and the chats it moves.
+#derive(Eq)
+pub struct OrganizePlan {
+  pub new_folders : Array[OrganizeFolder]
+  pub moves : Array[OrganizeMove]
+}
+
+///|
+/// What a folder prompt may hold at most (characters), as the station keeps one.
+// moved to 00_init_order.pion: folder_prompt_most
+
+///|
+/// The folder a new chat is opened in, by its workspace (one at a time).
+// kept across runs: let go of by folders_reset (projects_reset)
+// moved to 00_init_order.pion: new_chat_folder_now
+
+///|
+/// How a refusal of the core's reads to the person: no station reached said as such, else its own words (a station's
+/// 503 or 502 with its reason too), else `fallback`'s.
+pub fn folder_refusal(e : codec::Json, fallback : String) -> String {
+  let code = settings::text(Some(e), "code")
+  let status = settings::number(Some(e), "status").to_int()
+  let message = settings::text(Some(e), "message")
+  // (a station reached says why in its own words (no model to plan with, the model failed): those, as said; only no
+  // station reached, or a gateway's answer with no words, is said as none reached)
+  if code == "offline" || code == "unreachable" || (message == "" && (status == 502 || status == 503)) {
+    return sf::t("web-main.folders.organize_unreached")
+  }
+  if message == "" { fallback } else { message }
+}
+
+///|
+/// The plan of a core's answer (`{ newFolders, moves }`): what is not of its shape left out.
+pub fn organize_plan_of(v : codec::Json) -> OrganizePlan {
+  let s = Some(v)
+  let new_folders : Array[OrganizeFolder] = []
+  for f in settings::items(s, "newFolders") {
+    let name = settings::text(Some(f), "name").trim()
+    if name != "" && !collections::arr_iter(new_folders).any(fn(x) { x.name == name }) {
+      new_folders.push(OrganizeFolder::{ name, note: settings::text(Some(f), "note") })
+    }
+  }
+  let moves : Array[OrganizeMove] = []
+  for m in settings::items(s, "moves") {
+    let ms = Some(m)
+    match organize_move_of(m) {
+      Some(mv) => moves.push(mv)
+      Option::None => ()
+    }
+  }
+  OrganizePlan::{ new_folders, moves }
+}
+
+///|
+fn organize_move_of(m : codec::Json) -> Option[OrganizeMove] {
+  let ms = Some(m)
+  match (settings::field(ms, "station"), settings::field(ms, "thread"), settings::field(ms, "project")) {
+    (Some(codec::Json::String(st)), Some(codec::Json::Number(t, _)), Some(codec::Json::String(p))) =>
+    Some(OrganizeMove::{
+      station: st,
+      thread: t,
+      name: p,
+      title: settings::text(ms, "title"),
+    })
+    _ => None
+  }
+}
+
+pub fn organize_applied_of(v : codec::Json) -> OrganizeApplied {
+  let s = Some(v)
+  OrganizeApplied::{
+    applied: settings::number(s, "applied").to_int(),
+    failed_moves: collections::arr_filter_map(settings::items(s, "failedMoves"), organize_move_of),
+    failed: settings::number(s, "failed").to_int(),
+    skipped: settings::number(s, "skipped").to_int(),
+    undo: settings::items(s, "undo"),
+  }
+}
+
+fn organize_plan_json(ws : String, plan : OrganizePlan) -> codec::Json {
+  let folders = collections::arr_map(plan.new_folders, fn(f) {
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(f.name))])
+    if f.note != "" {
+      m.set("note", codec::Json::String(f.note))
+    }
+    codec::Json::Object(m)
+  })
+  let moves = collections::arr_map(plan.moves, fn(m) {
+    let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(m.station)), ("thread", codec::Json::Number(m.thread, Option::None)), ("project", codec::Json::String(m.name))])
+    codec::Json::Object(o)
+  })
+  codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("newFolders", codec::Json::Array(folders)), ("moves", codec::Json::Array(moves))]))
+}
+
+///|
+pub fn folders_organize_plan(src : Source, ws : String, on_done : (Result[OrganizePlan, String]) -> Unit) -> Unit {
+  let body : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+  (src.call)("folders.organizePlan", codec::Json::Object(body), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok(organize_plan_of(v)))
+      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))))
+    }
+  })
+}
+
+///|
+pub fn folders_organize_apply(src : Source, ws : String, plan : OrganizePlan, on_done : (Result[OrganizeApplied, String]) -> Unit) -> Unit {
+  (src.call)("folders.organizeApply", organize_plan_json(ws, plan), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok(organize_applied_of(v)))
+      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.projects.save_failed"))))
+    }
+  })
+}
+
+pub fn folders_organize_undo(src : Source, ws : String, undo : Array[codec::Json], done : (Result[OrganizeApplied, String]) -> Unit) -> Unit {
+  (src.call)("folders.organizeUndo", settings::obj([("scope", codec::Json::String(ws)), ("undo", codec::Json::Array(undo))]), fn(res) {
+    match res {
+      Ok(v) => done(Ok(organize_applied_of(v)))
+      Err(e) => done(Err(folder_refusal(e, sf::t("web-main.folders.organize_failed"))))
+    }
+  })
+}
+
+pub fn folder_record(src : Source, ws : String, id : String) -> Option[codec::Json] {
+  if id == "" || ws == "" { return None }
+  src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value
+}
+
+pub fn folder_write(src : Source, ws : String, id : Option[String], name? : String, prompt? : String, icon? : String, remove~ : Bool = false, on_done~ : (Result[String, String]) -> Unit) -> Unit {
+  let fields : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]
+  if id is Some(fid) { fields.push(("id", codec::Json::String(fid))) }
+  if name is Some(raw) {
+    match validate_folder_name(raw) {
+      Ok(label) => fields.push(("name", codec::Json::String(label)))
+      Err(e) => { on_done(Err(e)); return }
+    }
+  }
+  if prompt is Some(text) { fields.push(("prompt", codec::Json::String(text))) }
+  if icon is Some(mark) { fields.push(("icon", if mark == "" { codec::Json::Null } else { codec::Json::String(mark) })) }
+  let op = if remove { "folder.delete" } else if id.is_none() { "folder.create" } else { "folder.update" }
+  (src.call)(op, settings::obj(fields), fn(res) {
+    match res {
+      Ok(v) => on_done(Ok(settings::text(Some(v), "id")))
+      Err(e) => on_done(Err(folder_refusal(e, sf::t("web-main.projects.save_failed"))))
+    }
+  })
+}
+
+///|
+/// The folder a new chat of workspace `ws` goes in, as one of its folders' `+` opened it (None: none).
+pub fn new_chat_folder(ws : String) -> Option[String] {
+  match new_chat_folder_now.get() {
+    Some((w, name)) if w == ws => Some(name)
+    _ => Option::None
+  }
+}
+
+///|
+/// Sets (None: lets go of) the folder a new chat of workspace `ws` goes in; one workspace's at a time.
+pub fn set_new_chat_folder(ws : String, name : Option[String]) -> Unit {
+  new_chat_folder_now.set(collections::opt_map(name, fn(n) { (ws, n) }))
+}
+
+///|
+/// What `newChat.create` is told of the folder a new chat of `ws` goes in: its `folder`, put in `params`.
+pub fn new_chat_folder_into(ws : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
+  match signals::untracked(fn() { new_chat_folder(ws) }) {
+    Some(name) => params.set("folder", codec::Json::String(name))
+    Option::None => ()
+  }
+}
+
+///|
+/// What the folders keep in memory let go of (projects_reset's).
+pub fn folders_reset() -> Unit {
+  new_chat_folder_now.set(Option::None)
+  folder_order_reset()
+}

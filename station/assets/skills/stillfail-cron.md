@@ -5,82 +5,78 @@ description: Run something on a schedule or at a set time (每天 9 点、每周
 
 # Scheduled tasks
 
-A schedule is one background job (stillfail-jobs) in the chat that asked for it: a shell loop that checks the clock and,
-when a run is due, either runs a command itself or wakes you with `stillfail-job notify` to do the work. Set it up in
-one turn, without asking how: pick what the request leaves open and say it in the confirmation.
+A schedule is one job (stillfail-jobs) in the chat that asked for it, which the station itself runs at each time: no
+process waits between runs. Set it up in one turn, without asking how: pick what the request leaves open and say it in
+the confirmation.
 
-Do not use crontab, launchd, systemd timers, Windows Task Scheduler, or your runtime's scheduler (Claude Code's
-CronCreate, /loop, ScheduleWakeup; Codex automations): nobody sees them in still.fail, they cannot wake you in this
-chat, they outlive or die apart from it, and a runtime's scheduler lives only as long as your process, which the
-station ends when the chat is idle. A `waiting` turn's seconds are not a timer either.
+Prefer still.fail jobs over crontab, launchd, systemd timers, Windows Task Scheduler, or a runtime's own scheduler
+(Claude Code's CronCreate, /loop, ScheduleWakeup; Codex automations): OS/runtime schedulers are not visible in
+still.fail, cannot wake this chat, and runtime schedulers stop when the station ends an idle process. If the user
+explicitly asks for an OS-level scheduler, confirm that trade-off with them first. A `waiting` turn's seconds are not
+a timer either.
 
-## 1. Write the loop
+## 1. Start it
 
-Write it to `cron/<name>.sh` in the session workspace (`<name>` short, e.g. `daily-report`). The loop compares numbers
-made with `date` (same on macOS, Linux and Git's sh on Windows): no `date -d`/`date -j`, no `sleep` until a time.
+`job_start` with `schedule`, `tz`, `summary` and either `prompt` or `command`:
+
+| `schedule` | runs |
+|---|---|
+| `0 9 * * *` | every day at 09:00 (cron: minute hour day month weekday; `*/n`, `a-b`, `a,b`; Sunday 0 or 7) |
+| `30 18 * * 1-5` | weekdays at 18:30 |
+| `0 10 * * 1` | Mondays at 10:00 |
+| `5 * * * *` | every hour at :05 |
+| `every 30m`, `every 2h`, `every 1d` | from now on, at that interval (at least a minute) |
+| `2026-12-20T09:00` | once, then the job is over (`2026-12-20T09:00+08:00` with its own offset) |
+
+- `tz`: the person's IANA zone (`Asia/Shanghai`, `America/New_York`; default UTC; a person writing Chinese is most
+  likely on Asia/Shanghai). Name it in the confirmation so they can correct it.
+- `prompt` with no `command` (**wakes you**: a report, a summary, checking something and saying what changed, a
+  reminder): each run wakes you in this chat with it. Make it a complete instruction: the chat may have been compacted
+  or be in a new session by then, so name what to do, where to post (the thread address), and anything to compare
+  against (a file in the workspace).
+- `command` (**runs it**: a backup, a sync, fetching a file): run once at each time in the session's workspace, its
+  output in the job's log. Exit 0 is said ok and wakes nobody (unless you also gave a `prompt`); any other code is said
+  failed and wakes you with its output's end. A run is never started while the one before still runs. Inside it,
+  `stillfail-job notify` and `stillfail-job report` work as in any job.
+- `summary`: one line for people, what it is for. `name`: short (e.g. `每天 9:00 日报`).
+
+A run missed while the station or machine was off runs once when it is back (the newest one missed, never several),
+and a schedule set after today's time runs first at the next one, never at once. The chat is listed under 监控中 while
+it runs, is never archived for being idle, and archiving it stops the schedule.
+
+Post once in the chat: what runs, the schedule with its time zone, when the next run is, and that telling you in this
+chat changes or stops it. End the turn `waiting` (for: the schedule, `watch: true`): only a run or a message wakes you.
+On each run: do the work, post the result in the chat it is for, and end `waiting` again (`watch: true`); its run is
+said changed or noop by how you ended (or say it with `job_manage` `report`).
+
+## 2. Changing, stopping, several
+
+- `job_manage` on its id: `pause` (no runs, out of 监控中, kept with its history), `resume`, `trigger` (run once now,
+  its times unchanged), `update` (a new `schedule`, `tz` or `prompt`). `job_stop` ends it. People can do the same from
+  the chat's 任务 panel.
+- Several schedules in one chat are several jobs (at most 20 jobs per chat).
+- A schedule runs on this station, and only while its machine is on. If it must run on time on another machine, the
+  run can wake you and you use `station_task` there; or open the chat on that station. Moving the chat to another
+  station takes its schedules along.
+
+## 3. A loop of your own (custom watches)
+
+For what a schedule cannot say (watching a process's output, a condition polled every few seconds), a job can still be
+a shell loop of its own: `job_start` with `command: "sh cron/<name>.sh"` and `watch: true`, the loop comparing numbers
+made with `date` (no `date -d`/`date -j`, no `sleep` until a time) and keeping its last run in a file so a restart
+never repeats one:
 
 ```sh
 #!/bin/sh
-# 每天 09:00 (Asia/Shanghai): the daily report for #ops
 export TZ=Asia/Shanghai
 cd "$(dirname "$0")"
-last=daily-report.last
+last=check.last
 while :; do
-  slot=$(date +%F)                                   # this run's period: one a day
-  if [ "$(date +%H%M)" -ge 900 ] && [ "$(cat "$last" 2>/dev/null)" != "$slot" ]; then
+  slot=$(( $(date +%s) / 300 ))
+  if [ "$(cat "$last" 2>/dev/null)" != "$slot" ]; then
     echo "$slot" > "$last"
-    stillfail-job notify "Scheduled run $slot of daily-report: <what to do, and where to post it>"
+    out=$(<check> 2>&1) || stillfail-job notify "check $slot failed: $(printf '%s' "$out" | tail -5)"
   fi
   sleep 30
 done
 ```
-
-The other schedules change only `slot` and the condition:
-
-| Schedule | `slot` | due when |
-|---|---|---|
-| every day at 09:00 | `$(date +%F)` | `[ "$(date +%H%M)" -ge 900 ]` |
-| weekdays at 18:30 | `$(date +%F)` | `[ "$(date +%u)" -le 5 ] && [ "$(date +%H%M)" -ge 1830 ]` |
-| Mondays at 10:00 | `$(date +%G-W%V)` | `[ "$(date +%u)" -eq 1 ] && [ "$(date +%H%M)" -ge 1000 ]` |
-| 1st of the month at 08:00 | `$(date +%Y-%m)` | `[ "$(date +%d%H%M)" -ge 10800 ]` |
-| every hour at :05 | `$(date +%F-%H)` | `[ "$(date +%M)" -ge 5 ]` |
-| every 30 minutes | `$(( $(date +%s) / 1800 ))` | always |
-| once, 2026-10-20 09:00 | `once` | `[ "$(date +%Y%m%d%H%M)" -ge 202610200900 ]`; then `echo` the instruction and `exit 0` instead of notifying: the job's end wakes you with its output |
-
-Write numbers without leading zeros (`900`, not `0900`). The `.last` file is what makes it safe: the job is started
-again after a station or machine restart and a run is never repeated, and one missed while the machine was off or
-asleep runs once when it is back within the same period (the same day for a daily one); older ones are not made up.
-Created after today's time has passed, a daily schedule would run at once: when the person did not ask for a run now,
-write the current slot to `.last` before starting the job, so the first run is the next one.
-
-Time zone: the person's, set with `TZ` (a person writing Chinese is most likely on Asia/Shanghai; the station's own
-zone may differ). Name it in the confirmation so they can correct it.
-
-## 2. What a run does
-
-- **A command** (a backup, a sync, fetching a file): run it in the loop in place of the notify line, and tell only
-  what matters: `out=$(<command> 2>&1) || stillfail-job notify "daily-backup $slot failed: $(printf '%s' "$out" | tail -5)"`.
-  Nothing wakes you on success unless the person wants to hear of each run.
-- **Work for you** (a report, a summary, checking something and saying what changed, a reminder): the notify wakes
-  you. Make its words a complete instruction: the chat may have been compacted or be in a new session by then, so
-  name what to do, where to post (the thread address), and anything to compare against (a file in the workspace).
-
-## 3. Start it and confirm
-
-- `job_start` with `command: "sh cron/<name>.sh"`, `name` (e.g. `定时 · 每天 9:00 日报`) and `watch: true`: the chat is
-  then listed under 监控中, is never archived for being idle, and is asked about before archiving by hand (archiving
-  stops its jobs, and the schedule with them).
-- Post once in the chat: what runs, the schedule with its time zone, when the next run is, and that telling you in
-  this chat changes or stops it. Give the post a title naming the schedule (e.g. `定时 · 每天 9:00 日报`). End the
-  turn `waiting` (for: the schedule, `watch: true`): only its notify, its end or a message wakes you.
-- On each run: do the work, post the result in the chat it is for, and end `waiting` again (`watch: true`). A failed run: say so
-  there, fix the script if it is the cause, and restart the job.
-
-## Changing, stopping, several
-
-- `job_list` shows the schedules running; change one by editing its script, `job_stop` and `job_start` again (the
-  `.last` file carries over). Stop it with `job_stop` when asked, then end the chat normally.
-- Several schedules in one chat are several jobs (at most 20 jobs per chat).
-- A schedule runs on this station, and only while its machine is on: a laptop that sleeps runs a missed run when it
-  wakes. If it must run on time on another machine, the run can wake you and you use `station_task` there; or open the
-  chat on that station.

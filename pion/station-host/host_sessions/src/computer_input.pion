@@ -7,7 +7,7 @@ struct ScreenPoint { x : Double; y : Double }
 struct ComputerPipe {
   picture : () -> Result[host_connects::DesktopPicture,String]
   input : (base_codec::Json,base_codec::Json,base_codec::Json,String,String,Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String]
-  release_holds : () -> Unit
+  release_holds : () -> Result[Unit,String]
 }
 
 fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views : Option[host_connects::ScreenViews], screen : String, start_gen : Int = -1, start_view_id : String = "") -> ComputerPipe {
@@ -33,8 +33,8 @@ fn computer_pipe_desktop(w : World, pipe : host_connects::DesktopFrames, views :
         None => pipe.input(mac, linux, portal)
       }
     },
-    release_holds: fn() -> Unit {
-      if let Some(v) = views { let _ = v.agent_release_holds(w, screen, emit_release) }
+    release_holds: fn() -> Result[Unit,String] {
+      match views { Some(v) => v.agent_release_holds(w, screen, emit_release); None => Ok(()) }
     },
   }
 }
@@ -47,7 +47,7 @@ fn computer_pipe_browser(w : World, connects : host_connects::ConnectsHandle, br
       let rp : Option[base_codec::Json] = match release { Some((_, _, p)) => Some(p); None => None }
       browser.input(w, connects, portal, hold_tag=hold_tag, release_tag=release_tag, release_portal=rp, expected_gen=gen, expected_view_id=start_view_id)
     },
-    release_holds: fn() -> Unit { browser.release_holds(w, connects) },
+    release_holds: fn() -> Result[Unit,String] { browser.release_holds(w, connects) },
   }
 }
 
@@ -174,4 +174,48 @@ fn desktop_drag(pipe : ComputerPipe, frame : host_connects::DesktopPicture, args
   }
   mouse_to(pipe,"up",end,button,0,1)?
   Ok("Dragged from "+screen_point(from)+" to "+screen_point(to)+".")
+}
+
+/// Validates action arguments and coordinates against `frame` without emitting any input events.
+fn validate_desktop_action(action : String, frame : host_connects::DesktopPicture, args : base_codec::Json) -> Result[Unit,String] {
+  match action {
+    "click" => {
+      let p = point_in(args,action,"the point")?
+      let _ = point_unit(p,frame,action)?
+      let _ = desktop_button(args,action)?
+      Ok(())
+    }
+    "move" => {
+      let p = point_in(args,action,"the point")?
+      let _ = point_unit(p,frame,action)?
+      Ok(())
+    }
+    "scroll" => {
+      let p = point_in(args,action,"the point")?
+      let _ = point_unit(p,frame,action)?
+      let dx = tree_number(args,"dx").unwrap_or(0.0)
+      let dy = tree_number(args,"dy").unwrap_or(0.0)
+      if dx == 0.0 && dy == 0.0 { return Err("scroll: give dx and/or dy (pixels; dy > 0 scrolls down)") }
+      Ok(())
+    }
+    "drag" => {
+      let from = point_in(prop(args,"from"),"drag","from: [x, y]")?
+      let to = point_in(prop(args,"to"),"drag","to: [x, y]")?
+      let _ = point_unit(from,frame,"drag")?
+      let _ = point_unit(to,frame,"drag")?
+      let _ = desktop_button(args,"drag")?
+      Ok(())
+    }
+    "type" => {
+      if field(args,"text") == "" { return Err("type: text is required") }
+      Ok(())
+    }
+    "key" => {
+      let key = field(args,"key").trim()
+      let mods = string_items(prop(args,"mods"))
+      let _ = keyboard_combo(key,mods)?
+      Ok(())
+    }
+    _ => Ok(())
+  }
 }

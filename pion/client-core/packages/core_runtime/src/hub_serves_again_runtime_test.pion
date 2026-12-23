@@ -1,4 +1,4 @@
-// A mounted station's `/events` stream, put together as the runtime mounts it (`mesh_attach.pion`, `wrap_hub_station`
+// A mounted station's `/events` stream, put together as the runtime mounts it (`mesh_attach.pion`, `station_transport_for`
 // and its `serves_again`), waiting to be tried again after its P2P dial was refused: the Hub coming up with the station
 // on its roster opens it on the Hub at that instant (`sync`'s `hub_serves_again_test.pion` holds the rest).
 import "base_codec"

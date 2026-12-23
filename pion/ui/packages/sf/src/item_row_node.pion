@@ -1,4 +1,3 @@
-import "paint"
 import "ui"
 import "view"
 
@@ -13,6 +12,7 @@ import "view"
 
 pub fn item_row_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> Unit {
   let at = part_of(parent)
+  list_row_rule_node(parent)
   parent.box(made_for=loc, fn(r) {
     r.row(.Is(true), loc="src/controls/item_row_node.pion@ui").gap(.Is(item_row_gap), loc="src/controls/item_row_node.pion@ui").min_height(.By(fn() { Some(theme().items.least) }), loc="src/controls/item_row_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/item_row_node.pion@ui") |> ignore
     // (its corner following its card's, what is in its corners in them, not the card's: the old view's row's Inner, a
@@ -21,13 +21,17 @@ pub fn item_row_node(parent : view::View, body : (view::View) -> Unit, loc~ : St
     match at.look {
       .Narrow => {
         r.padding(view::Live::Is((text_in, text_in, text_in, text_in)), loc="src/controls/item_row_node.pion@ui") |> ignore
-        concentric_radius_node(r, fn() { paint::concentric(group_corner, list_pad) }, loc="src/controls/item_row_node.pion@ui")
+        if list_row_flush(parent) {
+          r.radius(.Is(0.0), loc="src/controls/item_row_node.pion@ui") |> ignore
+        } else {
+          concentric_radius_node(r, fn() { look_concentric(group_corner, list_pad) }, loc="src/controls/item_row_node.pion@ui")
+        }
       }
       Look::Wide =>
       r
       .padding(view::Live::Is((text_in, wide_row_over, text_in, wide_row_over)), loc="src/controls/item_row_node.pion@ui")
       .radius(view::Live::By(fn() {
-        if !at.list {
+        if list_row_flush(r) { 0.0 } else if !at.list {
           ui::tree_theme().corner(ui::Radius::Xl2)
         } else if in_pane_node(r) {
           0.0

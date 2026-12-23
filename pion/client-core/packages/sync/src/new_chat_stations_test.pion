@@ -1,0 +1,92 @@
+// What `newChat.create` tells the station a new chat may be handed among later (host_sessions `session_stations.pion`):
+// put on one station, nothing (it stays there); left to automatic assignment, `autoStation`; a preset of several
+// stations, those (`stations`). Maple (`st1`), Elm (`st2`) and Oak (`st3`) are made-up stations.
+
+import "base_codec"
+import "effect"
+
+fn ncs_top(body : String, key : String) -> Option[base_codec::Json] {
+  base_codec::json_get(cp_j(body), key)
+}
+
+/// What `key` of `body` says, as JSON ("" for none).
+fn ncs_said(body : String, key : String) -> String {
+  match ncs_top(body, key) { Some(v) => base_codec::json_stringify(v); None => "" }
+}
+
+test "newChat.create: a chat put on one station says no other station it may go to" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _, oak) = cp_core(rt, st1)
+  // (Elm and Oak on the allowlist, Oak picked by hand)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let _ = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\"}")
+  let _ = rt.run_ready()
+  let body = oak.body_of("POST", "/sessions")
+  ch_must(body != "", "asked of Oak")
+  ch_must(ncs_top(body, "autoStation").is_none() && ncs_top(body, "stations").is_none(), "one station: " + body)
+}
+
+test "newChat.create: a chat left to automatic assignment says so" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _, oak) = cp_core(rt, st1)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let made = cp_create(rt, core, oak, 2, "st3", 200, CP_OFF)
+  ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
+  let _ = rt.run_ready()
+  let body = oak.body_of("POST", "/sessions")
+  ch_must(ncs_said(body, "autoStation") == "true", "automatic assignment: " + body)
+  ch_must(ncs_top(body, "stations").is_none(), "no list beside it: " + body)
+}
+
+test "newChat.create: a preset of two stations says them, one of one station none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let records = "{\"records\":{\"pr2\":{\"id\":\"pr2\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Pair\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]},\"pr1\":{\"id\":\"pr1\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Solo\",\"instructions\":\"\",\"dirs\":[],\"station\":\"st1\"}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\",\"preset\":\"pr2\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = rt.run_ready()
+  let body = st1.body_of("POST", "/sessions")
+  ch_must(ncs_said(body, "stations") == "[\"st1\",\"st2\"]", "the preset's two: " + body)
+  ch_must(ncs_top(body, "autoStation").is_none(), "not automatic: " + body)
+  let st1b = ChStation::new()
+  let core_b = ch_core(rt, st1b)
+  let _ = store::put_workspace_pref(core_b.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core_b, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core_b, 4, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = rt.run_ready()
+  let solo = st1b.body_of("POST", "/sessions")
+  ch_must(solo != "" && ncs_top(solo, "stations").is_none() && ncs_said(solo, "autoStation") == "false", "one station, its preset's never read: " + solo)
+}
+
+test "newChat.create: a preset left to automatic assignment, then one station picked by hand, says autoStation false" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _, oak) = cp_core(rt, st1)
+  let records = "{\"records\":{\"pa\":{\"id\":\"pa\",\"owner\":\"u-lin\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Any\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pa\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let _ = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\"}")
+  let _ = rt.run_ready()
+  let body = oak.body_of("POST", "/sessions")
+  ch_must(ncs_top(body, "presetCopy").is_some(), "its preset's copy: " + body)
+  ch_must(ncs_said(body, "autoStation") == "false" && ncs_top(body, "stations").is_none(), "picked by hand: " + body)
+}
+
+test "newChat.create: a board draft's chat stays where it was put, automatic assignment or not" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _, oak) = cp_core(rt, st1)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"autoStation\":true}")
+  let board = "board:new:board-1-1"
+  let _ = ch_ok(core, 2, "pick.save", "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"" + board + "\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+  let _ = ch_ok(core, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"" + board + "\",\"key\":\"new:board-1-1\"}")
+  let _ = rt.run_ready()
+  let body = oak.body_of("POST", "/sessions")
+  ch_must(body != "", "asked of Oak")
+  ch_must(ncs_top(body, "autoStation").is_none() && ncs_top(body, "stations").is_none(), "a board draft's: " + body)
+}

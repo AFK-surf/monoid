@@ -1,0 +1,87 @@
+import "base_codec"
+import "i18n"
+import "session_state"
+import "views"
+
+fn ces_view(agents : Array[views::ShownChatAgent]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("thread", base_codec::json_obj([("id", base_codec::json_int(7))])),
+    ("agents", base_codec::json_arr(views::shown_chat_agents_json(agents))),
+    ("messages", base_codec::json_arr([])),
+    ("outbox", base_codec::json_arr([])),
+  ])
+}
+
+fn ces_row(agents : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("k1")),
+    ("session", base_codec::json_str("k1")),
+    ("thread", base_codec::json_int(7)),
+    ("agents", base_codec::json_arr(agents)),
+  ])
+}
+
+test "chat_end_state keeps watch footer when view.agents carries shaped TurnSummary without endedAt" {
+  let raw = pst_parse(
+    #|{"key":"k1","runtime":"agy","model":"gemini-4-neon","process":"cold","pending":0,"watch":{"names":["periodic-reflect"],"since":1000,"at":2000},"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"next review","waitWatch":true,"startedAt":1500,"endedAt":2500}}
+  )
+  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh")
+  // Confirm the shaped ChatAgent omitted lastTurn.endedAt (matching TurnSummary) while marking status idle + statusLead watch.
+  if shown.status() != "idle" { panic("expected watching ChatAgent status=idle") }
+  if hw_str(hw_at(shown.as_json(), "session"), "statusLead") != Some("watch") { panic("expected watching statusLead=watch") }
+  if base_codec::json_get(hw_at(hw_at(shown.as_json(), "session"), "lastTurn"), "endedAt").is_some() { panic("expected TurnSummary without endedAt") }
+
+  let out = chat_end_state(ces_view([shown]), ces_row([raw]), "zh")
+  let watching = i18n::tr("zh", "core-views.present.watching")
+  if hw_str(out, "stateLead") != Some("watch") || hw_str(out, "stateText") != Some(watching) || hw_str(out, "stateRest") != Some(watching) {
+    panic("expected watch footer, got: " + base_codec::json_stringify(out))
+  }
+}
+
+test "chat_end_state omits wait footer for non-watch waiting and when waitWatch is false" {
+  let raw = pst_parse(
+    #|{"key":"k1","runtime":"agy","process":"cold","pending":0,"watch":{"names":["ci"],"since":1000,"at":2000},"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"waiting","ending":"waiting","waitSeconds":60,"waitFor":"CI","waitWatch":false,"startedAt":1500,"endedAt":2500}}
+  )
+  let shown = views::chat_agent_shown(session_state::raw_session(raw), None, views::ChatReads::none(), lang="zh")
+  if views::shown_agent_at_work(shown) { panic("waiting agent must not be treated as actively at work") }
+  let out = chat_end_state(ces_view([shown]), ces_row([raw]), "zh")
+  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
+    panic("wait footer must be omitted when wait row owns it: " + base_codec::json_stringify(out))
+  }
+}
+
+test "chat_end_state suppresses stale footer without turning an open-turn non-running process into unexpected" {
+  let row_agent = pst_parse(
+    #|{"key":"k1","runtime":"agy","process":"cold","pending":0,"watch":{"names":["ci"],"since":1000,"at":2000},"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"waiting","ending":"waiting","waitWatch":true,"startedAt":1500,"endedAt":2500}}
+  )
+  let active_raw = pst_parse(
+    #|{"key":"k1","runtime":"agy","process":"warm","pending":0,"lastTurn":{"id":"t2","kind":"input","outcome":null,"declared":null,"startedAt":2600,"endedAt":null}}
+  )
+  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="zh")
+  if !views::shown_agent_at_work(shown) { panic("open-turn agent must be treated as at work") }
+  let out = chat_end_state(ces_view([shown]), ces_row([row_agent]), "zh")
+  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
+    panic("active open-turn agent must suppress stale footer and never emit unexpected: " + base_codec::json_stringify(out))
+  }
+}
+
+test "chat_end_state hides dismissed need when that agent is actively working again" {
+  let row_agent = pst_parse(
+    #|{"key":"k1","runtime":"claude","process":"cold","pending":0,"lastTurn":{"id":"t1","kind":"input","outcome":"completed","declared":"block","ending":"need_help","need":"Approve deploy","startedAt":1000,"endedAt":2000}}
+  )
+  let active_raw = pst_parse(
+    #|{"key":"k1","runtime":"claude","process":"running","pending":0,"lastTurn":{"id":"t2","kind":"input","outcome":null,"declared":null,"startedAt":2100,"endedAt":null}}
+  )
+  let shown = views::chat_agent_shown(session_state::raw_session(active_raw), None, views::ChatReads::none(), lang="en")
+  let row = op_with(
+    ces_row([row_agent]),
+    "need",
+    pst_parse(
+      #|{"seq":3,"dismissed":true,"message":{"seq":3,"text":"Approve deploy"}}
+    ),
+  )
+  let out = chat_end_state(ces_view([shown]), row, "en")
+  if hw_str(out, "stateLead").is_some() || hw_str(out, "stateText").is_some() {
+    panic("working agent must not keep dismissed need footer: " + base_codec::json_stringify(out))
+  }
+}

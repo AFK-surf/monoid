@@ -338,7 +338,9 @@ fn ClientCore::station_memory_keep(self : ClientCore, kind : String, st : String
     Some(r) => fields.push(("capRev", base_codec::json_int64(r)))
     None => ()
   }
-  match store::upsert_station_doc(self.db, st, memory_doc_kind(kind), base_codec::json_stringify(base_codec::json_obj(fields)), confirmed=Some(self.rt.now())) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::upsert_station_doc(self.db, st, memory_doc_kind(kind), base_codec::json_stringify(base_codec::json_obj(fields)), confirmed=Some(self.rt.now()))
+  }) {
     sql::SqlResult::Ok(_) => ()
     // (a database that takes no write: nothing kept is shown this run, as one that cannot be taken off again)
     sql::SqlResult::Err(_) => self.screens.kept_off = true
@@ -361,7 +363,9 @@ fn ClientCore::station_memory_unkeep(self : ClientCore, kind : String, st : Stri
   let k = screens_key(kind, st)
   self.screens.kept.remove(k)
   self.screens.looked.set(k, true)
-  match store::delete_station_doc(self.db, st, memory_doc_kind(kind)) {
+  match self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::delete_station_doc(self.db, st, memory_doc_kind(kind))
+  }) {
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => self.screens.kept_off = true
   }
@@ -440,7 +444,41 @@ fn ClientCore::station_memory_read_kept(self : ClientCore, kind : String, st : S
     sql::SqlResult::Ok(Some(r)) => r
     _ => return None
   }
-  let j = match base_codec::json_parse(row.json) {
+  parse_kept_list(kind, row.json)
+}
+
+/// Warm only the disk reads that station_memory_effective_list would make. The caller
+/// still checks the workspace digest and refusal count each time it shows a list.
+fn ClientCore::preload_station_memory_kept(self : ClientCore, kinds : Array[String], stations : Array[String]) -> Unit {
+  if self.screens.kept_off || !self.cap_revs.loaded || self.screens.forgot_all || self.membership.is_unauthenticated() { return }
+  let pairs : Array[(String, String)] = []
+  let pending : Array[(String, String)] = []
+  for st in stations {
+    if !self.station_read_open(st) || !self.can_read_station(st) { continue }
+    let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    if self.screens.forgot.contains(ws) { continue }
+    for kind in kinds {
+      let k = screens_key(kind, st)
+      if self.screens.looked.contains(k) || self.station_memory_denied(kind, st) || self.station_memory_now(kind, st).is_some() { continue }
+      self.screens.looked.set(k, true)
+      pairs.push((st, memory_doc_kind(kind)))
+      pending.push((k, kind))
+    }
+  }
+  if pairs.length() == 0 { return }
+  if store::get_station_docs_many(self.db, pairs) is sql::SqlResult::Ok(rows) {
+    for i in 0..<pairs.length() {
+      let (st, doc) = pairs[i]
+      let (k, kind) = pending[i]
+      if rows.get(store::station_doc_key(st, doc)) is Some(row) {
+        if parse_kept_list(kind, row.json) is Some(kept) { self.screens.kept.set(k, kept) }
+      }
+    }
+  }
+}
+
+fn parse_kept_list(kind : String, text : String) -> Option[KeptList] {
+  let j = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
   }

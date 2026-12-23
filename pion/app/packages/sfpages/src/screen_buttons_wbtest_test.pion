@@ -192,6 +192,23 @@ test "the pointer held is let go of as the app there lets it go, as driving stop
   if !(r.t.pointer_locked().0 == true) { panic("assert_eq failed at screen_buttons_wbtest.mbt:185") }
   r.state("live", control=false, others=[], more=({ let pairs : Array[(String, codec::Json)] = [("pointerLock", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
   if !(r.t.pointer_locked().0 == false) { panic("assert_eq failed at screen_buttons_wbtest.mbt:187") }
+  // held again, then the window loses front: let go of, and a tap while unfocused does not re-lock
+  r.state("live", control=true, others=[], more=({ let pairs : Array[(String, codec::Json)] = [("pointerLock", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.tap_at(0.5, 0.5)
+  if !(r.t.pointer_locked().0 == true) { panic("expected pointer lock before window blur") }
+  r.t.app_state(true, false)
+  if !(r.t.pointer_locked().0 == false) { panic("expected pointer lock released on window blur") }
+  r.tap_at(0.5, 0.5)
+  if !(r.t.pointer_locked().0 == false) { panic("expected no pointer lock while window unfocused") }
+  // back in front, locked again, then covered: let go of, and a tap while covered does not re-lock
+  r.t.app_state(true, true)
+  r.tap_at(0.5, 0.5)
+  if !(r.t.pointer_locked().0 == true) { panic("expected pointer lock after window refocus") }
+  r.ui().covered.set(true)
+  r.t.frame()
+  if !(r.t.pointer_locked().0 == false) { panic("expected pointer lock released when screen covered") }
+  r.tap_at(0.5, 0.5)
+  if !(r.t.pointer_locked().0 == false) { panic("expected no pointer lock while screen covered") }
   mouse_done(r)
 }
 

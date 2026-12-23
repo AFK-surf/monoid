@@ -1,0 +1,74 @@
+// Whether a station's stream opening reads this person's phone grants there (`POST /adb {op: "grants"}`). `/adb` goes
+// on P2P alone and a write dials (`hub_iroh_only`, `hub_may_dial_p2p`), so a station the Hub carries is read so only
+// where something here wants its grants now: a phone that may lend (it lends by them, and hears there what its other
+// devices took back), a grant of it live or asked for here (read again to stay current), or the phone sharing page
+// shown by any account's core. Elsewhere the station waits (`AdbState.deferred`) till one of those holds, till a
+// decision reads its grants itself (`adb_signed_grant_k`), or till a read of it is taken; what the station tells
+// meanwhile (`adb-grant`, `adb-revoke`) comes on its stream as ever. A station the Hub does not carry is reached on P2P
+// already and read as it opens.
+
+/// Whether this device may lend its phone (`client.device` said `android`). Every app's runtime installs a lend host
+/// (`wire_adb_lending`), so the host says nothing of it.
+fn ClientCore::adb_may_lend(self : ClientCore) -> Bool {
+  self.device_app == "android"
+}
+
+/// Whether the phone sharing page (`adbShare`) is shown now by any account's core here (the primary's says every
+/// account's).
+fn ClientCore::adb_share_shown(self : ClientCore) -> Bool {
+  for c in self.adb_all_cores() {
+    for t in c.all_active_topics() {
+      if t.name == "adbShare" {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Whether station `st`'s grants are read as its stream opens (see the head).
+fn ClientCore::adb_read_on_open(self : ClientCore, st : String) -> Bool {
+  !self.hub_carried(st) || self.adb_may_lend() || self.adb_grant_live(st) || self.adb_share_shown()
+}
+
+/// A station's stream opened: its grants read now (one read a station at a time), or noted to be read once something
+/// wants them. Either way it stays noted till a read of it is taken (`adb_grants_read`).
+fn ClientCore::adb_station_opened(self : ClientCore, st : String) -> Unit {
+  let sub = match self.adb_owner_at(st) {
+    Some(s) => s
+    None => return
+  }
+  self.adb.deferred_seq += 1
+  self.adb.deferred.set(st, self.adb.deferred_seq)
+  if self.adb_read_on_open(st) {
+    self.adb_schedule_refresh(st, sub)
+  }
+}
+
+/// Something now wants the grants stream openings left unread (the device said it may lend, the phone sharing page
+/// shown): every account's core reads its own, each station under the account it is of now.
+fn ClientCore::adb_read_deferred(self : ClientCore, shown : Bool = false) -> Unit {
+  if !(shown || self.adb_may_lend() || self.adb_share_shown()) {
+    return
+  }
+  for c in self.adb_all_cores() {
+    c.adb_read_own_deferred()
+  }
+}
+
+fn ClientCore::adb_read_own_deferred(self : ClientCore) -> Unit {
+  for st in self.adb.deferred.keys() {
+    self.adb_read_one_deferred(st)
+  }
+}
+
+/// Station `st`'s grants read where it is still noted and reached, under its owner now.
+fn ClientCore::adb_read_one_deferred(self : ClientCore, st : String) -> Unit {
+  if !self.adb.deferred.contains(st) {
+    return
+  }
+  match self.adb_owner_at(st) {
+    Some(sub) => if self.station_transport_of(st).is_some() { self.adb_schedule_refresh(st, sub) }
+    None => self.adb.deferred.remove(st)
+  }
+}

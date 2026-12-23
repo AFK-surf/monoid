@@ -1,0 +1,227 @@
+// What an account's open asks SQLite of every object it checks (`store`'s `schema_objects_sql`), on real SQLite: an
+// object kept as this core makes it answers 'match' in place of its statement; one changed answers 'drift' (made again
+// as before), or, where its maker compares statements `spaced`, its own statement (white space alone told the same,
+// nothing made again); an `entry_person`, `entry_edit` or `said_drop` from before answers 'drift' and is upgraded as
+// before. The statement binds as many values as it has places.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "store"
+
+let SOM_HEAD : String = "SELECT name, CASE WHEN name GLOB 'session_detail_jobs_*'"
+
+/// What the last open asked of its objects: each name's answer ("" for none), its statement's places and values.
+struct SomAsked {
+  answers : Map[String, String]
+  mut places : Int
+  mut values : Int
+  mut bytes : Int
+}
+
+fn som_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("schema open match: " + msg) }
+}
+
+fn som_open(s : SqliteShell, name : String, asked : SomAsked) -> sql::Sql {
+  let counted = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(stmt)) => if op == "sql.all" && stmt.starts_with(SOM_HEAD) {
+          asked.answers.clear()
+          asked.bytes = 0
+          let b = stmt.to_bytes()
+          let mut places = 0
+          for i in 0..<b.length() { if b[i].to_int() == 63 { places += 1 } }
+          asked.places = places
+          asked.values = match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) => ps.length()
+            _ => 0
+          }
+          match res {
+            shell::AskResult::Ok(base_codec::Json::Arr(rows)) => { for r in rows {
+              match r {
+                base_codec::Json::Arr(cols) => {
+                  let n = match cols[0] { base_codec::Json::Str(t) => t; _ => "" }
+                  let v = match cols[1] { base_codec::Json::Str(t) => t; _ => "" }
+                  asked.bytes += n.to_bytes().length() + v.to_bytes().length()
+                  asked.answers.set(n, v)
+                }
+                _ => ()
+              }
+            } }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  match store::open_account_db(counted, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("schema open match: open " + name + ": " + e.message)
+  }
+}
+
+fn som_asked() -> SomAsked {
+  SomAsked::{ answers: Map::new(), places: 0, values: 0, bytes: 0 }
+}
+
+fn som_sql(db : sql::Sql, name : String) -> String {
+  match db.all("SELECT sql FROM sqlite_master WHERE name = ?", params=[base_codec::json_str(name)]) {
+    sql::SqlResult::Ok(rows) => if rows.length() == 1 { sql::col_text(rows[0], 0) } else { "" }
+    sql::SqlResult::Err(e) => panic("schema open match: " + name + ": " + e.message)
+  }
+}
+
+fn som_exec(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("schema open match: " + q + ": " + e.message)
+  }
+}
+
+/// `name` made again as `ddl` (a trigger or an index, by `kind`).
+fn som_replace(db : sql::Sql, kind : String, name : String, ddl : String) -> Unit {
+  som_exec(db, "DROP " + kind + " " + name + "; " + ddl)
+}
+
+fn som_reopen(s : SqliteShell, db : sql::Sql, name : String, asked : SomAsked) -> (sql::Sql, Int) {
+  db.close()
+  let at = s.ran.length()
+  (som_open(s, name, asked), at)
+}
+
+/// What every open checks by its statement, kept as this core makes it.
+let SOM_MATCHED : Array[String] = [
+  "chat_opened_delta", "chat_drop_opened_delta", "chat_opened_delta_del", "chat_opened_delta_ins", "chat_opened_delta_upd",
+  "session_job", "session_job_jid", "session_job_drop", "session_job_legacy_upd", "session_job_legacy_ins",
+  "session_detail_meta", "session_detail_meta_sess_ins", "session_detail_meta_sess_upd", "session_detail_meta_sess_del",
+  "session_detail_meta_det_ins", "session_detail_meta_det_upd", "session_detail_meta_det_del",
+  "entry_thing", "entry_thing_put", "entry_thing_set", "entry_thing_drop", "entry_span", "entry_span_was",
+  "entry_span_put", "entry_span_set", "entry_span_drop", "station_part_put", "station_part_profiles_put",
+  "station_part_set", "station_part_profiles_set", "station_part_drop", "station_part_profiles_drop", "chat_row",
+  "chat_row_key", "chat_row_put", "chat_row_set", "chat_row_drop", "station_fit", "station_fit_put", "station_fit_set",
+  "station_fit_drop", "profile_row", "profile_row_key", "profile_row_put", "profile_row_set", "profile_row_drop",
+  "profile_row_item_put", "profile_row_item_set", "profile_row_item_drop",
+  "profile_item", "profile_item_key", "profile_item_put", "profile_item_set", "profile_item_drop", "profile_item_item_put",
+  "profile_item_item_set", "profile_item_item_drop",
+  "usage_rollup", "usage_rollup_put", "usage_rollup_set", "usage_rollup_drop", "usage_rollup_30", "usage_rollup_30_put",
+  "usage_rollup_30_set", "usage_rollup_30_drop", "entry_person", "entry_edit", "said_drop",
+]
+
+let SOM_OVERVIEW : Array[String] = ["station_overview_field", "station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields", "station_profile", "station_profile_pid", "station_drop_overview_profiles", "station_ins_overview_profiles", "station_upd_overview_profiles"]
+
+test "a current account's open reads every checked object as 'match', no trigger body, as many values as places" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = som_asked()
+  let db = som_open(s, "som-steady", asked)
+  som_must(asked.places > 100 && asked.places == asked.values, "places " + asked.places.to_string() + " values " + asked.values.to_string())
+  let (again, at) = som_reopen(s, db, "som-steady", asked)
+  som_must(asked.places == asked.values, "again: places " + asked.places.to_string() + " values " + asked.values.to_string())
+  let names = SOM_MATCHED.copy()
+  for n in SOM_OVERVIEW { names.push(n) }
+  for n in names {
+    som_must(asked.answers.get(n) == Some("match"), n + ": " + asked.answers.get(n).unwrap_or("(none)"))
+  }
+  // (the station's triggers only their names tell of: no body read)
+  for n in ["usage_index_drop", "profile_pace_drop", "sync_tag_usage_put", "sync_tag_usage_set", "sync_tag_usage_drop", "pc_dirty_put", "pc_dirty_set", "pc_dirty_drop"] {
+    if asked.answers.contains(n) { som_must(asked.answers.get(n) == Some(""), n + " read: " + asked.answers.get(n).unwrap_or("")) }
+  }
+  som_must(asked.bytes < 12000, "bytes " + asked.bytes.to_string())
+  som_must(kli_ran(s, at, "DROP ") == 0 && kli_ran(s, at, "CREATE ") == 0, "nothing made again")
+  again.close()
+  s.dispose()
+}
+
+test "a statement differing in white space alone is answered as kept and made again by no one; a changed one is" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = som_asked()
+  let db = som_open(s, "som-spaced", asked)
+  let part = som_sql(db, "station_part_drop")
+  let kept = som_sql(db, "chat_row_put")
+  let key = som_sql(db, "chat_row_key")
+  som_must(part != "" && kept != "" && key != "", "made")
+  let part_wide = part.replace(" BEGIN", "  \n BEGIN")
+  let kept_wide = kept.replace(" BEGIN", "\n\tBEGIN")
+  let key_wide = key.replace(" ON ", "  ON  ")
+  som_replace(db, "TRIGGER", "station_part_drop", part_wide)
+  som_replace(db, "TRIGGER", "chat_row_put", kept_wide)
+  som_replace(db, "INDEX", "chat_row_key", key_wide)
+  let (again, at) = som_reopen(s, db, "som-spaced", asked)
+  som_must(asked.answers.get("station_part_drop") == Some(part_wide), "part told by its statement")
+  som_must(asked.answers.get("chat_row_put") == Some(kept_wide), "kept told by its statement")
+  som_must(asked.answers.get("chat_row_key") == Some(key_wide), "key told by its statement")
+  som_must(kli_ran(s, at, "DROP TRIGGER station_part_drop") == 0 && kli_ran(s, at, "DROP TRIGGER chat_row_put") == 0 && kli_ran(s, at, "DROP INDEX chat_row_key") == 0, "none made again")
+  som_must(som_sql(again, "station_part_drop") == part_wide && som_sql(again, "chat_row_put") == kept_wide, "kept as they were")
+  // (a body changed: made again as before)
+  som_replace(again, "TRIGGER", "station_part_drop", part.replace("DELETE FROM station_part WHERE", "DELETE FROM station_part WHERE 0 AND"))
+  som_replace(again, "TRIGGER", "chat_row_put", kept.replace("DELETE FROM chat_row WHERE", "DELETE FROM chat_row WHERE 0 AND"))
+  let (third, at3) = som_reopen(s, again, "som-spaced", asked)
+  som_must(asked.answers.get("station_part_drop").unwrap_or("").contains("WHERE 0 AND"), "changed part told by its statement")
+  som_must(kli_ran(s, at3, "DROP TRIGGER station_part_drop") == 1 && kli_ran(s, at3, "DROP TRIGGER chat_row_put") == 1, "both made again")
+  som_must(som_sql(third, "station_part_drop") == part && som_sql(third, "chat_row_put") == kept, "made as this core makes them")
+  let (fourth, at4) = som_reopen(s, third, "som-spaced", asked)
+  som_must(asked.answers.get("station_part_drop") == Some("match") && asked.answers.get("chat_row_put") == Some("match"), "then kept")
+  som_must(kli_ran(s, at4, "DROP ") == 0, "nothing made again after")
+  fourth.close()
+  s.dispose()
+}
+
+test "a changed entry_thing, entry_span or overview profiles trigger answers 'drift' and is made again" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = som_asked()
+  let db = som_open(s, "som-drift", asked)
+  let names = ["entry_thing_put", "entry_span_drop", "entry_span_set"]
+  let overview = som_sql(db, "station_upd_overview_profiles") != ""
+  if overview { names.push("station_upd_overview_profiles") }
+  for n in ["station_drop_overview_fields", "station_ins_overview_fields", "station_upd_overview_fields"] { names.push(n) }
+  for n in ["chat_drop_opened_delta", "chat_opened_delta_del", "chat_opened_delta_ins", "chat_opened_delta_upd"] { names.push(n) }
+  let was : Array[String] = []
+  for n in names {
+    let ddl = som_sql(db, n)
+    som_must(ddl.contains(" BEGIN "), n + " made")
+    was.push(ddl)
+    som_replace(db, "TRIGGER", n, ddl.replace(" BEGIN ", " BEGIN SELECT 1; "))
+  }
+  let (again, at) = som_reopen(s, db, "som-drift", asked)
+  for i in 0..<names.length() {
+    som_must(asked.answers.get(names[i]) == Some("drift"), names[i] + ": " + asked.answers.get(names[i]).unwrap_or("(none)"))
+    som_must(kli_ran(s, at, "DROP TRIGGER " + names[i]) == 1, names[i] + " dropped")
+    som_must(som_sql(again, names[i]) == was[i], names[i] + " made as before")
+  }
+  let (third, at3) = som_reopen(s, again, "som-drift", asked)
+  for n in names { som_must(asked.answers.get(n) == Some("match"), n + " kept after") }
+  som_must(kli_ran(s, at3, "DROP ") == 0, "nothing made again after")
+  third.close()
+  s.dispose()
+}
+
+test "an entry_person, entry_edit or said_drop from before answers 'drift' and is upgraded; current ones 'match'" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let asked = som_asked()
+  let db = som_open(s, "som-said", asked)
+  som_replace(db, "INDEX", "entry_person", "CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'")
+  som_replace(db, "INDEX", "entry_edit", "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'")
+  som_replace(db, "TRIGGER", "said_drop", "CREATE TRIGGER said_drop AFTER DELETE ON entry WHEN 1 BEGIN SELECT 1; END")
+  let (again, _) = som_reopen(s, db, "som-said", asked)
+  for n in ["entry_person", "entry_edit", "said_drop"] {
+    som_must(asked.answers.get(n) == Some("drift"), n + ": " + asked.answers.get(n).unwrap_or("(none)"))
+  }
+  som_must(store::sql_entry_person_current(som_sql(again, "entry_person")), "entry_person upgraded")
+  som_must(store::sql_entry_edit_current(som_sql(again, "entry_edit")), "entry_edit upgraded")
+  som_must(store::sql_said_drop_current(som_sql(again, "said_drop")), "said_drop upgraded")
+  let (third, at3) = som_reopen(s, again, "som-said", asked)
+  for n in ["entry_person", "entry_edit", "said_drop"] {
+    som_must(asked.answers.get(n) == Some("match"), n + " after: " + asked.answers.get(n).unwrap_or("(none)"))
+  }
+  som_must(kli_ran(s, at3, "DROP ") == 0, "nothing made again after")
+  third.close()
+  s.dispose()
+}

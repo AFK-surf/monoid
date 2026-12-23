@@ -1,0 +1,271 @@
+// A chat's opened list over `chat_opened_named` rows kept before their nested fields were cut (`store`'s
+// `OPENED_SLIM_MARK`), on real SQLite (`sqlite_shell`): shown as the whole records show them, nothing written before
+// the view, each made again once after it (only where `chat` stands as it was read, never on a read-only database),
+// and read as it is from then on.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let OSC_SUBS : Int = 200
+
+/// What `chat_opened_named` kept of a record before its nested fields were cut: its top-level fields alone.
+let OSC_OLD_KEYS : Array[String] = ["id", "title", "thread", "state", "unread", "agents", "card", "decision", "need", "last"]
+
+fn osc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("opened slim compaction: " + msg)
+  }
+}
+
+/// A sub-chat's record as a station sends it: agents with all they carry, its last message with its quotes and files,
+/// every fifth with a card of many options.
+fn osc_sub(i : Int) -> base_codec::Json {
+  let big = om_repeat("会话记录 ", 80)
+  let turn = base_codec::json_obj([
+    ("startedAt", base_codec::json_int64(1_790_000_000_000L + i.to_int64())),
+    ("endedAt", base_codec::json_int64(1_790_000_100_000L + i.to_int64())),
+    ("ending", base_codec::json_str(if i % 3 == 0 { "final" } else { "waiting" })),
+    ("need", base_codec::json_str("合入第 " + i.to_string() + " 个 PR")),
+    ("about", base_codec::json_obj([("seq", base_codec::json_int(i)), ("thread", base_codec::json_int(7))])),
+    ("usage", base_codec::json_obj([("input", base_codec::json_int(120000)), ("output", base_codec::json_int(4000)), ("cost", base_codec::json_num(1.25))])),
+    ("done", base_codec::json_str(big)),
+  ])
+  let agent = base_codec::json_obj([
+    ("key", base_codec::json_str("sub-" + i.to_string())), ("runtime", base_codec::json_str(if i % 2 == 0 { "claude" } else { "codex" })),
+    ("model", base_codec::json_str(if i % 2 == 0 { "claude-opus-5-5" } else { "gpt-6.2-sol" })), ("effort", base_codec::json_str("medium")),
+    ("cwd", base_codec::json_str("/Users/lin/work/monoid-wave64/pion/client-core/packages/" + i.to_string())),
+    ("profiles", base_codec::json_arr([base_codec::json_str("lin@example.com"), base_codec::json_str("kai@example.com")])),
+    ("compactionTimes", base_codec::json_arr([base_codec::json_int64(1_790_000_000_000L), base_codec::json_int64(1_790_000_500_000L)])),
+    ("usage", base_codec::json_obj([("tokens", base_codec::json_int(130000))])), ("runtimeSessionId", base_codec::json_str("rs-" + i.to_string())),
+    ("process", base_codec::json_str("warm")), ("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("ci")]))])),
+    ("lastTurn", turn),
+  ])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("sub-" + i.to_string())), ("session", base_codec::json_str("sub-" + i.to_string())),
+    ("thread", base_codec::json_int(100 + i)), ("title", base_codec::json_str("子会话 " + i.to_string())),
+    ("agents", base_codec::json_arr([agent])), ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L - i.to_int64())),
+    ("last", base_codec::json_obj([
+      ("seq", base_codec::json_int(40 + i)), ("text", base_codec::json_str("**进展**：" + om_repeat("改好了一处，", 20))),
+      ("quotes", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str(big))])])),
+      ("attachments", base_codec::json_arr([base_codec::json_obj([("path", base_codec::json_str("shot.png")), ("size", base_codec::json_int(1024))])])),
+      ("author", base_codec::json_str("lin@example.com")), ("authorKind", base_codec::json_str("agent")), ("ts", base_codec::json_str("1790000000.1")),
+    ])),
+  ]
+  if i % 5 == 0 {
+    let options : Array[base_codec::Json] = []
+    for k in 0..<6 { options.push(base_codec::json_obj([("label", base_codec::json_str("选项 " + k.to_string() + " " + om_repeat("说明", 30)))])) }
+    fields.push(("card", base_codec::json_obj([
+      ("seq", base_codec::json_int(30 + i)), ("card", base_codec::json_obj([("kind", base_codec::json_str("options")), ("options", base_codec::json_arr(options))])),
+      ("message", base_codec::json_obj([("text", base_codec::json_str("要合入吗？")), ("author", base_codec::json_str("lin@example.com"))])),
+    ])))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// An account whose chat 7 (`parent-0`) opened `OSC_SUBS` sub-chats on its own station.
+fn osc_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("opened slim compaction: open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let opened : Array[base_codec::Json] = []
+  for i in 0..<OSC_SUBS {
+    opened.push(base_codec::json_obj([("station", base_codec::json_str("a")), ("session", base_codec::json_str("sub-" + i.to_string()))]))
+  }
+  let rows = [co_parent("parent-0", 7, opened)]
+  for i in 0..<OSC_SUBS { rows.push(osc_sub(i)) }
+  match core.events.apply_snapshot(base_codec::json_arr(rows)) {
+    sql::SqlResult::Err(e) => panic("opened slim compaction: rows: " + e.to_string())
+    _ => ()
+  }
+  co_thread(core, 7, "parent-0", 0)
+  let _ = core.db.flush_soon()
+  core
+}
+
+/// Each sub-chat kept as a build before this one kept it (`chat_opened_slim_json` of its top-level fields alone).
+fn osc_keep_old(db : sql::Sql) -> Unit {
+  for i in 0..<OSC_SUBS {
+    let id = "sub-" + i.to_string()
+    let raw = om_record(db, id)
+    let old = match base_codec::json_parse_fields(raw, OSC_OLD_KEYS) { Some(d) => base_codec::json_stringify(d); None => panic("record") }
+    match db.run("INSERT OR REPLACE INTO chat_opened_named (station, req_id, found, archived, id, title, thread, archived_mark, mine, json) SELECT station, id, 1, 0, id, title, thread, archived_mark, mine, ?2 FROM chat WHERE station = 'ws/a' AND archived = 0 AND id = ?1", params=[base_codec::json_str(id), base_codec::json_str(old)]) {
+      sql::SqlResult::Err(e) => panic("opened slim compaction: keep old: " + e.message)
+      _ => ()
+    }
+  }
+}
+
+fn osc_bytes(db : sql::Sql) -> Int {
+  om_int(db, "SELECT coalesce(sum(length(CAST(json AS BLOB))), 0) FROM chat_opened_named")
+}
+
+fn osc_marked(db : sql::Sql) -> Int {
+  om_int(db, "SELECT count(*) FROM chat_opened_named WHERE json LIKE '{\"~slim\":1%'")
+}
+
+test "opened slim compaction: rows kept before are shown as the whole records show them, made again once after the view, then read as they are" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  // (what a list of no kept rows shows: each record read of chat and cut)
+  let fresh = osc_open(rt, s, "acct-osc-fresh")
+  let want = om_opened(co_chat(fresh, 7))
+  osc_must(fresh.opened_meta.misses == OSC_SUBS, "fresh: read of chat: " + fresh.opened_meta.misses.to_string())
+  let _ = fresh.opened_meta.flush(fresh.db)
+  osc_must(osc_marked(fresh.db) == OSC_SUBS, "fresh: kept cut")
+  // (each record's row the same of the whole as of what is kept now)
+  for i in [0, 1, 3, 5, 199] {
+    let raw = om_record(fresh.db, "sub-" + i.to_string())
+    let whole = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("raw") }
+    let slim = match base_codec::json_parse(store::chat_opened_slim_json(raw)) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("slim") }
+    let o = base_codec::json_obj([("session", base_codec::json_str("sub-" + i.to_string()))])
+    for lang in ["zh", "en"] {
+      let item = fn(r : base_codec::Json) -> String {
+        base_codec::json_stringify(present::opened_item(o, CO_ST, "sub-" + i.to_string(), Some(present::OpenedFound::{ row: Some(r), title: None, thread: None, archived: false }), None, lang))
+      }
+      osc_must(item(whole) == item(slim), "whole and slim: " + item(whole) + " vs " + item(slim))
+    }
+  }
+  // (an account whose rows were kept before: shown the same, nothing written before the view)
+  let core = osc_open(rt, s, "acct-osc-old")
+  osc_keep_old(core.db)
+  let before = osc_bytes(core.db)
+  osc_must(om_meta_rows(core.db) == OSC_SUBS && osc_marked(core.db) == 0, "kept before")
+  let again = om_core_again(rt, s, "acct-osc-old")
+  let from = s.ran.length()
+  let first = om_opened(co_chat(again, 7))
+  osc_must(om_writes(s, from).length() == 0, "nothing written before the view: " + om_writes(s, from).length().to_string())
+  osc_must(first == want, "shown as the whole records show them")
+  osc_must(again.opened_meta.misses == 0 && again.opened_meta.held() == OSC_SUBS, "each kept read, none of chat, all held to be made again: " + again.opened_meta.misses.to_string() + "/" + again.opened_meta.held().to_string())
+  match again.opened_meta.flush(again.db) {
+    sql::SqlResult::Ok(n) => osc_must(n == OSC_SUBS, "each made again: " + n.to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let after = osc_bytes(again.db)
+  osc_must(osc_marked(again.db) == OSC_SUBS && after * 4 <= before, "cut by three quarters at least: " + after.to_string() + " of " + before.to_string())
+  // (opened again, a run after: read as kept, nothing held, nothing written)
+  let third = om_core_again(rt, s, "acct-osc-old")
+  let at = s.ran.length()
+  let shown = om_opened(co_chat(third, 7))
+  osc_must(shown == want && third.opened_meta.held() == 0 && third.opened_meta.misses == 0, "read as kept: " + third.opened_meta.held().to_string())
+  let _ = third.opened_meta.flush(third.db)
+  osc_must(om_writes(s, at).length() == 0 && osc_bytes(third.db) == after, "nothing written again")
+  s.dispose()
+}
+
+test "opened slim compaction: a read-only database makes nothing again, and a row whose chat was written since is never written over" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = osc_open(rt, s, "acct-osc-race")
+  osc_keep_old(core.db)
+  let before = osc_bytes(core.db)
+  // (read-only: shown cut, nothing held or written)
+  let ro = om_core_again(rt, s, "acct-osc-race")
+  ro.db.set_read_only(true)
+  let from = s.ran.length()
+  let _ = om_opened(co_chat(ro, 7))
+  osc_must(ro.opened_meta.held() == 0, "read-only: none held: " + ro.opened_meta.held().to_string())
+  let _ = ro.opened_meta.flush(ro.db)
+  osc_must(om_writes(s, from).length() == 0 && osc_bytes(core.db) == before, "read-only: nothing written")
+  // (chat written between the read and the flush: none made again over it)
+  let rw = om_core_again(rt, s, "acct-osc-race")
+  let _ = om_opened(co_chat(rw, 7))
+  osc_must(rw.opened_meta.held() == OSC_SUBS, "held")
+  om_run(rw.db, "UPDATE chat SET json = json_set(json, '$.title', 'later') WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-1'")
+  let _ = rw.opened_meta.flush(rw.db)
+  osc_must(rw.opened_meta.written == 0 && rw.opened_meta.dropped == OSC_SUBS, "none written: " + rw.opened_meta.dropped.to_string())
+  osc_must(osc_marked(rw.db) == 0 && !om_held(rw.db, CO_ST, "sub-1"), "the rows kept before stand, the one written let go of by its triggers")
+  // (read again: made again now, the written one read of chat with its new title)
+  let next = om_core_again(rt, s, "acct-osc-race")
+  let shown = om_opened(co_chat(next, 7))
+  osc_must(shown.contains("later"), "its new title")
+  let _ = next.opened_meta.flush(next.db)
+  osc_must(osc_marked(next.db) == OSC_SUBS, "all made again: " + osc_marked(next.db).to_string())
+  // (a row kept long that is not an object, or not JSON, or marked by another: never cut nor held, read after read)
+  let odd = ["[" + om_repeat("1,", 400) + "1]", "{\"id\":\"" + om_repeat("x", 600), "{\"~slim\":10,\"id\":\"sub-2\",\"pad\":\"" + om_repeat("y", 600) + "\"}"]
+  for i in 0..<odd.length() {
+    match next.db.run("UPDATE chat_opened_named SET json = ?1 WHERE station = 'ws/a' AND req_id = ?2", params=[base_codec::json_str(odd[i]), base_codec::json_str("sub-" + (i + 2).to_string())]) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      _ => ()
+    }
+  }
+  let targets : Array[(String, String)] = []
+  for i in 2..<5 { targets.push((CO_ST, "sub-" + i.to_string())) }
+  for round in 0..<2 {
+    let p = store::OpenedMetaPending::new()
+    let at = s.ran.length()
+    match store::chat_named_many(next.db, targets, false, opened_meta=Some(p)) {
+      sql::SqlResult::Ok(m) => {
+        let json_of = fn(id : String) -> Option[String] { match m.get(CO_ST + "\u{1}" + id) { Some(n) => n.json; None => panic("found " + id) } }
+        osc_must(json_of("sub-2") == Some(odd[0]) && json_of("sub-3") == Some(odd[1]), "odd rows shown as kept")
+        osc_must(json_of("sub-4") != Some(odd[2]), "another mark cut")
+      }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let held = p.held()
+    let _ = p.flush(next.db)
+    // (the one another mark named is cut once, the first round; the rest never)
+    osc_must(held == (if round == 0 { 1 } else { 0 }), "round " + round.to_string() + ": held " + held.to_string())
+    osc_must(round == 0 || om_writes(s, at).length() == 0, "nothing written again")
+  }
+  match next.db.all("SELECT json FROM chat_opened_named WHERE station = 'ws/a' AND req_id IN ('sub-2', 'sub-3') ORDER BY req_id") {
+    sql::SqlResult::Ok(rows) => osc_must(sql::col_text(rows[0], 0) == odd[0] && sql::col_text(rows[1], 0) == odd[1], "odd rows kept as they were")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  s.dispose()
+}
+
+test "opened slim compaction: a row kept before and held of the links' read is cut as the opened list reads it, and written back once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = osc_open(rt, s, "acct-osc-links")
+  osc_keep_old(core.db)
+  let before = osc_bytes(core.db)
+  let targets : Array[(String, String)] = []
+  for i in 0..<5 { targets.push((CO_ST, "sub-" + i.to_string())) }
+  let p = store::OpenedMetaPending::new()
+  let read = fn(columns_only : Bool) -> Map[String, store::ChatNamed] {
+    match store::chat_named_many(core.db, targets, false, columns_only=columns_only, opened_meta=Some(p)) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  // (the links first: their columns alone, the rows held in memory as kept, nothing held to be written)
+  let at = s.ran.length()
+  let links = read(true)
+  osc_must(links.length() == 5 && p.held() == 0 && p.cached() == 5, "links: held " + p.held().to_string() + ", cached " + p.cached().to_string())
+  for k in links.keys() { osc_must(links.get(k).is_some() && (match links.get(k) { Some(n) => n.json.is_none(); None => false }), "links read no record") }
+  // (then the opened list of the same: no statement, each record cut, each held to be written once)
+  let at2 = s.ran.length()
+  let listed = read(false)
+  osc_must(s.ran.length() == at2, "read of what is held: " + (s.ran.length() - at2).to_string() + " statements")
+  for t in targets {
+    match listed.get(t.0 + "\u{1}" + t.1) {
+      Some(n) => match n.json {
+        Some(j) => osc_must(store::chat_opened_slim_marked(j) && j == store::chat_opened_slim_json(om_record(core.db, t.1)), "cut: " + t.1)
+        None => panic("no record: " + t.1)
+      }
+      None => panic("not found: " + t.1)
+    }
+  }
+  osc_must(p.held() == 5 && osc_bytes(core.db) == before && om_writes(s, at).length() == 0, "held 5, nothing written yet: " + p.held().to_string())
+  match p.flush(core.db) {
+    sql::SqlResult::Ok(n) => osc_must(n == 5 && p.written == 5, "written back once each: " + n.to_string())
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  osc_must(osc_marked(core.db) == 5 && osc_bytes(core.db) < before, "five cut")
+  // (read again: nothing held, nothing written)
+  let at3 = s.ran.length()
+  let _ = read(false)
+  let _ = p.flush(core.db)
+  osc_must(p.held() == 0 && om_writes(s, at3).length() == 0, "read again: none held or written")
+  s.dispose()
+}

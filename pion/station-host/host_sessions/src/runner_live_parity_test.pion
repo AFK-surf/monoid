@@ -122,7 +122,8 @@ fn rl_drain_leave_eof(fd : Int, deadline_ms : Int64) -> Unit {
   let _ = close(fd)
 }
 
-test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stderr at acked offset, writes stdin, and cleans up" {
+test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stderr at acked offset, writes stdin, and cleans up" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   let data = rl_temp_dir("runner-live-reattach")
@@ -132,7 +133,8 @@ test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stder
   let said = data + "/said"
   debug_assert(mkfifo(go.as_cstr(), 420) == 0, "mkfifo go")
   let id = "claude-live1"
-  let script = "echo line1; echo line2; read g < '" + go + "'; for i in 3 4 5 6; do echo line$i; done; : > '" + said + "'; read x; echo got:$x; echo oops >&2; exit 3"
+  // Open the FIFO before the first line. The nonblocking writer needs a reader as soon as it sees both lines.
+  let script = "exec 3<> '" + go + "'; echo line1; echo line2; read g <&3; exec 3>&-; for i in 3 4 5 6; do echo line$i; done; : > '" + said + "'; read x; echo got:$x; echo oops >&2; exit 3"
   let opts = station_sys::SpawnOptions::{
     program: bin,
     args: ["--dir", runners, "--id", id, "--cwd", data, "--", "/bin/sh", "-c", script],
@@ -247,7 +249,8 @@ test "parity(runner): live stillfail-runner detach/reattach resumes stdout/stder
   rl_rm_tree(data)
 }
 
-test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offset, and >104B data dir uses short socket" {
+test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offset, and >104B data dir uses short socket" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   // 1. Long data dir (>104 bytes) + 32-hex key -> fallback short socket (<96 bytes) + 1 MiB line.
@@ -347,7 +350,8 @@ test "parity(runner): 1 MiB multi-chunk line reassembles whole, acks exact offse
   rl_rm_tree(base)
 }
 
-test "parity(runner): end_left_runner_hard fails closed for live socket-less runner and cleans once dead or pid-reused" {
+test "parity(runner): end_left_runner_hard fails closed for live socket-less runner and cleans once dead or pid-reused" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let data = rl_temp_dir("runner-end-hard")
   let runners = station_drivers::runners_dir(data, "/")
@@ -401,10 +405,13 @@ test "parity(runner): end_left_runner_hard fails closed for live socket-less run
   rl_rm_tree(data)
 }
 
-test "parity(runner): silent or close-on-attach legacy runner socket returns cleanly without hanging" {
+test "parity(runner): silent or close-on-attach legacy runner socket returns cleanly without hanging" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let data = rl_temp_dir("runner-silent-close")
-  let sock_path = "/tmp/rls-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
+  let tmp = station_sys::tmpdir()
+  let sock_root = if tmp.to_bytes().length() <= 69 { tmp } else { "/tmp" }
+  let sock_path = sock_root + "/rls-" + host_shim::pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000") + ".sock"
   let _ = station_sys::unlink(sock_path)
   let ready_path = data + "/ready"
   let release_path = data + "/release"

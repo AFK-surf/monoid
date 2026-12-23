@@ -2,6 +2,7 @@ import "grant_proto"
 import "rig_signed_proto"
 import "rig_use_proto"
 import "sqlite_ffi"
+import "station_store"
 
 extern "C" fn hd_random_hex(nbytes : Int, out_buf : Ptr, cap : Int) -> Int
 
@@ -31,7 +32,10 @@ pub struct DevicesStore {
   pub home_workspace : String
   pub mut station_id : String
   pub mut rig_host_bridge : Option[Channel[RigHostOp]]
+  mut external_card_outbox : Bool
   pub titles : PhoneTitleTracker
+  // The station's words, read where they are said (the actor sets it); none reads as the default language.
+  pub mut words : Option[() -> host_upkeep::Words]
 }
 
 fn sql_err(e : sqlite_ffi::SqliteError) -> String {
@@ -99,7 +103,7 @@ pub fn DevicesStore::open(path : String, home_workspace : String, station_id : S
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, titles: PhoneTitleTracker::new() }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id, rig_host_bridge: None, external_card_outbox: false, titles: PhoneTitleTracker::new(), words: None }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {
@@ -207,6 +211,7 @@ pub fn DevicesStore::upsert_job(
   if rc != sqlite_ffi::SQLITE_DONE {
     return Err("upsert_job failed: " + self.db.errmsg())
   }
+  station_store::note_jobs_added_id(id)
   Ok(())
 }
 

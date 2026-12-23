@@ -1,0 +1,56 @@
+// `people_outline` over the JSON rows a shell answers (the web's and the stand-ins'): a bot's message left out whether
+// its `fromBot` reads as `true` or a number not 0, and its time kept only as a whole non-negative number.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+test "people_outline over JSON rows: fromBot true or 1 left out, a time not a whole number none" {
+  let J = base_codec::Json::Null
+  let rows = [
+    [base_codec::json_int(1), base_codec::json_int(1000), base_codec::json_str("lin"), J],
+    [base_codec::json_int(2), base_codec::json_int(2000), base_codec::json_str("bot-a"), base_codec::json_bool(true)],
+    [base_codec::json_int(3), base_codec::json_int(3000), base_codec::json_str("bot-b"), base_codec::json_num(1.0)],
+    [base_codec::json_int(4), base_codec::json_bool(true), base_codec::json_str("ann"), base_codec::json_bool(false)],
+    [base_codec::json_int(5), base_codec::json_str("x"), base_codec::json_str("bo"), base_codec::json_int(0)],
+    [base_codec::json_int(6), base_codec::json_num(1.5), base_codec::json_str("cy"), J],
+    [base_codec::json_int(7), base_codec::json_int(-4), base_codec::json_str("di"), J],
+  ]
+  let packed : Array[base_codec::Json] = []
+  for r in rows { packed.push(base_codec::json_arr(r)) }
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if stmt.contains("json_extract(json, '$.fromBot')") {
+          return shell::AskResult::Ok(base_codec::json_arr(packed))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_null())
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("people_outline_json_test: open: " + e.message)
+  }
+  let got = match people_outline(db, "ws/st", 1, 10) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("people_outline_json_test: " + e.message)
+  }
+  let said : Array[String] = []
+  for g in got {
+    said.push(g.0.to_string() + ":" + (match g.1 { Some(n) => n.to_int64().to_string(); None => "-" }) + ":" + g.2)
+  }
+  let want = "1:1000:lin|4:-:ann|5:-:bo|6:-:cy|7:-:di"
+  if said.join("|") != want {
+    panic("people_outline_json_test: " + said.join("|") + " want " + want)
+  }
+}

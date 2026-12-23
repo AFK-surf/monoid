@@ -63,8 +63,12 @@ function writes(f: ReturnType<typeof old>, step: number) {
     w.prepare("DELETE FROM entries WHERE thread = ? AND n = 6").run(b);
     w.prepare("INSERT OR REPLACE INTO entries(thread,n,kind,target,author_kind,author,text,at,ts) VALUES(?,71,'message',NULL,'person','by-ts','replaced',71,'ts-7')").run(c);
   }
-  if (step === 4) for (let n = 1; n <= 200; n++)
-    w.prepare("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?,?,'edit',?,'agent','x','again',?)").run(c, 300 + n, n % 70 + 1, 300 + n);
+  if (step === 4) {
+    w.exec("BEGIN");
+    const put = w.prepare("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(?,?,'edit',?,'agent','x','again',?)");
+    for (let n = 1; n <= 200; n++) put.run(c, 300 + n, n % 70 + 1, 300 + n);
+    w.exec("COMMIT");
+  }
   if (step === 6) w.prepare("UPDATE entries SET target = NULL WHERE thread = ? AND n = 9").run(a);
 }
 

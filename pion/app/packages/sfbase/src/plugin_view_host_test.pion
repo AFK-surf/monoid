@@ -78,9 +78,9 @@ test "plugin view: let go of as the app goes behind, its memory 0; the next pres
   pvt_must(plugin_view_memory(v) > 0L, "memory while live")
   // (shown: kept as the system is short of memory with the app in front; every one as the app goes behind)
   v.mounts = 1
-  viz_mbui_release_idle(false)
+  viz_widget_release_idle(false)
   pvt_must(plugin_view_memory(v) > 0L, "shown, kept")
-  viz_mbui_release_idle(true)
+  viz_widget_release_idle(true)
   pvt_must(plugin_view_memory(v) == 0L && v.released, "let go of: " + plugin_view_memory(v).to_string())
   pvt_must(pvt_count(v) == 2, "the count shown stays")
   plugin_view_press(v, "inc")
@@ -101,7 +101,7 @@ test "plugin view: a module or manifest not the registry's is refused before any
   // (a manifest naming another module, or no such applet)
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest.replace(pvt_sha(), other), fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:audit"), "manifest of another module: " + pvt_stopped(v))
   let w = plugin_view_of("ws-b", "st1", "monoid.example.view-counter", "other")
-  pvt_must(plugin_view_load(w, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(w).starts_with("refused:no sidebar applet"), "no such view: " + pvt_stopped(w))
+  pvt_must(plugin_view_load(w, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(w).starts_with("refused:no plugin view "), "no such view: " + pvt_stopped(w))
   pvt_must(v.inst is None && w.inst is None, "nothing begun")
 }
 
@@ -141,7 +141,7 @@ test "plugin view: kv, randomness, a station call and a follow-up draft are refu
   pvt_must(pv_import(v, m, i, "now_ms", []) == Ok([(plugin_view_clock.v)()]), "the clock")
   pvt_must(collections::arr_iter(v.refused).any(fn(r) { r.starts_with("kv_put") }), "kept as refused: " + v.refused.join(","))
   let stage = pvt_stage()
-  match pv_take(v, stage, [proto::Effect::UiStationRpc(7L, "list", proto::Json::Null), proto::Effect::UiDraftFollowup("hi"), proto::Effect::UiPatchState(proto::obj([("count", proto::ji(9L))]))]) {
+  match pv_take(v, m, stage, [proto::Effect::UiStationRpc(7L, "list", proto::Json::Null), proto::Effect::UiDraftFollowup("hi"), proto::Effect::UiPatchState(proto::obj([("count", proto::ji(9L))]))]) {
     Ok(rs) => {
       pvt_must(rs.length() == 1 && proto::json_text(proto::async_result_json(rs[0])).contains("\"code\":\"unsupported\""), "the station call answered unsupported")
       pvt_must(pvt_count(v) == 0, "staged, not shown yet")
@@ -150,13 +150,54 @@ test "plugin view: kv, randomness, a station call and a follow-up draft are refu
     }
     Err(e) => panic(e)
   }
-  pvt_must(pv_take(v, pvt_stage(), [proto::Effect::KvGet(1L, "k")]) is Err(_), "kv is no view's effect")
-  pvt_must(pv_take(v, pvt_stage(), [proto::Effect::UiPatchState(proto::Json::Int(1L))]) is Err(_), "a patch is an object")
-  pvt_must(pv_take(v, pvt_stage(), [proto::Effect::UiSetTree(proto::Json::Int(1L))]) is Err(_), "a tree is an object")
+  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::KvGet(1L, "k")]) is Err(_), "kv is no view's effect")
+  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::UiPatchState(proto::Json::Int(1L))]) is Err(_), "a patch is an object")
+  pvt_must(pv_take(v, m, pvt_stage(), [proto::Effect::UiSetTree(proto::Json::Int(1L))]) is Err(_), "a tree is an object")
 }
 
 fn pvt_stage() -> PvStage {
-  PvStage::{ root: Option::None, patch: collections::ordered_map_new() }
+  PvStage::{ root: Option::None, patch: collections::ordered_map_new(), embed: Option::None }
+}
+
+test "plugin view: ui_embed is main_page-only and strictly checked against manifest capabilities" {
+  plugin_views_clear()
+  let (v, r) = pvt_view("ws-embed", "")
+  pvt_must(r is Ok(_), "loaded")
+  let base_m = match v.manifest { Some(m) => m, None => panic("manifest") }
+  let caps_with_embed = proto::Capabilities::{
+    ..base_m.capabilities,
+    ui_services: [proto::UiServiceTarget::{ station: "winbox", job_name: "daily-board" }],
+    ui_files: [proto::UiFileTarget::{ station: "winbox", root: "docs", path: "boards/today.html" }],
+  }
+  let m_side = proto::Manifest::{ ..base_m, capabilities: caps_with_embed }
+  // sidebar_applet cannot emit UiEmbed even if manifest declares uiServices/uiFiles
+  pvt_must(pv_take(v, m_side, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Err(_), "sidebar_applet cannot embed service")
+  pvt_must(pv_take(v, m_side, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Err(_), "sidebar_applet cannot embed file")
+
+  // Switch the view slot to main_page
+  v.slot = "main_page"
+  let mp_views = collections::arr_map(base_m.contributes.views, fn(vc) {
+    proto::ViewContrib::{ ..vc, slot: "main_page" }
+  })
+  let m_main = proto::Manifest::{
+    ..m_side,
+    contributes: proto::Contributes::{ ..base_m.contributes, views: mp_views },
+  }
+  // Granted service embeds cleanly
+  let st_svc = pvt_stage()
+  pvt_must(pv_take(v, m_main, st_svc, [proto::Effect::UiEmbed("service", "winbox", "daily-board", "")]) is Ok(_), "granted service accepted")
+  pv_shown(v, st_svc)
+  pvt_must(v.embed.untracked() == PluginViewEmbed::Service("winbox", "daily-board"), "service embed committed")
+
+  // Granted file embeds cleanly
+  let st_file = pvt_stage()
+  pvt_must(pv_take(v, m_main, st_file, [proto::Effect::UiEmbed("file", "winbox", "boards/today.html", "docs")]) is Ok(_), "granted file accepted")
+  pv_shown(v, st_file)
+  pvt_must(v.embed.untracked() == PluginViewEmbed::File("winbox", "docs", "boards/today.html"), "file embed committed")
+
+  // Out-of-scope targets are rejected
+  pvt_must(pv_take(v, m_main, pvt_stage(), [proto::Effect::UiEmbed("service", "winbox", "other-job", "")]) is Err(_), "wrong job rejected")
+  pvt_must(pv_take(v, m_main, pvt_stage(), [proto::Effect::UiEmbed("file", "winbox", "../secret.html", "docs")]) is Err(_), "traversal file rejected")
 }
 
 test "plugin view: fuel run out fails it open, in place, its tree kept; the view beside it goes on" {
@@ -193,16 +234,22 @@ test "plugin view: stopped, it lets go of its instance and module at once and ta
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, fx::view_counter_granted, pvt_wasm()) is Ok(_) && v.state.untracked() == PluginViewState::Live && pvt_count(v) == 1, "again, the count it was handed")
 }
 
-test "plugin view: a sidebar applet the workspace did not grant, or cannot tell apart, never begins" {
+test "plugin view: a sidebar applet or main page the workspace did not grant, or cannot tell apart, never begins" {
   plugin_views_clear()
   let v = plugin_view_of("ws-h", "st1", "monoid.example.view-counter", "counter")
-  for granted in ["[]", "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"Counter\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"sidebar_applet\",\"Other\"]}]", "[{\"key\":\"kv\",\"params\":[]}]"] {
-    pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no sidebar applet") && v.inst is None && v.bytes is None, "granted " + granted + ": " + pvt_stopped(v))
+  for granted in ["[]", "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"Counter\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"sidebar_applet\",\"Other\"]}]", "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Counter\"]}]", "[{\"key\":\"kv\",\"params\":[]}]"] {
+    pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no plugin view ") && v.inst is None && v.bytes is None, "granted " + granted + ": " + pvt_stopped(v))
   }
   pvt_must(plugin_view_load(v, pvt_sha(), fx::view_counter_manifest, "{", pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:"), "grants that are no list")
   let one = "{ \"slot\": \"sidebar_applet\", \"id\": \"counter\", \"title\": \"Counter\" }"
   let two = fx::view_counter_manifest.replace(one, one + ", { \"slot\": \"sidebar_applet\", \"id\": \"twin\", \"title\": \"Counter\" }")
-  pvt_must(two != fx::view_counter_manifest && plugin_view_load(v, pvt_sha(), two, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no sidebar applet"), "two of one title: neither")
+  pvt_must(two != fx::view_counter_manifest && plugin_view_load(v, pvt_sha(), two, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(v).starts_with("refused:no plugin view "), "two of one title: neither")
+  // (a main_page slot view loads when granted as main_page, and is refused when granted only as sidebar_applet)
+  let mp_manifest = fx::view_counter_manifest.replace("\"slot\": \"sidebar_applet\"", "\"slot\": \"main_page\"")
+  let mp_granted = "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Counter\"]}]"
+  let mv = plugin_view_of("ws-h-mp", "st1", "monoid.example.view-counter", "counter")
+  pvt_must(plugin_view_load(mv, pvt_sha(), mp_manifest, fx::view_counter_granted, pvt_wasm()) is Err(_) && pvt_stopped(mv).starts_with("refused:no plugin view "), "main_page refused under sidebar_applet grant: " + pvt_stopped(mv))
+  pvt_must(plugin_view_load(mv, pvt_sha(), mp_manifest, mp_granted, pvt_wasm()) is Ok(_) && mv.state.untracked() == PluginViewState::Live && mv.title.untracked() == "Counter", "main_page loads when granted: " + pvt_stopped(mv))
   // (what it runs under is the manifest cut to its grants: kv asked for and not granted is none)
   let kv = fx::view_counter_manifest.replace("\"limits\":", "\"capabilities\": { \"kv\": { \"scope\": \"workspace\", \"maxBytes\": 4096 } },\n  \"limits\":")
   pvt_must(plugin_view_load(v, pvt_sha(), kv, fx::view_counter_granted, pvt_wasm()) is Ok(_), "granted its view alone: " + pvt_stopped(v))
@@ -463,4 +510,41 @@ test "plugin view: two stations' views of one plugin are apart" {
   let a = plugin_view_of("ws-s", "st1", "monoid.example.view-counter", "counter")
   let b = plugin_view_of("ws-s", "st2", "monoid.example.view-counter", "counter")
   pvt_must(a.key != b.key && plugin_view_of("ws-s", "st1", "monoid.example.view-counter", "counter").key == a.key, "by station")
+}
+
+test "plugin view: its state keeps 64 KiB and more than 128 keys, read back with the next press" {
+  plugin_views_clear()
+  let init = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_tree\",\"tree\":{\"type\":\"text\",\"text\":\"first\"}},{\"kind\":\"ui_patch\",\"patch\":{\"count\":1,\"a\":\"" + pvt_many("x", 14000) + "\"}}],\"state\":\"\"}"
+  let keys : Array[String] = []
+  for i in 0..<129 {
+    keys.push("\"k" + i.to_string() + "\":1")
+  }
+  let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{\"b\":\"" + pvt_many("y", 14000) + "\"," + keys.join(",") + "}}],\"state\":\"\"}"
+  let (v, r) = pvt_made_view("ws-big", init, event, "{\"status\":\"done\"}", 0, 1)
+  pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+  plugin_view_press(v, "go")
+  pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+  let snap = viz_state_snapshot(v.store).stringify()
+  // (past a chat widget's 16 KiB and 128 keys: a field of a second 14 KB and the 129th key kept)
+  pvt_must(snap.contains(pvt_many("y", 100)) && snap.contains("\"k128\""), "kept whole: \{snap.length()} bytes")
+  pvt_must(snap.to_bytes().length() > 28000 && v.store.signals.length() >= 132, "every key: \{v.store.signals.length()}")
+}
+
+test "plugin view: a press that lets go of a key and adds another is taken whole, whichever comes first" {
+  for adds_first in [true, false] {
+    plugin_views_clear()
+    let add = "\"neu\":\"" + pvt_many("n", 8000) + "\""
+    let drop = "\"old\":\"\""
+    let patch = if adds_first { add + "," + drop } else { drop + "," + add }
+    let event = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{" + patch + "}}],\"state\":\"\"}"
+    let (v, r) = pvt_made_view(if adds_first { "ws-order-a" } else { "ws-order-b" }, pvt_opened, event, "{\"status\":\"done\"}", 0, 1)
+    pvt_must(r is Ok(_), "opened: " + pvt_failed(v))
+    // (near its most already: 60 KiB, 10 KB of it the key let go of)
+    viz_state_sig(v.store, "old", codec::Json::Null).set(codec::Json::String(pvt_many("o", 10000)))
+    viz_state_sig(v.store, "pad", codec::Json::Null).set(codec::Json::String(pvt_many("p", 51000)))
+    plugin_view_press(v, "go")
+    pvt_must(v.state.untracked() == PluginViewState::Live, "live: " + pvt_failed(v))
+    let snap = viz_state_snapshot(v.store).stringify()
+    pvt_must(snap.contains(pvt_many("n", 100)) && !snap.contains(pvt_many("o", 100)), "the new key kept, the old let go, \{if adds_first { "adding" } else { "letting go" }} first")
+  }
 }

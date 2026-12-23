@@ -48,7 +48,7 @@ fn ProtoFakeDb::new() -> ProtoFakeDb {
         ]))
         return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1), base_codec::json_str(e1)])]))
       }
-      if stmt.starts_with(store::sql_md_many_head()) {
+      if stmt == store::sql_md_many() {
         let k = store::md_key("hello")
         return shell::AskResult::Ok(base_codec::json_arr([
           base_codec::json_arr([base_codec::json_str(k), base_codec::json_int(0), base_codec::json_str("[[\"p\"]]")]),
@@ -562,4 +562,37 @@ test "protocol: json_equal handles same-order fast path, reordered keys, duplica
   protocol_must(json_equal(deep_a, deep_b), "deep nested shared-prefix reordered objects stay linear (A->B)")
   protocol_must(json_equal(deep_b, deep_a), "deep nested shared-prefix reordered objects stay linear (B->A)")
   protocol_must(json_equal(neg_zero, pos_zero), "-0.0 equals 0.0")
+}
+
+test "protocol: a new chat's session topics are parsed as said, its `new:<clientKey>` kept as it was asked" {
+  let payloads = [
+    ("chat", "{\"topic\":\"chat\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatRow", "{\"topic\":\"chatRow\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatPeek", "{\"topic\":\"chatPeek\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatFeedback", "{\"topic\":\"chatFeedback\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatGpus", "{\"topic\":\"chatGpus\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatJobs", "{\"topic\":\"chatJobs\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\"}"),
+    ("chatSubchats", "{\"topic\":\"chatSubchats\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\",\"q\":\"\"}"),
+    ("imageNear", "{\"topic\":\"imageNear\",\"station\":\"ws/st1\",\"session\":\"new:mk-1\",\"path\":\"/a.png\"}"),
+  ]
+  for p in payloads {
+    let raw = match base_codec::json_parse(p.1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    match parse_topic(raw) {
+      Some(t) => {
+        let j = t.to_json()
+        let field = fn(k : String) -> String {
+          match base_codec::json_get(j, k) {
+            Some(base_codec::Json::Str(v)) => v
+            _ => ""
+          }
+        }
+        protocol_must(field("topic") == p.0, "parsed as " + p.0 + ": " + base_codec::json_stringify(j))
+        protocol_must(field("session") == "new:mk-1", p.0 + "'s session kept: " + base_codec::json_stringify(j))
+      }
+      None => panic("not parsed: " + p.0)
+    }
+  }
 }

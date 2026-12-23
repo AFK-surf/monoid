@@ -14,6 +14,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 let RW3_HOME : String = "ws-home"
 let RW3_OTHER : String = "ws-other"
@@ -143,7 +144,7 @@ fn rw3_drain(exp : builders_replica::Exporter, told : js_json::JValue) -> js_jso
   p
 }
 
-fn rw3_insert_chat(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
+fn rw3_insert_chat_in(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
   let ws_j = match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }
   let work = data + "/sessions/chat/" + key + "/workspace"
   debug_assert(
@@ -175,13 +176,13 @@ fn rw3_insert_chat(db : sql_db::Db, data : String, key : String, ws : Option[Str
     ).is_ok(),
     "insert thread_sessions",
   )
-  for i in 0..<messages {
-    let ts = key + "." + i.to_string()
-    let text = key + " says " + i.to_string()
+  if messages > 0 {
     debug_assert(
       db.run(
-        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(?1,?2,?3,'message','person','p@x',?4,'[]',?5)",
-        [base_codec::json_int64(tid), base_codec::json_int(i + 1), base_codec::json_str(ts), base_codec::json_str(text), base_codec::json_int(i + 1)],
+        "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < ?1) " +
+        "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) " +
+        "SELECT ?2, i + 1, ?3 || '.' || i, 'message', 'person', 'p@x', ?3 || ' says ' || i, '[]', i + 1 FROM seq",
+        [base_codec::json_int(messages), base_codec::json_int64(tid), base_codec::json_str(key)],
       ).is_ok(),
       "insert entry",
     )
@@ -189,11 +190,21 @@ fn rw3_insert_chat(db : sql_db::Db, data : String, key : String, ws : Option[Str
   tid
 }
 
+fn rw3_insert_chat(db : sql_db::Db, data : String, key : String, ws : Option[String], messages : Int) -> Int64 {
+  match db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    Ok(rw3_insert_chat_in(t, data, key, ws, messages))
+  }) {
+    Ok(tid) => tid
+    Err(e) => panic("rw3_insert_chat: " + e.message)
+  }
+}
+
 fn rw3_stdout_frame(chat_val : js_json::JValue) -> String {
   "{\"chat\":" + js_json::stringify_line(chat_val) + "}\n"
 }
 
-test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029" {
+test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and oversized head.name + U+2028/U+2029" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("chatb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -248,7 +259,7 @@ test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and o
       }
       // Chats 2..12 for ID prefix isolation (1 beside 10, 11, 12).
       for k in 2..<13 {
-        let _ = rw3_insert_chat(d, data, "chat:n" + k.to_string(), None, 3)
+        let _ = rw3_insert_chat_in(d, data, "chat:n" + k.to_string(), None, 3)
       }
       Ok(())
     }).is_ok(),
@@ -403,7 +414,8 @@ test "w3 replica-chat-bounded: bounds, prefix isolation, 20 huge sessions, and o
   let _ = remove_tree_under_root(parent2, data2)
 }
 
-test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats" {
+test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chats" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expb")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -464,7 +476,7 @@ test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chat
   debug_assert(
     db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 0..<200 {
-        tids.push(rw3_insert_chat(d, data, "chat:" + i.to_string(), None, 20))
+        tids.push(rw3_insert_chat_in(d, data, "chat:" + i.to_string(), None, 20))
       }
       Ok(())
     }).is_ok(),
@@ -523,7 +535,8 @@ test "w3 replica-export-bounded: EQP index proof and <=12 row pass over 200 chat
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal" {
+test "w3 replica-export: export, delete fold, incremental batch, head failure recovery, and take_back resume/refusal" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("expe2e")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"

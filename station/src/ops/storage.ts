@@ -187,6 +187,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "stillfail.log.1", class: "bounded-ephemeral", what: "the station's log before its last cut", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "stillfail.log.1.tmp", class: "bounded-ephemeral", what: "a cut of the log being written", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "config.json", class: "authoritative", what: "the station's settings" },
+  { name: "bootstrap.json", class: "authoritative", what: "one-shot local station bootstrap state (updates/bootstrap.ts)" },
   { name: "config.json.bak-*", class: "bounded-ephemeral", what: "settings as they were before a change", reclaim: `Upkeep: the newest ${CONFIG_BACKUPS_KEPT} kept` },
   { name: "presence.json", class: "bounded-ephemeral", what: "whether the station is online (older stations)", maxBytes: MiB },
   { name: "model-catalog.json", class: "bounded-ephemeral", what: "the models' catalog as last read", maxBytes: 16 * MiB },
@@ -203,6 +204,8 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "feishu-registrations.json", class: "authoritative", what: "Feishu's registrations" },
   { name: "group-threads.json", class: "authoritative", what: "what the group connects heard of their IM servers" },
   { name: "weixin-state.json", class: "authoritative", what: "WeChat connects' sync cursors and context tokens" },
+  { name: "telegram-state.json", class: "authoritative", what: "Telegram connects' update offsets and pairing codes" },
+  { name: "telegram-names.json", class: "authoritative", what: "what Telegram calls people and chats" },
   { name: "weixin-registrations.json", class: "authoritative", what: "WeChat's QR registrations" },
   { name: "windows.json", class: "authoritative", what: "Windows' install settings" },
   { name: "uninstalled", class: "authoritative", what: "taken away here, its data kept (stillfail uninstall, the app's 卸载本机 Station; an install removes it)" },
@@ -210,6 +213,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   // Programs and runtimes: replaced as they are updated.
   { name: "app", class: "authoritative", what: "the station's release" },
   { name: "app.before-replace", class: "bounded-ephemeral", what: "official release backup kept before local replacement (stillfail replace)", reclaim: "removed on official update or stillfail replace --revert" },
+  { name: "bundled", class: "authoritative", what: "the station's release the desktop app carries, unpacked, where the app runs the station itself (the ones before it removed as it unpacks)" },
   { name: "node", class: "authoritative", what: "the station's Node (its half-done downloads, .part-*, held by Upkeep)", maxAgeMs: NODE_PART_MS, reclaim: "Upkeep staleNodeParts" },
   { name: "bin", class: "authoritative", what: "commands installed for the station" },
   { name: "ca", class: "authoritative", what: "certificates the station trusts" },
@@ -225,6 +229,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "transcripts", class: "authoritative", what: "the agents' transcripts", reclaim: "sessions/lifecycle.ts deleteSession (exclusive), ops/storage.ts relieveOrphanTranscripts (low disk only)" },
   { name: "transcripts-segmented", class: "authoritative", what: "transcripts put away in segments (sessions/cold.ts)" },
   { name: "sessions", class: "session-bound", what: "each chat's workspace", reclaim: "sessions/lifecycle.ts expireArchived, packUnfinishedArchived, cleanIdleRebuildable, relieveIdleRebuildable, relieveArchived; Upkeep pruneOrphanRooms" },
+  { name: "session-uploads", class: "session-bound", what: "attachments for sessions whose workspace lies outside <data>/sessions", reclaim: "sessions/lifecycle.ts deleteSession" },
   { name: "archive", class: "authoritative", what: "chats put away (store/archive.ts)" },
   { name: "uploads", class: "authoritative", what: "files sent in chats" },
   { name: "board-files", class: "authoritative", what: "the files of people's drafts of 待派发 (sessions/board-drafts.ts; those of a draft started or deleted, .gone, a day more, held by Upkeep)", maxAgeMs: BOARD_FILES_GONE_MS, reclaim: "Upkeep goneBoardFiles" },
@@ -237,6 +242,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "share", class: "authoritative", what: "the memory's versions shared between stations" },
   { name: "xshare", class: "authoritative", what: "chats shared with other workspaces" },
   { name: "mesh", class: "authoritative", what: "the station's key and what the cloud said" },
+  { name: "garden", class: "bounded-ephemeral", what: "per-workspace Monoid Garden gitconfig include files (garden/index.ts)", maxBytes: MiB, reclaim: "GardenSync reconciles on cloud state changes" },
   { name: "rescue", class: "authoritative", what: "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)" },
   { name: "vault", class: "authoritative", what: "the vault's state" },
   { name: "logins", class: "authoritative", what: "logins in progress and kept" },
@@ -250,11 +256,14 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "resources", class: "bounded-ephemeral", what: "resource samples", maxBytes: 64 * MiB },
   { name: "Trash", class: "authoritative", what: "files the drive put in the trash" },
   // Process state and logs.
-  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>" },
+  { name: "run", class: "bounded-ephemeral", what: "what runs (runners, pids, sockets, the update's log, macOS Kiro per-profile HOME symlink shims under run/kiro-home, ephemeral Copilot model-discovery homes under run/copilot-models-*, the launcher's last verified Pion binary under run/pion-last-good, the engine circuit breaker's run/engine-circuit-breaker.json)", reclaim: "Upkeep: runner sweep, update.log cut, stale run/copilot-models-* removeStale; accounts/index.ts deleteProfile removes run/kiro-home/<hash>; the launcher replaces run/pion-last-good once a Pion binary of a new version or stamp has served past its stability window (ready + stable), and removes run/engine-circuit-breaker.json when the configured Pion version or stamp changes or a tripped station is reconfigured away from Pion" },
   { name: "jobs", class: "bounded-ephemeral", what: "jobs' logs and exit files", maxAgeMs: 14 * DAY, reclaim: "jobs/jobs.ts capLog, collect" },
   { name: "remote", class: "session-bound", what: "other stations' tasks here and tasks started from here", reclaim: "jobs/remote.ts sweep, relieve, budget, expire" },
   { name: "thumbs", class: "bounded-ephemeral", what: "thumbnails of images", maxBytes: THUMBS_CAP, reclaim: "Upkeep capByAge" },
   { name: "transcript-marks", class: "bounded-ephemeral", what: "where transcripts' entries are (read/transcripts.ts)", reclaim: "Upkeep orphanMarks" },
+  { name: "mcp-asks.json", class: "bounded-ephemeral", what: "pending and recent managed MCP server confirmation cards (tools/managed-mcp-tool.ts)", maxBytes: MiB, reclaim: "tools/managed-mcp-tool.ts ManagedMcpAsks" },
+  { name: "mcp-asks.json.corrupt", class: "bounded-ephemeral", what: "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (tools/managed-mcp-tool.ts)", reclaim: "replaced when a subsequent corrupt or oversized mcp-asks.json is set aside" },
+  { name: ".retiring", class: "bounded-ephemeral", what: "session directories atomically renamed aside when cascade delete exceeds its inline cleanup budget", reclaim: "sessions/lifecycle.ts runBatchFsCleanup, ops/storage.ts cleanRetiring" },
 ];
 
 /// The manifest's entry for a top-level name, if it has one.
@@ -345,6 +354,23 @@ export async function removeStale(dir: string, prefix: string, maxAgeMs: number,
     gone.push(n);
   }
   return gone;
+}
+
+/// Removes leftover entries under `<data>/.retiring/*` from prior cascade deletes (called on startup / upkeep).
+export async function cleanRetiring(dir: string): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    const p = join(dir, name);
+    await rm(p, { recursive: true, force: true }).catch(() => undefined);
+    removed.push(name);
+  }
+  return removed;
 }
 
 /// The files of drafts of 待派发 started or deleted (`dir` is board-files: <person>/.gone/<draft>/<file>,
@@ -942,6 +968,8 @@ export type UpkeepParts = {
   runners?: (now: number) => Promise<unknown>;
   /// Jobs' logs held to their cap, and those of jobs long over or gone collected (jobs/jobs.ts).
   jobs?: (now: number) => Promise<unknown>;
+  /// Bounded background TTL pruning of ended ordinary `jobs` rows (`store/job-ttl-prune.ts`).
+  pruneJobs?: (now: number) => number | Promise<number>;
   /// Other stations' tasks: their rooms held to their budget, their records long over removed (jobs/remote.ts).
   remote?: (now: number, disk: { free: number; total: number } | null) => Promise<unknown>;
   /// The database's log written into it waiting for the readers (read/pool.ts `checkpointHard`).
@@ -1055,13 +1083,14 @@ export class Upkeep {
   }
 
   async #round(): Promise<void> {
-    const { data, runners, jobs, remote, checkpoint } = this.#parts;
+    const { data, runners, jobs, pruneJobs, remote, checkpoint } = this.#parts;
     const now = this.#time.now();
     await this.#ensureLoaded();
     await this.#step("station log", () => rotateInPlace(join(data, "stillfail.log"), STATION_LOG_CAP));
     await this.#step("update log", () => rotateInPlace(join(data, "run", "update.log"), UPDATE_LOG_CAP));
     if (runners) await this.#step("runners", () => runners(now));
     if (jobs) await this.#step("jobs", () => jobs(now));
+    if (pruneJobs) await this.#step("expired jobs", async () => pruneJobs(now));
     if (remote) {
       const disk = await diskOf(data).catch(() => null);
       await this.#step("remote", () => remote(now, disk));
@@ -1073,6 +1102,7 @@ export class Upkeep {
     await this.#step("config backups", () => keepNewest(data, "config.json.bak-", CONFIG_BACKUPS_KEPT));
     await this.#step("transcript marks", () => orphanMarks(join(data, "transcript-marks")));
     await this.#step("board files", () => goneBoardFiles(join(data, "board-files"), BOARD_FILES_GONE_MS, now));
+    await this.#step("retiring", () => cleanRetiring(join(data, ".retiring")));
     await this.#step("repo worktrees", () => pruneRepoWorktrees(data));
     await this.#step("repo bundles", () => pruneExpiredRepoBundles(data, now));
     let stateChanged = false;

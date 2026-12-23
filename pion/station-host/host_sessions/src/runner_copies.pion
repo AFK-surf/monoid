@@ -234,19 +234,21 @@ fn prune_runner_copies(bin_dir : String, keep_path : String = "") -> Unit {
 // `bin_dir`. Cache hits return immediately with zero file reads, hashing, or directory scans.
 fn keep_runner_in(bin_dir : String, source : String) -> Result[String, String] {
   let cache_key = bin_dir + "\u{0}" + source
-  let m = g_runner_copy_cache.lock()
-  let cached = m.get(cache_key)
-  g_runner_copy_cache.unlock()
+  let cached = g_runner_copy_cache.with_lock(fn(m) {
+    let cached = m.get(cache_key)
+    cached
+  })
   if let Some(path) = cached { return Ok(path) }
   let staged = copy_runner_into(bin_dir, source)?
-  let p = g_runner_pruned_dirs.lock()
-  let already_pruned = p.contains(bin_dir)
-  if !already_pruned { p.set(bin_dir, true) }
-  g_runner_pruned_dirs.unlock()
+  let already_pruned = g_runner_pruned_dirs.with_lock(fn(p) {
+    let already_pruned = p.contains(bin_dir)
+    if !already_pruned { p.set(bin_dir, true) }
+    already_pruned
+  })
   if !already_pruned { prune_runner_copies(bin_dir, keep_path=staged) }
-  let m2 = g_runner_copy_cache.lock()
-  m2.set(cache_key, staged)
-  g_runner_copy_cache.unlock()
+  g_runner_copy_cache.with_lock(fn(m2) {
+    m2.set(cache_key, staged)
+  })
   Ok(staged)
 }
 
@@ -257,9 +259,10 @@ fn prepare_actor_startup(
   owner : TurnOwner,
   data : String,
   connects : Option[host_connects::ConnectsHandle],
+  app~ : String = "",
 ) -> Unit {
   refresh_connect_bots(owner, data, connects)
-  sync_agent_home_skills(w, data, owner.assets)
+  sync_agent_home_skills(w, data, owner.assets, app=app)
   if station_sys::os_name() == "win32" {
     let _ = runner_binary(w, owner.assets, data=data)
   }
@@ -317,10 +320,11 @@ pub fn RunnerCopies::new(dir : String) -> RunnerCopies {
 fn RunnerCopies::set_source_state(self : RunnerCopies, st : RunnerSourceState) -> Unit {
   let _ = self.source_state.lock()
   self.source_state.set(st)
-  let ws = self.ready_waiters.lock()
-  let wake = ws.copy()
-  ws.clear()
-  self.ready_waiters.unlock()
+  let wake : Array[Channel[RunnerSourceState]] = []
+  self.ready_waiters.with_lock(fn(ws) {
+    for item in ws { wake.push(item) }
+    ws.clear()
+  })
   self.source_state.unlock()
   for ch in wake { let _ = ch.send(st) }
 }
@@ -338,9 +342,9 @@ fn RunnerCopies::wait_source_state(self : RunnerCopies) -> RunnerSourceState {
     return v
   }
   let ch : Channel[RunnerSourceState] = Channel::new(1)
-  let ws = self.ready_waiters.lock()
-  ws.push(ch)
-  self.ready_waiters.unlock()
+  self.ready_waiters.with_lock(fn(ws) {
+    ws.push(ch)
+  })
   self.source_state.unlock()
   match ch.recv() {
     Some(st) => st
@@ -427,9 +431,10 @@ fn run_runner_copies_startup_warm(
 /// - Falls back to `source` on I/O error.
 pub fn RunnerCopies::copy_of(self : RunnerCopies, source : String) -> String {
   let _ = self.prune_lock.lock()
-  let m = self.copies.lock()
-  let known = m.get(source)
-  self.copies.unlock()
+  let known = self.copies.with_lock(fn(m) {
+    let known = m.get(source)
+    known
+  })
   match known {
     Some(p) if rc_is_file(p) => {
       self.prune_lock.unlock()
@@ -439,33 +444,34 @@ pub fn RunnerCopies::copy_of(self : RunnerCopies, source : String) -> String {
   }
   self.prune_lock.unlock()
   // Coalesce concurrent copies for the same source so only one worker copies/publishes at a time.
-  let fl = self.in_flight.lock()
-  match fl.get(source) {
-    Some(waiters) => {
-      let ch : Channel[String] = Channel::new(1)
-      waiters.push(ch)
-      self.in_flight.unlock()
-      return match ch.recv() { Some(p) if p != "" => p; _ => source }
+  let waiting = self.in_flight.with_lock(fn(fl) {
+    match fl.get(source) {
+      Some(waiters) => {
+        let ch : Channel[String] = Channel::new(1)
+        waiters.push(ch)
+        Some(ch)
+      }
+      None => { fl.set(source, []); None }
     }
-    None => {
-      fl.set(source, [])
-      self.in_flight.unlock()
-    }
-  }
+  })
+  if let Some(ch) = waiting { return match ch.recv() { Some(p) if p != "" => p; _ => source } }
   let res = self.copy_of_uncached(source)
-  let fl2 = self.in_flight.lock()
-  let wake = fl2.get(source).unwrap_or([])
-  fl2.remove(source)
-  self.in_flight.unlock()
+  let wake : Array[Channel[String]] = []
+  self.in_flight.with_lock(fn(fl2) {
+    let batch = fl2.get(source).unwrap_or([])
+    fl2.remove(source)
+    for item in batch { wake.push(item) }
+  })
   for ch in wake { let _ = ch.send(res) }
   res
 }
 
 fn RunnerCopies::copy_of_uncached(self : RunnerCopies, source : String) -> String {
   let _ = self.prune_lock.lock()
-  let m = self.copies.lock()
-  let known = m.get(source)
-  self.copies.unlock()
+  let known = self.copies.with_lock(fn(m) {
+    let known = m.get(source)
+    known
+  })
   match known {
     Some(p) if rc_is_file(p) => {
       self.prune_lock.unlock()
@@ -488,9 +494,9 @@ fn RunnerCopies::copy_of_uncached(self : RunnerCopies, source : String) -> Strin
   }
   let out = match copied {
     Some(p) => {
-      let m2 = self.copies.lock()
-      m2.set(source, p)
-      self.copies.unlock()
+      self.copies.with_lock(fn(m2) {
+        m2.set(source, p)
+      })
       p
     }
     None => source
@@ -552,11 +558,11 @@ fn RunnerCopies::copy_with_dll(self : RunnerCopies, _source : String, src_bytes 
 pub fn RunnerCopies::prune(self : RunnerCopies) -> Unit {
   let _ = self.prune_lock.lock()
   let active : Array[String] = []
-  let cm = self.copies.lock()
-  for k in cm.keys() {
-    if let Some(p) = cm.get(k) { active.push(p) }
-  }
-  self.copies.unlock()
+  self.copies.with_lock(fn(cm) {
+    for k in cm.keys() {
+      if let Some(p) = cm.get(k) { active.push(p) }
+    }
+  })
   let names = match station_sys::read_dir(self.dir) {
     Some(xs) => xs
     None => { self.prune_lock.unlock(); return }

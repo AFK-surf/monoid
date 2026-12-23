@@ -1,0 +1,285 @@
+// A station's link through a real stream (`StationEvents` on `ClientCore`, the runtime's clock), where the grace a
+// link never reached is given meets what was found of it before: found down, a stream begun anew (its link let go of
+// as a workspace is switched from and back) or a wake after the cloud said it offline misses within its grace and
+// stays down till it is reached; found down only as the device was off the network, the cloud's socket back gives
+// its tries a grace anew, so a station reached at once never shows as down, and one still not reached is down only
+// past `LINK_MISSES`.
+
+import "effect"
+import "sql"
+import "store"
+
+let LGR_ST : String = "ws/s1"
+
+/// A station whose stream fails at once while `up` says no, and opens (a ping, kept open) while it says yes.
+fn lgr_transport(up : Array[Bool]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::IoError("offline"))) },
+    stream_k: fn(_p, _h, on_chunk, k) -> Unit {
+      if !up[0] {
+        k(effect::Exit::Failed(effect::EffectError::IoError("leaf ingress unavailable")))
+        return
+      }
+      on_chunk(": ok\n\n".to_bytes())
+    },
+  }
+}
+
+fn lgr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("link grace races: " + msg)
+  }
+}
+
+fn lgr_cause(core : ClientCore) -> String {
+  match core.station_links.get(LGR_ST) {
+    Some(s) => s.state + "/" + s.cause.unwrap_or("-")
+    None => "none"
+  }
+}
+
+fn lgr_events(core : ClientCore) -> StationEvents {
+  match core.station_events(LGR_ST) {
+    Some(ev) => ev
+    None => panic("no stream")
+  }
+}
+
+test "link grace races: found down, let go of and begun anew (a workspace switched from and back), one miss keeps it down till reached" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let (core, _, _) = b6c2a_cor_setup_core(rt, "lgr-switch", LGR_ST, lgr_transport(up))
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "past LINK_MISSES: down: " + lgr_cause(core))
+  // (switched from: its stream let go of, as the runtime tells it; switched back: begun anew)
+  let ev = lgr_events(core)
+  ev.stop()
+  core.note_station_link(LGR_ST, ConnectionState::Disconnected("stopped"))
+  ev.start(rt)
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(ev.link.misses == 1, "one miss of the stream begun anew: " + ev.link.misses.to_string())
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "found down, a miss within the new stream's grace keeps it down: " + lgr_cause(core))
+  // (reached: up)
+  up[0] = true
+  b6c2a_cor_pump(rt, 130000, step=500)
+  lgr_must(!core.station_link_shown(LGR_ST, false).down && lgr_cause(core).starts_with("online"), "reached: up: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: down at once as the cloud said it offline, woken as the cloud says it online, a miss keeps it down" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let (core, _, _) = b6c2a_cor_setup_core(rt, "lgr-cloud", LGR_ST, lgr_transport(up))
+  let ev = lgr_events(core)
+  ev.set_cloud_online(false)
+  core.start()
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(core.station_link_shown(LGR_ST, false).down && ev.link.misses == 1, "the cloud says offline: down at the first miss: " + lgr_cause(core))
+  ev.set_cloud_online(true)
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(ev.link.misses == 2, "tried again as the cloud says it online: " + ev.link.misses.to_string())
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "a miss within the grace keeps one found down down: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: down only as the device was off the network, the cloud back and the station reached at once: never down meanwhile" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let (core, _, _) = b6c2a_cor_setup_core(rt, "lgr-net-up", LGR_ST, lgr_transport(up))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(lgr_cause(core) == "offline/network", "off the network past LINK_MISSES: down for it: " + lgr_cause(core))
+  // (the device back: the cloud's socket first, the station a moment after)
+  up[0] = true
+  core.cloud_events_opened()
+  lgr_must(!core.station_link_shown(LGR_ST, false).down, "the cloud back: being opened, not down: " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 10000)
+  lgr_must(lgr_cause(core).starts_with("online"), "reached: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: down only as the device was off the network, the cloud back and the station still not reached: down past LINK_MISSES, not reached" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let (core, _, _) = b6c2a_cor_setup_core(rt, "lgr-net-down", LGR_ST, lgr_transport(up))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(lgr_cause(core) == "offline/network", "off the network: down for it: " + lgr_cause(core))
+  core.cloud_events_opened()
+  lgr_must(!core.station_link_shown(LGR_ST, false).down, "the cloud back: its grace anew: " + lgr_cause(core))
+  let ev = lgr_events(core)
+  // (missing within its grace: not down; past it: down, the station not reached)
+  let mut waited = 0
+  while ev.link.misses < 2 && waited < 130000 {
+    b6c2a_cor_pump(rt, 50)
+    waited += 50
+  }
+  lgr_must(ev.link.misses == 2 && !core.station_link_shown(LGR_ST, false).down, "two misses: still being opened: " + lgr_cause(core) + " misses " + ev.link.misses.to_string())
+  b6c2a_cor_pump(rt, 130000, step=500)
+  lgr_must(lgr_cause(core) == "offline/unreached", "past LINK_MISSES: down, not reached: " + lgr_cause(core))
+  core.stop()
+}
+
+let LGR_B : String = "ws/s2"
+
+/// `b6c2a_cor_setup_core`'s core over a workspace of two stations: `LGR_ST`'s stream on `tr`, `LGR_B` told by hand.
+fn lgr_two(rt : effect::Runtime, name : String, tr : StationTransport) -> ClientCore {
+  let sim_db = B6c2aSql::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new("ws", LGR_ST, rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  let _ = core.commit_cloud_me(mt_make_me("u-alice", "alice@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  let ws_json = "{\"id\":\"ws\",\"name\":\"WS\",\"rev\":1,\"members\":[{\"id\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"s1\",\"name\":\"studio\",\"online\":true},{\"id\":\"s2\",\"name\":\"loft\",\"online\":true}]}"
+  let _ = store::upsert_workspace(db, "ws", ws_json, confirmed=Some(1000L))
+  core.attach_station_transport(LGR_ST, tr, workspace="ws")
+  core
+}
+
+fn lgr_cause_of(core : ClientCore, st : String) -> String {
+  match core.station_links.get(st) {
+    Some(s) => s.state + "/" + s.cause.unwrap_or("-")
+    None => "none"
+  }
+}
+
+test "link grace races: found down for the station, let go of, then the cloud's socket down and back or another station reached: down throughout" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let core = lgr_two(rt, "lgr-let-go", lgr_transport(up))
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(lgr_cause(core) == "offline/unreached", "found down, not reached: " + lgr_cause(core))
+  let ev = lgr_events(core)
+  ev.stop()
+  core.note_station_link(LGR_ST, ConnectionState::Disconnected("stopped"))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "let go of, the cloud's socket down: down: " + lgr_cause(core))
+  core.cloud_events_opened()
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "the cloud back: still down: " + lgr_cause(core))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  core.note_station_link(LGR_B, ConnectionState::Connected)
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "another station reached: still down: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: found down for the station, its stream going on, the cloud's socket down and back: down throughout" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let core = lgr_two(rt, "lgr-kept", lgr_transport(up))
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(lgr_cause(core) == "offline/unreached", "found down, not reached: " + lgr_cause(core))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  lgr_must(lgr_cause(core) == "offline/network", "the cloud's socket down: down, said for the network: " + lgr_cause(core))
+  core.cloud_events_opened()
+  lgr_must(lgr_cause(core) == "offline/unreached", "the cloud back: down still, not reached: " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 50)
+  lgr_must(core.station_link_shown(LGR_ST, false).down, "and after: down: " + lgr_cause(core))
+  core.stop()
+}
+
+/// A core whose `LGR_ST` missed past `LONG_MISSES` while the device was off the network (each wait `OFFLINE_RETRY_MS`).
+fn lgr_long_off(rt : effect::Runtime, name : String) -> ClientCore {
+  let up = [false]
+  let core = lgr_two(rt, name, lgr_transport(up))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  core.start()
+  b6c2a_cor_pump(rt, 1500000, step=1000)
+  let ev = lgr_events(core)
+  lgr_must(ev.attempts >= LONG_MISSES && lgr_cause(core) == "offline/network", "off the network past LONG_MISSES: " + ev.attempts.to_string() + " " + lgr_cause(core))
+  core
+}
+
+test "link grace races: off the network past LONG_MISSES, the cloud back: tried at once at the short backoff, down not reached within seconds" {
+  let rt = effect::Runtime::new()
+  let core = lgr_long_off(rt, "lgr-long-cloud")
+  let ev = lgr_events(core)
+  core.cloud_events_opened()
+  lgr_must(!core.station_link_shown(LGR_ST, false).down && ev.attempts == 0, "the cloud back: its grace anew, its backoff from none: " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 100)
+  lgr_must(ev.link.misses == 1 && !core.station_link_shown(LGR_ST, false).down, "tried at once: one miss, being opened: " + ev.link.misses.to_string() + " " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 10000)
+  lgr_must(lgr_cause(core) == "offline/unreached", "past LINK_MISSES within seconds: down, not reached: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: off the network past LONG_MISSES, another station reached: tried at once at the short backoff, down not reached within seconds" {
+  let rt = effect::Runtime::new()
+  let core = lgr_long_off(rt, "lgr-long-other")
+  let ev = lgr_events(core)
+  core.note_station_link(LGR_B, ConnectionState::Connected)
+  lgr_must(!core.station_link_shown(LGR_ST, false).down && ev.attempts == 0, "another reached: its grace anew, its backoff from none: " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 100)
+  lgr_must(ev.link.misses == 1 && !core.station_link_shown(LGR_ST, false).down, "tried at once: one miss, being opened: " + ev.link.misses.to_string() + " " + lgr_cause(core))
+  b6c2a_cor_pump(rt, 10000)
+  lgr_must(lgr_cause(core) == "offline/unreached", "past LINK_MISSES within seconds: down, not reached: " + lgr_cause(core))
+  core.stop()
+}
+
+test "link grace races: the cloud's socket down, the last station reached let go of: the others down said for the network again, it too" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let core = lgr_two(rt, "lgr-last", lgr_transport(up))
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  core.note_station_link(LGR_B, ConnectionState::Connected)
+  core.start()
+  b6c2a_cor_pump(rt, 30000)
+  lgr_must(lgr_cause(core) == "offline/unreached", "another reached: down, not reached: " + lgr_cause(core))
+  core.note_station_link(LGR_B, ConnectionState::Reconnecting(2000))
+  lgr_must(lgr_cause(core) == "offline/network", "the last reached gone: said for the network: " + lgr_cause(core))
+  lgr_must(lgr_cause_of(core, LGR_B) == "offline/network", "the last itself: said for the network: " + lgr_cause_of(core, LGR_B))
+  core.stop()
+}
+
+/// Pumped till `LGR_ST`'s link missed `n` times in a row (its backoff waited out), at most two minutes.
+fn lgr_until_misses(rt : effect::Runtime, core : ClientCore, n : Int) -> Unit {
+  let ev = lgr_events(core)
+  let mut waited = 0
+  while ev.link.misses < n && waited < 120000 {
+    b6c2a_cor_pump(rt, 50)
+    waited += 50
+  }
+  lgr_must(ev.link.misses == n, "missed " + n.to_string() + " times: " + ev.link.misses.to_string())
+}
+
+test "link grace races: off the network one, two or three misses, the cloud back: each its grace anew alike, nothing shown down" {
+  for n in [1, 2, 3] {
+    let rt = effect::Runtime::new()
+    let up = [false]
+    let core = lgr_two(rt, "lgr-mono-" + n.to_string(), lgr_transport(up))
+    core.status_socket_down("network gone", rt.now() + 1000L)
+    core.start()
+    lgr_until_misses(rt, core, n)
+    let ev = lgr_events(core)
+    let down = core.station_link_shown(LGR_ST, false).down
+    lgr_must(down == (n == 3), n.to_string() + " misses off the network: shown down only past the grace: " + lgr_cause(core))
+    core.cloud_events_opened()
+    lgr_must(ev.link.misses == 0 && ev.attempts == 0 && !core.station_link_shown(LGR_ST, false).down, n.to_string() + " misses, the cloud back: its grace anew: " + ev.link.misses.to_string() + " " + lgr_cause(core))
+    core.stop()
+  }
+}
+
+test "link grace races: a miss before the device went off the network, the cloud back: no grace anew, down past LINK_MISSES" {
+  let rt = effect::Runtime::new()
+  let up = [false]
+  let core = lgr_two(rt, "lgr-mono-before", lgr_transport(up))
+  core.start()
+  lgr_until_misses(rt, core, 1)
+  core.status_socket_down("network gone", rt.now() + 1000L)
+  lgr_until_misses(rt, core, 2)
+  let ev = lgr_events(core)
+  core.cloud_events_opened()
+  lgr_must(ev.link.misses == 2, "a miss before it went off the network: its misses kept: " + ev.link.misses.to_string())
+  lgr_until_misses(rt, core, 3)
+  lgr_must(lgr_cause(core) == "offline/unreached", "past LINK_MISSES: down, not reached: " + lgr_cause(core))
+  core.stop()
+}

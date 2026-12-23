@@ -1,0 +1,479 @@
+// The workspace's records on the plane (station/src/mesh/ws-records.ts, ws-records-routes.ts, 1:1): a member's routes
+// (`GET /ws-records`, `POST /ws-records/batch`, `POST /ws-records/organize-remote`), a peer's `wsRecords.*`, each
+// change told to the workspace's devices (`wsRecords`, `{workspace, rev}`), and the rows brought level with the other
+// full stations: by asking each (`followRecords`: digest, then the rows wanted, then the rows given, a failure tried
+// again with a backoff, a station from before let be until rows change here), or through a hub that keeps records
+// (`records` state, one put a row, its events merged as a peer's rows are).
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_common"
+import "ws_records"
+
+let RECORDS_RETRY_MS : Int64 = 5000L
+let RECORDS_RETRY_MOST_MS : Int64 = 600000L
+let RECORDS_MAX_INFLIGHT : Int = 32
+
+enum RecordsPhase {
+  Digest
+  Get
+  Put
+}
+
+struct RecordsPending {
+  ws : String
+  peer : String
+  at : Int64
+  generation : Int64
+  phase : RecordsPhase
+  // (the keys still wanted of the peer, and those still to give it: a peer answers at most 200 KiB of rows a time)
+  want : Array[base_codec::Json]
+  give : Array[base_codec::Json]
+}
+
+let RECORDS_KEYS_A_TIME : Int = 500
+
+fn records_line_key(line : base_codec::Json) -> String {
+  match line {
+    Arr(p) if p.length() == 4 => match (p[0], p[1], p[2], p[3]) {
+      (Str(a), Str(b), Str(c), Str(d)) => ws_records::record_key(a, b, c, d)
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+fn records_first(keys : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for k in keys {
+    if out.length() >= RECORDS_KEYS_A_TIME { break }
+    out.push(k)
+  }
+  out
+}
+
+/// `keys` but those `done` names.
+fn records_left(keys : Array[base_codec::Json], done : Map[String, Bool]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for k in keys { if !done.contains(records_line_key(k)) { out.push(k) } }
+  out
+}
+
+struct WsRecordsPlane {
+  mut store : WsRecordsStore
+  replies : ReplyQueue
+  mut serial : Int64
+  mut generation : Int64
+  mut dirty : Bool
+  // (the roster was current at the last step: once it is again, every peer is looked at, as marks_sync does)
+  mut was_peers_current : Bool
+  level : Map[String, Int64]
+  inflight : Map[String, Int64]
+  again : Map[String, Bool]
+  retries : Map[String, (Int64, Int64)]
+  pending : Map[Int64, RecordsPending]
+  // What the hub keeps of each row (by workspace and key: its stamp), so a row is put only where it wins there.
+  hub : Map[String, (Int64, String)]
+}
+
+fn WsRecordsPlane::new(data : String) -> WsRecordsPlane {
+  WsRecordsPlane::{
+    store: WsRecordsStore::new(data), replies: ReplyQueue::new(128), serial: 0L, generation: 0L, dirty: true,
+    was_peers_current: false, level: Map::new(), inflight: Map::new(), again: Map::new(), retries: Map::new(), pending: Map::new(), hub: Map::new(),
+  }
+}
+
+/// Whether a step looks at the roster: rows or peers changed, or a backoff ran out for a peer not asked already (one
+/// asked is woken by its answer, never its backoff).
+fn WsRecordsPlane::wakes(self : WsRecordsPlane, now : Int64) -> Bool {
+  if self.dirty { return true }
+  for k in self.retries.keys() {
+    if self.inflight.contains(k) { continue }
+    match self.retries.get(k) { Some((_, d)) if d <= now => return true; _ => () }
+  }
+  false
+}
+
+fn records_err(msg : String) -> String { base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])) }
+
+// ── to the members' devices ──
+
+fn Plane::records_changed(self : Plane, ws : String, rev : Int64) -> Unit {
+  self.hub.records.dirty = true
+  match self.members.sink {
+    Some((queue, wake)) => {
+      let body = base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("rev", base_codec::json_int64(rev))]))
+      if queue.put(MemberNote::Told("wsRecords", body, ws, "wsRecords\u{0}" + ws)) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+    }
+    None => ()
+  }
+  self.records_publish(ws)
+}
+
+fn records_query(api : String, name : String) -> Option[String] {
+  let at = api.index_of("?")
+  if at < 0 { return None }
+  for pair in api.slice(at + 1, api.length()).split("&") {
+    let eq = pair.index_of("=")
+    let (k, v) = if eq < 0 { (pair, "") } else { (pair.slice(0, eq), pair.slice(eq + 1, pair.length())) }
+    if k == name { return Some(v) }
+  }
+  None
+}
+
+fn records_route_of(api : String) -> String {
+  let at = api.index_of("?")
+  if at >= 0 { api.slice(0, at) } else { api }
+}
+
+/// Whether `api` is one of the records' routes.
+fn is_records_route(api : String) -> Bool {
+  let r = records_route_of(api)
+  r == "/ws-records" || r == "/ws-records/batch" || r == "/ws-records/organize-remote"
+}
+
+/// A member's route of the records (ws-records-routes.ts `recordsRoute`).
+fn Plane::ws_records_route(self : Plane, viewer : Viewer, method : String, api : String, body : String) -> (Int, String) {
+  let route = records_route_of(api)
+  let ws = viewer.workspace
+  let owner = ws_records::record_owner_of(viewer.email, viewer.sub)
+  let st = self.hub.records
+  if route == "/ws-records" {
+    if method != "GET" { return (405, records_err("GET")) }
+    let since = match records_query(api, "sinceRev") {
+      None | Some("") => None
+      Some(s) => match sql_db::parse_int64_strict(s) {
+        Some(n) if n >= 0L => Some(n)
+        _ => return (400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("sinceRev: a whole number")), ("code", base_codec::json_str("badSince"))])))
+      }
+    }
+    return match st.store.read(ws, owner, ws_records::record_kinds(records_query(api, "kinds").unwrap_or("")), since) {
+      Ok(j) => (200, base_codec::json_stringify(j))
+      Err(e) => (500, records_err(e))
+    }
+  }
+  if method != "POST" { return (405, records_err("POST")) }
+  if viewer.read_only() {
+    return (403, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("read-only members cannot change this workspace's records")), ("code", base_codec::json_str("member_refused"))])))
+  }
+  let limit = if route == "/ws-records/batch" { ws_records::WS_RECORDS_BATCH_BYTES } else { ws_records::WS_RECORDS_ORGANIZE_BYTES }
+  if body.length() > limit { return (413, records_err("the body is too large")) }
+  let said = if body == "" { base_codec::json_obj([]) } else {
+    match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return (400, records_err("invalid JSON")) }
+  }
+  if route == "/ws-records/organize-remote" {
+    return (200, base_codec::json_stringify(ws_records::organize_by_rules(ws_records::organize_input(said))))
+  }
+  match st.store.batch(ws, owner, self.client.key.id, host_shim::wall_ms(), said) {
+    Ok((rev, rows)) => {
+      if rows.length() > 0 { self.records_changed(ws, rev) }
+      let out : Array[base_codec::Json] = []
+      for r in rows { out.push(ws_records::row_json(r)) }
+      (200, base_codec::json_stringify(base_codec::json_obj([("rev", base_codec::json_int64(rev)), ("rows", base_codec::json_arr(out))])))
+    }
+    Err(Ok(r)) => (400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(r.message)), ("code", base_codec::json_str(r.code))])))
+    Err(Err(e)) => (500, records_err(e))
+  }
+}
+
+// ── between the workspace's stations ──
+
+fn records_list(request : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(request, key) { Some(Arr(a)) => a; _ => [] }
+}
+
+/// A peer's `wsRecords.*` (ws-records.ts `answerRecords`); None for another method.
+fn Plane::ws_records_peer(self : Plane, ws : String, request : base_codec::Json) -> Option[Result[base_codec::Json, String]] {
+  let st = self.hub.records
+  match hub_text(request, "method") {
+    "wsRecords.digest" => Some(match st.store.digest(ws) {
+      Ok(rows) => {
+        let lines : Array[base_codec::Json] = []
+        for r in rows { lines.push(wsr_digest_line(r)) }
+        Ok(base_codec::json_obj([("rows", base_codec::json_arr(lines))]))
+      }
+      Err(e) => Err(e)
+    })
+    "wsRecords.get" => Some(match st.store.rows(ws, records_list(request, "keys")) {
+      Ok(rows) => {
+        let out : Array[base_codec::Json] = []
+        for r in rows { out.push(ws_records::wire_json(r)) }
+        Ok(base_codec::json_obj([("rows", base_codec::json_arr(out))]))
+      }
+      Err(e) => Err(e)
+    })
+    "wsRecords.put" => Some(match st.store.merge(ws, records_list(request, "rows")) {
+      Ok((changed, rev)) => {
+        if changed > 0 { self.records_changed(ws, rev) }
+        Ok(base_codec::json_obj([("changed", base_codec::json_int(changed))]))
+      }
+      Err(e) => Err(e)
+    })
+    _ => None
+  }
+}
+
+/// A digest's lines, those well made, by key: `(at, by)`.
+fn records_digest_of(raw : Array[base_codec::Json]) -> (Array[(String, Array[base_codec::Json], Int64, String)]) {
+  let out : Array[(String, Array[base_codec::Json], Int64, String)] = []
+  for l in raw {
+    match l {
+      Arr(p) if p.length() == 7 => match (p[0], p[1], p[2], p[3], p[4], p[5]) {
+        (Str(k), Str(s), Str(o), Str(i), Num(at, _), Str(by)) => out.push((ws_records::record_key(k, s, o, i), [p[0], p[1], p[2], p[3]], at.to_int64(), by))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+/// Of two digests, the keys whose row in `a` wins over `b`'s (ws-records.ts `newerKeys`).
+fn records_newer(a : Array[(String, Array[base_codec::Json], Int64, String)], b : Array[(String, Array[base_codec::Json], Int64, String)]) -> Array[base_codec::Json] {
+  let theirs : Map[String, (Int64, String)] = Map::new()
+  for l in b { theirs.set(l.0, (l.2, l.3)) }
+  let out : Array[base_codec::Json] = []
+  for l in a {
+    if ws_records::record_wins(l.2, l.3, theirs.get(l.0)) { out.push(base_codec::json_arr(l.1)) }
+  }
+  out
+}
+
+fn Plane::records_mine(self : Plane, ws : String) -> Array[(String, Array[base_codec::Json], Int64, String)] {
+  let lines : Array[base_codec::Json] = []
+  match self.hub.records.store.digest(ws) {
+    Ok(rows) => { for r in rows { lines.push(wsr_digest_line(r)) } }
+    Err(_) => ()
+  }
+  records_digest_of(lines)
+}
+
+fn records_key(ws : String, peer : String) -> String { ws + "|" + peer }
+
+fn Plane::records_fail(self : Plane, k : String, now : Int64) -> Unit {
+  let st = self.hub.records
+  let _ = st.inflight.remove(k)
+  let _ = st.again.remove(k)
+  let wait = match st.retries.get(k) {
+    Some((w, _)) => if w * 2L > RECORDS_RETRY_MOST_MS { RECORDS_RETRY_MOST_MS } else { w * 2L }
+    None => RECORDS_RETRY_MS
+  }
+  st.retries.set(k, (wait, now + wait))
+}
+
+fn Plane::records_done(self : Plane, k : String, at : Int64) -> Unit {
+  let st = self.hub.records
+  let _ = st.inflight.remove(k)
+  let _ = st.retries.remove(k)
+  if st.again.contains(k) {
+    let _ = st.again.remove(k)
+    st.dirty = true
+  } else {
+    st.level.set(k, at)
+  }
+}
+
+// `dispatch` asks the peer (the plane's `ask_start`, its answer coming to `replies` under the token; a test's own).
+fn Plane::records_ask(self : Plane, ws : String, peer : String, req : base_codec::Json, item : RecordsPending, now : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
+  let st = self.hub.records
+  st.serial += 1L
+  let token = st.serial
+  let k = records_key(ws, peer)
+  st.pending.set(token, item)
+  match dispatch(ws, peer, req, token) {
+    Ok(_) => ()
+    Err(why) => {
+      let _ = st.pending.remove(token)
+      if peer_sync_unavailable(why, include_not_found=true) { self.records_done(k, item.at) } else { self.records_fail(k, now) }
+    }
+  }
+}
+
+fn Plane::records_reply(self : Plane, token : Int64, outcome : Result[base_codec::Json, String], now : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
+  let st = self.hub.records
+  let item = match st.pending.get(token) { Some(p) => { let _ = st.pending.remove(token); p }; None => return }
+  let k = records_key(item.ws, item.peer)
+  // A hub change cleared the old requests. A new request can already use the same key.
+  if item.generation != st.generation { return }
+  let body = match outcome {
+    Ok(b) => b
+    Err(why) => { if peer_sync_unavailable(why, include_not_found=true) { self.records_done(k, item.at) } else { self.records_fail(k, now) }; return }
+  }
+  match item.phase {
+    Digest => {
+      let theirs = records_digest_of(records_list(body, "rows"))
+      let mine = self.records_mine(item.ws)
+      let want = records_newer(theirs, mine)
+      let give = records_newer(mine, theirs)
+      self.records_want(RecordsPending::{ ws: item.ws, peer: item.peer, at: item.at, generation: item.generation, phase: RecordsPhase::Get, want, give }, now, dispatch)
+    }
+    Get => {
+      let rows = records_list(body, "rows")
+      match self.hub.records.store.merge(item.ws, rows) {
+        Ok((changed, rev)) => if changed > 0 { self.records_changed(item.ws, rev) }
+        Err(_) => ()
+      }
+      let came : Map[String, Bool] = Map::new()
+      for r in rows {
+        match ws_records::record_from_wire(r) { Some(w) => came.set(ws_records::record_key(w.kind, w.realm, w.owner, w.id), true); None => () }
+      }
+      let left = records_left(item.want, came)
+      // (an answer that brought none of them: what is left is not asked again)
+      let want = if left.length() == item.want.length() { [] } else { left }
+      self.records_want(RecordsPending::{ ..item, want }, now, dispatch)
+    }
+    Put => self.records_give(item, now, dispatch)
+  }
+}
+
+/// The rows still wanted of the peer asked, `RECORDS_KEYS_A_TIME` keys at a time; once none, those to give it given.
+fn Plane::records_want(self : Plane, item : RecordsPending, now : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
+  if item.want.length() == 0 {
+    self.records_give(item, now, dispatch)
+    return
+  }
+  let req = base_codec::json_obj([("method", base_codec::json_str("wsRecords.get")), ("keys", base_codec::json_arr(records_first(item.want)))])
+  self.records_ask(item.ws, item.peer, req, RecordsPending::{ ..item, phase: RecordsPhase::Get }, now, dispatch)
+}
+
+fn Plane::records_give(self : Plane, item : RecordsPending, now : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
+  let k = records_key(item.ws, item.peer)
+  // (what came from the peer moved the rev on: the peer has it, so it is level at that)
+  let at = self.hub.records.store.rev(item.ws)
+  if item.give.length() == 0 { self.records_done(k, at); return }
+  // (as many as 200 KiB of rows at a time: those that went taken off what is left to give; none that go, none more)
+  let rows = match self.hub.records.store.rows(item.ws, records_first(item.give)) { Ok(r) => r; Err(_) => { self.records_fail(k, now); return } }
+  if rows.length() == 0 { self.records_done(k, at); return }
+  let out : Array[base_codec::Json] = []
+  let went : Map[String, Bool] = Map::new()
+  for r in rows {
+    out.push(ws_records::wire_json(r))
+    went.set(ws_records::record_key(r.kind, r.realm, r.owner, r.id), true)
+  }
+  let req = base_codec::json_obj([("method", base_codec::json_str("wsRecords.put")), ("rows", base_codec::json_arr(out))])
+  self.records_ask(item.ws, item.peer, req, RecordsPending::{ ..item, at, phase: RecordsPhase::Put, want: [], give: records_left(item.give, went) }, now, dispatch)
+}
+
+/// The hub (dis)connected: every peer's level read again (as `followRecords`' `watchHub`).
+fn Plane::reset_records_on_hub_change(self : Plane) -> Unit {
+  let st = self.hub.records
+  st.generation += 1L
+  st.dirty = true
+  st.level.clear()
+  st.retries.clear()
+  st.inflight.clear()
+  st.again.clear()
+  st.hub.clear()
+}
+
+fn Plane::hub_records(self : Plane, ws : String, secs : Int64) -> Bool { self.hub.machine.records && self.hub_carries(ws, secs) }
+
+fn Plane::sync_records_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let dispatch = fn(ws : String, peer : String, req : base_codec::Json, token : Int64) -> Result[Unit, String] {
+    match self.ask_start(Some(ws), peer, req, None, None, Reply::{ queue: self.hub.records.replies, token, wake: 0L }, now, secs) {
+      Ok(_) => Ok(())
+      Err((why, _)) => Err(why)
+    }
+  }
+  let st = self.hub.records
+  while true {
+    let rep = match st.replies.recv_timeout(0L) { Ok(Some(r)) => r; _ => break }
+    let outcome = match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+    self.records_reply(rep.token, outcome, now, dispatch)
+  }
+  if self.net.endpoint < 0L { return }
+  self.records_step_with(now, secs, dispatch)
+}
+
+/// Each full station of each workspace this station is in brought level where its rows moved on since (`followRecords`).
+/// A backoff wakes the step only for a peer not asked already, and one no longer looked at (gone from the roster, its
+/// workspace now the hub's, or level) is let go of: a backoff left behind would wake every step and read the rev again.
+fn Plane::records_step_with(self : Plane, now : Int64, secs : Int64, dispatch : (String, String, base_codec::Json, Int64) -> Result[Unit, String]) -> Unit {
+  let st = self.hub.records
+  let store = self.client.store
+  if !store.peers_current || store.removed() {
+    st.was_peers_current = false
+    return
+  }
+  if !st.was_peers_current {
+    st.was_peers_current = true
+    st.dirty = true
+  }
+  if !st.wakes(now) { return }
+  st.dirty = false
+  let looked : Map[String, Bool] = Map::new()
+  for m in store.memberships(secs.to_double()) {
+    if m.is_restricted() { continue }
+    let ws = m.workspace
+    if self.hub_records(ws, secs) { continue }
+    if !workspace_admitted(store, m, secs) { continue }
+    let at = st.store.rev(ws)
+    for p in m.peers {
+      let pid = match station_common::json_str_field(p, "id") {
+        Some(s) if s != "" && s != self.client.key.id => s
+        _ => continue
+      }
+      let k = records_key(ws, pid)
+      looked.set(k, true)
+      match st.inflight.get(k) {
+        Some(sent_at) => {
+          if sent_at != at { st.again.set(k, true) }
+          continue
+        }
+        None => ()
+      }
+      // (the rest not looked at: their backoffs are kept for the next step)
+      if st.inflight.length() >= RECORDS_MAX_INFLIGHT { st.dirty = true; return }
+      match st.retries.get(k) { Some((_, d)) if d > now => continue; _ => () }
+      if st.level.get(k) == Some(at) {
+        let _ = st.retries.remove(k)
+        continue
+      }
+      st.inflight.set(k, at)
+      let req = base_codec::json_obj([("method", base_codec::json_str("wsRecords.digest"))])
+      self.records_ask(ws, pid, req, RecordsPending::{ ws, peer: pid, at, generation: st.generation, phase: RecordsPhase::Digest, want: [], give: [] }, now, dispatch)
+    }
+  }
+  let gone : Array[String] = []
+  for k in st.retries.keys() { if !looked.contains(k) && !st.inflight.contains(k) { gone.push(k) } }
+  for k in gone { let _ = st.retries.remove(k) }
+}
+
+// ── through a hub that keeps records ──
+
+/// A `records` item the hub told (an event, or a sync's answer): kept where it wins, as a peer's row.
+fn Plane::hub_take_record(self : Plane, ws : String, key : String, value : base_codec::Json, deleted : Bool) -> Unit {
+  if deleted { return }
+  match ws_records::record_from_wire(value) {
+    Some(w) if ws_records::record_key(w.kind, w.realm, w.owner, w.id) == key => {
+      self.hub.records.hub.set(ws + "\n" + key, (w.updated_at, w.updated_by))
+      match self.hub.records.store.merge(ws, [value]) {
+        Ok((changed, rev)) => if changed > 0 { self.records_changed(ws, rev) }
+        Err(_) => ()
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Every row of `ws` the hub lacks or keeps older, put to it: one `state.put` a row.
+fn Plane::records_publish(self : Plane, ws : String) -> Unit {
+  if !self.hub.machine.records || !self.hub.announced.contains(ws) || !self.hub.machine.welcomed { return }
+  let st = self.hub.records
+  match st.store.digest(ws) {
+    Ok(rows) => {
+      for r in rows {
+        let key = ws_records::record_key(r.kind, r.realm, r.owner, r.id)
+        if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub.get(ws + "\n" + key)) { continue }
+        match st.store.get_row(ws, r.kind, r.realm, r.owner, r.id) {
+          Ok(Some(row)) => {
+            st.hub.set(ws + "\n" + key, (row.updated_at, row.updated_by))
+            self.hub_state_put(ws, "records", key, ws_records::wire_json(row))
+          }
+          _ => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+}

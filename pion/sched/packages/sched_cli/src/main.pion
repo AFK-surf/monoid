@@ -21,7 +21,7 @@
 ///| `embed-vectors` prints the Pion source `sched_core`'s tests embed a vectors file through (`<name>.json` as
 ///| `<name>_vectors_test.pion`'s `<name>_vectors_text()`), or with `--check` exits 1 when that file is out of date.
 ///| `--plugin` runs `decide` with schedule plugins (`sched_plugin`, under the protocol's limits every host shares,
-///| failing open: the answer adds `pluginFaults`); with any `--shadow-plugin` (or `--shadow-empty`: no plugins at
+///| the answer adds `pluginFaults`); with any `--shadow-plugin` (or `--shadow-empty`: no plugins at
 ///| all), `decide` answers `sched_plugin::shadow_decide_json` of the `--plugin` set against that set, and `explain`
 ///| tells both. With neither, every command is as before. An argument a command does not take is a usage error
 ///| (exit 2).
@@ -195,10 +195,8 @@ fn main(w : World) -> Unit {
       return
     }
   }
-  if plugins.length() > 0 || shadow.length() > 0 || shadow_empty {
+  if cmd == "decide" || cmd == "explain" {
     with_plugins(w, cmd, input, plugins, shadow, shadow_empty)
-  } else if cmd == "decide" {
-    finish(w, sched_core::decide_json(input))
   } else if cmd == "validate" {
     finish(w, sched_core::validate_policy_json(input))
   } else if cmd == "compile-legacy" {
@@ -209,16 +207,6 @@ fn main(w : World) -> Unit {
     finish(w, policy_wire(input))
   } else if cmd == "cel-check" {
     finish(w, sched_core::cel_check_json(sched_core::jstr(input, "expr", "")))
-  } else if cmd == "explain" {
-    let out = sched_core::decide_json(input)
-    finish(
-      w,
-      form::Json::Obj([
-        ("ok", sched_core::jfield(out, "ok")),
-        ("lines", sched_core::str_list_json(sched_core::explain_lines(out))),
-        ("result", out),
-      ]),
-    )
   } else {
     usage(w)
   }

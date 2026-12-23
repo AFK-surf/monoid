@@ -1,0 +1,161 @@
+// A chat made for the app typed carries its agents' trees as their kept JSON (`sync`'s `answer_chat_topic`
+// `raw_md_bus`, a `Json::Str` standing for each): on the bus each crosses as that JSON (`core_bus` `RawJson`); where the
+// bus went off before it went, JSON says each tree read back (`materialize_raw_md`), never the string.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+let RTR_RAW : String = "[[\"h\",[\"Title\"],{\"level\":2}],[\"list\",[[\"li\",[\"a\"]],[\"li\",[\"b\"]],[\"li\",[\"c\"]],[\"li\",[\"d\"]]]],[\"p\",[[\"a\",[\"x\"],{\"href\":\"/c\",\"to\":{\"station\":\"ws/b\"}}]]]]"
+
+fn rtr_msg(seq : Int, text : String, md : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)), ("ts", base_codec::json_str(seq.to_string())), ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str(text)), ("md", md),
+  ])
+}
+
+fn rtr_md_of(v : base_codec::Json, i : Int) -> base_codec::Json {
+  match base_codec::json_get(v, "messages") {
+    Some(base_codec::Json::Arr(ms)) => base_codec::json_get(ms[i], "md").unwrap_or(base_codec::Json::Null)
+    _ => base_codec::Json::Null
+  }
+}
+
+test "runtime: a tree standing as its kept JSON crosses as that JSON on the bus, and as the tree as JSON with the bus off" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 41)
+  guard sess.runtime_subs.get(41L) is Some(sub) else { panic("no subscription") }
+  let trees = sess.core.md_store.trees()
+  let marker = trees.put_raw_with_units("words", RTR_RAW, 5, RTR_RAW.length())
+  let v = base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr([
+    rtr_msg(1, "words", marker), rtr_msg(2, "plain", base_codec::Json::Str("t")),
+  ]))])
+  // (on the bus: the kept JSON as it is, its slices and station link read of it)
+  pion_rt_test_emitted_clear()
+  emit_runtime(sess, sub, protocol::CoreEvent::Value(41L, v, None), whole=Some(v))
+  let (said, other) = rtch_typed(rtc_frames(), 41L)
+  rtch_must(said.length() == 1 && other == "", "typed: " + other)
+  let m = said[0].messages[0]
+  rtch_must(m.md_slices == 4 && m.opening_links_maybe, "slices and links of the JSON: " + m.md_slices.to_string())
+  match m.raw {
+    core_bus::BusJson::Obj(fs) => {
+      for f in fs {
+        if f.0 == "md" { rtch_must(f.1 is core_bus::BusJson::RawJson(s, _) && s == RTR_RAW, "the kept JSON") }
+      }
+    }
+    _ => rtch_must(false, "a message whole")
+  }
+  rtch_must(said[0].messages[1].md_slices == -1, "a string no JSON stands for: no tree")
+  // (the bus off before it goes, typed views with it: JSON of the tree, a plain string as it was)
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  emit_runtime(sess, sub, protocol::CoreEvent::Value(41L, v, None), whole=Some(v))
+  rtch_must(emitted("{\"id\":41,\"value\"") == 1, "said as JSON")
+  rtch_must(emitted("\"md\":[[\"h\",[\"Title\"]") == 1, "the tree read back")
+  rtch_must(emitted("\"md\":\"[[") == 0, "never the JSON as a string")
+  rtch_must(emitted("\"md\":\"t\"") == 1, "a plain string as it was")
+}
+
+test "runtime: materialize_raw_md reads back only what stands for kept JSON, even once let go of, and leaves the rest" {
+  let h = Harness::new()
+  let (sess, _) = rtch_session(h)
+  let trees = sess.core.md_store.trees()
+  let marker = trees.put_raw_with_units("words", RTR_RAW, 5, RTR_RAW.length())
+  let tree = base_codec::json_arr([base_codec::json_arr([base_codec::json_str("p")])])
+  let v = base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr([
+    rtr_msg(1, "words", marker), rtr_msg(2, "plain", base_codec::Json::Str("t")), rtr_msg(3, "tree", tree),
+  ]))])
+  let out = materialize_raw_md(v, trees)
+  rtch_must(base_codec::json_stringify(rtr_md_of(out, 0)) == RTR_RAW, "read back")
+  rtch_must(rtr_md_of(out, 1) is base_codec::Json::Str(s) && s == "t", "a plain string kept")
+  rtch_must(physical_equal(rtr_md_of(out, 2), tree), "a tree as it is")
+  rtch_must(base_codec::json_stringify(base_codec::json_get(out, "title").unwrap_or(base_codec::Json::Null)) == "\"t\"", "the rest as it is")
+  // (let go of meanwhile: a whole array's JSON still read back)
+  trees.clear()
+  rtch_must(base_codec::json_stringify(rtr_md_of(materialize_raw_md(v, trees), 0)) == RTR_RAW, "read back once let go of")
+  // (none standing for kept JSON: the value itself)
+  let plain = base_codec::json_obj([("messages", base_codec::json_arr([rtr_msg(3, "tree", tree)]))])
+  rtch_must(physical_equal(materialize_raw_md(plain, trees), plain), "the value itself")
+  rtch_must(materialize_raw_md(base_codec::Json::Null, trees) is base_codec::Json::Null, "no object")
+}
+
+fn rtr_value(md : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("title", base_codec::json_str("t")), ("messages", base_codec::json_arr([rtr_msg(1, "words", md)]))])
+}
+
+test "runtime: with typed views off between its making and its saying, a chat's change goes as its value whole, read back" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 42)
+  guard sess.runtime_subs.get(42L) is Some(sub) else { panic("no subscription") }
+  rtch_must(sub.last_typed_chat is Some(_), "went typed")
+  let marker = sess.core.md_store.trees().put_raw_with_units("words", RTR_RAW, 5, RTR_RAW.length())
+  let v = rtr_value(marker)
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  emit_runtime(sess, sub, protocol::CoreEvent::Delta(42L, [], None, false), whole=Some(v))
+  rtch_must(emitted("{\"id\":42,\"value\"") == 1 && emitted("{\"id\":42,\"delta\"") == 0, "the value whole, never a change")
+  rtch_must(emitted("\"md\":[[\"h\",[\"Title\"]") == 1 && emitted("\"md\":\"[[") == 0, "its tree read back")
+  rtch_must(sub.last_typed_chat is None, "what went typed forgotten")
+  // (an untyped chat's change of a value with no kept JSON in it: as ever, a change)
+  rtch_subscribe(h, sess, station, 43)
+  guard sess.runtime_subs.get(43L) is Some(plain) else { panic("no subscription") }
+  rtch_must(plain.last_typed_chat is None, "never typed")
+  let tree = base_codec::json_arr([base_codec::json_arr([base_codec::json_str("p")])])
+  pion_rt_test_emitted_clear()
+  emit_runtime(sess, plain, protocol::CoreEvent::Delta(43L, [], None, false), whole=Some(rtr_value(tree)))
+  rtch_must(emitted("{\"id\":43,\"delta\"") == 1 && emitted("{\"id\":43,\"value\"") == 0, "a change as ever")
+  // (chat_json_whole: whole only where it stands for kept JSON or what went last went typed)
+  pion_rt_test_emitted_clear()
+  rtch_must(!chat_json_whole(sess, plain, rtr_value(tree)) && emitted("{\"id\":43,") == 0, "nothing said of a plain value")
+  rtch_must(chat_json_whole(sess, plain, v) && emitted("{\"id\":43,\"value\"") == 1 && emitted("\"md\":\"[[") == 0, "kept JSON: whole, read back")
+}
+
+test "runtime: a refresh with typed views gone off says a chat that went typed whole, its trees read back" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 44)
+  guard sess.runtime_subs.get(44L) is Some(sub) else { panic("no subscription") }
+  // (what went last made typed, standing for kept JSON; the app now holds it typed)
+  let marker = sess.core.md_store.trees().put_raw_with_units("words", RTR_RAW, 5, RTR_RAW.length())
+  sub.last_val = Some(rtr_value(marker))
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chat")
+  rgn_settle(h, sess)
+  rtch_must(emitted("{\"id\":44,\"value\"") >= 1 && emitted("{\"id\":44,\"delta\"") == 0, "whole, never a change of what went typed")
+  rtch_must(emitted("\"md\":\"[[") == 0, "no kept JSON as a string")
+  rtch_must(sub.last_typed_chat is None, "forgotten")
+  match sub.last_val {
+    Some(v) => rtch_must(!base_codec::json_stringify(v).contains("\"md\":\"[["), "kept as said")
+    None => rtch_must(false, "a value kept")
+  }
+}
+
+test "runtime: reading back takes the tree kept of the text's JSON, once; a typed page let go of with keep reads none" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let trees = sess.core.md_store.trees()
+  let marker = trees.put_raw_with_units("words", RTR_RAW, 5, RTR_RAW.length())
+  let v = rtr_value(marker)
+  rtch_must(!trees.has_tree("words"), "none read yet")
+  let a = rtr_md_of(materialize_raw_md(v, trees), 0)
+  rtch_must(trees.has_tree("words") && trees.raw_if_same("words", a) == Some(RTR_RAW), "the tree kept, read once")
+  rtch_must(physical_equal(rtr_md_of(materialize_raw_md(v, trees), 0), a), "the same tree again")
+  // (a typed chat let go of with keep: what went is kept as it is, nothing read)
+  let _ = core_bus::enable(typed=true)
+  rtch_subscribe(h, sess, station, 46)
+  guard sess.runtime_subs.get(46L) is Some(sub) else { panic("no subscription") }
+  let other = trees.put_raw_with_units("other words", RTR_RAW, 11, RTR_RAW.length())
+  sub.last_val = Some(base_codec::json_obj([("messages", base_codec::json_arr([rtr_msg(1, "other words", other)]))]))
+  send(h, sess, "{\"id\":46,\"unsubscribe\":true,\"keep\":true}")
+  rgn_settle(h, sess)
+  rtch_must(sess.runtime_subs.get(46L) is None, "let go of")
+  rtch_must(!trees.has_tree("other words"), "no tree read as it was kept")
+  core_bus::disable()
+}

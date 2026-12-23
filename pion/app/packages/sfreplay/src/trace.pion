@@ -26,6 +26,6 @@ pub fn trace(name : String) -> String {
       t
     }
     Option::None =>
-    halt::saying("no e2e/traces/\{name}.trace (looked under $MBUI_APP_MOD, the module this was built in, and up from here)", loc="src/sfreplay/trace.mbt:31:7-33:8@stillfail")
+    halt::saying("no e2e/traces/\{name}.trace (looked under $STILLFAIL_APP_MOD, the module this was built in, and up from here)", loc="src/sfreplay/trace.mbt:31:7-33:8@stillfail")
   }
 }

@@ -1,4 +1,4 @@
-// The forms' topics (`decisionForm`, `policyForm`, `agentEnvForm`, `profileFlow`, `connectFlow`, `slackTokens`), 1:1
+// The forms' topics (`agentEnvForm`, `profileFlow`, `connectFlow`, `slackTokens`), 1:1
 // with `client/core-ts/src/forms-calls.ts` (`Forms.compute`, `disconnect`) over `forms_drafts.pion`,
 // `forms_profile.pion` and `forms_connect.pion`. What the forms hold is the account's: cleared with it, a workspace's
 // let go of with the workspace, and a station's answer coming after the account changed changes nothing. A form reads
@@ -11,8 +11,6 @@ import "present"
 
 /// What the forms hold, by station and form.
 struct FormsState {
-  decisions : Map[String, present::FormDecision]
-  policies : Map[String, present::FormPolicy]
   envs : Map[String, present::FormEnv]
   profiles : Map[String, present::FormProfile]
   tokens : Map[String, present::FormTokens]
@@ -27,8 +25,6 @@ struct FormsState {
 
 fn FormsState::new() -> FormsState {
   FormsState::{
-    decisions: Map::new(),
-    policies: Map::new(),
     envs: Map::new(),
     profiles: Map::new(),
     tokens: Map::new(),
@@ -42,8 +38,6 @@ fn FormsState::new() -> FormsState {
 
 /// All of them let go of (the account's, as it is let go of).
 fn FormsState::clear(self : FormsState) -> Unit {
-  self.decisions.clear()
-  self.policies.clear()
   self.envs.clear()
   self.profiles.clear()
   self.tokens.clear()
@@ -72,13 +66,11 @@ fn fm_drop_keys[T](m : Map[String, T], ws : String, stations : Array[String]) ->
 
 /// The forms of workspace `ws` (and its `stations`) let go of, as it is.
 fn FormsState::drop_workspace(self : FormsState, ws : String, stations : Array[String]) -> Unit {
-  let a = fm_drop_keys(self.decisions, ws, stations)
-  let b = fm_drop_keys(self.policies, ws, stations)
   let c = fm_drop_keys(self.envs, ws, stations)
   let d = fm_drop_keys(self.profiles, ws, stations)
   let e = fm_drop_keys(self.tokens, ws, stations)
   let f = fm_drop_keys(self.flows, ws, stations)
-  if a || b || c || d || e || f {
+  if c || d || e || f {
     self.touched = true
   }
 }
@@ -166,16 +158,6 @@ fn ClientCore::forms_value(self : ClientCore, name : String, station : String, f
   let key = fm_form_key(station, form)
   let lang = self.lang
   match name {
-    "decisionForm" =>
-    match self.forms.decisions.get(key) {
-      Some(d) => Ok(present::fm_decision_value(d, self.forms_overview(station), lang))
-      None => Ok(base_codec::Json::Null)
-    }
-    "policyForm" =>
-    match self.forms.policies.get(key) {
-      Some(d) => Ok(present::fm_policy_value(d, self.forms_overview(station)))
-      None => Ok(base_codec::Json::Null)
-    }
     "agentEnvForm" =>
     match self.forms.envs.get(key) {
       Some(d) => Ok(present::fm_env_value(d, self.choose_overview(station), lang))
@@ -232,6 +214,20 @@ fn ClientCore::forms_flow_ready(self : ClientCore, station : String, form : Stri
   let platform = cj_string(d.value, "platform")
   let step = cj_string(d.value, "step")
   if d.pending {
+    return false
+  }
+  if platform == Some("telegram") && step == Some("telegramPair") {
+    // (the overview has the code now: what it says from here on is the code, one it lets go of none)
+    let tg = present::cj_at(d.value, "telegram")
+    if !present::cj_true(tg, "pairingSeen") {
+      match self.forms_gate(station) {
+        Ok(_) => ()
+        Err(_) => return false
+      }
+      if !present::cj_none(present::fm_telegram_pairing_in(self.forms_overview(station), tg)) {
+        d.value = present::cj_with(d.value, "telegram", present::cj_with(tg, "pairingSeen", base_codec::json_bool(true)))
+      }
+    }
     return false
   }
   let is_feishu = platform == Some("feishu") && step == Some("feishuScan")

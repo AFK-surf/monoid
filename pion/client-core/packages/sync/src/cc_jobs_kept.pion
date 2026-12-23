@@ -98,6 +98,12 @@ fn ClientCore::job_station_is(self : ClientCore, a : String, b : String) -> Bool
   ca.length() > 0 && ca == self.membership.canonicalize(b, fallback_ws=self.workspace)
 }
 
+/// Canonical station address for a `job` topic (`ws/st`, taking bare ids in the workspace in view).
+fn ClientCore::job_canon_station(self : ClientCore, raw : String) -> String {
+  let c = self.membership.canonicalize(raw, fallback_ws=self.workspace)
+  if c.length() > 0 { c } else { raw }
+}
+
 fn jk_key(st : String, id : String) -> String {
   st + "\n" + id
 }
@@ -108,15 +114,21 @@ fn ClientCore::wire_jobs_kept(self : ClientCore, events : StationEvents) -> Unit
   events.job_shown = fn(st : String, id : String) -> Bool { self.job_shown(st, id) }
   let st = events.station
   // (a session's detail a job's event changed: what shows it told again, its chat's and its card's: `#tellSession`)
+  events.on_job_removed = fn(key : String) -> Unit { self.frame_touched.owners.add(st, key) }
   events.on_job_detail = fn(key : String) -> Unit { self.transcript_touch(st, key) }
   // (an event of what its searches find: those shown asked again, `sync.ts:2826` `#searchStale`)
   events.on_searched = fn() -> Unit { self.search_station_changed(st) }
   events.on_jobs_listed = fn() -> Unit {
     if !self.db.is_read_only() {
-      let _ = self.db.run(
-        "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1",
-        params=[base_codec::json_str(st)],
-      )
+      let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
+        let marks = list_marks_before(self.db)
+        let r = self.db.run(
+          "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'jobs', NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1",
+          params=[base_codec::json_str(st)],
+        )
+        if r is sql::SqlResult::Ok(_) { list_marks_kept(self.db, marks) }
+        r
+      })
     }
     self.job_unheld(st, None)
     self.jobs_link_moved(st)
@@ -130,13 +142,123 @@ fn ClientCore::jobs_listed_in_db(self : ClientCore, st : String) -> Bool {
   }
 }
 
+/// Whether any active subscription to a job surface (`longJobs`, `chatJobs`, `fleet`, or `job`)
+/// currently covers station `st`.
+fn ClientCore::jobs_surface_shown_for(self : ClientCore, st : String) -> Bool {
+  let ws = choose_scope_of(st)
+  for t in self.all_active_topics() {
+    if t.name == "longJobs" || t.name == "fleet" {
+      let sc = topic_text(t, "scope")
+      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      if eff.length() == 0 || eff == ws {
+        return true
+      }
+    } else if t.name == "chatJobs" {
+      let s = topic_text(t, "station")
+      let eff = if s.length() > 0 { s } else { self.station }
+      if eff.length() > 0 && choose_scope_of(self.membership.canonicalize(eff, fallback_ws=self.workspace)) == ws {
+        return true
+      }
+    } else if t.name == "job" {
+      let s = topic_text(t, "station")
+      if s.length() > 0 && self.job_station_is(s, st) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+/// Schedule `GET /jobs?chats=0` for `st` when a job surface is shown and `st` has no
+/// authoritative open-jobs snapshot in memory yet.
+fn ClientCore::ensure_jobs_fetched_for_surface(self : ClientCore, st : String) -> Unit {
+  let online_now = match self.station_links.get(st) {
+    Some(seen) => seen.state == "online"
+    None => self.station_transport_of(st).is_some()
+  }
+  if !online_now || !self.station_read_open(st) || !self.can_read_station_key(st, "jobs:" + st) {
+    return
+  }
+  if self.jobs_kept.resumed_jobs_read.get(st) == Some(true) {
+    return
+  }
+  let need_fetch = match self.station_events(st) {
+    Some(ev) => !ev.has_authoritative_jobs()
+    None => false
+  }
+  if !need_fetch {
+    return
+  }
+  match self.station_sync(st) {
+    Some(sy) => {
+      let _ = self.rt.fork_quiet_named("jobs-list:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+        sy.fetch_jobs_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit {
+          done(effect::Exit::Succeeded(()))
+        })
+      })
+    }
+    None => ()
+  }
+}
+
+/// A job-surface topic (`longJobs`, `chatJobs`, `fleet`) shown: fetch open jobs for covered
+/// readable stations that do not yet hold an authoritative jobs snapshot.
+fn ClientCore::jobs_surface_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  if topic.name == "chatJobs" {
+    let s = topic_text(topic, "station")
+    let raw = if s.length() > 0 { s } else { self.station }
+    if raw.length() == 0 {
+      return
+    }
+    let st = self.membership.canonicalize(raw, fallback_ws=self.workspace)
+    let ws = choose_scope_of(st)
+    for addr in self.station_event_keys() {
+      if choose_scope_of(addr) == ws { self.ensure_jobs_fetched_for_surface(addr) }
+    }
+  } else if topic.name == "longJobs" || topic.name == "fleet" {
+    let sc = topic_text(topic, "scope")
+    let ws = if sc.length() > 0 { sc } else { self.workspace }
+    for st in self.station_event_keys() {
+      if ws.length() == 0 || choose_scope_of(st) == ws {
+        self.ensure_jobs_fetched_for_surface(st)
+      }
+    }
+  }
+}
+
 pub fn ClientCore::jobs_stream_opened(self : ClientCore, st : String, resumed : Bool) -> Unit {
   if resumed && self.jobs_listed_in_db(st) {
     self.jobs_kept.resumed_jobs_read.set(st, true)
+    // Restoring the list is synchronous. A synthetic JobChanged would refresh
+    // the same subscriptions again when the frame drains.
+    let restored = match self.station_events(st) {
+      Some(ev) => ev.hydrate_authoritative_jobs_from_db() > 0
+      None => false
+    }
     self.job_unheld(st, None)
-    self.jobs_link_moved(st)
+    self.jobs_link_moved(st, restored=restored)
   } else {
     self.jobs_kept.resumed_jobs_read.remove(st)
+    if !resumed {
+      match self.station_events(st) {
+        Some(ev) => ev.invalidate_authoritative_jobs(bump_gen=!self.membership.has_pending_auth_confirm(ev.workspace))
+        None => ()
+      }
+      if !self.db.is_read_only() && self.jobs_listed_in_db(st) {
+        let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Int] {
+          let marks = list_marks_before(self.db)
+          let r = self.db.run(
+            "DELETE FROM list WHERE station = ? AND list = 'jobs'",
+            params=[base_codec::json_str(st)],
+          )
+          if r is sql::SqlResult::Ok(_) { list_marks_kept(self.db, marks) }
+          r
+        })
+      }
+    }
+    if self.jobs_surface_shown_for(st) {
+      self.ensure_jobs_fetched_for_surface(st)
+    }
   }
 }
 
@@ -210,7 +332,7 @@ pub fn ClientCore::job_unheld(self : ClientCore, st : String, id : Option[String
         let t = sub.1
         if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) {
           let j = topic_text(t, "id")
-          if j.length() > 0 && !ids.contains(j) {
+          if j.length() > 0 && local_port_of(j).is_none() && !ids.contains(j) {
             ids.push(j)
           }
         }
@@ -255,7 +377,9 @@ fn ClientCore::job_ask(self : ClientCore, st : String, id : String, attempt : In
       StationGot::Answered(status, body) => if status >= 200 && status < 300 {
         // (what it is, held: written as one shown is, `putJob`'s `keepClosed`)
         self.jobs_kept.errors.remove(key)
-        let _ = store::job_put_shown(self.db, self.jobs_kept.count, st, body)
+        let _ = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+          store::job_put_shown(self.db, self.jobs_kept.count, st, body)
+        })
         over()
       } else if status >= 500 && attempt < HISTORY_RETRIES {
         self.job_again(st, id, attempt, stands)
@@ -304,25 +428,59 @@ fn ClientCore::job_told(self : ClientCore, st : String, id : String) -> Unit {
 
 /// A station's link moved (up, down, let go of): its cards with nothing held told again, a card waiting on it saying it
 /// is down at once (`topics.ts` `LINKED`'s `job`).
-pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String) -> Unit {
-  match self.station_links.get(st) {
-    Some(seen) if seen.state != "online" => self.jobs_kept.resumed_jobs_read.remove(st)
+pub fn ClientCore::jobs_link_moved(self : ClientCore, st : String, restored~ : Bool = false) -> Unit {
+  let canon = self.job_canon_station(st)
+  match self.station_links.get(canon) {
+    Some(seen) if seen.state != "online" => self.jobs_kept.resumed_jobs_read.remove(canon)
     _ => ()
   }
+  // Remote jobs are visible in their owner's chat only while the executor is online.
+  let owners = JobOwners::new()
+  if self.station_events(canon) is Some(ev) {
+    for job in ev.open_jobs() { if job.session is Some(key) { owners.add(canon, key, remote_only=!restored) } }
+  }
+  let changed = self.chat_jobs_changed(owners)
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "job" && self.job_station_is(topic_text(t, "station"), st) && store::job_held(self.db, st, topic_text(t, "id")).is_none()
+    if restored && (t.name == "longJobs" || t.name == "fleet") { return true }
+    if t.name == "chatJobs" { return !owners.keys.is_empty() && changed(t) }
+    t.name == "job" && self.job_station_is(topic_text(t, "station"), canon) && (restored || store::job_held(self.db, canon, topic_text(t, "id")).is_none())
   })
+}
+
+/// A station's transport attached after a `job` card was already subscribed: re-evaluate unheld `job` cards and kick
+/// off their focused read so cards that waited or showed offline recover immediately on attach.
+fn ClientCore::jobs_station_attached(self : ClientCore, st : String) -> Unit {
+  let canon = self.job_canon_station(st)
+  self.jobs_link_moved(canon)
+  for sub in self.router.active_subs_snapshot() {
+    let t = sub.1
+    if t.name == "job" && self.job_station_is(topic_text(t, "station"), canon) {
+      self.job_topic_shown(t)
+    }
+  }
+}
+
+/// Autodial wait state changed: re-evaluate unheld `job` subscriptions so a card waiting on `dials_later_in` never
+/// stays stuck in `Waiting` once dialing finishes or is aborted.
+fn ClientCore::jobs_dialed_changed(self : ClientCore) -> Unit {
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "job" && store::job_held(self.db, self.job_canon_station(topic_text(t, "station")), topic_text(t, "id")).is_none()
+  }, names=Some(["job"]))
 }
 
 /// The `job` topic (`topics.ts` `compute`'s `job`): what is held of it; nothing held, a station not listed or down says
 /// so at once, its station's 404 says it is gone, one being read waits, its station's other no (or why it did not
 /// answer) is said, and its open jobs' list answered on this link says it is gone; else it waits for that list.
 fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let st = topic_text(topic, "station")
+  let st = self.job_canon_station(topic_text(topic, "station"))
   let jid = topic_text(topic, "id")
   match self.live_gate(id, st) {
     Some(ev) => return Some(ev)
     None => ()
+  }
+  // (a port of the station no job has, `cc_local_page.pion`: said from its name, nothing of it asked or held)
+  if local_port_of(jid) is Some((port, session)) {
+    return Some(protocol::CoreEvent::Value(id, present::as_shaped("Job", present::job_shown(local_port_job(jid, port, session), self.station_clock())), None))
   }
   match store::job_held(self.db, st, jid) {
     Some(j) => {
@@ -345,7 +503,28 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
   }
   let ev = match self.station_events(st) {
     Some(e) => e
-    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-views.station.not_listed") }))
+    None => {
+      let (listed, ws_opt) = match rd_parts(st) {
+        Some((ws, sid)) => {
+          let stations = list_workspace_stations(self.db, ws)
+          let mut found = false
+          for i in 0..<stations.length() {
+            if stations[i].id == sid {
+              found = true
+            }
+          }
+          (found, Some(ws))
+        }
+        None => (false, None)
+      }
+      if !listed {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "not_found", message: i18n::tr(self.lang, "core-views.station.not_listed") }))
+      }
+      match ws_opt {
+        Some(ws) if self.dials_later_in(ws) => return Some(protocol::CoreEvent::Waiting(id))
+        _ => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: self.down_words(st, name) }))
+      }
+    }
   }
   if self.station_down(st) || self.station_transport_of(st).is_none() {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "offline", message: self.down_words(st, name) }))
@@ -370,9 +549,9 @@ fn ClientCore::evaluate_job_topic(self : ClientCore, id : Int64, topic : protoco
 /// A job's card shown (`topics.ts` `resume`): read now where nothing is held of it; one whose read was not answered
 /// is read again, a station's no stays its answer.
 fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
-  let st = topic_text(topic, "station")
+  let st = self.job_canon_station(topic_text(topic, "station"))
   let jid = topic_text(topic, "id")
-  if st.length() == 0 || jid.length() == 0 {
+  if st.length() == 0 || jid.length() == 0 || local_port_of(jid).is_some() {
     return
   }
   if !self.station_read_open(st) || store::job_held(self.db, st, jid).is_some() {
@@ -400,7 +579,7 @@ fn ClientCore::job_topic_shown(self : ClientCore, topic : protocol::Topic) -> Un
 }
 
 fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
-  let st = self.membership.canonicalize(topic_text(topic, "station"), fallback_ws=self.workspace)
+  let st = self.job_canon_station(topic_text(topic, "station"))
   for sub in self.router.active_subs_snapshot() {
     let t = sub.1
     if t.name == "job" && self.job_station_is(topic_text(t, "station"), st) { return }
@@ -409,4 +588,10 @@ fn ClientCore::job_topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     Some(sy) => sy.jobs_prioritize(false)
     None => ()
   }
+}
+
+/// A job as a chat's list keeps it (its session's detail): never a schedule's prompt nor what woke its runs, its own
+/// page's alone (`GET /jobs/:id`), which a station from before sent with every `job` (`present::job_listed`).
+fn job_listed(payload : base_codec::Json) -> base_codec::Json {
+  present::job_listed(payload)
 }

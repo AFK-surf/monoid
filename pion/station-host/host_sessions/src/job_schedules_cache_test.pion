@@ -1,0 +1,131 @@
+import "host_native"
+import "job_runs"
+import "sql_db"
+import "sqlite_ffi"
+import "station_jobs"
+import "station_sys"
+
+// Each test takes the shell itself and gives it back itself, so its directory goes without another release.
+fn js_rm(d : String) -> Unit {
+  let _ = (station_jobs::sys_fs().remove_dir_all)(d)
+}
+
+// The query observer skips data_version. The SQLite meter counts both statements.
+fn js_queries(db : sql_db::Db, mark : sql_db::MeterMark, due : Int, versions : Int) -> Unit {
+  let (ran, whole) = db.ran_since(mark)
+  js_must(whole, "complete SQL counts")
+  let mut reads = 0
+  let mut checks = 0
+  for r in ran {
+    if r.fp == sql_db::fingerprint_of(job_runs::JOBS_NEXT_DUE) { reads = reads + r.calls }
+    if r.fp == sql_db::fingerprint_of("PRAGMA data_version") { checks = checks + r.calls }
+  }
+  js_must(reads == due && checks == versions, "next due " + reads.to_string() + ", data_version " + checks.to_string())
+}
+
+fn js_due(db : sql_db::Db, c : ScheduleDueCache, mono : Int64, want : Option[Int64]) -> Unit {
+  match schedule_next_due_cached(db, c, mono) {
+    Ok(at) => js_must(at == want, "schedule deadline at " + mono.to_string())
+    Err(e) => panic(e.message)
+  }
+}
+
+let JS_INSERT : String = "INSERT INTO jobs(id, session_key, name, command, cwd, token, state, started_at, log, kind, paused, next_run_at) VALUES('a','s1','a','','/w','a','running',1,'','schedule',0,30000)"
+
+test "schedule cache: empty and future deadlines survive unrelated writes and see other connections at commit" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("due")
+  js_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  let other = rcc_attach(dir)
+  let c = ScheduleDueCache::new()
+  let empty = db.meter_mark()
+  for i in 0..<200 { js_due(db, c, i.to_int64(), None) }
+  js_queries(db, empty, 1, 1)
+  occ_run(other, JS_INSERT)
+  let future = db.meter_mark()
+  for i in 0..<200 { js_due(db, c, 199L + i.to_int64(), Some(30000L)) }
+  js_queries(db, future, 1, 1)
+  let quiet = db.meter_mark()
+  occ_run(db, "UPDATE jobs SET run_count=run_count+1")
+  occ_run(db, "UPDATE sessions SET last_active_at=2")
+  occ_run(other, "UPDATE jobs SET ran_at=3")
+  js_due(db, c, 398L, Some(30000L))
+  js_queries(db, quiet, 0, 0)
+  let _ = other.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    occ_run(t, "UPDATE jobs SET next_run_at=40000")
+    js_due(db, c, 398L, Some(30000L))
+    Ok(())
+  })
+  js_due(db, c, 398L, Some(40000L))
+  occ_run(db, "DELETE FROM jobs")
+  js_due(db, c, 398L, None)
+  let switched = other.meter_mark()
+  js_due(other, c, 398L, None)
+  js_queries(other, switched, 1, 1)
+  other.close()
+  js_must(schedule_next_due_cached(other, c, 398L).is_err(), "closed connection")
+  db.close()
+  host_native::release_shell()
+  js_rm(dir)
+}
+
+test "schedule cache: a raw WAL commit is visible at 15 seconds or on clock reversal" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("due-wal")
+  js_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  js_must(db.set_journal_wal().is_ok(), "WAL")
+  let raw = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let c = ScheduleDueCache::new()
+  js_due(db, c, 10L, None)
+  let mark = db.meter_mark()
+  js_must(raw.exec(JS_INSERT).is_ok(), "external insert")
+  js_due(db, c, 15009L, None)
+  js_queries(db, mark, 0, 0)
+  js_due(db, c, 15010L, Some(30000L))
+  js_queries(db, mark, 1, 1)
+  let same = db.meter_mark()
+  js_due(db, c, 30010L, Some(30000L))
+  js_due(db, c, 30011L, Some(30000L))
+  js_queries(db, same, 0, 1)
+  js_must(raw.exec("DELETE FROM jobs").is_ok(), "external delete")
+  js_due(db, c, 1L, None)
+  js_queries(db, same, 1, 2)
+  raw.close()
+  db.close()
+  host_native::release_shell()
+  js_rm(dir)
+}
+
+test "schedule cache: transactions neither read nor fill the cache and errors retry" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("due-tx")
+  js_must(host_native::acquire_shell(dir), "shell")
+  let db = rcc_store(dir)
+  let c = ScheduleDueCache::new()
+  js_due(db, c, 0L, None)
+  let cold = ScheduleDueCache::new()
+  let rolled = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    occ_run(t, JS_INSERT)
+    let mark = t.meter_mark()
+    js_due(t, c, 0L, Some(30000L))
+    js_due(t, cold, 0L, Some(30000L))
+    js_queries(t, mark, 2, 0)
+    js_must(!cold.valid && c.next_due == None, "no transaction result kept")
+    Err("rollback")
+  }, fn(e : sql_db::SqlError) -> String { e.message })
+  js_must(rolled is Err("rollback"), "rolled back")
+  js_due(db, c, 0L, None)
+  occ_run(db, "ALTER TABLE jobs RENAME TO saved_jobs")
+  js_must(schedule_next_due_cached(db, c, 0L).is_err() && !c.valid, "discard error")
+  occ_run(db, "ALTER TABLE saved_jobs RENAME TO jobs")
+  js_due(db, c, 0L, None)
+  js_must(c.valid, "recovered")
+  db.close()
+  host_native::release_shell()
+  js_rm(dir)
+}

@@ -1,0 +1,30 @@
+import "base_codec"
+
+test "activity keeps wrapped post names and classifies truncated and argument-dependent calls like full decoding" {
+  for pair in [("MCP Tool chat_post", "{\"Arguments\":{}}"), ("MCP Tool lazy", "{\"ServerName\":\"stillfail\",\"ToolName\":\"chat\\u005fpost\"}")] {
+    if !is_chat_post_call(pair.0, pair.1) { panic("lost wrapped post") }
+  }
+  for tool in ["File x", "File x on Web", "read_file", "write_file", "Task", "Agent", "swarm", "unknown", "Bash", "session_send", "station_task", "MCP Tool Agent", "Run stillfail.chat_post"] {
+    for input in ["", "{\"Target\":1}", "{\"action\":\"add\"}", "{\"action\":\"start\"}", "{\"Arguments\":{\"Action\":\"stop\"}}", "{\"Content\":\"abc\n… (5 more characters)", "bad"] {
+      let (name, a) = call_args(tool, input)
+      let k = kind_of(tool, act_args(input))
+      let expected = k == "edit" || k == "agent" || name == "session_send" || (name == "station_task" && hs_arg_str(a, "action") == Some("start"))
+      if call_tool_name(tool, input) != name || important_call(tool, input) != expected { panic(tool + input) }
+    }
+  }
+  if !important_call("File x", "{\"Content\":\"abc\n… (5 more characters)") { panic("cut content") }
+}
+
+test "live activity alone matches the full topic through unread and visible steps" {
+  let v = LiveView::new()
+  v.told = Some(3)
+  v.rate = Some(12.0)
+  v.phase = base_codec::json_obj([("since", base_codec::json_num(123456.0))])
+  v.steps.push(base_codec::json_obj([("step", base_codec::json_str("tool")), ("tool", base_codec::json_str("chat_post")), ("startedAt", base_codec::json_num(123456.0))]))
+  let base = history_activity_timeline([], [], "en")
+  for end in [0, 1, 3] {
+    let full = live_topic_value(0, [], end, Some(v), None, false, [], "en", activity_base=Some(base), offset_min=90)
+    let got = live_activity_value(end, v, base, "en", offset_min=90)
+    if base_codec::json_stringify(hw_at(full, "activity")) != base_codec::json_stringify(got) { panic("live activity") }
+  }
+}

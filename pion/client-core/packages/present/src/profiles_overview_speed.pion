@@ -1,0 +1,184 @@
+import "base_codec"
+
+/// Keep the station contributions with the scope that used them. Another scope
+/// can replace the shared pace memo before this scope is read again.
+struct OvSpeedInput {
+  st : String
+  compact : Bool
+  quarters : base_codec::Json
+  hours : base_codec::Json
+  q : Array[(String, OvTook)]
+  h : Array[(String, OvTook)]
+}
+
+struct OvSpeeds {
+  inputs : Array[OvSpeedInput]
+  totals : Array[(String, OvTook, OvTook)]
+}
+
+fn ov_speed_input(st : String, said : base_codec::Json, memo : Option[OvPaceMemo], old : Option[OvSpeedInput]) -> OvSpeedInput {
+  let compact = ov_pace_compact(said)
+  let quarters = cj_at(said, "speedQuarters")
+  let hours = cj_at(said, "speedHours")
+  match old {
+    Some(v) if v.st == st && compact == v.compact && physical_equal(v.quarters, quarters) && physical_equal(v.hours, hours) => return v
+    _ => ()
+  }
+  let read = fn(node : base_codec::Json, quarter : Bool) -> Array[(String, OvTook)] {
+    match memo {
+      None => ov_aggregate(node, compact~)
+      Some(pm) => {
+        let cache = if quarter { pm.speed_q } else { pm.speed_h }
+        match cache.get(st) {
+          Some((ref, format, agg)) if physical_equal(ref, node) && format == compact => agg
+          _ => {
+            let agg = ov_aggregate(node, memo~, compact~)
+            if cache.length() >= 128 { cache.clear() }
+            cache.set(st, (node, compact, agg))
+            agg
+          }
+        }
+      }
+    }
+  }
+  OvSpeedInput::{ st, compact, quarters, hours, q: read(quarters, true), h: read(hours, false) }
+}
+
+/// Mark both the old and new pools, including pools that lost their last
+/// contribution. Rebuild their sums in station order to preserve rounding.
+fn ov_merge_speeds(inputs : Array[OvSpeedInput], prev : Option[OvSpeeds], dirty : Map[String, Bool]) -> Array[(String, OvTook, OvTook)] {
+  let out : Array[(String, OvTook, OvTook)] = []
+  let mark = fn(v : OvSpeedInput) -> Unit {
+    for p in v.q { dirty.set(p.0, true) }
+    for p in v.h { dirty.set(p.0, true) }
+  }
+  match prev {
+    Some(was) => {
+      for i, v in inputs {
+        if i >= was.inputs.length() { mark(v) }
+        else if !physical_equal(was.inputs[i], v) {
+          mark(was.inputs[i])
+          mark(v)
+        }
+      }
+      for i in inputs.length()..<was.inputs.length() { mark(was.inputs[i]) }
+      for p in was.totals {
+        if !dirty.contains(p.0) { out.push(p) }
+      }
+    }
+    None => ()
+  }
+  let pool_of = fn(pool : String) -> (OvTook, OvTook) {
+    for p in out {
+      if p.0 == pool {
+        return (p.1, p.2)
+      }
+    }
+    let made = (OvTook::{ by: Map::new() }, OvTook::{ by: Map::new() })
+    out.push((pool, made.0, made.1))
+    made
+  }
+  let merge = fn(dst : OvTook, src : OvTook) -> Unit {
+    for k in src.by.keys() {
+      match src.by.get(k) {
+        Some((o, m)) => match dst.by.get(k) {
+          Some((o0, m0)) => dst.by.set(k, (o0 + o, m0 + m))
+          None => dst.by.set(k, (o, m))
+        }
+        None => ()
+      }
+    }
+  }
+  for v in inputs {
+    for p in v.q {
+      if prev.is_none() || dirty.contains(p.0) { merge(pool_of(p.0).0, p.1) }
+    }
+    for p in v.h {
+      if prev.is_none() || dirty.contains(p.0) { merge(pool_of(p.0).1, p.1) }
+    }
+  }
+  out
+}
+
+/// Only the raw speed lists, never this derived index, go into a prefix or a tail.
+pub fn ov_speed_agg_json(compact : base_codec::Json) -> base_codec::Json {
+  let pm = OvPaceMemo::new()
+  let rows = fn(key : String) -> base_codec::Json {
+    let pools : Array[base_codec::Json] = []
+    for pair in ov_aggregate(cj_at(compact, key), memo=Some(pm), compact=true) {
+      let values : Array[base_codec::Json] = []
+      for k in pair.1.by.keys() {
+        match pair.1.by.get(k) {
+          Some((o, ms)) => values.push(base_codec::json_arr([base_codec::json_num(Double::from_bits(k)), base_codec::json_num(o), base_codec::json_num(ms)]))
+          None => ()
+        }
+      }
+      pools.push(base_codec::json_arr([base_codec::json_str(pair.0), base_codec::json_arr(values)]))
+    }
+    base_codec::json_arr(pools)
+  }
+  base_codec::json_obj([("q", rows("speedQuarters")), ("h", rows("speedHours"))])
+}
+
+fn PaceCursor::speeds(self : PaceCursor, agg : Bool, memo : OvPaceMemo) -> Array[(String, OvTook)] {
+  let out : Array[(String, OvTook)] = []
+  self.expect(91)
+  if self.take(93) { return out }
+  while self.ok {
+    self.expect(91)
+    if agg {
+      let pool = self.word()
+      let t = OvTook::{ by: Map::new() }
+      out.push((pool, t))
+      self.expect(44)
+      self.expect(91)
+      if !self.take(93) {
+        while self.ok {
+          self.expect(91)
+          let at = self.hour()
+          self.expect(44)
+          let o = self.number()
+          self.expect(44)
+          let ms = self.number()
+          self.expect(93)
+          t.add(at, o, ms)
+          if self.take(93) { break }
+          self.expect(44)
+        }
+      }
+    } else {
+      let at = self.hour()
+      self.expect(44)
+      let m = self.word()
+      self.expect(44)
+      let o = self.number()
+      self.expect(44)
+      let ms = self.number()
+      if ms > 0.0 {
+        match memo.speed_pool_of(m) {
+          Some(pool) => ov_add_speed(out, pool, at, o, ms)
+          None => ()
+        }
+      }
+    }
+    self.expect(93)
+    if self.take(93) { break }
+    self.expect(44)
+  }
+  out
+}
+
+fn PaceRaw::speeds(self : PaceRaw, st : String, memo : Option[OvPaceMemo]) -> Option[OvSpeedInput] {
+  match self.input { Some(v) if v.st == st => return Some(v); _ => () }
+  let pm = match memo { Some(m) => m; None => OvPaceMemo::new() }
+  let r = pace_cursor(self.text, pos=self.speed)
+  let agg = self.split >= 2
+  if !r.literal(if agg { ",\"speedAgg\":{\"q\":" } else { ",\"speedHours\":" }) { return None }
+  let first = r.speeds(agg, pm)
+  if !r.literal(if agg { ",\"h\":" } else { ",\"speedQuarters\":" }) { return None }
+  let second = r.speeds(agg, pm)
+  if agg { r.expect(125) }
+  if !r.ok || r.pos != self.cache { return None }
+  self.input = Some(OvSpeedInput::{ st, compact: true, quarters: self.token, hours: self.token, q: if agg { first } else { second }, h: if agg { second } else { first } })
+  self.input
+}

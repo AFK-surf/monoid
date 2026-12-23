@@ -7,7 +7,7 @@
 # eight runs of 2026-11-14. Seconds are user and system time alone on Studio with four workers (LOCK_FORK_WORKERS=4,
 # as CI's runners have), 2026-11-14. On CI those two model runners cost more than that beside a slice's other files:
 # dealt at 125 and 46, check-station (0) with rules-fork was 145-187 s and (1) with lock-roster4 127-152, the others
-# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, feat/mbui-viz 43593193529), so they count 230
+# 79-137 (fork-pr-6238 43593595033, ci/film-macos-oldest 43593584773, 43593193529), so they count 230
 # and 90, what those runs make of them. A file named here and gone is skipped; one grown long is added.
 # Measured again file by file (each alone, four side by side, Studio, 2026-11-14): every file of 5 s or more at
 # its seconds, rules-fork and lock-roster4 kept at what CI makes of their models' workers. Dealt with the old list's
@@ -68,60 +68,111 @@ fi
 # workspace-connects 35 at 17), and the slices of today's runs ran 105-215 s. mb-reader-usage-page alone holds a
 # slice at 114-189 s whatever the deal. run-files.mjs's `[timing]` lines name each run's files off this list by more
 # than twice.
-# The model files dealt at their core-seconds, not their wall (run-files.mjs leaves them out of its comparison):
+# Measured again on CI's runners (2026-12-13, three green eight-slice runs 49033735789, 49044860250 and
+# 49075211846, 24 slices across 1082 test files): every file of 5 s or more at its three-run recalibrated
+# seconds, the rest at 2; the seven LOCK_FORK_WORKERS=4 core_weighted files are recalibrated at 1.4x their
+# three-run mean from 24-slice regression (r=0.918), and scale-reads (25 s) and scale-propagate (20 s) live here.
+# Recalibrated on CI runners with Linux /dev/shm tmpfs scratch (2026-12-16, run 49727799116, 8 slices across 1125
+# test files): updated all >= 5 s non-core files and dropped files shrunk below 5 s; core_weighted stays unchanged.
+# Recalibrated on 5 green post-tmpfs CI runs (2026-12-16, runs 49748224452, 49750247664, 49750498365,
+# 49752782885 and 49753029723, 40 slices across 1115 test files): 5-run medians for all >= 5 s non-core
+# files, 1.6x 5-run wall medians for the 7 LOCK_FORK_WORKERS=4 core_weighted files (keeping all 5 heavy
+# 4-worker files on separate shards), and 4-core proportional weights for the 6 split test pairs.
+# Recalibrated on 5 green eight-slice merge-queue runs (2026-12-16, 49909396862, 49910920887, 49916044820,
+# 49917479191 and 49917602126): 5-run medians (a run not listing a file counts it at 2) for every >= 5 s non-core file,
+# the rest at 2; the 7 core_weighted files at 1.5x their 5-run wall medians (1.6x put lock-roster4 and
+# rules-fork-person-c on one slice; 1.5x keeps the 5 heavy 4-worker files on 5 slices). Those runs' slices summed
+# 274-608 s; dealt by these, the largest slice of each run comes to 385-487 (was 440-594), within 37-72 s of its
+# smallest (was 154-279).
+# Six green runs after the SQLite and Node cache changes (2026-12-17, 49985792778, 49985059504,
+# 49985019605, 49984553383, 49984318407 and 49982040580). Use median seconds from 5 up, still
+# counting the seven model files at 1.5 times their medians (at least 2 before scaling). Attribute lock-world-sim.ts to the
+# lock-world-{1,2,3} entry on each slice. repo-branch-cleanup took 43-64 seconds, up from 21.
+# Five green runs on 2026-12-17 (50071952171, 50073551262, 50073785268, 50075066736, 50079238929).
+# Use the median from 5 s up, counting unreported files at 2. Split the old lock-world-sim total equally
+# between parts 2 and 3 on slice 3. Part 1 ran alone on slice 7.
+# Fit test step seconds against the sum of test seconds and the seven models' share across 40 slices.
+# The slopes were 0.333 and -0.097. Count model seconds at (0.333 - 0.097) / 0.333 = 0.71 because the
+# other files already include time waiting for the models' workers. Exclude these weights from drift warnings.
+# Recalibrated (2026-12-19, Wave 182) from MQ run 50426697657 `[timing]` and 4-core A/B/B/A after fixing the Wasm
+# lock-handle leak in rules-fork-check/lock-roster4-model (-49%..-60% wall/CPU across rules-fork* and lock-roster4),
+# memoizing rules-lock (-78%), and speeding up repo-branch-cleanup (-52%): updated top stale non-core weights to
+# MQ 50426697657 seconds and scaled the 7 sped-up files proportionally (keeping the 5 heavy 4-worker core_weighted
+# files on separate shards).
+# Recalibrated (2026-12-19, Wave 185) from MQ run 50435128063 `[timing]` and 4-core A/B/B/A after batching SQLite
+# writes + template DB reuse in usage-cache (-78%), tmpfs/backoff/parallelism in agy (-49%) and agy-lifecycle, and
+# MEMORY-journal seeding in move-world officeShape (move-plan-bounded -40%): updated top stale non-core weights to
+# MQ 50435128063 seconds and scaled the sped-up files proportionally (keeping the 5 heavy 4-worker core_weighted
+# files on separate shards).
+# Linux merge queue 50487051470, 50487738525 and 50487856603 (2026-12-19): refresh the listed non-model
+# files whose median reached 12 s. Keep the shorter files' weights and pool eligibility, and the models'
+# core weights. The five largest models still land on separate slices.
+# Linux merge queue 50525377590, 50525728980 and 50526626496 (2026-12-19): refresh listed non-model
+# files with a median of at least 25 s. Keep pool eligibility and the five large models on separate slices.
+# On 50529430493 the replayed spread fell from 120 to 47 s (sum of file seconds, unreported files at 2).
+# Linux merge queue 50558884530 (2026-12-20). Update listed non-model files at 15 s or more, plus those off by
+# more than 2x. Count chat-list-home-interleaved at 23 s (31 s times 0.73 in four-core ABBA runs).
+# Add store (11 s, already isolated by its after hook). Keep pool eligibility and the five largest models apart.
+# Linux merge queue 50615560407, 50616156628 and 50617574068 (2026-12-20). Use the median for listed
+# non-model files whose old weight or median reached 25 s. Keep the five largest models on separate slices.
+# Scale usage-15m by its four-core test time ratio (27 x 0.41). After the tab event, browser-headful-config
+# takes less than a second. Keep it listed at 2 to preserve isolation. Both workload fixtures now fit at 2.
+# Scale move-plan-bounded (32 x 0.66) and replica-s3 (33 x 0.79) by their mean wall time ratios on four cores.
+# Scale cloud-archive-upkeep by its mean wall time ratio on four cores (44 x 0.89).
+# Scale replica-heap-bounded by its mean four-core wall time ratio after the fold and restore changes (56 x 0.75).
+# Linux merge_group runs 50825861380, 50824666292, 50820221437, 50818338636 and 50813176775
+# (2026-12-21, 1,166 files). Use the five-run mean for listed files, with 2.5 s for each missing time.
+# Multiply the seven core_weighted means by 1.20 to keep the five largest models on separate slices.
+# Keep all 82 previous entries at 2 or more for isolation. Add 14 files that averaged at least 5 s.
+# Linux main runs 51186381332 and 51185142670 (2026-12-22, 1,175 files, 8 slices). Use the two-run mean for
+# reported files (>= 5 s or listed), counting an unreported run at the rest mean (0.73 s; 51186381332 0.721 s,
+# 51185142670 0.730 s), and change the default weight for unlisted files from 2 to 1. Multiply the seven
+# core_weighted means by 1.60 to keep all five heavy 4-worker models on separate slices (1.20 and 1.40 collided).
+# Keep all 96 previous entries at 2 or more for isolation. Add 6 files averaging >= 5 s.
+# Measured again (2026-12-23, 3 runs x 8 slices = 24 slices from 51211196679, 51210601249, 51209421135): normalized
+# each slice's file seconds by its runner speed ratio (observed 0.68x-1.52x across runners) to separate true weight
+# skew (116.5 s spread, s6=318.0 s vs s0=201.5 s) from runner CPU variance. Updated all observed entries to their
+# speed-normalized 3-run medians (rules-fork dropped 64 -> 24, memory-sync-random-2 rose 26 -> 44, lock-world-2
+# 16 -> 29, cloud-archive 28 -> 40), kept unseen entries unchanged for isolation, added 5 newly observed >= 4 s files,
+# and scaled the 7 core_weighted files by 1.1x (keeps all 5 heavy 4-worker models on 5 separate slices while cutting
+# simulated slice sum spread to 12.2 s).
 core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
-long="test/rules-fork.test.ts:170 test/mb-reader-usage-page.test.ts:151"
-long="$long test/rules-fork-person-a.test.ts:130 test/lock-roster4.test.ts:120"
-long="$long test/rules-fork-person-c.test.ts:109 test/rules-fork-person-b.test.ts:106 test/hub.test.ts:94"
-long="$long test/move-accounts.test.ts:62 test/chat-handover-moves.test.ts:61"
-long="$long test/memory-sync-random.test.ts:61 test/chat-handover-back.test.ts:52"
-long="$long test/replica-heap-bounded.test.ts:52 test/move-plan-bounded.test.ts:47"
-long="$long test/override-replace.test.ts:42 test/replica-retire.test.ts:42 test/chat-handover.test.ts:41"
-long="$long test/agy.test.ts:38 test/builders-replica.test.ts:37 test/lock-fork-choice.test.ts:37"
-long="$long test/replica-stations.test.ts:36 test/chat-handover-steps.test.ts:35"
-long="$long test/workspace-connects.test.ts:35 test/hub-tools.test.ts:32 test/mb-replica.test.ts:30"
-long="$long test/chat-handover-told.test.ts:27 test/mb-reader-timeline.test.ts:27 test/mb-dirsync.test.ts:24"
-long="$long test/store.test.ts:23 test/dirsync.test.ts:20 test/accounts-routes.test.ts:19"
-long="$long test/cloud-archive.test.ts:18 test/remote.test.ts:18 test/lock-roster.test.ts:17"
-long="$long test/mb-legacy.test.ts:17 test/projects-jsonl-and-sync.test.ts:17 test/connect-directory.test.ts:16"
-long="$long test/hub-routes.test.ts:16 test/json-startup.test.ts:16"
-long="$long test/legacy-decision-session-store.test.ts:16 test/legacy-said-write-bounded.test.ts:16"
-long="$long test/cold-hub.test.ts:15 test/lock-moved-model.test.ts:15 test/xshare-hub.test.ts:15"
-long="$long test/autoarchive-last-bounded.test.ts:14 test/builders-core.test.ts:14"
-long="$long test/move-sizes.test.ts:14 test/replica-transcript.test.ts:14 test/builders-usage.test.ts:12"
-long="$long test/card-answers-window.test.ts:12 test/chat-list-home-interleaved.test.ts:12"
-long="$long test/comma-router-once.test.ts:12 test/rules-lock.test.ts:12 test/thumbs.test.ts:12"
-long="$long test/usage-cache.test.ts:12 test/chat-list-scope-visibility.test.ts:11"
-long="$long test/preset-projects.test.ts:11 test/agent-start-errors.test.ts:10 test/handover-bounded.test.ts:10"
-long="$long test/relay.test.ts:10 test/usage-15m.test.ts:10 test/w10-0-station-pion-guards.test.ts:10"
-long="$long test/hub-e2e.test.ts:9 test/mb-reader-shared-rows-perf.test.ts:9 test/mb-usage-counter.test.ts:9"
-long="$long test/chat-handover-usage.test.ts:8 test/latest-thread-index.test.ts:8"
-long="$long test/mb-reader-session-place.test.ts:8 test/mb-recent-chat.test.ts:8"
-long="$long test/memory-home-switch.test.ts:8 test/reader-line.test.ts:8 test/repo-branch-cleanup.test.ts:8"
-long="$long test/state-question-reader.test.ts:8 test/subagent-hook.test.ts:8 test/updates.test.ts:8"
-long="$long test/usage-compact-source.test.ts:8 test/usage-counter.test.ts:8 test/widget-source-index.test.ts:8"
-long="$long test/browser-signin-revocation.test.ts:7 test/builders-index.test.ts:7"
-long="$long test/builders-stateful.test.ts:7 test/chat-list-index.test.ts:7 test/comma-stats.test.ts:7"
-long="$long test/context.test.ts:7 test/jobs-logs.test.ts:7 test/manual-archive-mention.test.ts:7"
-long="$long test/mb-packed.test.ts:7 test/mb-session-backfill.test.ts:7 test/replica-handoff.test.ts:7"
-long="$long test/replica-manifest.test.ts:7 test/vault-mine-authors-bounded.test.ts:7"
-long="$long test/builders-requested.test.ts:6 test/card-outbox-scan.test.ts:6"
-long="$long test/chat-list-index-entry-rowid.test.ts:6 test/codex.test.ts:6 test/delete-marks-bounded.test.ts:6"
-long="$long test/feishu.test.ts:6 test/job-chat-latest-prepared-bounded.test.ts:6 test/jobs.test.ts:6"
-long="$long test/legacy-said-store.test.ts:6 test/new-account-cap.test.ts:6"
-long="$long test/pending-delivery-reader.test.ts:6 test/run-held.test.ts:6"
-long="$long test/search-scope-lifecycle.test.ts:6 test/selection-intent.test.ts:6"
-long="$long test/session-chat-index.test.ts:6 test/sessions-handover.test.ts:6"
-long="$long test/state-default-card-reader.test.ts:6 test/waiting-progress.test.ts:6"
-long="$long test/autoarchive-unread-bounded.test.ts:5 test/cc-thread-index.test.ts:5"
-long="$long test/comma-adaptive-page.test.ts:5 test/legacy-edits-widget-gate.test.ts:5"
-long="$long test/mb-reader-shared-chats.test.ts:5 test/mb-search.test.ts:5 test/projects-bounded.test.ts:5"
-long="$long test/projects-classification.test.ts:5 test/reader-data.test.ts:5 test/session-counts.test.ts:5"
-long="$long test/sidebar-said-rowid.test.ts:5 test/signed.test.ts:5"
-# The scale gate's (2026-12-10, scripts/scale-gate.ts): each makes the station at its two sizes where no process of the
-# slice made them before (scale-fixture-file.ts, 26 s of one core on pvg-office-2 for both), then reads or propagates
-# on them (8 and 5 s): times 1.75 for a runner's core, until a runner's [timing] says.
-long="$long test/scale-reads.test.ts:60 test/scale-propagate.test.ts:55"
+long="test/memory-sync-random-2.test.ts:44 test/cloud-archive.test.ts:40 test/cloud-archive-upkeep.test.ts:38"
+long="$long test/hub.test.ts:38 test/memory-sync-random.test.ts:38 test/replica-heap-bounded.test.ts:38"
+long="$long test/move-accounts.test.ts:36 test/replica-stations.test.ts:36 test/codex.test.ts:35"
+long="$long test/override-replace.test.ts:34 test/lock-roster4.test.ts:32 test/mb-reader-timeline.test.ts:32"
+long="$long test/chat-handover.test.ts:29 test/lock-world-2.test.ts:29 test/replica-retire.test.ts:29"
+long="$long test/chat-handover-back.test.ts:27 test/replica-transcript.test.ts:26 test/rules-fork-person-c.test.ts:26"
+long="$long test/repo-branch-cleanup.test.ts:25 test/chat-handover-moves.test.ts:24 test/move-plan-bounded.test.ts:24"
+long="$long test/rules-fork.test.ts:24 test/rules-fork-person-a.test.ts:22 test/scale-reads.test.ts:22"
+long="$long test/chat-handover-told.test.ts:21 test/mb-reader-search-chats.test.ts:21 test/dirsync.test.ts:19"
+long="$long test/usage-cache.test.ts:18 test/chat-handover-steps.test.ts:16 test/hub-tools.test.ts:16"
+long="$long test/rules-fork-person-b.test.ts:16 test/builders-replica.test.ts:15 test/cas-image.test.ts:15"
+long="$long test/scale-propagate.test.ts:14 test/mb-dirsync.test.ts:13 test/mb-replica-fold.test.ts:13"
+long="$long test/mb-replica.test.ts:13 test/thumbs.test.ts:13 test/lock-fork-choice.test.ts:12"
+long="$long test/agy-lifecycle.test.ts:11 test/json-startup.test.ts:11 test/lock-moved-model.test.ts:11"
+long="$long test/mb-recent-chat.test.ts:11 test/vault-mine-authors-bounded.test.ts:11 test/hub-e2e.test.ts:10"
+long="$long test/hub-routes.test.ts:10 test/lock-world-3.test.ts:10 test/share-pool-login.test.ts:10"
+long="$long test/agent-start-errors.test.ts:9 test/agy.test.ts:9 test/comma-router-once.test.ts:9"
+long="$long test/lock-world-1.test.ts:9 test/mb-packed.test.ts:9 test/mb-reader-threads.test.ts:9"
+long="$long test/reader-serve.test.ts:9 test/store.test.ts:9 test/chat-list-home-interleaved.test.ts:8"
+long="$long test/cold-hub.test.ts:8 test/mb-reader-shared-chats.test.ts:8 test/new-account-cap.test.ts:8"
+long="$long test/p0-privacy-delete-archive.test.ts:8 test/reader-line.test.ts:8 test/replica-s3.test.ts:8"
+long="$long test/usage-15m.test.ts:8 test/chat-handover-pause.test.ts:7 test/comma-cmft-v2.test.ts:7"
+long="$long test/mb-reader-session-place.test.ts:7 test/mb-reader-shared-rows-perf.test.ts:7 test/projects-jsonl-and-sync.test.ts:7"
+long="$long test/telegram.test.ts:7 test/workspace-connects.test.ts:7 test/browser-signin-revocation.test.ts:6"
+long="$long test/card-answers-window.test.ts:6 test/cold-compat.test.ts:6 test/delete-marks-bounded.test.ts:6"
+long="$long test/jobs-logs.test.ts:6 test/mb-replica-carry.test.ts:6 test/move-sizes.test.ts:6"
+long="$long test/share-pool.test.ts:6 test/shared-upload-delete.test.ts:6 test/subagent-hook.test.ts:6"
+long="$long test/transcripts.test.ts:6 test/updates.test.ts:6 test/w10-0-station-pion-guards.test.ts:6"
+long="$long test/accounts-routes.test.ts:5 test/chat-list-search-bounded.test.ts:5 test/comma-adaptive-page.test.ts:5"
+long="$long test/mb-outflow-chats.test.ts:5 test/mb-search.test.ts:5 test/mb-session-backfill.test.ts:5"
+long="$long test/reader-contract-packed.test.ts:5 test/reclaim-storage.test.ts:5 test/remote.test.ts:5"
+long="$long test/search-scope-lifecycle.test.ts:5 test/signed.test.ts:5 test/handover-bounded.test.ts:4"
+long="$long test/lock-roster.test.ts:4 test/pion-refusal-calls.test.ts:4 test/builders-stateful.test.ts:3"
+long="$long test/chat-marks-bounded.test.ts:3 test/legacy-said-write-bounded.test.ts:3 test/mb-usage-counter.test.ts:3"
+long="$long test/browser-headful-config.test.ts:2 test/chat-handover-usage.test.ts:2 test/claude-setup-token.test.ts:2"
+long="$long test/mb-legacy.test.ts:2 test/rules-lock.test.ts:2"
 ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
   function put(f, c,   g, b) { b = 0; for (g = 1; g < n; g++) if (load[g] < load[b]) b = g; load[b] += c; if (b == i) print f }
   BEGIN { k = split(long, l, " ") }
@@ -136,5 +187,5 @@ ls test/*.test.ts | awk -v i="$i" -v n="$n" -v long="$long" '
       lf[b + 1] = f; lc[b + 1] = c
     }
     for (j = 1; j <= m; j++) put(lf[j], lc[j])
-    for (r = 1; r <= NR; r++) if (!(all[r] in want)) put(all[r], 2)
+    for (r = 1; r <= NR; r++) if (!(all[r] in want)) put(all[r], 1)
   }'

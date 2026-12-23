@@ -1,0 +1,76 @@
+///| A station's code (src/station_pair.pion): how it is read, and that only the two ends holding the same code, for the
+///| same machine in the same mailbox, believe each other.
+
+fn counted(seed : Int) -> (Int) -> Bytes {
+  let at = [seed]
+  fn(n : Int) -> Bytes {
+    let b = Bytes::new(n)
+    let mut i = 0
+    while i < n {
+      b[i] = ((at[0] * 37 + i * 11 + 5) & 255).to_byte()
+      i = i + 1
+    }
+    at[0] = at[0] + 1
+    b
+  }
+}
+
+///| The keys the app and the machine come to, each with the code, the machine's key and the slot it has.
+fn keys(app : (String, String, String), machine : (String, String, String)) -> (Bytes, Bytes) {
+  let a = pake_start(app.0, station_pair_session(app.1, app.2), counted(3))
+  let m = pake_start(machine.0, station_pair_session(machine.1, machine.2), counted(90))
+  match (pake_key_v2(a, m.share(), Trusted), pake_key_v2(m, a.share(), New)) {
+    (Some(x), Some(y)) => (x, y)
+    _ => panic("a share was refused")
+  }
+}
+
+test "a code is read as a person types it, and nothing else is one" {
+  for typed in ["K7M4X2", "k7m-4x2", " K7M 4X2\n"] {
+    match typed_station_code(typed) {
+      Some((slot, secret)) => if slot != "K7" || secret != "M4X2" || station_code_shown(slot, secret) != "K7M-4X2" { panic("read as " + slot + " " + secret) }
+      None => panic("not read: " + typed)
+    }
+  }
+  for typed in ["", "K7M4X", "K7M4X23", "K7M4X0", "K7M4XI", "K7M_4X2", "配对码"] {
+    if typed_station_code(typed) is Some(_) { panic("read: " + typed) }
+  }
+}
+
+test "every secret the app makes is read back" {
+  let random = counted(1)
+  for _i in 0..<64 {
+    let s = station_secret(random)
+    match typed_station_code(station_code_shown("K7", s)) {
+      Some((_, back)) if back == s => ()
+      _ => panic("not read back: " + s)
+    }
+  }
+}
+
+test "the two ends of one code believe each other, word for word" {
+  let (a, m) = keys(("M4X2", "ab", "K7"), ("M4X2", "ab", "K7"))
+  let mac = station_pair_mac(m, "proof", ["studio", "macOS"])
+  if !station_pair_said(a, "proof", ["studio", "macOS"], mac) { panic("the same code refused") }
+  for words in [["studio", "Linux"], ["studiomacOS"], ["studio", "macOS", ""], ["studi", "omacOS"]] {
+    if station_pair_said(a, "proof", words, mac) { panic("other words taken") }
+  }
+  if station_pair_said(a, "grant", ["studio", "macOS"], mac) { panic("one message taken for another") }
+}
+
+test "another code, another machine's key or another mailbox comes to another key" {
+  let app = ("M4X2", "ab", "K7")
+  for machine in [("M4X3", "ab", "K7"), ("M4X2", "ac", "K7"), ("M4X2", "ab", "K8")] {
+    let (a, m) = keys(app, machine)
+    if station_pair_said(a, "proof", ["x"], station_pair_mac(m, "proof", ["x"])) { panic("taken for the same") }
+  }
+}
+
+test "a share is 32 bytes in small hex" {
+  let p = pake_start("M4X2", station_pair_session("ab", "K7"), counted(3))
+  match share_of_hex(share_hex(p.share())) {
+    Some(b) if same_mac(b, p.share()) => ()
+    _ => panic("not read back")
+  }
+  if share_of_hex("zz") is Some(_) || share_of_hex(share_hex(p.share()).slice(0, 62) + "zz") is Some(_) { panic("read") }
+}

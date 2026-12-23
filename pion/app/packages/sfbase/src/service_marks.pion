@@ -13,7 +13,7 @@ import "utf16"
 // the window shows with only that mark drawn on it (a mark out of sight scrolled into the middle first, the page put
 // back after) and a quote saying where it is.
 //
-// What the page is asked (its scroll, where a mark is) it answers by saying it (`mbuiHost.post`, `p: "shot"`), each
+// What the page is asked (its scroll, where a mark is) it answers by saying it (`invarHost.post`, `p: "shot"`), each
 // step begun by the answer to the one before, the picture taken once the page has said where the mark is: nothing
 // waits on a time.
 
@@ -231,7 +231,7 @@ pub fn page_marks_remove(p : ServicePage, _site : ui::NativeView, n : Int) -> Un
 pub fn shot_ask(k : Int, t : String, expr : String, drawn? : Bool) -> String {
   let drawn = match drawn { Some(v) => v, None => false }
 
-  let say = "mbuiHost.post(JSON.stringify({p:\"shot\",k:\{k},t:\"\{t}\",v:\{expr}}))"
+  let say = "window.invarHost.post(JSON.stringify({p:\"shot\",k:\{k},t:\"\{t}\",v:\{expr}}))"
   if drawn {
     "requestAnimationFrame(()=>requestAnimationFrame(()=>" + say + "))"
   } else {
@@ -424,6 +424,11 @@ pub fn png_size(b : Bytes) -> Option[(Int, Int)] {
 ///|
 /// All the marks drawn: their pictures and quotes into the chat's draft, said so, marking left.
 pub fn shot_done(p : ServicePage, site : ui::NativeView, s : Shooting) -> Unit {
+  // (whose it was gone meanwhile, service_pages_revoke: into no one's draft)
+  if p.closed.untracked() {
+    p.marks.shot = Option::None
+    return
+  }
   let key = p.station + ":" + p.session
   for x in s.pictures {
     draft_give(key, .Marked(x.0, x.1, [x.2], "page"))

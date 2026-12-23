@@ -194,7 +194,7 @@ fn suspend_workspace_actors_in_actor(
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
-    cancel_waiting(owner, key)
+    abandon_waiting(owner, key)
     match owner.active.get(key) {
       Some(r) => {
         owner.suspending.set(key, r.turn)

@@ -1,0 +1,51 @@
+// `linked_chat_agents`: the makers of a linked chat's agents, each once in the order they come, as a mention leads with
+// their marks.
+
+import "base_codec"
+
+fn la_text(raw : Option[String]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(linked_chat_agents(raw, "zh")))
+}
+
+fn la_record(agents : Array[(String, String)]) -> Option[String] {
+  let out : Array[base_codec::Json] = []
+  for a in agents {
+    let fields : Array[(String, base_codec::Json)] = [("key", base_codec::json_str("s-" + out.length().to_string()))]
+    if a.0 != "" { fields.push(("runtime", base_codec::json_str(a.0))) }
+    if a.1 != "" { fields.push(("model", base_codec::json_str(a.1))) }
+    out.push(base_codec::json_obj(fields))
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str("c-1")), ("title", base_codec::json_str("发布清单")), ("agents", base_codec::json_arr(out))])))
+}
+
+fn la_must(got : String, want : String) -> Unit {
+  if got != want {
+    panic("linked_agents_test: got " + got + ", want " + want)
+  }
+}
+
+test "linked_chat_agents: one agent, its maker by its model" {
+  la_must(la_text(la_record([("claude", "claude-opus-5-5")])), "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]")
+}
+
+test "linked_chat_agents: one maker's agents once, the first of them" {
+  la_must(la_text(la_record([("claude", "claude-opus-5-5"), ("claude", "claude-sonnet-5-5"), ("pi", "claude-haiku-5-5")])), "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]")
+}
+
+test "linked_chat_agents: different makers kept in order, every one of them" {
+  la_must(
+    la_text(la_record([("claude", "claude-opus-5-5"), ("codex", "gpt-6.2"), ("agy", "gemini-4-pro"), ("codex", "gpt-6.2-mini"), ("grok", "grok-5")])),
+    "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"},{\"runtime\":\"codex\",\"maker\":\"openai\"},{\"runtime\":\"agy\",\"maker\":\"gemini\"},{\"runtime\":\"grok\",\"maker\":\"xai\"}]",
+  )
+}
+
+test "linked_chat_agents: a model naming no maker keyed by its runtime, one with no runtime left out" {
+  la_must(la_text(la_record([("mar", ""), ("mar", "unknown-1"), ("", "claude-opus-5-5"), ("devin", "")])), "[{\"runtime\":\"mar\"},{\"runtime\":\"devin\"}]")
+}
+
+test "linked_chat_agents: none for an archived chat's missing record, a record with none, or one not JSON" {
+  la_must(la_text(None), "[]")
+  la_must(la_text(la_record([])), "[]")
+  la_must(la_text(Some("{\"id\":\"c-1\"}")), "[]")
+  la_must(la_text(Some("not json")), "[]")
+}

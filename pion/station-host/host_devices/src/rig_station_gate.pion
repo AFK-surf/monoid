@@ -1,0 +1,85 @@
+// Station-level rig authorization gate matching Node `station/src/rig/grants.ts::Grants.stationRefusal`
+// and `station/src/mesh/peer-http.ts::rigAllowed`.
+import "rig_proto"
+import "station_rig"
+
+fn handle_check_rig_station(
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_mod : station_rig::Rig,
+  now_secs : Int64,
+  workspace : String,
+  peer : String,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  if rig_mod.grants.held() {
+    let _ = reply.send(Err("the rig is starting"))
+    return
+  }
+  let rig = match find_rig_for_workspace(rigs, workspace) {
+    Some(r) => r
+    None => {
+      let _ = reply.send(Err(if rigs.length() == 0 { "the rig is starting" } else { "this rig is of another workspace" }))
+      return
+    }
+  }
+  if rig.held {
+    let _ = reply.send(Err("the rig is starting"))
+    return
+  }
+  if rig.owner_retired {
+    let _ = reply.send(Err("this rig's person's own lock was retired"))
+    return
+  }
+  match rig.mode {
+    rig_proto::StationMode::Tasks => ()
+    rig_proto::StationMode::Full => {
+      let _ = reply.send(Ok(()))
+      return
+    }
+  }
+  if rig.open {
+    let _ = reply.send(Ok(()))
+    return
+  }
+  let mut matched = false
+  let mut touched = false
+  for req_id in rig.verified_grants.keys() {
+    match rig.verified_grants.get(req_id) {
+      Some(vg) => {
+        let b = vg.signed.body
+        let until_secs = rig_grant_until_secs(vg)
+        if b.ws == workspace && b.rig == rig.rig_id && b.station == peer && b.device is None && until_secs > now_secs {
+          matched = true
+          if now_secs > vg.last_used_at_secs {
+            vg.last_used_at_secs = now_secs
+            rig.verified_grants.set(req_id, vg)
+            let _ = store.save_rig_grant_last_used(workspace, req_id, now_secs)
+            persist_rig_grant_used_at_json(parent_dir_of(cfg.db_path) + "/rig/grants.json", workspace, req_id, now_secs * 1000L)
+            touched = true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if matched {
+    if touched { rig_mod.grants.reload() }
+    let _ = reply.send(Ok(()))
+    return
+  }
+  let _ = reply.send(Err("no chat of that station has a grant of this one"))
+}
+
+pub fn DevicesService::check_rig_station(
+  self : DevicesService,
+  workspace : String,
+  peer : String,
+) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::CheckRigStation(workspace, peer, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}

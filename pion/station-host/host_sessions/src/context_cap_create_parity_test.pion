@@ -1,0 +1,245 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+test "context cap: stale sessions use a valid profile default or the whole window" {
+  for n in [12000, -1] {
+    ds_must(context_of_run("codex", Some(n), Some(120000)) == Some(120000), "fallback")
+    ds_must(context_of_run("codex", Some(n), None) is None, "whole window")
+    ds_must(context_of_run("codex", None, Some(n)) is None, "bad default")
+  }
+  ds_must(context_of_run("codex", Some(20000000), None) == Some(20000000), "no artificial ceiling")
+  ds_must(context_of_run("claude", Some(50000), Some(120000)) == Some(120000), "CLI minimum")
+  ds_must(context_of_run("codex", Some(16000), None, window=Some(64000)) == Some(16000), "small window")
+  for v in [base_codec::json_int(12000), base_codec::json_num(100000.5)] {
+    let row = lo_row([("key", base_codec::json_str("chat:k")), ("context", v)])
+    let p = lo_profile("cx", "codex", [])
+    ds_must(session_open_fields(row, "codex", p, base_codec::json_int(120000), "/w", 1000).context == Some(120000), "launch")
+  }
+}
+
+test "context cap: preset read and configure discard stale values" {
+  for n in [12000, 50000, 100000, 20000000, 2147483647] {
+    let model = base_codec::json_obj([("model", base_codec::json_str("example")), ("context", base_codec::json_int(n))])
+    let preset = base_codec::json_obj([("id", base_codec::json_str("p")), ("model", model)])
+    let parsed = preset_model_of(model).unwrap_or(base_codec::json_null())
+    let change = match parse_change(base_codec::json_obj([("preset", base_codec::json_str("p"))]), fn() { [preset] }) {
+      Ok(Some(c)) => c
+      _ => panic("preset change missing")
+    }
+    let created = match created_context(base_codec::json_null(), model, Some("codex")) {
+      Ok((v,_)) => base_codec::json_obj([("context", v)])
+      Err(e) => panic(e.message)
+    }
+    for m in [parsed, change, created] {
+      let expected = if n < 32000 { "null" } else { n.to_string() }
+      ds_must(base_codec::json_stringify(prop(m, "context")) == expected, "preset " + n.to_string())
+    }
+  }
+}
+
+test "context cap: reject before local creation, peer creation and RPC" (w : World) {
+  station_sys::set_world(w)
+  let harness = DsHarness::open("context-create")
+  let dir = harness.a.data
+  let db = harness.a.db
+  let now = 1790000000000L
+  // Seed opener session owned by lin@example.com.
+  ds_must(db.run(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,model,created_by,workspace,token,ws,created_at,last_active_at) VALUES('s-opener','chat','thread','claude','cc','opus','lin@example.com',?1,'tok-op','ws1',?2,?2)",
+    [base_codec::json_str(dir + "/sessions/op/workspace"), sql_db::int64_to_json(now - 5000L)],
+  ).is_ok(), "insert opener")
+  let cloud = base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("station", base_codec::json_str("st1"))])
+  let pick_prof = fn(_ws : String, _home : String, rt : String, _m : Option[String]) -> Result[station_drivers::Profile, sql_db::SqlError] {
+    let id = if rt == "codex" { "cx" } else { "cc" }
+    let kind = if rt == "codex" { station_drivers::RuntimeKind::Codex } else { station_drivers::RuntimeKind::Claude }
+    Ok(station_drivers::Profile::default(id, Some(kind), dir + "/homes/" + id))
+  }
+  let mk = fn(p : String) -> Bool { station_sys::mkdir_p(p) }
+  let done_ch : Channel[host_http::Headed] = Channel::new(1)
+  let call = StationTool::{
+    stop: host_runtime::CancelToken::new(),
+    data: dir,
+    assets: "",
+    name: "chat_create",
+    session: "s-opener",
+    workspace: Some("ws1"),
+    args: "{}",
+    id: "2",
+    done: host_http::Pending::headed(done_ch),
+    box: None,
+    plane: None,
+    upkeep: None,
+    xshare: None,
+  }
+  ds_write(harness.b.data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"homes/cc\",\"runtime\":\"claude\",\"models\":[\"opus\"]},{\"id\":\"cx\",\"home\":\"homes/cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}]}")
+  for path in [dir,harness.b.data] {
+    ds_write(path + "/model-catalog.json", "{\"models\":{\"gpt-6-astra\":{\"context\":200000},\"opus\":{\"context\":200000}}}")
+  }
+  let no_preset = fn(_n : String, _ws : Option[String]) -> Option[base_codec::Json] { None }
+  let invalid = [base_codec::json_int(12000), base_codec::json_int(0), base_codec::json_int(-1), base_codec::json_num(100000.5), base_codec::json_str("120000"), base_codec::json_bool(true), base_codec::json_num(2147483648.0), base_codec::json_int(12000)]
+  let mut i = 0
+  for v in invalid {
+    let rt = if i == invalid.length() - 1 { "pi" } else { "claude" }
+    let want = if rt == "pi" { "Only Claude Code" } else { "100000" }
+    let args = cap_create_args(i.to_string(), rt, Some(v))
+    let local = create_chat_in_db(db, dir, "s-opener", args, now, parity_words(), cloud, no_preset, pick_prof, mk)
+    match local {
+      Err(e) => ds_must(e.message.contains(want), e.message)
+      Ok(_) => panic("local accepted " + base_codec::json_stringify(v))
+    }
+    match peer_create(w, harness.b.remoting, cloud, "ws1", "station-A", args) {
+      Err(e) => ds_must(e.message.contains(want), e.message)
+      Ok(_) => panic("peer accepted invalid context")
+    }
+    let sent = create_peer_chat_with(
+      call, cloud, "ws1", args,
+      fn(_n : String) -> Result[String, String] { Ok("station-B") },
+      fn(_n : String) -> Option[base_codec::Json] { None },
+      fn(_s : String, _body : base_codec::Json) -> Result[base_codec::Json, String] { panic("invalid request sent") },
+      fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+      now,
+    )
+    match sent { Err(e) => ds_must(e.contains(want), e); Ok(_) => panic("invalid request sent") }
+    i = i + 1
+  }
+  for store in [db, harness.b.db] {
+    ds_must(store.first("SELECT child FROM opened_chats LIMIT 1", []) is Ok(None), "no chat created")
+  }
+  for rt in ["codex", "claude"] {
+    let small = cap_create_args("small",rt,Some(base_codec::json_int(if rt == "codex" { 12000 } else { 50000 })))
+    match created_context(small,base_codec::json_null(),Some(rt),data=dir) {
+      Err(e) => ds_must(e.message.contains(field(small,"model")) && e.message.contains("200000") && e.message.contains("30% is 60000") && e.message.contains(if rt == "codex" { "32000" } else { "100000" }),e.message)
+      Ok(_) => panic("low context")
+    }
+    for cap in [Some(base_codec::json_int(20000000)), Some(base_codec::json_int(120000)), Some(base_codec::json_null()), None] {
+      let key = i.to_string()
+      let args = cap_create_args(key, rt, cap)
+      match create_chat_in_db(db, dir, "s-opener", args, now, parity_words(), cloud, no_preset, pick_prof, mk) {
+        Err(e) => panic(e.message)
+        Ok(_) => ()
+      }
+      match peer_create(w, harness.b.remoting, cloud, "ws1", "station-A", args) {
+        Err(e) => panic(e.message)
+        Ok(_) => ()
+      }
+      for store in [db, harness.b.db] {
+        let row = htsc_first(store, "SELECT s.context FROM sessions s JOIN opened_chats o ON o.child=s.key WHERE o.key=?1", [base_codec::json_str(key)])
+        ds_must(base_codec::json_stringify(sql_db::row_val(row, "context")) == base_codec::json_stringify(cap.unwrap_or(base_codec::json_null())), "stored context")
+      }
+      i = i + 1
+    }
+  }
+  let config_db = configure_store()
+  for n in [50000,60000,20000000] {
+    let args = cap_create_args("warn-" + n.to_string(),"codex",Some(base_codec::json_int(n)))
+    let local = match create_chat_in_db(db,dir,"s-opener",args,now,parity_words(),cloud,no_preset,pick_prof,mk) { Ok(s) => s; Err(e) => panic(e.message) }
+    let remote = match peer_create(w,harness.b.remoting,cloud,"ws1","station-A",args) { Ok(v) => v; Err(e) => panic(e.message) }
+    let sent = create_peer_chat_with(
+      call, cloud, "ws1", args,
+      fn(_n : String) -> Result[String, String] { Ok("station-B") },
+      fn(_n : String) -> Option[base_codec::Json] { None },
+      fn(_s : String, _body : base_codec::Json) -> Result[base_codec::Json, String] { Ok(remote) },
+      fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+      now,
+    )
+    let reply = match sent { Ok(s) => s; Err(e) => panic(e) }
+    let configured = match configure_here_with_effect(config_db,test_cloud(),Some("ws1"),"me",base_codec::json_obj([("runtime",prop(args,"runtime")),("model",prop(args,"model")),("context",prop(args,"context"))]),now,no_presets,test_picker([]),data=dir) {
+      Ok((_,out,_,_)) => out
+      Err(e) => panic(e.message)
+    }
+    ds_must(context_default_of(prop(prop(configured,"after"),"context")) == Some(n),"configured")
+    for s in [local,field(remote,"contextWarning"),reply,field(configured,"contextWarning")] {
+      ds_must(s.contains("25% (<30%) of gpt-6-astra's 200000-token window") == (n == 50000),s)
+      if n >= 60000 { ds_must(!s.contains("Warning:"),s) }
+    }
+  }
+  config_db.close()
+  // The opener's runtime is only a hint when the peer will choose.
+  ds_must(db.exec("UPDATE sessions SET runtime='pi' WHERE key='s-opener'").is_ok(), "opener runtime")
+  let auto = base_codec::json_obj([
+    ("station", base_codec::json_str("station-B")), ("for", base_codec::json_str("me")),
+    ("text", base_codec::json_str("hello")), ("key", base_codec::json_str("auto")),
+    ("context", base_codec::json_int(120000)),
+  ])
+  let sent = create_peer_chat_with(
+    call, cloud, "ws1", auto,
+    fn(_n : String) -> Result[String, String] { Ok("station-B") },
+    fn(_n : String) -> Option[base_codec::Json] { None },
+    fn(_s : String, body : base_codec::Json) -> Result[base_codec::Json, String] {
+      ds_must(prop(body, "choose") is Bool(true) && prop(body, "runtimeGiven") is Bool(false), "target chooses")
+      ds_must(context_default_of(prop(body, "context")) == Some(120000), "forward cap")
+      Err("reached peer")
+    },
+    fn(_t : PeerChatTarget, _from : base_codec::Json, _wd : String) -> Result[Unit, String] { Ok(()) },
+    now,
+  )
+  match sent { Err(e) => ds_must(e == "reached peer", e); Ok(_) => panic("missing peer response") }
+  harness.close()
+}
+
+fn cap_create_args(key : String, rt : String, cap : Option[base_codec::Json]) -> base_codec::Json {
+  let fields = [
+    ("session", base_codec::json_str("s-opener")), ("method", base_codec::json_str("session.create")),
+    ("station", base_codec::json_str("station-B")), ("for", base_codec::json_str("me")),
+    ("text", base_codec::json_str("hello")), ("key", base_codec::json_str(key)),
+    ("runtime", base_codec::json_str(rt)), ("model", base_codec::json_str(if rt == "codex" { "gpt-6-astra" } else { "opus" })),
+  ]
+  match cap { Some(v) => fields.push(("context", v)); None => () }
+  base_codec::json_obj(fields)
+}
+
+test "context cap: suffixes, coded refusals and profile defaults" (w : World) {
+  station_sys::set_world(w)
+  let harness = DsHarness::open("context-windows")
+  let data = harness.a.data
+  let model = "claude-opus-5-5[1m]"
+  ds_write(data + "/model-catalog.json","{\"models\":{\"claude-opus-5-5\":{\"context\":200000}}}")
+  let profile = test_args("{\"models\":[\"claude-opus-5-5[1m]\",\"claude-opus-5-5[64k]\",\"custom-model[1m]\",\"other[500K]\"]}")
+  let windows = prop(catalog_context_caps(data,[profile]),"windows")
+  ds_must(json_whole(prop(windows,model)) == Some(1000000) && json_whole(prop(windows,"claude-opus-5-5[64k]")) == Some(200000),"larger window")
+  ds_must(json_whole(prop(windows,"custom-model[1m]")) == Some(1000000) && json_whole(prop(windows,"other[500K]")) == Some(500000),"unknown models")
+  ds_must(model_window(None,"custom[2M]") == Some(2000000),"no catalog")
+  for suffix in ["[0m]","[1.5m]","[2148m]","[99999999999999999999k]","[1m]x"] {
+    ds_must(model_window(None,"custom" + suffix).is_none(),suffix)
+  }
+  let cap = base_codec::json_int(250000)
+  let window = context_window(data,model,cap)
+  ds_must(low_context_warning(model,window,cap).unwrap_or("").contains("25% (<30%)"),"25% warning")
+  ds_must(low_context_warning(model,window,base_codec::json_int(300000)).is_none(),"at 30%")
+  let no_preset = fn(_s : String) -> Option[base_codec::Json] { None }
+  let small = test_args("{\"context\":12000}")
+  match parse_open_local_options("pi",small,no_preset) {
+    Err(e) => ds_must(e.key == "station.session.contextRuntimes",e.key)
+    Ok(_) => panic("pi accepted a limit")
+  }
+  match parse_open_local_options("claude",small,no_preset,req_model=Some(model),data~) {
+    Err(e) => {
+      let body = open_err_reply(parity_words(),e).body
+      ds_must(e.key == "station.session.contextTooSmall" && body.contains("1000000") && body.contains("300000") && body.contains(model),body)
+    }
+    Ok(_) => panic("Claude minimum")
+  }
+  ds_must(preset_context(test_args("{\"runtime\":\"claude\",\"context\":99999}")) is Null,"Claude preset")
+  ds_must(json_whole(preset_context(test_args("{\"runtime\":\"codex\",\"context\":99999}"))) == Some(99999),"Codex preset")
+  let db = configure_store()
+  let cfg = test_args("{\"profiles\":[{\"id\":\"p-claude\",\"model\":\"custom-model[1m]\"}]}")
+  let change = fn(args : String) -> Result[base_codec::Json,sql_db::SqlError] {
+    let (_,out,_,_) = configure_here_with_effect(db,test_cloud(),Some("ws1"),"me",test_args(args),1000L,no_presets,test_picker([]),data~,cfg~)?
+    Ok(out)
+  }
+  let switched = match change("{\"model\":\"claude-opus-5-5[1m]\"}") { Ok(v) => v; Err(e) => panic(e.message) }
+  ds_must(field(switched,"contextWarning").contains("20% (<30%)"),"model change keeps cap")
+  ds_must(db.exec("UPDATE sessions SET model=NULL WHERE key='me'").is_ok(),"use profile")
+  let by_profile = match change("{\"context\":250000}") { Ok(v) => v; Err(e) => panic(e.message) }
+  ds_must(field(by_profile,"contextWarning").contains("custom-model[1m]"),"profile model warning")
+  match change("{\"context\":12000}") {
+    Err(e) => ds_must(e.message.contains("custom-model[1m]") && e.message.contains("1000000") && e.message.contains("300000"),e.message)
+    Ok(_) => panic("profile model minimum")
+  }
+  db.close()
+  harness.close()
+}

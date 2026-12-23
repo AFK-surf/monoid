@@ -1,0 +1,286 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn crr_event(thread : String, rt : String, mention : Bool = true) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "feishu", connect_id: "gpt", workspace: "ws1", surface: "feishu", channel: "oc_1",
+    thread_ts: thread, message_ts: thread, author: "u1", text: "hi", attachments: None,
+    is_mention: mention, bind_runtime: rt, bind_profile: "", explicit_runtime: "", explicit_model: "",
+    ack: None, files_json: "", quoted: "", from_bot: false,
+  }
+}
+
+fn crr_job(
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  data : String,
+  ev : host_connects::ConnectInboundEvent,
+  existing_target : String,
+  raw_allow : Array[String],
+  runtime : String,
+  hand_to : String = "",
+  next : RouteNext = RouteNext::Single,
+  attempt : Int = 0,
+  unconfirmed : Bool = false,
+) -> PeerConnectRouteJob {
+  let rkey = thread_route_key(ev.connect_id, ev.channel, ev.thread_ts)
+  PeerConnectRouteJob::{
+    plane, stop: host_runtime::CancelToken::new(), box, data, home_ws: "ws1",
+    here: "station-h", ws: "ws1", connect_id: ev.connect_id, kind: ev.kind,
+    existing_target, is_message: true, is_mention: ev.is_mention, auto_mode: false,
+    raw_allow: raw_allow.to_imm(), route_key: rkey, routed_ts: ev.thread_ts,
+    request: "{\"method\":\"connect.event\"}",
+    local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()),
+    ev, on_done: None, groups: None, plugins: None,
+    policy: SchedPolicy::none(), runtime, model: "", here_refused: "",
+    unconfirmed, hand_to, attempt, next, dropping: false,
+  }
+}
+
+test "enabled_runtimes_in filters disabled, disabledRuntimes, withheld, and borrowed workspaces" {
+  let cfg = match base_codec::json_parse("{\"disabledRuntimes\":[\"pi\"],\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"apiKey\":\"sk-1\"}},{\"id\":\"p-disabled\",\"runtime\":\"codex\",\"enabled\":false,\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-withheld\",\"runtime\":\"agy\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-borrowed\",\"runtime\":\"codex\",\"share\":{\"borrowed\":true,\"workspaces\":[\"ws2\"]},\"access\":{\"kind\":\"subscription\"}}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse cfg: " + e)
+  }
+  let ws1 = enabled_runtimes_in(cfg, Some("ws1"), "ws1")
+  debug_assert(ws1 == ["agy", "claude", "dsh", "mar"], "ws1 runtimes: " + ws1.join(","))
+
+  let ws2 = enabled_runtimes_in(cfg, Some("ws1"), "ws2")
+  debug_assert(ws2 == ["claude", "codex", "dsh", "mar"], "ws2 runtimes: " + ws2.join(","))
+}
+
+test "station_supports_runtime checks runtimes, falls back to accountSummary, and fails open for legacy" {
+  let parse = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(v) => v; Err(e) => panic(e) } }
+
+  debug_assert(!station_supports_runtime(parse("{\"runtimes\":[\"claude\"]}"), "codex"), "missing runtime returns false")
+  debug_assert(!station_supports_runtime(parse("{\"runtimes\":[]}"), "codex"), "empty runtimes returns false")
+  debug_assert(station_supports_runtime(parse("{\"runtimes\":[\"claude\",\"codex\"]}"), "codex"), "matching runtime returns true")
+  debug_assert(station_supports_runtime(parse("{\"runtimes\":[]}"), ""), "empty target runtime always true")
+
+  debug_assert(!station_supports_runtime(parse("{\"scheduling\":{\"accountSummary\":[{\"runtime\":\"claude\"}]}}"), "codex"), "accountSummary without codex")
+  debug_assert(station_supports_runtime(parse("{\"scheduling\":{\"accountSummary\":[{\"runtime\":\"codex\"}]}}"), "codex"), "accountSummary with runtime=codex")
+  debug_assert(station_supports_runtime(parse("{\"scheduling\":{\"accountSummary\":[{\"runtimes\":[\"claude\",\"codex\"]}]}}"), "codex"), "accountSummary with runtimes array")
+  debug_assert(!station_supports_runtime(parse("{\"scheduling\":{\"accountSummary\":[]}}"), "codex"), "empty accountSummary")
+
+  debug_assert(station_supports_runtime(parse("{\"sessions\":true,\"load\":{\"running\":{\"turns\":0}}}"), "codex"), "legacy describe fails open")
+}
+
+test "own_described includes published host_runtimes_in for workspace" {
+  let plane = host_mesh::PlaneInbox::new()
+  let before = own_described(plane, true, ws="ws1")
+  debug_assert(base_codec::json_get(before, "runtimes").is_none(), "omitted before publish")
+
+  let _ = plane.set_host_account_summary("{\"summaries\":{\"ws1\":[]},\"runtimes\":{\"ws1\":[\"claude\",\"codex\"]}}")
+  let after = own_described(plane, true, ws="ws1")
+  match base_codec::json_get(after, "runtimes") {
+    Some(v) => debug_assert(base_codec::json_stringify(v) == "[\"claude\",\"codex\"]", "own_described runtimes: " + base_codec::json_stringify(v))
+    None => panic("expected runtimes in own_described")
+  }
+}
+
+test "peer_connect_missing_runtime_refusal defaults empty runtime to claude, skips edits, and refuses missing profiles in DB" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-refuse")
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let now = 1800000000000L
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"p-claude\",\"name\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"homes/p-claude\",\"access\":{\"kind\":\"subscription\"}}]}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  // Empty runtime defaults to "claude" (present -> allowed); codex is missing -> refused; slack-edit -> allowed.
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.1", ""), now) == "", "empty runtime defaults to claude")
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", crr_event("1.2", "codex"), now) == "no profile to run on", "missing codex refused")
+  let edit_ev = host_connects::ConnectInboundEvent::{ ..crr_event("1.3", "codex"), kind: "slack-edit" }
+  debug_assert(peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), "ws1", edit_ev, now) == "", "slack-edit bypasses check")
+
+  let req = match base_codec::json_parse("{\"connect\":{\"id\":\"gpt\",\"origin\":\"station-h\"},\"described\":{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"team\":\"\",\"requireMention\":true,\"bind\":{\"runtime\":\"codex\"}},\"event\":{\"type\":\"message\",\"message\":{\"channel\":\"oc_1\",\"threadTs\":\"100.1\",\"ts\":\"100.1\",\"user\":\"u1\",\"text\":\"hi\",\"addressed\":true}}}") {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let account = fn(ev : host_connects::ConnectInboundEvent, _bind : base_codec::Json) -> (Option[InboundRun], String) {
+    let why = peer_connect_missing_runtime_refusal(db, owner, cfg, Some("ws1"), ev.workspace, ev, now)
+    if why != "" { return (None, why) }
+    (None, "")
+  }
+  let made : Array[String] = []
+  let res = handle_connect_event_db(db, dir, "station-a", Some("ws1"), 1800000000000L, "station-h", "ws1", req, account=Some(account), made~)
+  match res {
+    Err(e) => {
+      debug_assert(e == CONNECT_REFUSED + "no profile to run on", "expected refused error, got: " + e)
+      debug_assert(!may_have_taken_connect_error(e), "refused must not be may_have_taken")
+      debug_assert(connect_station_said_no(e), "refused must be connect_station_said_no")
+    }
+    Ok(_) => panic("expected refusal when codex profile is missing")
+  }
+  debug_assert(made.length() == 0, "no session made on refusal")
+  debug_assert(db.first("SELECT 1 FROM sessions LIMIT 1", []) is Ok(None), "sessions table stays empty")
+  debug_assert(db.first("SELECT 1 FROM threads LIMIT 1", []) is Ok(None), "threads table stays empty")
+}
+
+test "account_summaries_text publishes per-workspace runtimes map" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-summary")
+  let db = sched_db()
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud = "{\"station\":\"station-a\",\"workspace\":\"ws1\",\"joined\":[{\"workspace\":\"ws2\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), 384), "write cloud.json")
+  let cfg = "{\"profiles\":[{\"id\":\"p-claude\",\"runtime\":\"claude\",\"home\":\"h1\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-codex\",\"runtime\":\"codex\",\"home\":\"h2\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "write config.json")
+  let owner = wt_test_owner(dir)
+  let raw = match account_summaries_text(Some(w), db, owner, 1800000000000L) {
+    Some(s) => s
+    None => panic("expected account_summaries_text Some")
+  }
+  let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(e) }
+  let rts = prop(parsed, "runtimes")
+  debug_assert(base_codec::json_stringify(prop(rts, "ws1")) == "[\"claude\",\"codex\",\"mar\"]", "ws1 runtimes: " + base_codec::json_stringify(prop(rts, "ws1")))
+  debug_assert(base_codec::json_stringify(prop(rts, "ws2")) == "[\"claude\"]", "ws2 runtimes: " + base_codec::json_stringify(prop(rts, "ws2")))
+}
+
+test "PeerConnectRouteJob filters by runtime, fails over on CONNECT_REFUSED, blocks single-station fallback, and reroutes stale pins" (w : World) {
+  station_sys::set_world(w)
+  let dir = sched_scratch("crr-route-job")
+  let plane = host_mesh::PlaneInbox::new()
+  let _ = plane.set_host_account_summary("{\"summaries\":{\"ws1\":[]},\"runtimes\":{\"ws1\":[\"claude\"]}}")
+  let done_flag = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let roster_json = match base_codec::json_parse("{\"stations\":[{\"id\":\"station-h\",\"name\":\"holder\"},{\"id\":\"station-a\",\"name\":\"idle-a\"},{\"id\":\"station-b\",\"name\":\"busy-b\"}]}") {
+        Ok(v) => v
+        Err(e) => panic(e)
+      }
+      let desc_a = match base_codec::json_parse("{\"sessions\":true,\"acceptAutoChats\":true,\"runtimes\":[\"claude\"],\"load\":{\"running\":{\"turns\":0}}}") {
+        Ok(v) => v
+        Err(e) => panic(e)
+      }
+      let desc_b = match base_codec::json_parse("{\"sessions\":true,\"acceptAutoChats\":true,\"runtimes\":[\"claude\",\"codex\"],\"load\":{\"running\":{\"turns\":3}}}") {
+        Ok(v) => v
+        Err(e) => panic(e)
+      }
+      let ok_ans = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+      while done_flag.load() == 0 {
+        match plane.recv_next(20L) {
+          Ok(Some(host_mesh::PlaneMessage::List(_, _, reply))) => reply.tell(Ok(host_mesh::PeerAnswer::of(roster_json, None)))
+          Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => reply.tell(Ok(host_mesh::PeerAnswer::of(roster_json, None)))
+          Ok(Some(host_mesh::PlaneMessage::Ask(_, peer, req_str, _, _, reply))) => {
+            if req_str.contains("\"describe\"") {
+              if peer == "station-a" {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(desc_a, None)))
+              } else {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(desc_b, None)))
+              }
+            } else if peer == "station-full" || peer == "station-full-2" {
+              reply.tell(Err(CONNECT_REFUSED + CONNECT_FULL))
+            } else if peer == "station-a" {
+              reply.tell(Err(CONNECT_REFUSED + "no profile to run on"))
+            } else {
+              reply.tell(Ok(host_mesh::PeerAnswer::of(ok_ans, None)))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+
+    let cache = host_plugins::CompiledSchedCache::new()
+    let mk_box = fn() -> host_runtime::Mailbox[Request] {
+      let res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+      match res { Ok(b) => b; Err(e) => panic(e) }
+    }
+
+    // (a) Multi-station Ranked: station-a (idle, claude-only) skipped; chooses station-b (busy, has codex).
+    let box1 = mk_box()
+    let ev1 = crr_event("600.1", "codex")
+    crr_job(plane, box1, dir, ev1, "", ["station-a", "station-b"], "codex").run(w, cache)
+    match box1.try_recv() {
+      Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "expected station-b, got: " + st)
+      _ => panic("expected ConnectRouteChosen for station-b")
+    }
+    let _ = take_route_chosen_job(thread_route_key("gpt", "oc_1", "600.1"))
+
+    // (b) P1-2: Single-station manual allowlist receiving CONNECT_REFUSED refuses local fallback.
+    let box2 = mk_box()
+    let ev2 = crr_event("600.2", "codex")
+    crr_job(plane, box2, dir, ev2, "", ["station-a"], "codex", hand_to="station-a", next=RouteNext::Single, attempt=1).run(w, cache)
+    let rkey2 = thread_route_key("gpt", "oc_1", "600.2")
+    match box2.try_recv() {
+      Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, should_drop, _))) => {
+        debug_assert(st == "" && should_drop, "single refusal must drop mark and not pin")
+        debug_assert(take_settled_local_item(rkey2).is_none(), "single refusal must NOT fall back locally")
+      }
+      _ => panic("expected ConnectRouteSettled for single refusal")
+    }
+
+    // (c1) Confirmed pin (unconfirmed: false) on station-a receiving CONNECT_REFUSED: keeps pin, does not ack, does not reroute.
+    let box3 = mk_box()
+    let ack3 : Channel[Bool] = Channel::new(2)
+    let ev3 = host_connects::ConnectInboundEvent::{ ..crr_event("600.3", "codex", mention=true), ack: Some(ack3) }
+    crr_job(plane, box3, dir, ev3, "station-a", ["station-a", "station-b"], "codex", unconfirmed=false).run(w, cache)
+    let rkey3 = thread_route_key("gpt", "oc_1", "600.3")
+    match box3.try_recv() {
+      Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, should_drop, _))) => {
+        debug_assert(st == "" && !should_drop, "confirmed pin must NOT be dropped on CONNECT_REFUSED")
+        debug_assert(take_settled_local_item(rkey3).is_none(), "confirmed pin must NOT fall back locally")
+      }
+      _ => panic("expected ConnectRouteSettled preserving confirmed pin")
+    }
+    debug_assert(ack3.try_recv() == Ok(Some(false)), "confirmed pin refusal must ack false")
+
+    // (c2) Unconfirmed pin (unconfirmed: true) on station-a receiving CONNECT_REFUSED: drops pin and reroutes to station-b.
+    let box3b = mk_box()
+    let ev3b = crr_event("600.3b", "codex", mention=true)
+    crr_job(plane, box3b, dir, ev3b, "station-a", ["station-a", "station-b"], "codex", unconfirmed=true).run(w, cache)
+    match box3b.try_recv() {
+      Ok(Some(Request::ConnectRouteChosen(_, _, _, _, st, _))) => debug_assert(st == "station-b", "unconfirmed pin must reroute to station-b, got: " + st)
+      _ => panic("expected ConnectRouteChosen for unconfirmed pin reroute")
+    }
+    let _ = take_route_chosen_job(thread_route_key("gpt", "oc_1", "600.3b"))
+
+    // (d) All reachable stations (including here) lack codex -> refuses local fallback.
+    let box4 = mk_box()
+    let ev4 = crr_event("600.4", "codex")
+    crr_job(plane, box4, dir, ev4, "", ["station-h", "station-a"], "codex").run(w, cache)
+    let rkey4 = thread_route_key("gpt", "oc_1", "600.4")
+    match box4.try_recv() {
+      Ok(Some(Request::ConnectRouteSettled(_, _, _, _, st, _, _))) => {
+        debug_assert(st == "", "must not pin when all lack codex")
+        debug_assert(take_settled_local_item(rkey4).is_none(), "must NOT fall back to here when here lacked codex")
+      }
+      _ => panic("expected ConnectRouteSettled when all stations lack codex")
+    }
+
+    // The real router may still see both full stations in the spillover world.
+    // Neither may receive another attempt in this placement.
+    let sp = handoff_test_plugins(dir)
+    let tools = host_plugins::PluginTools::new(dir,host_plugins::SyncBox::new())
+    let policy = sched_kept(HANDOFF_ROUTER_POLICY)
+    let pool = ["station-h","station-full"]
+    let events = mk_box()
+    let base = crr_job(plane,events,dir,crr_event("600.5","claude"),"",pool,"claude")
+    let job = PeerConnectRouteJob::{..base,policy,plugins:Some(tools),here_refused:CONNECT_REFUSED + CONNECT_FULL}
+    job.place_among(w,sched_j(HANDOFF_ROUTER_POLICY),pool,[("station-h",handoff_test_peer()),("station-full",handoff_test_peer())],[],Some(sp))
+    debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteChosen(_,_,_,_,"station-full",_))),"try the peer once")
+    let chosen = match take_route_chosen_job(job.route_key) { Some(j) => j; None => panic("missing peer") }
+    debug_assert(chosen.next is Policy(_,_,ids) && ids.to_array() == ["station-h"],"local refusal carried")
+    chosen.hand_off(w,cache)
+    debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteSettled(_,_,_,_,"",_,_))) && take_route_chosen_job(job.route_key).is_none(),"both full: stop")
+    let auto_base = crr_job(plane,events,dir,crr_event("600.6","claude"),"",[],"claude")
+    let auto_job = PeerConnectRouteJob::{..auto_base,auto_mode:true,policy,plugins:Some(tools)}
+    auto_job.place_among(w,sched_j(HANDOFF_ROUTER_POLICY),[],[("station-full",handoff_test_peer()),("station-full-2",handoff_test_peer())],[],Some(sp))
+    for expected in ["station-full","station-full-2"] {
+      debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteChosen(_,_,_,_,id,_))) && id == expected,"auto placement: " + expected)
+      let next = match take_route_chosen_job(auto_job.route_key) { Some(j) => j; None => panic("missing auto peer") }
+      next.hand_off(w,cache)
+    }
+    debug_assert(events.try_recv() is Ok(Some(Request::ConnectRouteSettled(_,_,_,_,"",_,_))) && take_route_chosen_job(auto_job.route_key).is_none(),"auto: both peers full")
+    debug_assert(sp.done().length() == 0,"router freed")
+    done_flag.store(1)
+  })
+}

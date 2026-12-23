@@ -1,0 +1,122 @@
+import "base_codec"
+import "present"
+import "protocol"
+import "words"
+import "views"
+import "store"
+
+struct SearchWindow {
+  limit : Int
+  skip : Int
+  fetch : Int
+  offset : Int
+}
+
+fn search_window(topic : protocol::Topic) -> SearchWindow {
+  let single = search_kind(topic).is_some()
+  let limit = match topic.param("limit") {
+    Some(base_codec::Json::Num(n, _)) if single => if n < 1.0 { 1 } else if n > 200.0 { 200 } else { n.to_int() }
+    Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int()
+    _ => if single { 50 } else { 5 }
+  }
+  let offset = match topic.param("offset") {
+    Some(base_codec::Json::Num(n, _)) if single && n > 0.0 => if n > 2147483647.0 { 2147483647 } else { n.to_int() }
+    _ => 0
+  }
+  if offset > 200 - limit {
+    SearchWindow::{ limit, skip: 0, fetch: limit, offset }
+  } else {
+    SearchWindow::{ limit, skip: offset, fetch: limit + offset, offset: 0 }
+  }
+}
+
+fn search_page(rows : Array[base_codec::Json], skip : Int, limit : Int) -> Array[base_codec::Json] {
+  if skip == 0 { return search_take(rows, limit) }
+  let out : Array[base_codec::Json] = []
+  for i in skip..<rows.length() {
+    if out.length() >= limit { break }
+    out.push(rows[i])
+  }
+  out
+}
+
+struct SearchFilters {
+  query : words::ParsedQuery
+  exclude_archived : Bool
+  me : String
+  sub : String
+}
+
+fn SearchFilters::accepts_sender(self : SearchFilters, row : base_codec::Json, kind : String, by : String, author : String) -> Bool {
+  let message = kind == "message"
+  let chat = kind == "chat"
+  for name in self.query.from {
+    // non-ui: aliases typed in a search query
+    let mine = name == "me" || name == "我"
+    if message {
+      if mine {
+        if author == "" || !((self.me != "" && views::search_fold(author) == views::search_fold(self.me)) || author == self.sub) { return false }
+      } else if !views::search_fold(by).contains(name) && !views::search_fold(author).contains(name) { return false }
+    } else if chat {
+      if mine {
+        if !present::cj_true(row,"mine") { return false }
+      } else {
+        let mut found = false
+        for agent in present::cj_arr(row,"agents") {
+          let label = match agent { base_codec::Json::Str(s) => s; _ => present::cj_text(agent,"name").unwrap_or(search_text(agent,"agentText")) }
+          if views::search_fold(label).contains(name) { found = true; break }
+        }
+        if !found { return false }
+      }
+    } else { return false }
+  }
+  true
+}
+
+fn SearchFilters::accepts(
+  self : SearchFilters, row : base_codec::Json, kind : String, remote : Bool = false,
+  body : String = "", by : String = "", author : String = "", defer_author : Bool = false,
+) -> Bool {
+  let q = self.query
+  if !self.exclude_archived && !q.has_operators { return true }
+  let chat = kind == "chat"
+  let message = kind == "message"
+  let parent = if message && !remote { present::cj_at(row,"chat") } else { row }
+  if self.exclude_archived && (chat || message) && present::cj_true(parent,"archived") { return false }
+  if !q.has_operators { return true }
+  if q.after_ms.is_some() || q.before_ms.is_some() {
+    let at = search_n(row, if remote { "at" } else if chat { "lastActiveAt" } else { "createdAt" }).to_int64()
+    if at <= 0L || at < q.after_ms.unwrap_or(0L) || (q.before_ms is Some(end) && at >= end) { return false }
+  }
+  let title = search_text(row,"title")
+  let room = if chat { title } else if message && !remote { search_text(parent,"title") } else { search_text(row,"chatTitle") }
+  for name in q.in_chat {
+    if !views::search_fold(room).contains(name) && words::pinyin_match(room,name).is_none() { return false }
+  }
+  if !defer_author && !q.from.is_empty() && !self.accepts_sender(row,kind,by,author) { return false }
+  if q.phrases.is_empty() && q.excludes.is_empty() { return true }
+  let text = views::search_fold(if message && !remote { body } else { search_text(row,"text") })
+  let title = views::search_fold(title)
+  let room = views::search_fold(room)
+  if words::query_excludes_hit(text,q.excludes) || words::query_excludes_hit(title,q.excludes) || words::query_excludes_hit(room,q.excludes) { return false }
+  for phrase in q.phrases {
+    if !words::query_phrases_match(text,[phrase]) && (message || !words::query_phrases_match(title,[phrase])) { return false }
+  }
+  true
+}
+
+// ChatItem drops mine and the numeric activity timestamp. Check the indexed
+// record before shaping it, including for a peer workspace.
+fn search_chat_predicate(filters : Option[SearchFilters], lang : String) -> Option[(store::SearchChatHit, base_codec::Json) -> Bool] {
+  guard filters is Some(filter) else { return None }
+  if !filter.query.has_operators && !filter.exclude_archived { return None }
+  Some(fn(hit : store::SearchChatHit, doc : base_codec::Json) {
+    if filter.exclude_archived && hit.archived != 0 { return false }
+    if !filter.query.has_operators { return !present::cj_true(doc,"archived") }
+    let row = search_fields(doc,[
+      ("title",base_codec::json_str(views::chat_row_title_opt(doc,lang).unwrap_or(""))),
+      ("lastActiveAt",base_codec::json_int64(hit.last_active)),
+    ])
+    filter.accepts(row,"chat")
+  })
+}

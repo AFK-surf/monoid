@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "halt"
 import "motion"
 import "settings"
 import "sf"
@@ -16,7 +15,7 @@ import "view"
 
 ///|
 /// The app over the settings' fixture, a page of them open (by its name, @settings.route_of); `shows`: a fixture mode
-/// of the settings' (MBUI_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
+/// of the settings' (STILLFAIL_FIXTURE=settings-…) whose page this is, as it sets its fixture up (a step of a flow).
 fn settings_tester(page : String, mode? : String, shows? : String, platform? : Int, w? : Double, h? : Double) -> ui::Tester {
   let mode = match mode { Some(v) => v, None => "settings" }
   let shows = match shows { Some(v) => v, None => "" }
@@ -128,7 +127,7 @@ test "settings: the account, the workspace's rows and how each stands, this devi
   // a tap on the account's card: the account
   t.tap_text("lin@example.com")
   t.run_for(ui::move_most_ms)
-  if !(t.find("lin@example.com · Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
+  if !(t.find("Google 账号") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:118: expected true") }
   if !(t.find("Chrome · macOS") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:119: expected true") }
   // the bottom bar going out of the way, on its own springs and glides, to where it rests
   t.run_for(bar.rest() - t.time())
@@ -181,9 +180,25 @@ test "settings: 关于 says the build, as Android's versionName (0.1.<build>), i
     if !(t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:168: expected true") }
     t.tap_text("关于")
     t.run_for(ui::move_most_ms)
-    if !(t.find("still.fail " + case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
+    if !(t.find("still.fail") is Some(_) && t.find(case.1) is Some(_)) { panic("assertion failed at settings_wbtest.mbt:171: expected true") }
     if !(t.find("更新日志") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:172: expected true") }
   }
+}
+
+///|
+test "settings: web host falls back to stillfail.page.build when app_version is 0" {
+  new_run()
+  let src = sffixture::fixture("settings")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=2600.0, app_version=0, loc="src/sfapp/settings_wbtest_test.pion@stillfail")
+  t.set_app_said("stillfail.page.build", "0.1.14803")
+  sfbase::open_setting("home")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on settings home") }
+  t.tap_text("关于")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("0.1.14803") is Some(_)) { panic("expected web build version on about page") }
+  t.set_app_said("stillfail.page.build", "")
 }
 
 ///|
@@ -396,7 +411,7 @@ test "usage: the totals, the days, 30 天 picked" {
   if !(t.find("26%") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:377: expected true") }
   t.tap_text("30 天")
   if !(t.find("$486") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:379: expected true") }
-  // (not idle yet: a Ctx::spring still moves, till mbui#25 declares its end)
+  // (not idle yet: a Ctx::spring still moves, till Invar declares a spring's end)
 }
 
 ///|
@@ -522,19 +537,6 @@ test "a Google subscription's page has the switch for filling in its quota from 
   if !(said(on).contains("关闭后将只用")) { panic("assertion failed at settings_wbtest.mbt:536: " + said(on)) }
   let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
   if !(claude.find("直接调用 Google 接口查额度") is Option::None) { panic("assertion failed at settings_wbtest.mbt:538: expected true") }
-}
-
-///|
-test "a Google subscription's page has the switch for early reconnect when stalled; a Claude one's does not" {
-  let said = fn(t : ui::Tester) { collections::arr_map(t.words(), fn(w) { w.0 }).join("") }
-  let off = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google", h=1600.0)
-  if !(off.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (off)") }
-  if !said(off).contains("对话 4 分钟没有进展也会自动重开") || !said(off).contains("要等满 15 分钟才会中止") { panic("expected agyFastResetOff note: " + said(off)) }
-  let on = settings_tester("profile:ws1/st1#gp", shows="settings-profile-google-fast-reset", h=1600.0)
-  if !(on.find("透明代理 · 卡住时提前重连") is Some(_)) { panic("expected agyFastReset row on Google subscription (on)") }
-  if !said(on).contains("正在 station 上为 Antigravity 运行透明代理") || !said(on).contains("对话 4 分钟没有进展会自动重开") { panic("expected agyFastResetOn note: " + said(on)) }
-  let claude = settings_tester("profile:ws1/st1#cc", shows="settings-profile", h=1600.0)
-  if !(claude.find("透明代理 · 卡住时提前重连") is Option::None) { panic("Claude subscription must not show agyFastReset row") }
 }
 
 ///|
@@ -859,6 +861,8 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
     t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(ui::move_most_ms)
     t.tap_text("GPT-6.2 Sol")
+    t.draw()
+    t.click(.Button, label="确认")
     t.run_for(ui::move_most_ms)
     if !(worker_value("GPT-6.2 Sol") is Some(_)) { panic("assertion failed at settings_wbtest.mbt:870: the Workers' own at \{dmath::format_double_shortest(w)}: " + said()) }
     if !(worker_value("使用 Router 模型") is None) { panic("assertion failed at settings_wbtest.mbt:871: expected true") }
@@ -918,7 +922,7 @@ test "飞书: a connect's page with no sessions yet, and its delete, say nothing
 test "settings: the account's page has the accounts on this device on its one card (Me.kt): 退出登录 beside who it is" {
   let t = settings_tester("me")
   if !(t.find("此设备上的账号") is Option::None) { panic("assertion failed at settings_wbtest.mbt:927: expected true") }
-  let (_, name_y) = collections::opt_unwrap(t.find("lin@example.com · Google 账号"))
+  let (_, name_y) = collections::opt_unwrap(t.find("Google 账号"))
   let (_, out_y) = collections::opt_unwrap(t.find("退出登录"))
   // on the account's own row, not on one of its own below it
   if !((out_y - name_y).abs() < row_h) { panic("assertion failed at settings_wbtest.mbt:931: expected true") }
@@ -1583,10 +1587,10 @@ fn station_words_placed(t : ui::Tester) -> Array[String] {
 /// A frame's words not as in `want`, a short line each (usage_words_told's, said as the station's).
 fn station_words_told(at : String, ms : Double, want : Array[String], now : Array[String]) -> Unit {
   { let it = collections::arr_iter(collections::arr_filter(want, fn(w) { !now.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} was \{w}").to_string())
   }, None => break } } }
   { let it = collections::arr_iter(collections::arr_filter(now, fn(w) { !want.contains(w) })).take(8); while true { match (it.next)() { Some(w) => {
-    halt::println(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
+    ui::log(("STATION_WORD \{at} +\{dmath::format_double_shortest(dmath::round_half_up(ms))} now \{w}").to_string())
   }, None => break } } }
 }
 
@@ -1705,15 +1709,15 @@ test "the station's page's parts pressed: the page as it was till the part press
             }
           }
           for a in asked {
-            halt::println(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
+            ui::log(("STATION_ASK \{at}: \{utf16::substr(a.0, start=0, end=collections::cmp_minimum(utf16::len(a.0), 90))}\{if a.1 { " let go" } else { "" }}").to_string())
           }
           for f in faults {
-            halt::println(("STATION_FAULT \{at} \{f}").to_string())
+            ui::log(("STATION_FAULT \{at} \{f}").to_string())
           }
           for w in ways {
-            halt::println(("STATION_WAY \{at} \{w}").to_string())
+            ui::log(("STATION_WAY \{at} \{w}").to_string())
           }
-          halt::println(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
+          ui::log(("STATION_PRESS \{at}: came at +\{dmath::format_double_shortest(dmath::round_half_up(came))} ms, asked \{asked.length()}, ways \{ways.length()}").to_string())
           if faults.length() > 0 || ways.length() > 0 || t.query(.Radio, label=label, checked=.On) is Option::None {
             failed.push(at)
           }
@@ -1869,5 +1873,45 @@ test "a connect's new conversations shown, hidden or decided: 自动 only where 
     // a station from before says none: no such row, as it would take the setting and do nothing
     let old = settings_tester("connect:ws1/st1#k1", mode="settings-connect", w=w)
     if collections::arr_iter(old.words()).find_first(fn(x) { x.0 == "新对话在列表中" }) is Some(_) { panic("a station from before offers it at \{dmath::format_double_shortest(w)}") }
+  }
+}
+
+test "hub Codex Slack saves Astra and effort then reopens on the refreshed choice" {
+  for screen in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = screen
+    let mode = "settings-connect-hub-codex"
+    let t = settings_tester("connect:hub#k1", mode=mode, shows=mode, platform=platform, w=w)
+    let press = fn(title : String) {
+      if title == "保存" {
+        t.click(.Button, label=title)
+      } else {
+        guard t.find_last(title) is Some((x, y)) else { panic("missing " + title + " in " + collections::arr_map(t.words(), fn(word) { word.0 }).join(" | ")) }
+        t.tap(x, y)
+      }
+      t.draw()
+      if title == "保存" {
+        for _ in 0..<36 {
+          if t.find(sf::t("core-logic.hubConnect.changed")).is_some() || t.find(sf::t("web-pages.connect.hub.working")).is_some() {
+            panic("successful save changed the closing dialog")
+          }
+          t.frame()
+        }
+      } else { t.run_for(ui::move_most_ms) }
+    }
+    if t.find("Codex · GPT-6.2 Astra · medium").is_none() { panic("missing current Astra binding") }
+    press("模型")
+    press("GPT-6.2 Astra")
+    press("GPT-6.3 Astra")
+    press("Medium")
+    press("High")
+    press("保存")
+    if t.find("Codex · GPT-6.3 Astra · high").is_none() { panic("Astra readback") }
+    press("模型")
+    if t.find("GPT-6.3 Astra").is_none() || t.find("High").is_none() { panic("stale choice") }
+    press("GPT-6.3 Astra")
+    press("默认模型")
+    if t.find("High").is_some() { panic("effort remained after selecting default") }
+    press("保存")
+    if t.find("Codex · 默认模型").is_none() { panic("default at " + w.to_string() + ": " + collections::arr_map(t.words(), fn(word) { word.0 }).join(" | ")) }
   }
 }

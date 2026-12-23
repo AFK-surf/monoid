@@ -1,0 +1,262 @@
+import "collections"
+import "comma_icons"
+import "comma_tokens"
+import "comma_ui"
+import "paint"
+import "signals"
+import "ui"
+import "view"
+
+// Comma's theme picker (themePickerItems) and its Theme Studio: the studio is invar-comma's
+// (comma_ui::theme_studio_node); this holds the app's words for them, its themes as
+// cards drawn in their own colours, and the panel the studio opens in.
+
+fn studio_width() -> Double {
+  clamp_d(ui::window_size_now().0 - 32.0, 0.0, 320.0)
+}
+
+fn clamp_d(v : Double, lo : Double, hi : Double) -> Double {
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// (the themes in the order their cards stand: the light ones, the dark ones, one's own)
+// monoid-process-global: immutable order.
+let theme_choices : Array[CommaThemeChoice] = [.Default, .Light, .SignalLight, .Dark, .SignalDark, .Custom]
+
+// (a sample as invar-comma's studio has it, and back)
+fn studio_to_ui(st : CommaStudio) -> comma_ui::ThemeStudio {
+  let scheme = match st.scheme {
+    .System => comma_ui::ThemeScheme::System
+    .Light => comma_ui::ThemeScheme::Light
+    .Dark => comma_ui::ThemeScheme::Dark
+  }
+  comma_ui::ThemeStudio::{ scheme, hue: st.hue, chroma: st.chroma, lightness: st.lightness }
+}
+
+fn studio_of_ui(st : comma_ui::ThemeStudio) -> CommaStudio {
+  let scheme : CommaScheme = match st.scheme {
+    comma_ui::ThemeScheme::System => .System
+    comma_ui::ThemeScheme::Light => .Light
+    comma_ui::ThemeScheme::Dark => .Dark
+  }
+  CommaStudio::{ hue: st.hue, chroma: st.chroma, lightness: st.lightness, scheme }
+}
+
+// (the studio's words, the app's: read as the panel is made, a change of language dismissing it)
+fn studio_labels() -> comma_ui::ThemeStudioLabels {
+  let w = fn(key : String) -> () -> String {
+    let said = studio_label(key)
+    fn() { said }
+  }
+  comma_ui::ThemeStudioLabels::{
+    back: w("web-pages.appearance.commaTheme.back"),
+    title: w("web-pages.appearance.commaTheme.custom"),
+    subtitle: w("web-pages.appearance.commaTheme.studio_description"),
+    system: w("web-pages.appearance.commaTheme.system"),
+    light: w("web-pages.appearance.commaTheme.light"),
+    dark: w("web-pages.appearance.commaTheme.dark"),
+    pad: w("web-pages.appearance.commaTheme.canvas"),
+    lightness: w("web-pages.appearance.commaTheme.lightness"),
+    chroma: w("web-pages.appearance.commaTheme.chroma"),
+    hue: w("web-pages.appearance.commaTheme.hue"),
+    presets: w("web-pages.appearance.commaTheme.swatches"),
+    preset: fn(hue : Int) { studio_label("web-pages.appearance.commaTheme.swatch", args=[("hue", hue.to_string())]) },
+    reset: w("web-pages.appearance.commaTheme.reset"),
+  }
+}
+
+///|
+/// Theme Studio (commaCustomThemeStudio.tsx) in `parent`: invar-comma's, in the app's words, as wide as the panel it
+/// opens in; every change goes to the model, whose sample comma_tokens::colors_for draws the whole app in.
+fn comma_theme_studio(parent : view::View, studio : () -> CommaStudio, on_preview : (Option[CommaStudio]) -> Unit, on_commit : (CommaStudio) -> Unit, back~ : () -> Unit, words~ : () -> Double = fn() { 1.0 }) -> view::View {
+  comma_ui::theme_studio_node(parent, fn() { studio_to_ui(studio()) }, fn(d) {
+    on_preview(match d { Some(st) => Some(studio_of_ui(st)); None => None })
+  }, fn(st) { on_commit(studio_of_ui(st)) }, back~, labels=studio_labels(), width=fn() { studio_width() }, words~)
+}
+
+pub fn comma_theme_name(choice : CommaThemeChoice) -> String {
+  match choice {
+    .Default => t("web-pages.appearance.commaTheme.default")
+    .Light => t("web-pages.appearance.commaTheme.softLight")
+    .SignalLight => t("web-pages.appearance.commaTheme.signalLight")
+    .Dark => t("web-pages.appearance.commaTheme.dark")
+    .SignalDark => t("web-pages.appearance.commaTheme.signalDark")
+    .Custom => t("web-pages.appearance.commaTheme.custom")
+  }
+}
+
+// Custom's studio opened beside its card, never over it: its ring moves as the hue is dragged; its back shuts it, the cards themselves being the choice.
+fn show_comma_studio(from : view::View, studio : () -> CommaStudio, on_preview : (Option[CommaStudio]) -> Unit, on_commit : (CommaStudio) -> Unit, presented : signals::Ref[Int]) -> Unit {
+  let serial = signals::ref_new(0)
+  panel_nodes(studio_label("web-pages.appearance.commaTheme.custom"), fn(parent, _close) {
+    parent.lines_up(.Is(Some(.Middle))) |> ignore
+    comma_theme_studio(parent, studio, on_preview, on_commit, back=fn() { dismissed_now(serial.v) }) |> ignore
+  }, close_on_words=true, from=.Node(from), w=studio_width(), heads_itself=true, solid_panel=true, side=.Left, along=.Start, offset=12.0, solid_ground=fn() { comma_ui::colors().bg_popup_secondary }, gone=fn() {
+    if serial.v == presented.v {
+      presented.v = 0
+      on_preview(None)
+    }
+  })
+  serial.v = last_presented()
+  presented.v = serial.v
+}
+
+///|
+/// How tall a theme's picture is, how far its page stands in from its sidebar and top, and the room between two cards.
+let theme_card_h : Double = 104.0
+let theme_card_side : Double = 28.0
+let theme_card_top : Double = 20.0
+let theme_card_gap : Double = 12.0
+
+///|
+/// A theme's picture's corner.
+let theme_card_corner : Double = 12.0
+
+///|
+/// How many bands of hue Custom's picture is drawn in (each a gradient into the next), and its ring's side.
+let theme_card_hues : Int = 24
+let theme_card_ring : Double = 28.0
+
+///|
+/// Comma's themes as cards side by side (as many as fit, three at most): each that theme's own grounds and
+/// ink, its name under it, the chosen one ringed in the ink. A card pressed is chosen at once; Custom's opens
+/// its studio beside it too.
+pub fn comma_theme_gallery_node(parent : view::View, chosen : () -> CommaThemeChoice, studio : () -> CommaStudio, choose : (CommaThemeChoice) -> Unit, on_preview : (Option[CommaStudio]) -> Unit, on_commit : (CommaStudio) -> Unit, presented : signals::Ref[Int]) -> Unit {
+  parent.says(.By(fn() { Some(view::said(.RadioGroup, label=t("web-pages.appearance.commaTheme.select"))) })) |> ignore
+  parent.padding(.Is((0.0, 0.0, 0.0, 6.0))) |> ignore
+  // (each card by its place: made anew as the columns change with the width)
+  let cards : Array[Option[view::View]] = collections::arr_map(theme_choices, fn(_) -> Option[view::View] { None })
+  parent.grid(fn() { theme_choices.length() }, min_col_w=124.0, gap=theme_card_gap, row_gap=16.0, max_cols=3, fn(cell, i) {
+    let choice = theme_choices[i]
+    let pick = fn(card : view::View) {
+      choose(choice)
+      if choice == .Custom { show_comma_studio(card, studio, on_preview, on_commit, presented) }
+    }
+    let card = comma_theme_card_node(cell, choice, fn() { chosen() == choice }, studio, pick)
+    // (the arrows go from one card to the next, round at the ends; Enter or Space chooses the one
+    // come to)
+    cards[i] = Some(card)
+    card.on_key(fn(k) {
+      if !card.focused() || k.mods != 0 { return false }
+      if k.code == ui::key_code_enter || k.code == ui::key_of_char(' ') {
+        pick(card)
+        return true
+      }
+      let n = cards.length()
+      let next = if k.code == ui::key_code_right || k.code == ui::key_code_down { (i + 1) % n } else if k.code == ui::key_code_left || k.code == ui::key_code_up { (i + n - 1) % n } else { return false }
+      if cards[next] is Some(c) { c.ask_focus() |> ignore }
+      true
+    }) |> ignore
+  })
+  |> ignore
+  parent.owns(fn() {
+    if presented.v != 0 {
+      close_presented_of(presented.v)
+      on_preview(None)
+    }
+  }) |> ignore
+}
+
+fn comma_theme_card_node(parent : view::View, choice : CommaThemeChoice, on : () -> Bool, studio : () -> CommaStudio, press : (view::View) -> Unit) -> view::View {
+  // (Custom's alone follow the studio and the system: a theme that is set reads neither, and is never worked out again)
+  let custom = choice == .Custom
+  let own = fn() { if custom { studio() } else { comma_studio_default } }
+  let dark = fn() { comma_theme_is_dark(choice, own(), custom && ui::system_dark()) }
+  let colors = signals::computed_by(fn(_) { comma_tokens::colors_for(dark(), comma_theme_sample_of(choice, own())) }, same=fn(a, b) { physical_equal(a, b) })
+  let c = fn() { colors.get() }
+  let label = fn() { comma_theme_name(choice) }
+  let at : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let card = comma_ui::plain_button_node(parent, label, fn() {
+    if at.v is Some(b) {
+      // (the arrows go on from the one chosen)
+      b.ask_focus() |> ignore
+      press(b)
+    }
+  }, hover_ground=false, fn(b) {
+    b.gap(.Is(8.0)).radius(.Is(theme_card_corner)) |> ignore
+    b.box(fn(pic) {
+      pic
+      .height(.Is(Some(theme_card_h)))
+      .radius(.Is(theme_card_corner))
+      .clips(.Is(true))
+      .ground(.By(fn() { if dark() { c().bg_secondary } else { c().bg_window } }))
+      .edge(.By(fn() { (0.5, comma_ui::colors().border_primary) }))
+      .ring(.By(fn() {
+        if on() { (2.0, 2.0, comma_ui::colors().text_primary) } else if lit_in_node(b) { (2.0, 2.0, comma_ui::colors().border_primary) } else { (0.0, 0.0, 0L) }
+      }))
+      |> ignore
+      if choice == .Custom { comma_theme_spectrum_node(pic, studio, dark) } else { comma_theme_picture_node(pic, c) }
+    }) |> ignore
+    b.box(fn(name) {
+      name.row(.Is(true)).gap(.Is(4.0)).min_height(.Is(Some(20.0))).lines_up(.Is(Some(.Middle))).padding(.Is((2.0, 0.0, 2.0, 0.0))) |> ignore
+      comma_ui::text_node(name, label, role=comma_tokens::type_small, weight=comma_tokens::weight_medium, ink=fn() { if on() { comma_ui::colors().text_primary } else { comma_ui::colors().text_tertiary } }, one_line=true).grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      if choice == .Custom {
+        comma_ui::icon_node(name, comma_icons::outlined_chevron_right_small, 16.0, fn() { comma_ui::colors().text_quaternary }) |> ignore
+      }
+    }) |> ignore
+  })
+  card.says(.By(fn() { Some(view::said(.Radio, label=label(), check=if on() { .On } else { .Off })) })) |> ignore
+  at.v = Some(card)
+  card
+}
+
+// A theme's picture: its two grounds, the sidebar's and the page's over it running out of the picture, and a word in its
+// ink, as Comma's own swatch has it. Nothing else: what differs between two themes is a tint, seen on ground left bare.
+fn comma_theme_picture_node(pic : view::View, c : () -> comma_tokens::Colors) -> Unit {
+  pic.box(words_as_said=true, fn(page) {
+    page
+    .margin(.Is((theme_card_side, theme_card_top, -12.0, -12.0)))
+    .height(.Is(Some(theme_card_h - theme_card_top + 12.0)))
+    .radius(.Is(theme_card_corner))
+    .ground(.By(fn() { c().bg_primary }))
+    .edge(.By(fn() { (0.5, c().border_primary) }))
+    .padding(.Is((14.0, 0.0, 12.0, 22.0)))
+    .lies_along(.Is(view::Lies::End))
+    |> ignore
+    comma_ui::text_node(page, fn() { "Aa" }, role=comma_tokens::type_title2, weight=comma_tokens::weight_medium, ink=fn() { c().text_primary }, one_line=true) |> ignore
+  }) |> ignore
+}
+
+// Custom's: every hue across it, paler to its foot, and the ring that picks one, standing at the hue chosen.
+fn comma_theme_spectrum_node(pic : view::View, studio : () -> CommaStudio, dark : () -> Bool) -> Unit {
+  let hue_at = fn(h : Double) -> Int64 { comma_tokens::oklch_rgb(0.80, 0.105, h) | 0xFFL }
+  pic.box(fn(field) {
+    field.over(.Is(true)).row(.Is(true)) |> ignore
+    let step = 360.0 / theme_card_hues.to_double()
+    for i in 0..<theme_card_hues {
+      let from = i.to_double() * step
+      field.box(fn(band) {
+        // (each under the next by a point: no seam where their edges fall between two pixels)
+        band.grow(.Is(1.0)).basis(.Is(Some(0.0))).margin(.Is((0.0, 0.0, if i + 1 < theme_card_hues { -1.0 } else { 0.0 }, 0.0))).height(.Is(Some(theme_card_h)))
+        .gradient(.Is(Some(paint::linear_gradient(from=hue_at(from), to=hue_at(from + step), angle=90.0)))) |> ignore
+      }) |> ignore
+    }
+  }) |> ignore
+  pic.box(fn(fade) {
+    fade.over(.Is(true)).gradient(.By(fn() {
+      let to = if dark() { 0x101113L } else { 0xFFFFFFL }
+      Some(paint::linear_gradient(from=to << 8, to=(to << 8) | 0xD9L))
+    })) |> ignore
+  }) |> ignore
+  pic.box(fn(at) {
+    at.over(.Is(true)).row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    let part = fn(share : () -> Double) {
+      at.box(fn(b) { b.basis(.Is(Some(0.0))).grow(.By(share)) |> ignore }) |> ignore
+    }
+    let hue = fn() { studio().hue / 360.0 }
+    part(fn() { hue() + 0.001 })
+    at.box(fn(ring) {
+      ring.width(.Is(Some(theme_card_ring))).height(.Is(Some(theme_card_ring))).radius(.Is(theme_card_ring / 2.0)).shrink(.Is(0.0))
+      .ground(.By(fn() { comma_tokens::oklch_rgb(0.68, 0.17, studio().hue) | 0xFFL }))
+      .edge(.Is((3.0, 0xFFFFFFFFL)))
+      .ring(.Is((0.5, 0.0, 0x00000033L)))
+      |> ignore
+    }) |> ignore
+    part(fn() { 1.001 - hue() })
+  }) |> ignore
+}
+
+// Panel text is a snapshot. A locale change dismisses the open panel.
+fn studio_label(key : String, args? : Array[(String, String)]) -> String {
+  signals::untracked(fn() { t(key, args?=args) })
+}

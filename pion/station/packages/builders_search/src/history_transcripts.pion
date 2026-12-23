@@ -107,35 +107,8 @@ fn tr_bytes_of(
   zstd : Bool = false,
   exact : Bool = false,
 ) -> Result[Option[Bytes], String] {
-  if !zstd && !exact && from >= 0.to_int64() {
-    match host_shim::read_file_slice(path, from, length) {
-      host_shim::FileSlice::Ok(b) => return Ok(Some(b))
-      host_shim::FileSlice::Missing => return Ok(None)
-      host_shim::FileSlice::Fallback => ()
-    }
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("path", base_codec::json_str(path)),
-    ("from", base_codec::json_num(from.to_double())),
-  ]
-  match length {
-    Some(n) => fields.push(("length", base_codec::json_num(n.to_double())))
-    None => ()
-  }
-  if zstd {
-    fields.push(("zstd", base_codec::json_bool(true)))
-  }
-  if exact {
-    fields.push(("exact", base_codec::json_bool(true)))
-  }
-  match client.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
-    Ok(base_codec::Json::Str(hex)) => {
-      match base_codec::hex_decode(hex) {
-        Some(b) => Ok(Some(b))
-        None => Err("invalid hex in fs.bytes")
-      }
-    }
-    Ok(_) => Ok(None)
+  match client.read_bytes_slice(path, from, length, zstd, exact) {
+    Ok(v) => Ok(v)
     Err(e) => Err(e.message)
   }
 }
@@ -356,7 +329,7 @@ fn skip_runtime_kind(runtime : String) -> Int {
     2
   } else if runtime == "grok" {
     3
-  } else if runtime == "dsh" || runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "acp" {
+  } else if runtime == "dsh" || runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" || runtime == "vibe" || runtime == "acp" {
     0
   } else {
     4
@@ -367,6 +340,7 @@ fn skip_runtime_kind(runtime : String) -> Int {
 /// guarantees `record_of` + `timeline_of` produces zero entries and zero `ReadState` mutations.
 /// Bails out (returns `false`) whenever any top-level key or `"type"` value contains a `\` escape.
 fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int) -> Bool {
+  if runtime == "mar" { return false }
   let rt_kind = skip_runtime_kind(runtime)
   if rt_kind == 0 {
     return false
@@ -557,6 +531,7 @@ fn can_skip_record_bytes(runtime : String, b : Bytes, start : Int, raw_end : Int
 
 /// Zero-allocation `String` counterpart of `can_skip_record_bytes` for `history_search`.
 fn can_skip_record_str(runtime : String, s : String) -> Bool {
+  if runtime == "mar" { return false }
   let rt_kind = skip_runtime_kind(runtime)
   if rt_kind == 0 {
     return false
@@ -920,6 +895,20 @@ fn Tail::begin(self : Tail, stamp : Option[String], size : Int64) -> Option[Tail
 }
 
 fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, String] {
+  if self.runtime == "mar" {
+    let delta = match transcript_io::mar_delta(client,self.path,self.offset,self.packed_stamp.unwrap_or(""))? {
+      None => return Ok(())
+      Some(d) => d
+    }
+    let size = delta.from + delta.bytes.length().to_int64()
+    if self.begin(Some(delta.stamp),size) is Some(run) {
+      let start = self.offset - delta.from
+      self.offset = size
+      run.take(delta.bytes.slice(start.to_int(),delta.bytes.length()))?
+      run.end()
+    }
+    return Ok(())
+  }
   let compressed = match tr_meta(client, self.path) {
     None => true
     Some(_) => false
@@ -1399,6 +1388,19 @@ fn read_between(
   let packed = match tr_meta(client, path) {
     None => true
     Some(_) => false
+  }
+  if runtime == "mar" && packed {
+    let stamp = m.state.packed_stamp
+    let bytes = match cache.unpacked {
+      Some((p,s,b)) if p == path && host_shim::opt_str_eq(s,stamp) => b
+      _ => {
+        let fresh = match transcript_io::mar_segment(client,path) { Ok(v) => v; Err(_) => return out }
+        cache.unpacked = Some((path,stamp,fresh))
+        fresh
+      }
+    }
+    if end <= bytes.length().to_int64() && mark.offset <= end { let _ = handle_lines(bytes.slice(mark.offset.to_int(),end.to_int())) }
+    return out
   }
   if packed {
     let disk = path + ".zst"

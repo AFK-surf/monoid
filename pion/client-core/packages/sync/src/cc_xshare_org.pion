@@ -1,0 +1,106 @@
+// Sharing a chat out of an org that keeps its chats in (`org.allow_external_xshare: false`): a workspace outside
+// that org is never offered nor newly given the chat; one it is already shared with stays, to be let go of.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+
+/// The org a `/v1/me` workspace entry says it is of (`org.id`, `""` for none) and whether that org lets its chats be
+/// shared outside it (`allow_external_xshare`, allowed where a cloud from before says nothing).
+fn xshare_org_of(w : base_codec::Json) -> (String, Bool) {
+  match base_codec::json_get(w, "org") {
+    Some(o) => {
+      let id = xs_str(o, "id").unwrap_or("")
+      let outside = match base_codec::json_get(o, "allow_external_xshare") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => true
+      }
+      (id, id == "" || outside)
+    }
+    None => ("", true)
+  }
+}
+
+/// Whether a `/v1/me` workspace entry says its org hid sharing chats from the viewer: its `ui_config.hidden` an array
+/// naming `chat_share` (none where it is missing or not an array).
+fn xshare_share_hidden_of(w : base_codec::Json) -> Bool {
+  match base_codec::json_get(w, "ui_config") {
+    Some(c) => match base_codec::json_get(c, "hidden") {
+      Some(base_codec::Json::Arr(keys)) => {
+        for k in keys {
+          match k {
+            base_codec::Json::Str(s) if s == "chat_share" => return true
+            _ => ()
+          }
+        }
+        false
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+/// Whether a chat of workspace `here` may be newly shared with `there`: always, unless `here`'s org keeps its chats
+/// in and `there` is not of that org (or not one the viewer is in).
+fn xshare_may_reach(here : Option[XsharePlace], there : Option[XsharePlace]) -> Bool {
+  match here {
+    Some(h) if h.org != "" && !h.outside => match there {
+      Some(t) => t.org == h.org
+      None => false
+    }
+    _ => true
+  }
+}
+
+/// The workspaces a chat of `ws_here` is offered to (`others`, in their order): those its org lets it reach, and
+/// those it is shared with already (`ids`), so they can be unticked.
+fn xshare_offerable(places : Array[XsharePlace], ws_here : String, others : Array[XsharePlace], ids : Array[String]) -> Array[XsharePlace] {
+  let here = xshare_place(places, ws_here)
+  let out : Array[XsharePlace] = []
+  for i in 0..<others.length() {
+    if ids.contains(others[i].id) || xshare_may_reach(here, Some(others[i])) {
+      out.push(others[i])
+    }
+  }
+  out
+}
+
+/// A sharing asked of a chat of `ws_here` (`to`) refused where it newly gives the chat to a workspace its org keeps
+/// it from (not in `before`, what it was shared with); `None` where all it names may be kept or reached.
+fn xshare_outside_refused(lang : String, all : Array[XsharePlace], ws_here : String, to : Array[String], before : Array[(String, String)]) -> Option[protocol::CoreError] {
+  let here = xshare_place(all, ws_here)
+  for i in 0..<to.length() {
+    let id = to[i]
+    if id == ws_here {
+      continue
+    }
+    let mut had = false
+    for j in 0..<before.length() {
+      if before[j].0 == id {
+        had = true
+        break
+      }
+    }
+    if !had && !xshare_may_reach(here, xshare_place(all, id)) {
+      return Some(protocol::CoreError::{ code: "forbidden", message: i18n::tr(lang, "core-misc.xshare.outsideOrg") })
+    }
+  }
+  None
+}
+
+/// The workspaces of `all` a chat of workspace `here` may be newly shared with, and `here` itself, as `(id, role)`
+/// pairs (`views::project_chat_row_*`'s `places`); `None` while no workspace is known.
+fn xshare_roles_for(all : Array[XsharePlace], here : String) -> Option[Array[(String, Option[String])]] {
+  if all.length() == 0 {
+    return None
+  }
+  let at = xshare_place(all, here)
+  let out : Array[(String, Option[String])] = []
+  for p in all {
+    if p.id == here || xshare_may_reach(at, Some(p)) {
+      out.push((p.id, p.role))
+    }
+  }
+  Some(out)
+}

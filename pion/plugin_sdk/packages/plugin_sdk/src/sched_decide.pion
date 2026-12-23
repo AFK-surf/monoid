@@ -1,0 +1,123 @@
+import "plugin_proto" as proto
+
+/// A read-only view of one row. Never expose the mutable JSON shared by the parse memo.
+pub struct SchedRow {
+  raw : proto::Json
+}
+
+pub fn SchedRow::field(self : SchedRow, key : String) -> String {
+  proto::jstr_or(self.raw, key, "")
+}
+
+pub fn SchedRow::flag(self : SchedRow, key : String) -> Bool {
+  proto::jbool(self.raw, key).unwrap_or(false)
+}
+
+pub fn SchedRow::label(self : SchedRow, key : String) -> String {
+  proto::jstr_or(proto::jget(self.raw, "labels").unwrap_or(proto::Json::Null), key, "")
+}
+
+pub fn SchedRow::health_field(self : SchedRow, key : String) -> String {
+  proto::jstr_or(proto::jget(self.raw, "health").unwrap_or(proto::Json::Null), key, "")
+}
+
+pub fn SchedRow::health_flag(self : SchedRow, key : String) -> Bool {
+  proto::jbool(proto::jget(self.raw, "health").unwrap_or(proto::Json::Null), key).unwrap_or(false)
+}
+
+pub fn SchedRow::health_num(self : SchedRow, key : String) -> Int64 {
+  proto::jint_or(proto::jget(self.raw, "health").unwrap_or(proto::Json::Null), key, 0L)
+}
+
+fn listed(row : proto::Json, key : String, value : String) -> Bool {
+  for x in proto::jarr(row, key) {
+    match x {
+      proto::Json::Str(s) if s == value => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Borrowed copies can run in their share scope, never back on the lending station.
+pub fn SchedRow::runs_on(self : SchedRow, target_id : String) -> Bool {
+  if target_id == "" { return false }
+  let host = self.field("hostStationId")
+  if host == target_id { return !self.flag("borrowedCopy") }
+  match proto::jget(self.raw, "shareScope") {
+    Some(proto::Json::Str(sharing)) => sharing == "all"
+    Some(sharing) => proto::jbool(sharing, "all").unwrap_or(false) || listed(sharing, "stations", target_id)
+    None => false
+  }
+}
+
+pub fn SchedRow::serves(self : SchedRow, model : String) -> Bool {
+  if model == "" { return true }
+  if listed(self.raw, "disabledModels", model) { return false }
+  let bracket = model.index_of("[")
+  if bracket >= 0 && listed(self.raw, "disabledModels", model.slice(0, bracket)) { return false }
+  proto::jarr(self.raw, "models").length() == 0 || listed(self.raw, "models", model)
+}
+
+pub struct SchedDecideRequest {
+  pub workload : String
+  pub event : String
+  pub now_ms : Int64
+  pub targets : Array[SchedRow]
+  pub accounts : Array[SchedRow]
+  request : proto::Json
+  session : proto::Json
+}
+
+pub fn SchedDecideRequest::want(self : SchedDecideRequest, key : String) -> String {
+  proto::jstr_or(self.request, key, "")
+}
+
+pub fn SchedDecideRequest::want_label(self : SchedDecideRequest, key : String) -> String {
+  SchedRow::{ raw: self.request }.label(key)
+}
+
+pub fn SchedDecideRequest::session_field(self : SchedDecideRequest, key : String) -> String {
+  proto::jstr_or(self.session, key, "")
+}
+
+pub fn SchedDecideRequest::excluded(self : SchedDecideRequest, id : String) -> Bool {
+  listed(self.request, "excludedTargets", id)
+}
+
+fn sched_rows(req : proto::Json, key : String) -> Array[SchedRow] {
+  let out : Array[SchedRow] = []
+  for x in proto::jarr(req, key) { out.push(SchedRow::{ raw: x }) }
+  out
+}
+
+pub struct SchedDecision {
+  data : proto::Json
+}
+
+fn decision(action : String, reason : String, target : String, account : String) -> SchedDecision {
+  let fields = [("action", proto::js(action)), ("reason", proto::js(reason))]
+  if target != "" { fields.push(("targetId", proto::js(target))) }
+  if account != "" { fields.push(("accountId", proto::js(account))) }
+  SchedDecision::{ data: proto::obj(fields) }
+}
+
+pub fn SchedDecision::pass(reason : String) -> SchedDecision { decision("pass", reason, "", "") }
+pub fn SchedDecision::place(target_id : String, reason : String, account_id~ : String = "") -> SchedDecision { decision("place", reason, target_id, account_id) }
+pub fn SchedDecision::stay(account_id : String, reason : String) -> SchedDecision { decision("stay", reason, "", account_id) }
+pub fn SchedDecision::queue(account_id : String, reason : String) -> SchedDecision { decision("queue", reason, "", account_id) }
+pub fn SchedDecision::handoff(target_id : String, reason : String) -> SchedDecision { decision("handoff", reason, target_id, "") }
+pub fn SchedDecision::reject(reason : String) -> SchedDecision { decision("reject", reason, "", "") }
+
+fn run_decide(h : SchedPlugin, req : proto::Json) -> proto::InvokeResult {
+  let f = match h.decide {
+    None => return unsupported(proto::OP_SCHED_DECIDE)
+    Some(f) => f
+  }
+  let d = f(SchedDecideRequest::{
+    workload: proto::jstr_or(req, "workload", ""), event: proto::jstr_or(req, "event", ""), now_ms: proto::jint_or(req, "nowMs", 0L),
+    request: proto::jget(req, "request").unwrap_or(proto::Json::Null), session: proto::jget(req, "session").unwrap_or(proto::Json::Null),
+    targets: sched_rows(req, "targets"), accounts: sched_rows(req, "accounts"),
+  })
+  proto::InvokeResult::Done(d.data)
+}

@@ -1,0 +1,126 @@
+// Unit tests for personal full-year recap (`usageRecap` readop + GET /usage/recap ETag isolation).
+
+import "base_codec"
+import "builders_core"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ur_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("usage_recap_test failed: " + msg)
+  }
+}
+
+test "usage_recap_json isolates viewer usage, attributes system:auto to owner, counts unpriced days, and filters deleted threads" {
+  let db = match sql_db::Db::create(":memory:") {
+    Ok(d) => d
+    Err(e) => panic("open :memory: failed: " + e.message)
+  }
+  match station_store::init_schema(db, now_ms=1767225600000L) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema failed: " + e.message)
+  }
+  ur_must(db.exec(
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at) VALUES " +
+    "(10, 'chat', 'chat', 't10', 'Release Checklist', 'lin@example.com', 1767225600000), " +
+    "(11, 'chat', 'chat', 't11', 'Other User Chat', 'pat@example.com', 1767225600000), " +
+    "(12, 'chat', 'chat', 't12', '', 'lin@example.com', 1767225600000), " +
+    "(13, 'chat', 'chat', 't13', 'Thread Owner Only', 'lin@example.com', 1767225600000), " +
+    "(14, 'chat', 'chat', 't14', 'Managed Channel Thread', 'lin@example.com', 1767225600000)"
+  ).is_ok(), "seed threads")
+  ur_must(db.exec(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_by, created_at, last_active_at, ws) VALUES " +
+    "('s-lin', 'chat', 's-lin', 'claude', 'p1', '/w', 't-lin', 'lin@example.com', 1767225600000, 1767225600000, 'ws1'), " +
+    "('s-lin-no-cb', 'chat', 's-lin-no-cb', 'claude', 'p1', '/w', 't-lin2', '', 1767225600000, 1767225600000, 'ws1'), " +
+    "('s-pat', 'chat', 's-pat', 'claude', 'p1', '/w', 't-pat', 'pat@example.com', 1767225600000, 1767225600000, 'ws1'), " +
+    "('channel:c1', 'chat', 'channel:c1', 'claude', 'p1', '/w', 't-ch', 'lin@example.com', 1767225600000, 1767225600000, 'ws1')"
+  ).is_ok(), "seed sessions")
+  // 2026-01-02T00:00:00Z = 1767312000000 (quarter = 1963680)
+  // 2026-06-15T00:00:00Z = 1781481600000 (quarter = 1979424)
+  // 2026-12-20T00:00:00Z = 1797724800000 (quarter = 1997472)
+  ur_must(db.exec(
+    "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output) VALUES " +
+    "('ws1', 1963680, 's-lin', 10, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 5, 5, 1000, 200, 100, 50, 300), " +
+    "('ws1', 1979424, 's-lin', 10, 'system:auto', 'p1', 'claude', 'unknown-unpriced-model', 0, 3, 3, 500, 0, 0, 0, 100), " +
+    "('ws1', 1979424, 's-lin-no-cb', 13, 'system:auto', 'p1', 'claude', 'claude-opus-5-5', 0, 4, 4, 800, 0, 0, 0, 200), " +
+    "('ws1', 1997472, 's-lin', 999, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 2, 2, 400, 0, 0, 0, 100), " +
+    "('ws1', 1997472, 's-lin', 12, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 1, 1, 100, 0, 0, 0, 50), " +
+    "('ws1', 1963680, 'channel:c1', 14, 'lin@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 7, 7, 700, 0, 0, 0, 100), " +
+    "('ws1', 1963680, 'channel:c1', 14, 'system:auto', 'p1', 'claude', 'claude-opus-5-5', 0, 99, 99, 99999, 0, 0, 0, 99999), " +
+    "('ws1', 1963680, 's-pat', 11, 'pat@example.com', 'p1', 'claude', 'claude-opus-5-5', 0, 50, 50, 50000, 0, 0, 0, 10000)"
+  ).is_ok(), "seed usage_15m")
+  let state = readops_core::ReaderState::new(mb_core_client(), "/")
+  let data = station_sys::tmpdir()
+  let viewer_lin = base_codec::json_obj([
+    ("sub", base_codec::json_str("u-lin")),
+    ("email", base_codec::json_str("lin@example.com")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("home", base_codec::json_bool(false)),
+  ])
+  let ask_lin = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("0")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", viewer_lin),
+    ])),
+  ])
+  let res_lin = match readops_usage::usage_recap_json(db, state, data, ask_lin) {
+    Ok(v) => v
+    Err(_) => panic("usage_recap_json(lin) failed")
+  }
+  let total_lin = base_codec::json_get(res_lin, "total").unwrap_or(base_codec::json_null())
+  let calls_lin = match base_codec::json_get(total_lin, "calls") { Some(Num(n, _)) => n; _ => -1.0 }
+  // 5 + 3 (system:auto via session) + 4 (system:auto via threads.created_by when sessions.created_by=='') + 2 (deleted thread 999) + 1 (untitled thread 12) + 7 (explicit person on channel:c1) = 22; channel:c1 system:auto (99) & pat (50) excluded
+  ur_must(calls_lin == 22.0, "lin calls should be 22.0, got " + calls_lin.to_string())
+  let days_lin = match base_codec::json_get(res_lin, "days") { Some(Arr(ds)) => ds; _ => [] }
+  // 3 active days including the unpriced 2026-06-15 day
+  ur_must(days_lin.length() == 3, "lin should have 3 active days, got " + days_lin.length().to_string())
+  let chats_lin = match base_codec::json_get(res_lin, "chats") { Some(Arr(cs)) => cs; _ => [] }
+  // Threads 10 and 13 have non-empty titles and are non-managed; 999 deleted, 12 untitled, 14 is channel:c1 (excluded from chats)
+  ur_must(chats_lin.length() == 2, "lin should have 2 resolved chats, got " + chats_lin.length().to_string())
+  let chat0_title = match base_codec::json_get(chats_lin[0], "title") { Some(Str(s)) => s; _ => "" }
+  let chat1_title = match base_codec::json_get(chats_lin[1], "title") { Some(Str(s)) => s; _ => "" }
+  ur_must(chat0_title == "Release Checklist" && chat1_title == "Thread Owner Only", "expected Release Checklist & Thread Owner Only, got " + chat0_title + ", " + chat1_title)
+
+  // Cross-user isolation: pat sees only pat's 50 calls and thread 11
+  let viewer_pat = base_codec::json_obj([
+    ("sub", base_codec::json_str("u-pat")),
+    ("email", base_codec::json_str("pat@example.com")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("home", base_codec::json_bool(false)),
+  ])
+  let ask_pat = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("2026")),
+      ("tz", base_codec::json_str("0")),
+      ("reading", base_codec::json_bool(false)),
+      ("viewer", viewer_pat),
+    ])),
+  ])
+  let res_pat = match readops_usage::usage_recap_json(db, state, data, ask_pat) {
+    Ok(v) => v
+    Err(_) => panic("usage_recap_json(pat) failed")
+  }
+  let calls_pat = match base_codec::json_get(base_codec::json_get(res_pat, "total").unwrap_or(base_codec::json_null()), "calls") { Some(Num(n, _)) => n; _ => -1.0 }
+  ur_must(calls_pat == 50.0, "pat calls should be 50.0, got " + calls_pat.to_string())
+
+  // Invalid year rejected
+  let ask_bad = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_str("1999")),
+      ("tz", base_codec::json_str("0")),
+      ("viewer", viewer_lin),
+    ])),
+  ])
+  ur_must(readops_usage::usage_recap_json(db, state, data, ask_bad).is_err(), "year 1999 must fail")
+
+  // ETag isolation across viewers
+  let extra = "recap\u{0}en\u{0}2026\u{0}0\u{0}0"
+  let tag_lin = readops_core::s1a_etag("usage", viewer_lin, extra, "{}")
+  let tag_pat = readops_core::s1a_etag("usage", viewer_pat, extra, "{}")
+  ur_must(tag_lin != tag_pat, "recap etag must differ across viewers")
+}

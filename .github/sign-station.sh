@@ -1,7 +1,9 @@
 #!/bin/sh
 # Signs the station's native parts (scripts/station-bundle.sh, in the station release job: the launcher, the runner and
 # the mesh addon) with the desktop app's identity, each under one identifier, so macOS keeps what it granted them
-# across releases (the launcher's Local Network grant: an ad hoc one's was its hash's, each new one asked again). The
+# across releases (the launcher's Local Network grant: an ad hoc one's was its hash's, each new one asked again). With the
+# hardened runtime and Apple's timestamp: the Mac app carries the station as an uncompressed station.tar, which Apple's
+# notary opens, refusing the whole app for one program without either (pion/app/scripts/mac-sign-station-tar.sh). The
 # identity is in the signing keychain .github/mac_signing.py puts on the user's search list, under the lock macos-ci's
 # signing jobs share (setting the list under another job left electron-builder without the identity and this codesign
 # with errSecInternalComponent, 86b06866). Off a Mac (STILLFAIL_SIGN_P12: a .p12 of the same identity) they are signed
@@ -14,7 +16,7 @@ if [ -n "${STILLFAIL_SIGN_RECORD:-}" ]; then printf '%s\0' "$@" > "$STILLFAIL_SI
 [ -z "${STILLFAIL_SIGN_P12:-}" ] || exec python3 "$(dirname "$0")/sign_rcodesign.py" "$@"
 [ -n "${MAC_SIGN_IDENTITY:-}" ] || exec python3 "$(dirname "$0")/mac_signing.py" run -- sh "$0" "$@"
 while [ $# -gt 0 ]; do
-  codesign --force --timestamp=none --sign "$MAC_SIGN_IDENTITY" --identifier "$2" "$1"
+  codesign --force --options runtime --timestamp --sign "$MAC_SIGN_IDENTITY" --identifier "$2" "$1"
   codesign --verify --strict "$1"
   shift 2
 done

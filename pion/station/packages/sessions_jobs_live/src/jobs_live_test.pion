@@ -308,7 +308,7 @@ test "sessions_jobs_live: #jobs startId validation, spawn, queue_of_locked_k, no
   ])
   n.drive_rpcs(fn(_actor : String, f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
     if f == "node.isDir" { return Ok(sessions_core::jbool(true)) }
-    if f == "store.runningJobsAtLeast" { return Ok(sessions_core::jbool(false)) }
+    if f == "store.jobsHeldFull" { return Ok(sessions_core::jbool(false)) }
     if f == "node.newJob" { return Ok(job1) }
     if f == "node.spawn" { return Ok(sessions_core::jint(777)) }
     if f == "store.getJob" { return Ok(job1) }
@@ -672,7 +672,7 @@ test "sessions_jobs_live: LRate.quiet step end (exhaust vs remaining) + turn_end
 
   // Branch A: Two parallel steps sA and sB -> end sA -> sB still has valid bucket -> keeps counting!
   lctx.live_event("k2", base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("sA"))]))
-  lctx.live_event("k2", base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("sB"))]))
+  lctx.live_event("k2", base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("sB")), ("subagent", sessions_core::jbool(true))]))
   lctx.live_event(
     "k2",
     base_codec::json_obj([
@@ -1279,7 +1279,7 @@ test "sessions_jobs_live: prune interleaved claims, startId jobEnded fail B, NBS
     base_codec::json_null(),
   ])
   n.drive_rpcs(fn(_actor : String, f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-    if f == "store.runningJobsAtLeast" { return Ok(sessions_core::jbool(false)) }
+    if f == "store.jobsHeldFull" { return Ok(sessions_core::jbool(false)) }
     if f == "node.newJob" { return Ok(job_x) }
     if f == "node.spawn" { return Err("spawn_error_A") }
     if f == "store.jobEnded" { return Err("store_error_B") }
@@ -1425,7 +1425,7 @@ test "sessions_jobs_live: 100 rounds of natural completion and mid-flight rotati
         base_codec::json_null(),
       ])
       n.drive_rpcs(fn(_actor : String, f : String, _args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
-        if f == "store.runningJobsAtLeast" { return Ok(sessions_core::jbool(false)) }
+        if f == "store.jobsHeldFull" { return Ok(sessions_core::jbool(false)) }
         if f == "node.newJob" { return Ok(job) }
         if f == "node.spawn" { return Ok(sessions_core::jint(100 + round)) }
         if f == "store.getJob" { return Ok(job) }

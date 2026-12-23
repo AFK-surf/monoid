@@ -1,0 +1,42 @@
+import "collections"
+
+// What a file kept of a service answers (service_look), and which answers of a station's own are told from a service's.
+
+///|
+fn skw_page(job : String, port : Int) -> ServicePage {
+  service_pages_reset()
+  let p = service_page_for("ws1/st1", job)
+  p.port = port
+  p.restarts = 0
+  p
+}
+
+///|
+test "a file still fresh: answered from here for a job's service; for a bare port, asked by its validator" {
+  let said = [("Content-Type", "text/javascript"), ("Cache-Control", "max-age=3600"), ("ETag", "\"v1\"")]
+  for c in [("j-web", true), ("port:5173@s-c1", false)] {
+    let p = skw_page(c.0, 5173)
+    service_file_put(service_look(p, "GET", "/a.js", []).key, said, "x".to_bytes())
+    let look = service_look(p, "GET", "/a.js", [])
+    if (look.fresh is Some(_)) != c.1 { panic(c.0 + ": fresh") }
+    if !c.1 && header_of(look.asked, "if-none-match") != Some("\"v1\"") { panic(c.0 + ": its validator") }
+  }
+  service_pages_reset()
+}
+
+///|
+test "past what is kept in all: the oldest let go of, never more than its room" {
+  let p = skw_page("j-web", 5173)
+  for i in 0..<(service_cache_entries + 5) {
+    service_file_put(service_look(p, "GET", "/f" + i.to_string(), []).key, [("ETag", "\"a\"")], "x".to_bytes())
+  }
+  if service_cache.length() != service_cache_entries || service_cache_bytes.v != service_cache_entries { panic("its room: \{service_cache.length()} \{service_cache_bytes.v}") }
+  if service_look(p, "GET", "/f0", []).had is Some(_) { panic("the oldest") }
+  service_pages_reset()
+}
+
+///|
+test "a port named whole" {
+  if !names_port("本机的 localhost:80 无响应", 80) || !names_port("localhost:80", 80) { panic("named") }
+  if names_port("localhost:8080 down", 80) || names_port("upstream down", 80) { panic("another") }
+}

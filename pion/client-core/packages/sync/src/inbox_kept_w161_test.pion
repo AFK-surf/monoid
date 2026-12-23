@@ -1,0 +1,133 @@
+import "base_codec"
+import "effect"
+import "store"
+import "views"
+
+fn w161_change(c : ClientCore, op : Int, raw : String) -> Unit {
+  let st = pcs_address(1)
+  let before = c.db.table_generation("changing")
+  let args = [base_codec::json_str(st), base_codec::json_int(op)]
+  let row : Option[store::ChangingRow] = if raw == "" {
+    ikb_run(c, "DELETE FROM changing WHERE station=? AND id=?", args)
+    None
+  } else {
+    args.push(base_codec::json_str(raw))
+    ikb_run(c, "INSERT INTO changing (station,id,json) VALUES (?,?,?)", args)
+    Some(store::ChangingRow::{ station: st, id: op, json: raw })
+  }
+  c.workspace_marks.changing_changed(c.db.id, [(st, op, row)], before, c.db.table_generation("changing"))
+}
+
+fn w161_moves(c : ClientCore, missing : Int, moved : Int) -> InboxState {
+  let keys : Array[String] = []
+  for i in 0..<missing {
+    let id = "gone" + i.to_string()
+    if i % 2 == 0 { ikb_chat(c, 1, id, id, i + 1, i.to_double(), archived=1) }
+    keys.push(ikb_key(1, id))
+  }
+  for i in 0..<moved {
+    let id = "move" + i.to_string()
+    ikb_run(c, "INSERT INTO moved (station,session,there_station,thread,there,at,came) VALUES (?,?,?,NULL,?,1,0)",
+      [base_codec::json_str(pcs_address(1)), base_codec::json_str(id), base_codec::json_str(pcs_address(2)), base_codec::json_int(900 + i)])
+    ikb_chat(c, 2, id, id, 900 + i, i.to_double())
+    keys.push(ikb_key(1, id))
+  }
+  return ikb_state(keys)
+}
+
+fn w161_page(c : ClientCore, n : Int) -> ArchiveSlot {
+  let st = msc_st(1)
+  let slot = ArchiveSlot::{ sweep: 1, reading: true, current: false, floor: None, failure: None, request: None }
+  let r = ArchiveRead::{ station: st, sweep: 1, gen: c.station_gen(st), slot, seen: Map::new(), cursors: Map::new(), ord: None, upper: None }
+  c.archive_answer(r, "", 5, StationGot::Answered(200, base_codec::json_arr([sabt_archived(n, "p", true, "archived")])))
+  slot
+}
+
+test "inbox_kept w161 tracked changes include hidden aliases and explicit restores" {
+  let widths : Array[Int] = []
+  let (c, s) = iki_open(widths)
+  ikb_chat(c, 1, "live", "alias", 42, 1.0)
+  ikb_chat(c, 1, "other", "other", 43, 2.0)
+  let state = ikb_state([ikb_key(1, "live"), ikb_key(1, "other")])
+  let warm = c.inbox_kept_items(OPS_WS, state)
+  ikb_must(warm.length() == 2, "initial pair")
+  for raw in ["{\"kind\":\"rename\",\"id\":\"live\",\"title\":\"new\"}", ""] {
+    w161_change(c, 11, raw)
+    let start = s.ran.length()
+    ikb_must(physical_equal(warm, c.inbox_kept_items(OPS_WS, state)) && s.ran.length() == start, "rename does no reads")
+  }
+  let check = fn(op : Int, raw : String, count : Int) -> Unit {
+    w161_change(c, op, raw)
+    widths.clear()
+    let got = c.inbox_kept_items(OPS_WS, state)
+    ikb_must(widths == [1] && got.length() == count, "one key " + raw + " widths " + ikb_ints(widths))
+    let keys = state.kept.keys()
+    keys.sort()
+    ikb_must(ikb_items_text(got) == ikb_items_text(c.inbox_kept_items_each(OPS_WS, state, keys)), "cold parity")
+  }
+  for target in ["\"id\":\"live\"", "\"session\":\"alias\"", "\"thread\":42"] {
+    check(12, "{\"kind\":\"archive\",\"archived\":true," + target + "}", 1)
+    if target == "\"id\":\"live\"" {
+      check(13, "{\"kind\":\"unarchive\",\"thread\":42}", 2)
+      check(13, "", 1)
+    }
+    check(12, "", 2)
+  }
+  s.dispose()
+}
+
+test "inbox_kept w161 missing and muted chats share route lookups" {
+  let widths : Array[Int] = []
+  let (c, s) = iki_open(widths)
+  let state = w161_moves(c, 50, 5)
+  for i in 0..<5 {
+    let id = "alias" + i.to_string()
+    ikb_chat(c, 1, "row" + i.to_string(), id, 60 + i, i.to_double(), extra=",\"muted\":true")
+    state.kept.set(ikb_key(1, id), InboxKept::{ at: 1L, seq: None, dots: [] })
+  }
+  let start = s.ran.length()
+  ikb_must(c.inbox_kept_items(OPS_WS, state).length() == 5, "five destinations")
+  ikb_must(ikb_count(s, start, store::sql_moved_get()) + ikb_count(s, start, store::sql_moved_by_thread()) == 0, "no point routes")
+  iki_put(c, 2, "move1", "move1", 901, extra=",\"muted\":true")
+  widths.clear()
+  let got = c.inbox_kept_items(OPS_WS, state)
+  ikb_must(got.length() == 4 && widths == [1, 1, 1], "one source by id and session, one destination " + ikb_ints(widths))
+  s.dispose()
+}
+
+test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
+  let (c, s) = msc_open("w161-page", 4, install=false)
+  archive_test_sub(c, 831, "archive")
+  let m = c.workspace_marks
+  let summary = cms_project(c.db, m)
+  let state = ikb_state([ikb_key(1, "k1000")])
+  let items = c.inbox_kept_items(OPS_WS, state)
+  let before = opened_chat_gen(c.db)
+  ikb_must(w161_page(c, 1).current && opened_chat_gen(c.db) > before, "page committed")
+  let start = s.ran.length()
+  ikb_must(physical_equal(items, c.inbox_kept_items(OPS_WS, state)), "same kept items")
+  ikb_must(cms_project(c.db, m) == summary, "unchanged summary")
+  ikb_must(ikb_count_by(s, start, "keys") + ikb_count_by(s, start, "threads") + ikb_count_by(s, start, "sessions") == 0 &&
+    ikb_count(s, start, views::MARKS_ONE) + ikb_count(s, start, views::MARKS_MANY) == 0, "no live reads")
+  let _ = mkst_flush(c, "archive")
+  ikb_must(cms_count(c.db) == 4 && mkst_int(c.db, "SELECT count(*) FROM chat_marks_row WHERE station=?", [base_codec::json_str(msc_st(1))]) == 4, "pending sums and fills")
+  let held = match c.inbox_memo.kept.get(OPS_WS) { Some(h) => h; None => panic("missing kept") }
+  let gen = held.chat_gen
+  s.fail_commits = 1
+  ikb_must(w161_page(c, 2).failure.is_some() && held.chat_gen == gen, "failed commit never carried")
+  ikb_must(mkst_int(c.db, "SELECT count(*) FROM chat WHERE archived=1 AND id='a2'") == 0, "page rolled back")
+  s.dispose()
+}
+
+test "inbox_kept w161 winner compares ordered dots and optional sequences" {
+  let a = InboxKept::{ at: 1L, seq: None, dots: [] }
+  let dot = KeptDot::{ actor: "x", counter: 1L, at: 1L, seq: Some(2L) }
+  let first = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("a"))])
+  let last = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("b"))])
+  for b in [a, InboxKept::{ ..a, at: 2L }, InboxKept::{ ..a, seq: Some(0L) }, InboxKept::{ ..a, dots: [dot] }] {
+    let n = inbox_newer_kept(a, b)
+    let same = base_codec::json_stringify(inbox_kept_json(n)) == base_codec::json_stringify(inbox_kept_json(a))
+    let got = inbox_kept_won([("id", a, first), ("alias", b, last)])
+    ikb_must(got.length() == 1 && j_str(got[0], "title") == (if same { "a" } else { "b" }), "winner")
+  }
+}

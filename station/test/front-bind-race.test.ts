@@ -15,9 +15,10 @@ import { after, test } from "node:test";
 import { withFront } from "../src/mesh/front.ts";
 import type { Mesh } from "../src/mesh/native.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the station's reader is not built here" : false;
+const skip = readerSkip(binary, "the station's reader is not built here");
 
 const dirs: string[] = [];
 const children: ChildProcess[] = [];

@@ -1,0 +1,169 @@
+import "base_codec"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+test "upgrade resume: discard an unheard runner before the first retry" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("upgrade-unheard", runtime="claude")
+  let tools = owner.failover.tools
+  tools.handed_unheard.set("s", true)
+  tools.note_warm_process_opened("s", "claude", true)
+  owner.leave_runner("claude-old", "s", 10000L)
+  owner.leave_runner("claude-other", "other", 10000L)
+  let starts : Array[String] = []
+  let _ = handle_tools_unheard_turn_end(None, None, engine, st.db, owner, "s", owner.active["s"], 100L, 100L,
+    on_start=Some(fn(_, turn, _, _) {
+      debug_assert(!owner.left.contains("claude-old"), "retry must not adopt the unheard runner")
+      debug_assert(owner.left.contains("claude-other"), "keep other sessions")
+      tools.note_warm_process_opened("s", "claude", false)
+      starts.push(turn)
+      Ok(())
+  }))
+  debug_assert(starts.length() == 1 && tools.is_process_unheard("s"), "fresh process has a new baseline")
+  let _ = handle_tools_unheard_turn_end(None, None, engine, st.db, owner, "s", r2_make_run("old", starts[0], ["old"]), 200L, 200L)
+  debug_assert(tools.next_retry_delay_ms(200L) == 5000L, "a second miss backs off")
+  owner.active["s"].input.release(w)
+  engine.close()
+  st.close()
+}
+
+test "upgrade resume: tell the opener only when an undeclared turn stops" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("upgrade-opener")
+  let notices : Array[String] = []
+  let tell = Some(fn(_turn : String, _key : String, state : String, words : String) -> Unit {
+    debug_assert(state == "failed" && words.contains("state"), "report the missing state")
+    notices.push(state)
+  })
+  debug_assert(finish_with(None, engine, st.db, "s", "t", None, 100L, keep_running=true, opener=tell).is_ok())
+  for kind in ["title", "compact", "nudge"] {
+    r2_seed_turn(st.db, "s", kind, "old", kind, 200L)
+    debug_assert(finish_with(None, engine, st.db, "s", kind, None, 300L, opener=tell).is_ok())
+    debug_assert(notices.length() == (if kind == "nudge" { 1 } else { 0 }), "only the final nudge must notify")
+  }
+  owner.active["s"].input.release(w)
+  engine.close()
+  st.close()
+}
+
+fn check_failed_resume_notice(w : World, tid : Int64) -> Unit {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("resume-notice-" + tid.to_string())
+  owner.active["s"].input.release(w)
+  let _ = owner.active.remove("s")
+  debug_assert(end_cut_off_in_db(st.db, "s", "t", 100L, bind_notice=false) is Ok(true))
+  let notices : Array[String] = []
+  owner.opener = Some(fn(turn, key, state, words) {
+    debug_assert(turn == "t" && key == "s" && words == cut_off_notice(failover_words_for(None, owner.data)).0)
+    notices.push(state)
+  })
+  let attempts : Array[String] = []
+  auto_resume_turn_with(None, st.db, owner, "s", "t", tid, fn(_) { false }, fn(_, _, _) {
+    attempts.push("resume")
+    Err((500, "could not resume"))
+  }, 200L)
+  debug_assert(attempts.length() == (if tid > 0L { 1 } else { 0 }))
+  debug_assert(owner.interrupted.contains("s") && notices == ["failed"], "notify the opener once on manual recovery")
+  owner.opener = None
+  engine.close()
+  st.close()
+}
+
+test "upgrade resume: report a failed resume to the opener" (w : World) {
+  check_failed_resume_notice(w, 1L)
+}
+
+test "upgrade resume: report a missing thread to the opener" (w : World) {
+  check_failed_resume_notice(w, 0L)
+}
+
+// A missing runner file confirms exit. A corrupt file leaves exit unknown without starting a process.
+fn check_failed_adoption(w : World, runtime : String, corrupt : Bool) -> Unit {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("upgrade-" + runtime, runtime=runtime)
+  owner.active["s"].input.release(w)
+  let _ = owner.active.remove("s")
+  let handed : Map[String, String] = Map::new()
+  handed.set("s", "t")
+  let id = runtime + "-old"
+  if runtime == "codex" {
+    fo_seed_session(st.db, "second", runtime, "old", 0, "NULL", "m")
+    r2_seed_turn(st.db, "second", "t2", "old", "input", 10L)
+    handed.set("second", "t2")
+    owner.leave_runner(id, "", 10000L, agent="{\"profile\":\"old\",\"sessions\":[\"s\",\"second\"]}")
+  } else {
+    owner.leave_runner(id, "s", 10000L)
+  }
+  if corrupt {
+    let dir = station_drivers::runners_dir(owner.data, "/")
+    debug_assert(station_sys::mkdir_p(dir))
+    debug_assert(station_sys::write_file_mode(dir + "/" + id + ".json", "{".to_bytes()))
+  }
+  for key in handed.keys() { debug_assert(owner.rooms.start(key, true)) }
+  scope(w, fn(s : Scope) {
+    adopt_left_turns(w, s, engine, st.db, owner, handed, auto_resume_cut_off=true, has_snapshot=true)
+  })
+  debug_assert(owner.left.contains(id) == corrupt, "remove only a runner confirmed gone")
+  for key in handed.keys() {
+    owner.rooms.end(key)
+    let deferred = owner.rooms.take_deferred_recovery(key)
+    if corrupt {
+      debug_assert(deferred.is_none() && owner.interrupted.contains(key), "unconfirmed exit must block recovery for " + key)
+    } else {
+      let tid = if key == "s" { 1L } else { 2L }
+      debug_assert(deferred == Some((handed[key], tid)), runtime + " lost recovery for " + key)
+    }
+  }
+  engine.close()
+  st.close()
+}
+
+test "upgrade resume: retire a missing runner before recovery" (w : World) {
+  check_failed_adoption(w, "claude", false)
+}
+
+test "upgrade resume: block recovery when runner exit is unknown" (w : World) {
+  check_failed_adoption(w, "claude", true)
+}
+
+test "upgrade resume: retire one shared Codex server before both recoveries" (w : World) {
+  check_failed_adoption(w, "codex", false)
+}
+
+test "upgrade resume: block both recoveries when shared Codex exit is unknown" (w : World) {
+  check_failed_adoption(w, "codex", true)
+}
+
+test "upgrade resume: schedules only defer explicit watch waits" (w : World) {
+  station_sys::set_world(w)
+  let (st, owner, engine) = borrowed_fixture("upgrade-watch")
+  let db = st.db
+  debug_assert(station_store::install_active_watches(db).is_ok())
+  let plan = wj_plan_text(db, station_store::HAS_SESSION_NON_SCHEDULE_WATCH_SQL, [base_codec::json_str("s")])
+  debug_assert(plan.contains("active_watch_jobs_session (session=?)") && plan.contains("SEARCH j USING INDEX"), plan)
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind) VALUES('j','s','w','true','/tmp','jt','running',100,'log',1,'schedule')").is_ok())
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("wait_watch", base_codec::json_int(1))
+  debug_assert(defer_if_active_watch(db, owner, "s", row, 10L, 100L))
+  row.set("wait_watch", base_codec::json_null())
+  debug_assert(!defer_if_active_watch(db, owner, "s", row, 10L, 100L), "a schedule cannot block a fallback timer")
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES('j2','s','w','true','/tmp','jt2','running',100,'log',1)").is_ok())
+  debug_assert(defer_if_active_watch(db, owner, "s", row, 10L, 100L), "an ordinary watch still defers")
+  row.set("wait_watch", base_codec::json_int(0))
+  debug_assert(!defer_if_active_watch(db, owner, "s", row, 10L, 100L))
+  owner.active["s"].input.release(w)
+  engine.close()
+  st.close()
+}
+
+test "upgrade resume: old stores defer only for ordinary watches" (w : World) {
+  station_sys::set_world(w)
+  let db = wt_setup_db(scratch("upgrade-old-watch"))
+  debug_assert(db.has_schema("table", "active_watch_jobs") is Ok(false))
+  debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch,kind) VALUES('j','s','w','true','/tmp','jt','running',100,'log',1,'schedule')").is_ok())
+  debug_assert(station_store::has_session_non_schedule_watch(db, "s") is Ok(false), "ignore schedules before the watch index exists")
+  debug_assert(db.exec("UPDATE jobs SET kind=NULL WHERE id='j'").is_ok())
+  debug_assert(station_store::has_session_non_schedule_watch(db, "s") is Ok(true), "keep ordinary watches before the watch index exists")
+  db.close()
+}

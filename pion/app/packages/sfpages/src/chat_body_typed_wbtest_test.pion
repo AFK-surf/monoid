@@ -1,0 +1,523 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core"
+import "core_bus"
+import "sf"
+import "sfbase"
+import "signals"
+
+// A chat of a phone's real size (120 agents' answers of rich Markdown, about 450 KB as JSON) handed to the app on the
+// core's bus as its core hands it: typed (core_bus::TypedView::Chat) or as JSON (core_bus::CoreFrameKind::Value), taken
+// by the app's own client (core's Sub), its list by key made (chat_body_keyed) and its opening read (sfbase's
+// chat_opens), as a chat opens cold at its foot: its keys, every message's slices and seqs, the last eight rows. Typed,
+// no message is read into JSON but those eight, however many the chat holds; as it streams, one; as older ones come,
+// none. The same flows, run apart (`--filter "typed bench"`), are what b5p's callgrind measures.
+
+///|
+fn tbt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("typed body: " + msg)
+  }
+}
+
+///|
+fn tbt_s(x : String) -> base_codec::Json {
+  base_codec::json_str(x)
+}
+
+///|
+fn tbt_node(name : String, kids : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_arr([tbt_s(name), base_codec::json_arr(kids)])
+}
+
+///|
+/// An agent's answer of real size: paragraphs, a list, a table and code, its words as `text` and its tree as `md`.
+fn tbt_msg(seq : Int, words : String) -> base_codec::Json {
+  let para = "第 " + seq.to_string() + " 条回答：" + words + " 这一段把列表的高度量过一次就记住，换了宽度再量，滚到时才量没量过的那些行；没量过的按估计的高度占位。"
+  let item = fn(i : Int) { tbt_node("li", [tbt_node("p", [tbt_s("第 " + i.to_string() + " 项：读到的才读成 JSON，没读到的一字不动。")])]) }
+  let row = fn(i : Int) { tbt_node("tr", [tbt_node("td", [tbt_s("格 " + i.to_string())]), tbt_node("td", [tbt_s("数值 " + (i * 7).to_string())]), tbt_node("td", [tbt_s("说明文字较长的一格")])]) }
+  let md = base_codec::json_arr([
+    tbt_node("p", [tbt_s(para)]),
+    tbt_node("h", [tbt_s("小结")]),
+    tbt_node("p", [tbt_s(para)]),
+    tbt_node("list", [item(1), item(2), item(3), item(4), item(5), item(6), item(7)]),
+    tbt_node("table", [row(0), row(1), row(2), row(3), row(4), row(5), row(6), row(7), row(8)]),
+    base_codec::json_arr([tbt_s("pre"), base_codec::json_arr([tbt_s("fn main() {\n  let words = read();\n  draw(words)\n}\n")]), base_codec::json_obj([("lang", tbt_s("pion"))])]),
+    tbt_node("p", [tbt_s(para + para)]),
+  ])
+  let text = para + "\n\n## 小结\n\n" + para + "\n\n- 一\n- 二\n- 三\n- 四\n- 五\n- 六\n- 七\n\n| 格 | 数值 | 说明 |\n|---|---|---|\n" + tbt_rows(9) + "\n```pion\nfn main() {}\n```\n\n" + para + para
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)),
+    ("thread", base_codec::json_int(9)),
+    ("ts", tbt_s("1797000000." + seq.to_string())),
+    ("authorKind", tbt_s("agent")),
+    ("author", tbt_s("Claude")),
+    ("by", base_codec::json_obj([("name", tbt_s("Claude")), ("agent", tbt_s("a1"))])),
+    ("text", tbt_s(text)),
+    ("md", md),
+    ("at", base_codec::json_int(1797000 + seq)),
+  ])
+}
+
+///|
+fn tbt_rows(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string("| 格 | 7 | 说明文字较长的一格 |\n")
+  }
+  sb.to_string()
+}
+
+///|
+/// A chat of `msgs`, what it says beside them as a phone's does.
+fn tbt_chat(msgs : Array[base_codec::Json]) -> base_codec::Json {
+  base_codec::json_obj([
+    ("title", tbt_s("很长的对话")),
+    ("thread", base_codec::json_obj([("id", base_codec::json_int(9))])),
+    ("me", base_codec::json_obj([("email", tbt_s("me@x.com"))])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("key", tbt_s("a1")), ("name", tbt_s("Claude")), ("status", tbt_s("idle"))])])),
+    ("people", base_codec::json_arr([base_codec::json_obj([("email", tbt_s("me@x.com")), ("shown", base_codec::json_obj([("picture", tbt_s("https://example.com/me.png"))]))])])),
+    ("inlinePreviews", base_codec::json_obj([])),
+    ("messages", base_codec::json_arr(msgs)),
+    ("lastEntry", base_codec::json_int(msgs.length())),
+  ])
+}
+
+///|
+fn tbt_msgs(from : Int, n : Int) -> Array[base_codec::Json] {
+  collections::arr_makei(n, fn(i) { tbt_msg(from + i, "第 " + (from + i).to_string() + " 条的话") })
+}
+
+///|
+/// What a run of the flows reads: messages read into JSON (typed), read as Messages, its list's keys.
+struct TbtRun {
+  typed : Bool
+  sub : core::Sub
+  memo : core_bus::ChatMemo
+  mut msgs : Option[sfbase::ChatMessages]
+  mut body : Option[ChatBodyList]
+  // (what draws the list, as a page's frames do: one, following what it read from frame to frame)
+  watch : signals::Watch
+}
+
+///|
+fn tbt_params() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("station", codec::Json::String("ws/st1")), ("thread", codec::Json::Number(9.0, Option::None))])
+}
+
+///|
+/// The app's client of a made-up core on the bus (typed views as `typed` says), wired as sfapp wires it.
+fn tbt_start(typed : Bool) -> TbtRun {
+  sfbase::reset()
+  core::typed_views(typed)
+  core::serve(fn(_) { }, bus=true) |> ignore
+  let auth = "{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}"
+  if !core::receive_said(auth, Option::None) { core::receive(auth, Option::None) }
+  sfbase::chats_typed_lookup.v = core::typed_of
+  sfbase::chat_typed_beside.v = core::typed_messages_beside
+  sfbase::chat_typed_decode.v = core::bus_json_to_codec
+  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
+  TbtRun::{ typed, sub: core::subscribe("chat", params=tbt_params()), memo: core_bus::ChatMemo::new(), msgs: None, body: None, watch: signals::watch(fn() { }) }
+}
+
+///|
+fn tbt_end(run : TbtRun) -> Unit {
+  run.watch.stop()
+  core::serve_end()
+  core::typed_views(false)
+  sfbase::chats_typed_lookup.v = fn(_) { None }
+  sfbase::chat_typed_beside.v = fn(_) { None }
+}
+
+///|
+/// The core's frame of chat `j` for the run's subscription, as its worker makes it (typed: each message read again
+/// only where it changed), taken by the app's client as its marker comes.
+fn tbt_say(run : TbtRun, j : base_codec::Json) -> Unit {
+  let kind = if run.typed {
+    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, run.memo)))
+  } else {
+    core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
+  }
+  let mark = core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  tbt_must(core::receive_said(mark, Option::None), "frame not taken")
+}
+
+///|
+/// The chat's page as it reads the chat by key: its messages (sfbase's chat_messages: the keyed list, the typed beside
+/// it), its head (as chat_head_read makes it: none of its messages), its list by key.
+fn tbt_open(run : TbtRun) -> ChatBodyList {
+  let list = run.sub.keyed("messages", ["seq", "outgoing"])
+  let msgs = match core::typed_messages_beside(list) {
+    Some(t) => sfbase::chat_messages_typed_of(list, t)
+    None => sfbase::chat_messages_of(list)
+  }
+  run.msgs = Some(msgs)
+  let head = fn() {
+    guard run.sub.value is Some(codec::Json::Object(o)) else { panic("no value") }
+    let h = o.copy()
+    h.remove("messages")
+    let lookup = sfbase::chats_typed_lookup.v
+    sfbase::chats_typed_lookup.v = fn(_) { None }
+    let v = sfbase::ChatView::{ ..sfbase::chat_view_made(codec::Json::Object(h)), messages: [] }
+    sfbase::chats_typed_lookup.v = lookup
+    v
+  }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_typed_wbtest_test.pion@stillfail")
+  let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, head, msgs)
+  run.body = Some(body)
+  body
+}
+
+///|
+/// What a list read of `body` as it is drawn at its foot: every key's slices and seqs (its heights at their estimates),
+/// the last `shown` rows made; and the chat's opening (chat_opens: its faces, its posts' cards). The rows' entries'
+/// ids, the keys' count.
+fn tbt_draw(run : TbtRun, body : ChatBodyList, shown : Int) -> (Array[String], Int) {
+  let ids : Array[String] = []
+  let mut n = 0
+  run.watch.read(fn() {
+    let now = body.read()
+    n = now.keys.length()
+    for k in now.keys {
+      now.slices(k) |> ignore
+      now.said_seqs(k) |> ignore
+    }
+    let from = if n > shown { n - shown } else { 0 }
+    for i in from..<n {
+      match now.get(now.keys[i]) {
+        Some(r) => ids.push(r.entry.id())
+        None => ()
+      }
+    }
+  })
+  let r = sfbase::ChatRef::{ station: "ws/st1", session: "k9", title: "", station_name: "" }
+  sfbase::chat_opens(r, fn(name, _) {
+    if name == "chat" {
+      sfbase::TopicState::{ value: run.sub.value, error: None, version: run.sub.version, waiting: false }
+    } else {
+      sfbase::TopicState::{ value: Some(codec::Json::Null), error: None, version: 1, waiting: false }
+    }
+  }) |> ignore
+  (ids, n)
+}
+
+///|
+test "a chat of a phone's size handed typed opens cold reading only the rows it shows, as its JSON's list shows them" {
+  let chat = tbt_chat(tbt_msgs(1, 120))
+  // (as large as a phone's chat/v: 371–509 KB as JSON)
+  let bytes = core_bus::bus_json_len(core_bus::from_base(chat))
+  tbt_must(bytes > 380000 && bytes < 520000, "the chat's size: " + bytes.to_string())
+  // (as JSON: the rows it makes, for the typed to be held to)
+  let plain = tbt_start(false)
+  tbt_say(plain, chat)
+  let read0 = sfbase::chat_messages_read.v
+  let (json_ids, json_n) = tbt_draw(plain, tbt_open(plain), 8)
+  tbt_must(sfbase::chat_messages_read.v - read0 == 8, "JSON read as Messages: " + (sfbase::chat_messages_read.v - read0).to_string())
+  tbt_end(plain)
+  // (typed: the same rows, none of the other 112 read into JSON)
+  let run = tbt_start(true)
+  tbt_say(run, chat)
+  guard run.sub.value is Some(head) else { panic("no value") }
+  tbt_must(!head.stringify().contains("\"messages\""), "its value what it says beside its messages: " + head.stringify().length().to_string() + " typed " + core_bus::typed_enabled().to_string())
+  tbt_must(core::typed_of(head) is Some(_), "its view found by its value")
+  let decoded0 = sfbase::chat_typed_decoded.v
+  let read1 = sfbase::chat_messages_read.v
+  let body = tbt_open(run)
+  let (ids, n) = tbt_draw(run, body, 8)
+  tbt_must(n == json_n && ids == json_ids, "the rows: " + n.to_string() + " vs " + json_n.to_string())
+  tbt_must(sfbase::chat_typed_decoded.v - decoded0 == 8, "read into JSON: " + (sfbase::chat_typed_decoded.v - decoded0).to_string())
+  tbt_must(sfbase::chat_messages_read.v - read1 == 8, "read as Messages")
+  // (one streams, 30 times: the last read again alone, each time)
+  let msgs = tbt_msgs(1, 120)
+  let watched = signals::watch(fn() { })
+  watched.read(fn() {
+    let now = body.read()
+    for k in now.keys {
+      now.slices(k) |> ignore
+    }
+  })
+  for t in 0..<30 {
+    msgs[119] = tbt_msg(120, "流式第 " + t.to_string() + " 次")
+    let d0 = sfbase::chat_typed_decoded.v
+    tbt_say(run, tbt_chat(msgs))
+    tbt_draw(run, body, 8) |> ignore
+    tbt_must(sfbase::chat_typed_decoded.v - d0 == 1, "streamed read into JSON: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+  }
+  // (thirty older come before: none of them read, its foot the same)
+  let older = tbt_msgs(-29, 30)
+  for m in msgs {
+    older.push(m)
+  }
+  let d1 = sfbase::chat_typed_decoded.v
+  tbt_say(run, tbt_chat(older))
+  let (ids2, n2) = tbt_draw(run, body, 8)
+  tbt_must(n2 == n + 30 && ids2.length() == 8, "older: " + n2.to_string())
+  tbt_must(sfbase::chat_typed_decoded.v - d1 == 0, "older read into JSON: " + (sfbase::chat_typed_decoded.v - d1).to_string())
+  watched.stop()
+  body.rest_unwatched()
+  tbt_end(run)
+}
+
+///|
+/// A keyed `put` of message `m` (by its `seq`), before the message of seq `before` where one is said.
+fn tbt_put(m : base_codec::Json, seq : Int, before? : Int) -> base_codec::Json {
+  let key = fn(q : Int) { base_codec::json_arr([base_codec::json_int(q), base_codec::json_null()]) }
+  let fields = [("path", base_codec::json_arr([tbt_s("messages")])), ("key", base_codec::json_arr([tbt_s("seq"), tbt_s("outgoing")])), ("put", m)]
+  match before {
+    Some(b) => fields.push(("before", key(b)))
+    None => ()
+  }
+  ignore(seq)
+  base_codec::json_obj(fields)
+}
+
+///|
+/// The core's frame of chat `j` put on the bus (its worker's work, typed or not), its marker.
+fn tbt_say_mark(run : TbtRun, j : base_codec::Json) -> String {
+  let kind = if run.typed {
+    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, run.memo)))
+  } else {
+    core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
+  }
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+}
+
+///|
+/// The core's keyed change `ops` put on the bus, its marker.
+fn tbt_ops_mark(run : TbtRun, ops : Array[base_codec::Json]) -> String {
+  let kind = core_bus::CoreFrameKind::Delta(run.sub.id.to_int64(), core_bus::from_base_all(ops), None, false)
+  core_bus::send(core_bus::active_gen(), core_bus::CoreBusFrame::{ kind, conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+}
+
+///|
+/// What the UI thread does of a frame: its marker taken (the frame read, the subscription told), the list drawn at its
+/// foot and the chat's opening read.
+fn tbt_ui(run : TbtRun, mark : String) -> Unit {
+  tbt_must(core::receive_said(mark, Option::None), "frame not taken")
+  match run.body {
+    Some(body) => tbt_draw(run, body, 8) |> ignore
+    None => ()
+  }
+}
+
+///|
+fn tbt_ui_cold(run : TbtRun, mark : String) -> Unit {
+  tbt_must(core::receive_said(mark, Option::None), "frame not taken")
+  let body = tbt_open(run)
+  tbt_draw(run, body, 8) |> ignore
+}
+
+///|
+fn tbt_ui_stream(run : TbtRun, mark : String) -> Unit {
+  tbt_ui(run, mark)
+}
+
+///|
+fn tbt_ui_older(run : TbtRun, mark : String) -> Unit {
+  tbt_ui(run, mark)
+}
+
+///|
+/// The bench's cold open: the chat whole, its list by key made and drawn at its foot, its opening read.
+fn tbt_phase_cold(run : TbtRun, msgs : Array[base_codec::Json]) -> ChatBodyList {
+  tbt_ui_cold(run, tbt_say_mark(run, tbt_chat(msgs)))
+  match run.body {
+    Some(b) => b
+    None => panic("no body")
+  }
+}
+
+///|
+/// The bench's streaming: its last message 30 times, each drawn (typed: the chat whole, its messages read again only
+/// where they changed; JSON: the core's keyed `put` of it).
+fn tbt_phase_stream(run : TbtRun, msgs : Array[base_codec::Json]) -> Unit {
+  for t in 0..<30 {
+    msgs[119] = tbt_msg(120, "流式第 " + t.to_string() + " 次")
+    let mark =
+    if run.typed {
+      tbt_say_mark(run, tbt_chat(msgs))
+    } else {
+      tbt_ops_mark(run, [tbt_put(msgs[119], 120)])
+    }
+    tbt_ui_stream(run, mark)
+  }
+}
+
+///|
+/// The bench's older page: 30 older messages come before the first, drawn (JSON: 30 keyed `put`s before it).
+fn tbt_phase_older(run : TbtRun, msgs : Array[base_codec::Json]) -> Unit {
+  let fresh = tbt_msgs(-29, 30)
+  let mark = if run.typed {
+    let older = fresh.copy()
+    for m in msgs {
+      older.push(m)
+    }
+    tbt_say_mark(run, tbt_chat(older))
+  } else {
+    tbt_ops_mark(run, collections::arr_map(fresh, fn(m) { tbt_put(m, 0, before=1) }))
+  }
+  tbt_ui_older(run, mark)
+}
+
+///|
+/// The bench's flows (b5p's callgrind, each phase a function of its own): cold open, 30 frames of one message streaming,
+/// 30 older come before.
+fn tbt_bench(typed : Bool) -> Unit {
+  let run = tbt_start(typed)
+  let msgs = tbt_msgs(1, 120)
+  let body = tbt_phase_cold(run, msgs)
+  tbt_phase_stream(run, msgs)
+  tbt_phase_older(run, msgs)
+  tbt_must(run.sub.typed_messages().peek_keys().length() == (if typed { 150 } else { 0 }), "typed keys at the end")
+  tbt_must(run.sub.keyed("messages", ["seq", "outgoing"]).peek_keys().length() == (if typed { 0 } else { 150 }), "JSON keys at the end")
+  body.rest_unwatched()
+  tbt_end(run)
+}
+
+///|
+test "typed bench json" {
+  tbt_bench(false)
+}
+
+///|
+test "typed bench typed" {
+  tbt_bench(true)
+}
+
+///|
+/// A chat of one agent's answer and `n` system lines after it, with an outbox entry on its way: as JSON.
+fn tbt_outbox_chat(n : Int, card : Bool) -> codec::Json {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"title\":\"t\",\"agents\":[{\"key\":\"k\",\"status\":\"idle\"}],\"outbox\":[{\"id\":\"out1\",\"text\":\"再来\",\"state\":\"sending\",\"createdAt\":0}],\"messages\":[")
+  sb.write_string("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"k\"},\"text\":\"答\"" + (if card { ",\"card\":{\"type\":\"choice\"},\"decision\":{\"resolved\":true}" } else { "" }) + "}")
+  for i in 0..<n {
+    let seq = (i + 2).to_string()
+    sb.write_string(",{\"seq\":" + seq + ",\"ts\":\"t" + seq + "\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"行 " + seq + "\",\"notice\":{\"retrySession\":\"s\"}}")
+  }
+  sb.write_string("]}")
+  match codec::parse_json(sb.to_string()) {
+    Ok(v) => v
+    Err(_) => panic("not JSON")
+  }
+}
+
+///|
+test "a chat handed typed with words on their way and an outbox reads none of its messages whole for its keys" {
+  sfbase::reset()
+  let chat = tbt_outbox_chat(119, false)
+  let ms = typed_messages_of(chat)
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+  let sent = sfbase::LocalSent::{ row: sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: "hi", state: "sending" }, before: collections::ordered_map_new(), newest: 0.0 }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_typed_wbtest_test.pion@stillfail")
+  let d0 = sfbase::chat_typed_decoded.v
+  let keyed = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head }, ms, sending=fn() { [sent] })
+  let w = signals::watch(fn() { })
+  let mut n = 0
+  w.read(fn() { n = keyed.read().keys.length() })
+  tbt_must(n > 100, "its keys: " + n.to_string())
+  tbt_must(sfbase::chat_typed_decoded.v == d0, "read into JSON for its keys: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+  // (the rows at its foot: those read alone)
+  w.read(fn() {
+    let now = keyed.read()
+    for i in (now.keys.length() - 8)..<now.keys.length() {
+      now.get(now.keys[i]) |> ignore
+    }
+  })
+  tbt_must(sfbase::chat_typed_decoded.v - d0 <= 8, "rows read: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+  w.stop()
+  keyed.rest_unwatched()
+  // (its last that is no system line has a card: that one alone read whole for who answers)
+  let carded = tbt_outbox_chat(119, true)
+  let ms2 = typed_messages_of(carded)
+  let head2 = sfbase::ChatView::{ ..sfbase::chat_view_made(carded), messages: [] }
+  let d1 = sfbase::chat_typed_decoded.v
+  let keyed2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head2 }, ms2, sending=fn() { [sent] })
+  let w2 = signals::watch(fn() { })
+  w2.read(fn() { keyed2.read().keys |> ignore })
+  tbt_must(sfbase::chat_typed_decoded.v - d1 == 1, "the card alone read: " + (sfbase::chat_typed_decoded.v - d1).to_string())
+  w2.stop()
+  keyed2.rest_unwatched()
+}
+
+///|
+test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, ChatMessages::raw, and sf" {
+  let old_dec = sfbase::chat_typed_decode.v
+  let old_prev = sfbase::chat_typed_decode_prev.v
+  let run = tbt_start(true)
+  let list = run.sub.keyed("messages", ["seq", "outgoing"])
+  let href = "https://example.com/doc"
+  // "needle one" = [0,10], "\n\n" = [10,12], "see " = [12,16], "docs" = [16,20], " " = [20,21], href(23) = [21,44], "\n\n" = [44,46]
+  let base_text = "needle one\n\nsee docs " + href + "\n\n"
+  let b0 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(10)])])
+  let link = base_codec::json_arr([
+    tbt_s("a"),
+    base_codec::json_arr([base_codec::json_arr([base_codec::json_int(16), base_codec::json_int(20)])]),
+    base_codec::json_obj([
+      ("href", base_codec::json_arr([base_codec::json_int(21), base_codec::json_int(44)])),
+      ("to", base_codec::json_obj([("peek", tbt_s("pull"))])),
+    ]),
+  ])
+  let b1 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(12), base_codec::json_int(16)]), link])
+  let make_msg = fn(text : String, md : Array[base_codec::Json]) -> base_codec::Json {
+    base_codec::json_obj([
+      ("seq", base_codec::json_int(1)),
+      ("ts", tbt_s("1797000000.1")),
+      ("authorKind", tbt_s("agent")),
+      ("text", tbt_s(text)),
+      ("md", base_codec::json_arr(md)),
+    ])
+  }
+  let extract_md = fn(msgs : sfbase::ChatMessages) -> (String, Array[codec::Json]) {
+    guard msgs.raw("[1,null]") is Some(codec::Json::Object(o)) else { panic("raw msg missing") }
+    guard collections::ordered_map_get_mapkey(o, "text") is Some(codec::Json::String(text)) else { panic("text missing") }
+    guard collections::ordered_map_get_mapkey(o, "md") is Some(codec::Json::Array(md)) else { panic("md missing") }
+    (text, md)
+  }
+  let check_sf = fn(text : String, md : Array[codec::Json], want_hits : Int, tag : String) {
+    let tree = Some(codec::Json::Array(md))
+    let links = sf::md_links_to(text, tree)
+    guard collections::ordered_map_get_mapkey(links, href) is Some(to) && to.peek == "pull" else {
+      panic(tag + ": md_links_to missing link")
+    }
+    // markdown_found_count invokes blocks_of unconditionally even when tree is Some(Array(_))
+    let hits = sf::markdown_found_count(text, tree, ["needle"])
+    tbt_must(hits == want_hits, tag + ": markdown_found_count " + hits.to_string() + " vs " + want_hits.to_string())
+  }
+
+  // Frame 0: 3 blocks
+  let tail0 = "tail zero"
+  let b2_0 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(46), base_codec::json_int(46 + tail0.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail0, [b0, b1, b2_0])]))
+  guard core::typed_messages_beside(list) is Some(typed_list) else { panic("typed_list missing") }
+  let msgs = sfbase::chat_messages_typed_of(list, typed_list)
+  let (t0, md0) = extract_md(msgs)
+  tbt_must(md0.length() == 3, "frame 0 md len")
+  check_sf(t0, md0, 1, "frame 0")
+
+  // Frame 1: tail block grows
+  let tail1 = "tail zero plus"
+  let b2_1 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(46), base_codec::json_int(46 + tail1.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail1, [b0, b1, b2_1])]))
+  let (t1, md1) = extract_md(msgs)
+  tbt_must(md1.length() == 3, "frame 1 md len")
+  tbt_must(physical_equal(md1[0], md0[0]) && physical_equal(md1[1], md0[1]), "frame 1 lost md prefix pointer")
+  tbt_must(!physical_equal(md1[2], md0[2]), "frame 1 tail node unexpectedly reused")
+  check_sf(t1, md1, 1, "frame 1")
+
+  // Frame 2: append 4th block
+  let tail2 = tail1 + "\n\n"
+  let b3_from = 46 + tail2.length()
+  let fourth = "fourth block needle"
+  let b3 = tbt_node("p", [base_codec::json_arr([base_codec::json_int(b3_from), base_codec::json_int(b3_from + fourth.length())])])
+  tbt_say(run, tbt_chat([make_msg(base_text + tail2 + fourth, [b0, b1, b2_1, b3])]))
+  let (t2, md2) = extract_md(msgs)
+  tbt_must(md2.length() == 4, "frame 2 md len")
+  tbt_must(physical_equal(md2[0], md1[0]) && physical_equal(md2[1], md1[1]) && physical_equal(md2[2], md1[2]), "frame 2 lost md prefix pointer")
+  check_sf(t2, md2, 2, "frame 2")
+
+  tbt_end(run)
+  sfbase::reset()
+  sfbase::chat_typed_decode.v = old_dec
+  sfbase::chat_typed_decode_prev.v = old_prev
+}

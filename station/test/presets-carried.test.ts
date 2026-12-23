@@ -19,7 +19,7 @@ import {
   newerRecord,
   newerStar,
   recordOf,
-} from "../../client/core-ts/src/preset-records.ts";
+} from "../../shared/preset-records.ts";
 import { Presets, presetCopyOf } from "../src/sessions/presets.ts";
 import { routes as presetRoutes } from "../src/api/routes/presets.ts";
 import { routes as starRoutes } from "../src/api/routes/stars.ts";

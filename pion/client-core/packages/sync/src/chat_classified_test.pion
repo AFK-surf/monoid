@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "store"
 
 fn cc_chat_page(core : ClientCore, id : Int) -> String {
   match core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"thread\":11}}") {
@@ -84,4 +85,60 @@ test "chat page: a subscribed chat page is told as chat.classify puts its classi
     }
   }
   sx_must(saw, "the page told: " + told.length().to_string())
+}
+
+fn classified_session_page(core : ClientCore, id : Int, session : String, compact : Bool = false) -> String {
+  b6e1a_cc_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + ch_st("st1") + "\",\"session\":\"" + session + "\",\"compact\":" + (if compact { "true" } else { "false" }) + "}}")
+}
+
+test "chat page: Slack without a thread shows its project and edited tags in compact and full views" {
+  let rt = effect::Runtime::new()
+  let core = tw_core(rt, ChStation::new(), ChStation::new())
+  b6b_event(core, "chat-shared", b6e1a_merged_row_json("a", "b", "null", ",\"project\":\"Monoid\",\"projectLocked\":true,\"tags\":[\"ui\",\"bug\"]"))
+  let first = classified_session_page(core, 91, "a")
+  sx_must(first.contains("\"project\":\"Monoid\"") && first.contains("\"projectLocked\":true") && first.contains("\"tags\":[\"ui\",\"bug\"]"), first)
+  ch_start(core, 92, "tag.rename", "{\"scope\":\"" + CH_WS + "\",\"from\":\"ui\",\"to\":\"design\"}")
+  ch_start(core, 93, "tag.delete", "{\"scope\":\"" + CH_WS + "\",\"from\":\"bug\"}")
+  let compact = classified_session_page(core, 94, "a", compact=true)
+  sx_must(compact.contains("\"project\":\"Monoid\"") && compact.contains("\"tags\":[\"design\"]"), compact)
+}
+
+test "chat page: a Slack member subscription follows project changes on its anchor" {
+  let rt = effect::Runtime::new()
+  let core = tw_core(rt, ChStation::new(), ChStation::new())
+  // The session summaries link both agents. Neither shared row lists the member directly.
+  store::sessions_put(core.db, ch_st("st1"), [
+    b6e1a_cc_parse("{\"key\":\"a\",\"connect\":\"slack\"}"),
+    b6e1a_cc_parse("{\"key\":\"b\",\"connect\":\"slack\",\"conv\":\"a\"}"),
+  ])
+  b6b_event(core, "chat-shared", "{\"id\":\"a\",\"session\":\"a\",\"thread\":null,\"project\":\"Monoid\",\"lastActiveAt\":1000}")
+  // Drain the initial row's deferred refresh before the subscription exists.
+  rt.advance(0)
+  let _ = rt.run_ready()
+  let first = classified_session_page(core, 95, "b")
+  let mut value = base_codec::json_get(b6e1a_cc_parse(first), "value").unwrap_or(base_codec::Json::Null)
+  sx_must(cj_string(value, "project") == Some("Monoid"), first)
+  let _ = sx_said(core)
+  b6b_event(core, "chat-shared", "{\"id\":\"a\",\"session\":\"a\",\"thread\":null,\"project\":\"Pion\",\"lastActiveAt\":2000}")
+  rt.advance(0)
+  let _ = rt.run_ready()
+  for ev in sx_of(sx_said(core), 95) {
+    value = b6a_apply(value, b6e1a_cc_parse(ev.0))
+  }
+  sx_must(cj_string(value, "project") == Some("Pion"), "anchor update missing: " + base_codec::json_stringify(value))
+}
+
+test "chat page: pending asks show only a nonempty project" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  for pair in [(96, "{}"), (97, "{\"project\":\"\"}"), (98, "{\"project\":\"Monoid\"}")] {
+    let key = "new:" + pair.0.to_string()
+    match core.local_outbox.ask_new_chat(rt, key, b6e1a_cc_parse(pair.1), rt.now(), ch_st("st1")) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+    let page = classified_session_page(core, pair.0, key)
+    sx_must(page.contains("\"pending\":true"), page)
+    sx_must(if pair.0 == 98 { page.contains("\"project\":\"Monoid\"") } else { !page.contains("\"project\"") }, page)
+  }
 }

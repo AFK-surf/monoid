@@ -1,0 +1,139 @@
+import "base_codec"
+import "station_jobs"
+import "station_sys"
+
+fn spu_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(_) => panic("not JSON: " + text) }
+}
+
+test "pool_is_proxy_url and pool_redact_proxy_url validate scheme/host/port and redact passwords" {
+  debug_assert(pool_is_proxy_url("http://slot1:s3cr3t@10.77.1.1:12360"), "private 10/8 valid")
+  debug_assert(pool_is_proxy_url("http://slot1:s3cr3t@127.0.0.1:8080"), "loopback valid")
+  debug_assert(pool_is_proxy_url("http://172.16.0.5:3128"), "172.16/12 valid")
+  debug_assert(pool_is_proxy_url("http://192.168.1.10:3128"), "192.168/16 valid")
+  debug_assert(pool_is_proxy_url("http://100.64.0.1:12360"), "100.64/10 valid")
+  debug_assert(pool_is_proxy_url("http://[::1]:12360"), "ipv6 loopback valid")
+  debug_assert(pool_is_proxy_url("http://[fd00::1]:12360"), "ipv6 ULA valid")
+  debug_assert(pool_is_proxy_url("http://[fe80::1]:12360"), "ipv6 link-local valid")
+
+  debug_assert(!pool_is_proxy_url("https://slot1:s3cr3t@10.77.1.1:12360"), "https rejected")
+  debug_assert(!pool_is_proxy_url("socks5://10.77.1.1:1080"), "socks5 rejected")
+  debug_assert(!pool_is_proxy_url("http://198.51.100.10:12360"), "public IP rejected")
+  debug_assert(!pool_is_proxy_url("http://proxy.example.com:12360"), "hostname rejected")
+  debug_assert(!pool_is_proxy_url("http://10.77.1.1"), "missing port rejected")
+  debug_assert(!pool_is_proxy_url("http://10.77.1.1:0"), "port 0 rejected")
+  debug_assert(!pool_is_proxy_url(""), "empty rejected")
+
+  let redacted = pool_redact_proxy_url("http://slot-99:top-secret-password@10.77.1.1:12360")
+  debug_assert(!redacted.contains("top-secret-password"), "password must never appear in redacted URL: " + redacted)
+  debug_assert(redacted.contains("10.77.1.1:12360"), "host:port kept in redacted URL: " + redacted)
+}
+
+test "parse_pool_config and parse_pool_login_start validate proxy_url and login_egress_override priority" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-pool-proxy-url-upkeep-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir + "/share")
+  let old_url = "http://slot-old:tok1@10.77.1.1:12360"
+  let new_url = "http://slot-new:tok2@10.77.1.1:12360"
+
+  // Valid config with proxy_url + hosts
+  let cfg_ok = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-a\":{\"proxy_url\":\"" + old_url + "\",\"hosts\":[\"api.anthropic.com\"]}}}")
+  debug_assert(cfg_ok.is_ok(), "valid account_egress.proxy_url accepted")
+
+  // Invalid config with public IP proxy_url
+  let cfg_bad = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"prof-a\":{\"proxy_url\":\"http://198.51.100.1:12360\"}}}")
+  debug_assert(cfg_bad.is_err(), "public IP proxy_url rejected")
+
+  // Invalid config: dns_server without source_ip (even when proxy_url is set)
+  let cfg_dns_only = parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"account_egress\":{\"prof-a\":{\"proxy_url\":\"" + old_url + "\",\"dns_server\":\"10.77.1.1\"}}}")
+  debug_assert(cfg_dns_only.is_err(), "dns_server without source_ip rejected")
+
+  // Valid / invalid login start egress_proxy_url
+  match parse_pool_login_start(spu_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"egress_proxy_url\":\"" + new_url + "\"}")) {
+    Ok(a) => debug_assert(a.egress_proxy_url == Some(new_url), "egress_proxy_url parsed")
+    Err(e) => panic(e)
+  }
+  debug_assert(parse_pool_login_start(spu_json("{\"id\":\"plg_2\",\"runtime\":\"claude\",\"egress_proxy_url\":\"https://10.77.1.1:12360\"}")).is_err(), "non-http egress_proxy_url rejected")
+
+  // Persist pool.json with stale old_url, then set login_egress_override to new_url
+  let rotated_url = "http://slot-new:tok3@10.77.1.1:12360"
+  let pool_doc = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-a\":{\"proxy_url\":\"" + old_url + "\"}}}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/share/pool.json", pool_doc.to_bytes()), "write pool.json")
+  pool_login_egress_override_clear_all(dir)
+  pool_login_egress_override_set(dir, "prof-a", new_url)
+
+  // 1. Active (not done) override beats stale account_egress and is NOT pruned while running
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=1000L) {
+    PoolEgressRoute::EgressProxy(u, hs) => debug_assert(u == new_url && hs.length() == 0, "override beats stale account_egress")
+    _ => panic("expected EgressProxy from login_egress_override")
+  }
+  pool_login_egress_override_prune_synced(dir, spu_json("{\"prof-a\":{\"proxy_url\":\"" + new_url + "\"}}"), now_ms=100000L)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=100000L) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == new_url, "active override not pruned before done")
+    _ => panic("expected active override to survive prune")
+  }
+
+  // 2. Once marked done: stale map keeps override before TTL, matching map prunes it
+  pool_login_egress_override_mark_done(dir, "prof-a", now_ms=10000L)
+  pool_login_egress_override_prune_synced(dir, spu_json("{\"prof-a\":{\"proxy_url\":\"" + old_url + "\"}}"), now_ms=20000L)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=20000L) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == new_url, "done override survives stale prune within TTL")
+    _ => panic("expected override to survive stale prune")
+  }
+  pool_login_egress_override_prune_synced(dir, spu_json("{\"prof-a\":{\"proxy_url\":\"" + new_url + "\"}}"), now_ms=25000L)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=25000L) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == old_url, "after synced prune reads account_egress")
+    _ => panic("expected EgressProxy from account_egress")
+  }
+
+  // 3. Token rotation (rotated_url != prev_config_url): prunes immediately
+  pool_login_egress_override_set(dir, "prof-a", new_url)
+  pool_login_egress_override_mark_done(dir, "prof-a", now_ms=30000L)
+  pool_login_egress_override_prune_synced(dir, spu_json("{\"prof-a\":{\"proxy_url\":\"" + rotated_url + "\"}}"), now_ms=31000L)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=31000L) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == old_url, "rotated proxy_url prunes done override immediately")
+    _ => panic("expected EgressProxy from account_egress after rotation prune")
+  }
+
+  // 4. 60s grace TTL auto-expires on read without any put_pool_config, and also on prune
+  pool_login_egress_override_set(dir, "prof-a", new_url)
+  pool_login_egress_override_mark_done(dir, "prof-a", now_ms=50000L)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=50000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS - 1L) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == new_url, "override still active 1ms before TTL")
+    _ => panic("expected override active before TTL")
+  }
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=50000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == old_url, "override auto-expired at 60s TTL on read")
+    _ => panic("expected fallback to account_egress at TTL")
+  }
+  pool_login_egress_override_set(dir, "prof-a", new_url)
+  pool_login_egress_override_mark_done(dir, "prof-a", now_ms=120000L)
+  pool_login_egress_override_prune_synced(dir, spu_json("{}"), now_ms=120000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS)
+  match pool_egress_for(Some(w), dir, "prof-a", now_ms=120000L + POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS) {
+    PoolEgressRoute::EgressProxy(u, _) => debug_assert(u == old_url, "override pruned at 60s TTL when unbound")
+    _ => panic("expected fallback to account_egress after TTL prune")
+  }
+
+  // Unmapped profile under egress_strict fails closed
+  match pool_egress_for(Some(w), dir, "unmapped-prof") {
+    PoolEgressRoute::EgressRefused(_) => ()
+    _ => panic("expected EgressRefused under egress_strict")
+  }
+
+  // pool_egress_is_strict: missing pool.json -> false; corrupted -> true; valid -> field value
+  let missing_dir = station_sys::tmpdir() + "/sf-pool-strict-missing-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(missing_dir)
+  pool_egress_unpublish(missing_dir)
+  debug_assert(!pool_egress_is_strict(Some(w), missing_dir), "missing pool.json is non-strict (false)")
+  let _ = station_sys::mkdir_p(missing_dir + "/share")
+  debug_assert(station_sys::write_file_atomic(missing_dir + "/share/pool.json", "{corrupt".to_bytes()), "write corrupt pool.json")
+  debug_assert(pool_egress_is_strict(Some(w), missing_dir), "corrupt pool.json fails closed (true)")
+  debug_assert(station_sys::write_file_atomic(missing_dir + "/share/pool.json", "[]".to_bytes()), "write non-object pool.json")
+  debug_assert(pool_egress_is_strict(Some(w), missing_dir), "non-object pool.json fails closed (true)")
+  debug_assert(station_sys::write_file_atomic(missing_dir + "/share/pool.json", "{\"role\":\"pool\",\"egress_strict\":false}".to_bytes()), "write non-strict pool.json")
+  debug_assert(!pool_egress_is_strict(Some(w), missing_dir), "valid egress_strict=false returns false")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(missing_dir)
+
+  pool_login_egress_override_clear_all(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

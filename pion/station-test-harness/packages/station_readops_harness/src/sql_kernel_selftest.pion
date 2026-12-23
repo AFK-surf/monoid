@@ -1,5 +1,5 @@
 // The station's host of the statement budget and meter (`sql_db` meter.pion, `sqlite_ffi`), on real SQLite: the cases
-// client/shell's sql_tests.rs and pion/client-core sqlite_shell's tests hold the other hosts to (invoked from
+// shared with the client core's sqlite_shell tests (invoked from
 // `station-readops-harness --smoke-sql-db`).
 
 import "base_codec"
@@ -148,6 +148,17 @@ fn run_sql_kernel_selftest(file : String) -> Result[Unit, String] {
     ("INSERT INTO t (a, b) VALUES (?, ?), (?, ?), (?, ?)", "INSERT INTO t (a, b) VALUES (?+)+"),
     ("SELECT a FROM t WHERE b IN (1, 2, 3) AND c IN ((?), (?))", "SELECT a FROM t WHERE b IN (?+) AND c IN ((?)+)"),
     ("SELECT * FROM log_7 INDEXED BY log_7_by_k WHERE k >= ? ORDER BY k LIMIT 200", "SELECT * FROM log_7 INDEXED BY log_7_by_k WHERE k >= ? ORDER BY k LIMIT ?"),
+    ("SAVEPOINT burst_39461", "SAVEPOINT ?"),
+    ("RELEASE SAVEPOINT burst_39461", "RELEASE SAVEPOINT ?"),
+    ("RELEASE \"my sp\"", "RELEASE ?"),
+    ("ROLLBACK TO SAVEPOINT burst_39461", "ROLLBACK TO SAVEPOINT ?"),
+    ("rollback transaction to [sp 1]", "rollback transaction to ?"),
+    ("SAVEPOINT a; UPDATE t SET x = 1; RELEASE SAVEPOINT a", "SAVEPOINT ?; UPDATE t SET x = ?; RELEASE SAVEPOINT ?"),
+    ("SELECT release FROM t WHERE savepoint = 1", "SELECT release FROM t WHERE savepoint = ?"),
+    ("ROLLBACK TRANSACTION", "ROLLBACK TRANSACTION"),
+    ("select $a(x;release+foo)", "select $a(x;release+foo)"),
+    ("select $a(x(y); SAVEPOINT burst_39461", "select $a(x(y); SAVEPOINT ?"),
+    ("SELECT $a::b(x(y); SAVEPOINT burst_1", "SELECT $a::b(x(y); SAVEPOINT ?"),
   ] {
     let got = sqlite_ffi::normalize_sql(v.0)
     check_cond(got == v.1, "normalize " + v.0 + " -> " + got)?

@@ -793,7 +793,8 @@ test "b6e3 R4 P1-2, P1-3, P1-4, P2-1, P2-2: authGen retry release, 200 {} empty-
     _ => ""
   }
   b6e3_up_must(held_after_empty_part.contains("\"cost\":12.5") && core2.usage_slot(addr2).retry_attempt == 1, "incremental 200 {} preserved held doc and armed backoff")
-  // Backoff fires whole read -> answer `200 "{}"` again -> still preserves `seeded_doc` and backs off to attempt 2 (2000ms)!
+  // Backoff fires whole read (what is held was confirmed under no tag) -> answer `200 "{}"` again -> still preserves
+  // `seeded_doc` and backs off to attempt 2 (2000ms)!
   rt2.advance(1000)
   let _ = rt2.run_ready()
   b6e3_up_must(st2.seen.length() == 3 && st2.seen[2].contains("&history=1"), "retry switched to whole GET")
@@ -969,7 +970,7 @@ test "b6e3 R5 P1-3, P2-1, P2-3: Astra #3 inflight_gen preemption on auth confirm
   let mut active_q = 0
   let mut archived_q = 0
   for stmt in sim_f.ran {
-    if stmt == views::sql_fleet_running() { running_q += 1 }
+    if stmt == views::sql_fleet_running() || stmt == views::sql_fleet_count() { running_q += 1 }
     if stmt == views::sql_fleet_active_today() { active_q += 1 }
     if stmt == views::sql_fleet_archived_days() { archived_q += 1 }
   }

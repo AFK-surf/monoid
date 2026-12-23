@@ -1,0 +1,105 @@
+// A parent's projected list and its reverse dependencies are written in one transaction, only what moved: a list
+// written again the same writes no row (its `updated_at` moves only with it), and its edges are diffed, never all
+// deleted and inserted again.
+// Losing even one trigger invalidates all the projections, including negative lookups.
+import "base_codec"
+import "sql"
+
+pub let CHAT_OPENED_PACK : String = "chat_opened_pack"
+pub let OPENED_PACK_MAX : Int = 64
+pub let OPENED_PACK_DIRTY_MAX : Int = 256
+
+fn opened_dirty_edge(ref_name : String) -> String {
+  "UPDATE chat_opened_edge SET dirty = 1 WHERE sub_station = " + ref_name + ".station AND sub_req_id = " + ref_name + ".req_id AND dirty = 0; "
+}
+
+fn opened_moved_trigger(name : String, clause : String) -> String {
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_pack_moved_" + name + " " + clause + " BEGIN " +
+  "INSERT INTO meta (key, value) VALUES ('moved_ver', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1; END;\n"
+}
+
+pub fn sql_ensure_chat_opened_pack() -> String {
+  "CREATE TABLE IF NOT EXISTS chat_opened_pack (parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, lang TEXT NOT NULL, brand TEXT NOT NULL, moved_ver INTEGER NOT NULL, ws_sig TEXT NOT NULL, raw_prefix_json TEXT NOT NULL, asked_json TEXT NOT NULL, targets_json TEXT NOT NULL, items_json TEXT NOT NULL, ranks_json TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (parent_station, parent_id)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_pack_at ON chat_opened_pack (updated_at);\n" +
+  "CREATE TABLE IF NOT EXISTS chat_opened_edge (sub_station TEXT NOT NULL, sub_req_id TEXT NOT NULL, parent_station TEXT NOT NULL, parent_id TEXT NOT NULL, dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (sub_station, sub_req_id, parent_station, parent_id)) WITHOUT ROWID;\n" +
+  "DELETE FROM chat_opened_pack; DELETE FROM chat_opened_edge;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_edge_parent ON chat_opened_edge (parent_station, parent_id);\n" +
+  "CREATE INDEX IF NOT EXISTS chat_opened_edge_dirty ON chat_opened_edge (parent_station, parent_id) WHERE dirty = 1;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_pack_edge_del AFTER DELETE ON chat_opened_named BEGIN " + opened_dirty_edge("OLD") + "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_pack_edge_ins AFTER INSERT ON chat_opened_named BEGIN " + opened_dirty_edge("NEW") + "END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_pack_edge_upd AFTER UPDATE ON chat_opened_named BEGIN " + opened_dirty_edge("OLD") + opened_dirty_edge("NEW") + "END;\n" +
+  opened_moved_trigger("ins", "AFTER INSERT ON moved") + opened_moved_trigger("upd", "AFTER UPDATE ON moved") + opened_moved_trigger("del", "AFTER DELETE ON moved")
+}
+
+let PACK_VERSION_SQL : String = "COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'moved_ver'), 0)"
+
+pub fn opened_pack_read(db : sql::Sql, key : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  match db.all("SELECT ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at FROM chat_opened_pack WHERE parent_station=?1 AND parent_id=?2 AND lang=?3 AND brand=?4 AND moved_ver=" + PACK_VERSION_SQL, params=key) {
+    sql::SqlResult::Ok(rows) if rows.length() == 1 => Some(rows[0])
+    _ => None
+  }
+}
+
+pub fn opened_pack_dirty(db : sql::Sql, key : Array[base_codec::Json]) -> Option[Map[String, Bool]] {
+  let q = "SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND dirty=1 LIMIT " + (OPENED_PACK_DIRTY_MAX + 1).to_string()
+  let dirty : Map[String, Bool] = Map::new()
+  match db.all(q, params=[key[0], key[1]]) {
+    sql::SqlResult::Ok(rows) if rows.length() <= OPENED_PACK_DIRTY_MAX => {
+      for r in rows { dirty.set(sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), true) }
+      Some(dirty)
+    }
+    _ => None
+  }
+}
+
+/// When the list kept of `key` (`parent_station, parent_id, lang, brand` as `moved` stands) was last written
+/// (`updated_at`, only ever growing), -1 where none is.
+pub fn opened_pack_at(db : sql::Sql, key : Array[base_codec::Json]) -> Int64 {
+  match db.all("SELECT updated_at FROM chat_opened_pack WHERE parent_station=?1 AND parent_id=?2 AND lang=?3 AND brand=?4 AND moved_ver=" + PACK_VERSION_SQL, params=key) { sql::SqlResult::Ok(rows) if rows.length() == 1 => sql::col_int64(rows[0], 0); _ => -1L }
+}
+
+// Order writes with a database-local clock, even if several lists are flushed together. `edges` names every edge of the
+// list (`full_edges`), or only those that moved of a list already kept whose edges are all written (none goes, none is
+// let go of: its row stands).
+pub fn opened_pack_put(db : sql::Sql, fields : Array[base_codec::Json], edges : String, full_edges : Bool = true, in_soon : Option[((sql::Burst) -> sql::SqlResult[Unit]) -> sql::SqlResult[Unit]] = None) -> sql::SqlResult[Int] {
+  let key = [fields[0], fields[1]]
+  let stale = "SELECT parent_station, parent_id FROM chat_opened_pack ORDER BY updated_at DESC LIMIT -1 OFFSET " + OPENED_PACK_MAX.to_string()
+  let write = fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let put = "INSERT INTO chat_opened_pack (parent_station, parent_id, lang, brand, moved_ver, ws_sig, raw_prefix_json, asked_json, targets_json, items_json, ranks_json, updated_at) VALUES (?1, ?2, ?3, ?4, " + PACK_VERSION_SQL + ", ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(updated_at), 0)+1 FROM chat_opened_pack)) ON CONFLICT(parent_station, parent_id) DO UPDATE SET lang=excluded.lang, brand=excluded.brand, moved_ver=excluded.moved_ver, ws_sig=excluded.ws_sig, raw_prefix_json=excluded.raw_prefix_json, asked_json=excluded.asked_json, targets_json=excluded.targets_json, items_json=excluded.items_json, ranks_json=excluded.ranks_json, updated_at=excluded.updated_at WHERE chat_opened_pack.lang IS NOT excluded.lang OR chat_opened_pack.brand IS NOT excluded.brand OR chat_opened_pack.moved_ver IS NOT excluded.moved_ver OR chat_opened_pack.ws_sig IS NOT excluded.ws_sig OR chat_opened_pack.raw_prefix_json IS NOT excluded.raw_prefix_json OR chat_opened_pack.asked_json IS NOT excluded.asked_json OR chat_opened_pack.targets_json IS NOT excluded.targets_json OR chat_opened_pack.items_json IS NOT excluded.items_json OR chat_opened_pack.ranks_json IS NOT excluded.ranks_json"
+    // Edges no longer named go, found as a difference (`IN (… EXCEPT …)`) over the covering parent index and deleted by
+    // full primary key so 0 deletions do 0 main-table lookups. When the parent already has edges (`had`), `add` filters
+    // unchanged rows against the covering parent and partial dirty indexes before hitting the main table's `ON CONFLICT`
+    // (`LIMIT -1` materializes `w` as a co-routine so the `chat_opened_named` probe runs once per input edge).
+    let edge_params = [key[0], key[1], base_codec::json_str(edges)]
+    // (a parent with no edge yet has none to let go of: its difference is never sorted)
+    let had = full_edges && (match b.all("SELECT 1 FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 LIMIT 1", params=[key[0], key[1]]) { sql::SqlResult::Ok(rows) => rows.length() > 0; _ => true })
+    let gone = "DELETE FROM chat_opened_edge WHERE (sub_station, sub_req_id, parent_station, parent_id) IN (SELECT sub_station, sub_req_id, ?1, ?2 FROM (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 EXCEPT SELECT json_extract(k.value,'$[0]'), json_extract(k.value,'$[1]') FROM json_each(?3) AS k))"
+    let add = if had {
+      "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT w.st, w.req, ?1, ?2, w.d FROM (SELECT e.st, e.req, CASE e.allowed WHEN 1 THEN NOT EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) WHEN 0 THEN 0 ELSE 1 END AS d FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e LIMIT -1) AS w WHERE (w.d = 0 AND ((w.st, w.req) NOT IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2) OR (w.st, w.req) IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND dirty=1))) OR (w.d = 1 AND (w.st, w.req) NOT IN (SELECT sub_station, sub_req_id FROM chat_opened_edge WHERE parent_station=?1 AND parent_id=?2 AND dirty=1)) ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty"
+    } else {
+      "INSERT INTO chat_opened_edge (sub_station, sub_req_id, parent_station, parent_id, dirty) SELECT e.st, e.req, ?1, ?2, CASE e.allowed WHEN 1 THEN NOT EXISTS (SELECT 1 FROM chat_opened_named WHERE station=e.st AND req_id=e.req) WHEN 0 THEN 0 ELSE 1 END FROM (SELECT json_extract(k.value,'$[0]') AS st, json_extract(k.value,'$[1]') AS req, json_extract(k.value,'$[2]') AS allowed FROM json_each(?3) AS k) AS e WHERE true ON CONFLICT(sub_station, sub_req_id, parent_station, parent_id) DO UPDATE SET dirty = excluded.dirty WHERE chat_opened_edge.dirty IS NOT excluded.dirty"
+    }
+    for op in [
+      (put, fields, true),
+      (gone, edge_params, had),
+      (add, edge_params, edges != "[]"),
+      ("DELETE FROM chat_opened_edge WHERE (parent_station,parent_id) IN (" + stale + ")", [], full_edges),
+      ("DELETE FROM chat_opened_pack WHERE (parent_station,parent_id) IN (" + stale + ")", [], full_edges),
+    ] {
+      if !op.2 { continue }
+      match b.run(op.0, params=op.1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }
+  let result = match in_soon {
+    Some(defer_write) => defer_write(write)
+    None => sql::Burst::new(db).in_tx(write)
+  }
+  match result {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}

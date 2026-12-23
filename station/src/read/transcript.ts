@@ -7,6 +7,7 @@ import { parseAcpSessionId } from "../agents/generic-acp-id.ts";
 // read/transcript-soon.ts answers off the station's thread.
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { runtimeKind, type RuntimeKind } from "../agents/runtime.ts";
+import { isMarOwnedFile, sessionBytes } from "./mar-ids.ts";
 
 /// TimelineEntry as serde writes it: `tool`, `ok`, `callId`, `subagent` left out when none; `brief` when what it says is
 /// cut to what a history shows before it is opened (`brief`).
@@ -52,7 +53,7 @@ function* stored(path: string): Looking<boolean> {
 /// dsh-sessions/ as dsh.ts sets it, Grok Build's grok/sessions/, Cursor's and Devin's cursor/sessions/ and devin/sessions/
 /// as cursor.ts and devin.ts keep them, Pi's pi/sessions/ as pi.ts names them, Copilot's copilot/sessions/ as copilot.ts keeps them, Kiro's and fx's kiro/sessions/ and fx/sessions/ as kiro.ts and fx.ts keep them. In a home the station keeps it is a link
 /// to the runtime's shared place (`sharedTranscripts`, sessions/agent-home.ts `linkTranscripts`).
-export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
+export const transcriptDir = (runtime: string) => (runtime === "claude" ? "projects" : runtime === "codex" ? "sessions" : runtime === "grok" ? "grok/sessions" : runtime === "cursor" ? "cursor/sessions" : runtime === "devin" ? "devin/sessions" : runtime === "hermes" ? "hermes/sessions" : runtime === "agy" ? "agy/sessions" : runtime === "pi" ? "pi/sessions" : runtime === "copilot" ? "copilot/sessions" : runtime === "kiro" ? "kiro/sessions" : runtime === "fx" ? "fx/sessions" : runtime === "vibe" ? "vibe/sessions" : runtime === "mar" ? "mar" : runtime === "acp" ? "acp/sessions" : "dsh-sessions");
 
 /// The one place a runtime's transcripts are kept on the station, whichever account's home wrote them.
 export const sharedTranscripts = (dataDir: string, runtime: string) => join(dataDir, "transcripts", runtime);
@@ -125,7 +126,7 @@ export function* transcriptInLooking(runtime: RuntimeKind, dir: string, id: stri
   }
   if (runtime === "dsh") return yield* dshTranscript(dir, id);
   if (runtime === "grok") return yield* grokTranscript(dir, id);
-  if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "agy" || runtime === "pi" || runtime === "copilot" || runtime === "kiro" || runtime === "fx") {
+  if (runtime === "cursor" || runtime === "devin" || runtime === "hermes" || runtime === "agy" || runtime === "pi" || runtime === "copilot" || runtime === "kiro" || runtime === "fx" || runtime === "vibe") {
     const path = join(dir, `${id}.jsonl`);
     return (yield* stored(path)) ? path : null;
   }
@@ -184,15 +185,20 @@ export function* rememberCodexRolloutLooking(home: string, id: string, path: unk
   return path;
 }
 
-/// dsh's: the session's directory holds one file per format it was written in (session.v<N>.jsonl); the current is the
-/// highest N. Its directory is under one named for its working directory (any).
+/// dsh's: the session's directory holds one file per format it was written in (session.v<N>.jsonl, or its packed
+/// `.zst` once archived); the current is the highest N, preferring an uncompressed file on ties, and always returned
+/// by its logical `.jsonl` path so restoration and readers find it. Its directory is under one named for its working
+/// directory (any).
 function* dshTranscript(root: string, id: string): Looking<string | null> {
   for (const dir of (yield* entriesOf(root)) ?? []) {
     const files = ((yield* entriesOf(join(root, dir, id))) ?? [])
-      .map((name) => [name, /^session\.v(\d+)\.jsonl$/.exec(name)?.[1]] as const)
-      .filter((f): f is readonly [string, string] => f[1] !== undefined)
-      .sort((a, b) => Number(b[1]) - Number(a[1]));
-    if (files.length > 0) return join(root, dir, id, files[0]![0]);
+      .map((name) => {
+        const m = /^session\.v(\d+)\.jsonl(\.zst)?$/.exec(name);
+        return m ? { logical: m[2] ? name.slice(0, -4) : name, version: Number(m[1]), zst: m[2] !== undefined } : null;
+      })
+      .filter((f): f is { logical: string; version: number; zst: boolean } => f !== null)
+      .sort((a, b) => b.version - a.version || Number(a.zst) - Number(b.zst));
+    if (files.length > 0) return join(root, dir, id, files[0]!.logical);
   }
   return null;
 }
@@ -223,11 +229,29 @@ export const homesFirst = (profiles: readonly { id: string; home: string }[], fi
 /// directory moved, or in a terminal's directory): what the live view of the sessions at work asks (sessions/hub.ts).
 /// There each new chat, its transcript not written yet, had every project looked in (many on a station), every device
 /// held 22 s and 45 s while memory was short and all their connections lost (2026-11-02). A session at work writes in
-/// its places.
-export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, homes: string[], ids: string[], places: readonly string[] = [], { anywhere = true }: { anywhere?: boolean } = {}): Looking<{ paths: string[]; current: boolean }> {
+/// its places. The archive checks again after a miss because a file can appear later in another project.
+export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, homes: string[], ids: string[], places: readonly string[] = [], { anywhere = true, retryMisses = false }: { anywhere?: boolean; retryMisses?: boolean } = {}): Looking<{ paths: string[]; current: boolean }> {
   // Each directory once, however it is reached (a home's that links to the shared place is that place), the homes' made
   // out only once one is to be looked in: nearly every transcript is in the shared place, the first.
   const shared = sharedTranscripts(dataDir, runtime);
+  if (runtime === "mar") {
+    const paths: string[] = [];
+    let current = false;
+    for (const id of ids) {
+      current = false;
+      const sessionId = sessionBytes(id);
+      if (!sessionId) continue;
+      const dir = join(shared, id, "segments");
+      const names = (yield* entriesOf(dir)) ?? [];
+      const parts = new Set<string>();
+      for (const name of names) {
+        if (isMarOwnedFile(sessionId, "segments", name, false)) parts.add(name.slice(0, 22));
+      }
+      for (const part of [...parts].sort()) paths.push(join(dir, part));
+      current = parts.size > 0;
+    }
+    return { paths, current };
+  }
   const ways = homes.map((home) => join(home, transcriptDir(runtime)));
   const saidDirs = runtime === "codex" ? [shared, ...ways] : [];
   let seen: Set<string> | null = null;
@@ -248,7 +272,7 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
     }
     return null;
   }
-  const placed = places.length > 0;
+  const cacheMisses = places.length > 0 && !retryMisses;
   function* one(id: string): Looking<string | null> {
     let reported: { suffix: string; seen: boolean } | undefined;
     if (runtime === "codex") {
@@ -263,7 +287,7 @@ export function* transcriptPathsLooking(runtime: RuntimeKind, dataDir: string, h
         // History also looks elsewhere: a file may have moved before this process saw it at the reported path.
       }
     }
-    const path = (yield* inDirs((dir) => placedIn(runtime, dir, id, places))) ?? (yield* inDirs((dir) => transcriptInLooking(runtime, dir, id, placed, anywhere)));
+    const path = (yield* inDirs((dir) => placedIn(runtime, dir, id, places))) ?? (yield* inDirs((dir) => transcriptInLooking(runtime, dir, id, cacheMisses, anywhere)));
     // If a history read found the file elsewhere, later live reads may use that cached location too.
     if (path !== null && reported && !reported.seen) { reported.seen = true; hintChanged(id); }
     return path;
@@ -281,7 +305,7 @@ export function* transcriptSourcesLooking(dataDir: string, profiles: readonly { 
     const runtime = runtimeKind(source.runtime);
     const found = runtime ? yield* transcriptPathsLooking(runtime, dataDir, homesFirst(profiles, source.profile), [source.id], places, options) : null;
     current = found?.current === true;
-    if (runtime && found?.paths[0]) paths.push({ path: found.paths[0], runtime });
+    if (runtime && found) for (const path of found.paths) paths.push({ path, runtime });
   }
   return { paths, current };
 }

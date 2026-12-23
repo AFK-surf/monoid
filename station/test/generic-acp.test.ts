@@ -164,3 +164,53 @@ test("two ACP harnesses with the same opaque ID keep independent sessions throug
   await freshEnv.dispose();
   await assert.rejects(rawAcpSessionId(ids.get(b.key)!, a.profile.id, a.profile.home), /does not belong/);
 });
+
+test("Qoder's first login offers only models its CLI accepts", () => {
+  const caps = { _meta: { qoder: {} } };
+  const models = { currentModelId: "auto", availableModelIds: ["first", "second"] };
+  assert.deepEqual(acpCatalog({ models }, caps).models, ["first", "second"]);
+  assert.deepEqual(acpCatalog({ models }).models, ["auto", "first", "second"]);
+  assert.deepEqual(acpCatalog({ models: { ...models, availableModelIds: ["first", "auto"] } }, caps).models, ["auto", "first"]);
+});
+
+test("Qoder probes one process per missing model and sets reasoning after switching models", { timeout: 30_000 }, async (t) => {
+  const data = await mkdtemp(join(tmpdir(), "acp-qoder-"));
+  const trace = join(data, "qoder.rpc");
+  const launches: string[][] = [];
+  class Fixture extends GenericAcpDriver {
+    protected override async starting(options: OpenOptions, probe: boolean) {
+      const start = await super.starting(options, probe);
+      launches.push([...start.args]);
+      return { ...start, command: process.execPath, args: [fake, "qoder", "1", "http", "resume", "qoder", ...start.args], env: { ...start.env, ACP_TEST_DUMP: trace } };
+    }
+  }
+  const driver = new Fixture(data);
+  t.after(async () => { await driver.shutdown(); await rm(data, { recursive: true, force: true }); });
+  for (const [builtin, command] of [["qoder", "qodercli"], ["qodercn", "qoderclicn"]] as const) {
+    const home = join(data, builtin);
+    await mkdir(home);
+    const profile: Profile = { id: builtin, runtime: "acp", home, access: { kind: "env" }, acp: { builtin, command, args: ["--acp"] } };
+    const cold = await driver.probe(profile);
+    assert.deepEqual(launches.splice(0), [["--acp"], ["--acp", "--model", "dfmodel"]]);
+    assert.deepEqual(cold.names, { "same-model": "Qwen4-Max", dfmodel: "DeepSeek-Flash" });
+    assert.deepEqual(cold.efforts, { "same-model": ["xhigh", "low"], dfmodel: ["high", "max", "none"] });
+    assert.deepEqual(cold.defaults, { "same-model": "xhigh", dfmodel: "high" });
+    const previous = {
+      state: "ok", checkedAt: 1, detail: "", models: cold.models, acpModelNames: cold.names,
+      modelEfforts: { acp: cold.efforts }, modelEffortDefaults: { acp: cold.defaults! },
+    };
+    assert.deepEqual(await driver.probe(profile, previous), cold);
+    assert.deepEqual(launches.splice(0), [["--acp"]]);
+    assert.deepEqual(await driver.probe(profile, previous, true), cold);
+    assert.deepEqual(launches.splice(0), [["--acp"], ["--acp", "--model", "dfmodel"]]);
+    assert.ok((await frames(trace)).every((f) => !f.method || ["initialize", "session/new"].includes(f.method)));
+    const session = await driver.open({
+      key: builtin, profile, cwd: home, instructions: "", route: builtin, mcpUrl: "", mcpToken: "", model: "dfmodel", effort: "max",
+    }, () => {});
+    await session.dispose();
+    assert.deepEqual(launches.splice(0), [["--acp"]]);
+    assert.deepEqual((await frames(trace)).filter((f) => f.method === "session/set_config_option").map((f) => [f.params.configId, f.params.value]),
+      [["model", "dfmodel"], ["reasoning_effort", "max"]]);
+    await rm(trace);
+  }
+});

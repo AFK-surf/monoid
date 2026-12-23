@@ -26,37 +26,37 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
   let post_release : Channel[Bool] = Channel::new(2)
   let upd_started : Channel[Bool] = Channel::new(2)
   let upd_release : Channel[Bool] = Channel::new(2)
-  let routes = host_http::Routes::new()
-  routes.add("POST", "/chat.postMessage", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-      let n = post_calls.fetch_add(1) + 1
-      if pause_post.load() == 1 {
-        let _ = post_started.send(true)
-        rig_assert(post_release.recv_timeout(15000L) is Ok(Some(true)), "post release barrier")
-      }
-      host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700." + (500 + n).to_string() + "\"}" }
-    })
-  }))
-  routes.add("POST", "/chat.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(body : String) -> host_http::Reply {
-      // Only count and gate opening-fold edits on ts=1700.2 so async card-close / standsAt updates
-      // on other message timestamps never race with the opening-fold barrier.
-      if body.contains("ts=1700.2") {
-        let _ = update_calls.fetch_add(1)
-        if pause_update.load() == 1 {
-          let _ = upd_started.send(true)
-          rig_assert(upd_release.recv_timeout(15000L) is Ok(Some(true)), "update release barrier")
-        }
-      }
-      host_http::Reply::{ status: 200, body: "{\"ok\":false,\"error\":\"cant_update_message\"}" }
-    })
-  }))
   let pub_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
   let pub_box = match pub_res { Ok(b) => b; Err(e) => panic(e) }
   let http_ready : Channel[Bool] = Channel::new(1)
   let http_stop = host_runtime::CancelToken::new()
   spawn(s, fn() -> Unit {
-    let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, move routes)
+    let routes = host_http::Routes::new()
+    routes.add("POST", "/chat.postMessage", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
+        let n = post_calls.fetch_add(1) + 1
+        if pause_post.load() == 1 {
+          let _ = post_started.send(true)
+          rig_assert(post_release.recv_timeout(15000L) is Ok(Some(true)), "post release barrier")
+        }
+        host_http::Reply::{ status: 200, body: "{\"ok\":true,\"ts\":\"1700." + (500 + n).to_string() + "\"}" }
+      })
+    }))
+    routes.add("POST", "/chat.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+      host_http::Handler::Text(fn(body : String) -> host_http::Reply {
+        // Only count and gate opening-fold edits on ts=1700.2 so async card-close / standsAt updates
+        // on other message timestamps never race with the opening-fold barrier.
+        if body.contains("ts=1700.2") {
+          let _ = update_calls.fetch_add(1)
+          if pause_update.load() == 1 {
+            let _ = upd_started.send(true)
+            rig_assert(upd_release.recv_timeout(15000L) is Ok(Some(true)), "update release barrier")
+          }
+        }
+        host_http::Reply::{ status: 200, body: "{\"ok\":false,\"error\":\"cant_update_message\"}" }
+      })
+    }))
+    let _ = host_http::serve_routes(w, None, http_stop, listener, host_http::Door::Admin, pub_box, fn() -> String { "{}" }, http_ready, routes)
   })
   rig_assert(http_ready.recv_timeout(15000L) is Ok(Some(true)), "fake slack rebind ready")
 
@@ -345,12 +345,14 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     let d6 = rig.db()
     rig_assert(
       d6.exec(
+        "BEGIN IMMEDIATE;" +
         "DELETE FROM entries WHERE thread=" + tid.to_string() + ";" +
         "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 16499) " +
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT " + tid.to_string() + ", x, 'message', '2000.'||x, 'agent', '" + key + "', 'm', 2000+x FROM seq;" +
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(" + tid.to_string() + ",16500,'message','2000.16500','agent','" + key + "','Approve internal?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',30000);" +
         "DROP INDEX IF EXISTS entries_options; DROP INDEX IF EXISTS entries_cards;" +
-        "DELETE FROM card_post_scopes WHERE thread=" + tid + "; DELETE FROM card_posts WHERE thread=" + tid + ";",
+        "DELETE FROM card_post_scopes WHERE thread=" + tid + "; DELETE FROM card_posts WHERE thread=" + tid + ";" +
+        "COMMIT;",
       ).is_ok(),
       "seed 16,500-entry internal CHAT thread without card indexes",
     )

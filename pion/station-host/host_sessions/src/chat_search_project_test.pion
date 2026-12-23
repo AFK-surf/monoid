@@ -1,0 +1,77 @@
+// Query plans and work bounds for chat-list-search-bounded.test.ts.
+import "base_codec"
+import "readops_chats"
+import "sql_db"
+import "station_store"
+
+fn chat_search_steps(db : sql_db::Db, args : base_codec::Json, named : Bool) -> Int {
+  let mut statement = ""
+  let mut bindings : Array[base_codec::Json] = []
+  let mut steps = 0
+  db.set_query_observer(Some(fn(sql : String, params : Array[base_codec::Json], rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("WITH scoped AS MATERIALIZED") || sql.starts_with("SELECT t.id, t.title, t.auto_title") {
+      debug_assert(rows == 10, "expected ten chats")
+      statement = sql
+      bindings = params
+      steps = vm
+    }
+  }))
+  let result = readops_chats::search_chat_list(db, args)
+  db.set_query_observer(None)
+  debug_assert(result.is_ok() && steps > 0, "missing search query")
+  let plan = match db.all("EXPLAIN QUERY PLAN " + statement, bindings) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  let mut seek = false
+  let mut correlated = 0
+  for row in plan {
+    let line = text_column(row, "detail")
+    if line.starts_with("CORRELATED") { correlated += 1 }
+    if line == "SEARCH t USING INDEX threads_project (project=?)" { seek = true }
+    if named { debug_assert(line != "SCAN t" && !line.starts_with("SCAN t "), line) }
+  }
+  if named {
+    debug_assert(seek, statement)
+  } else {
+    // Only the archived home and the page members remain.
+    debug_assert(correlated == 2, statement)
+  }
+  steps
+}
+
+test "chat search seeks the project at 1x, 3x and 10x unrelated threads" {
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s, Err(e) => panic(e.message) }
+  let db = store.db
+  let limit = base_codec::json_int(10)
+  let name = base_codec::json_str("target")
+  let home = base_codec::json_str("home")
+  let active = base_codec::json_bool(false)
+  let empty = base_codec::json_str("")
+  let requests = [
+    base_codec::json_obj([("limit", limit), ("query", empty), ("project", name)]),
+    base_codec::json_obj([("limit", limit), ("query", empty), ("project", name), ("archived", active), ("ws", home), ("home", home)]),
+    base_codec::json_obj([("limit", limit), ("query", name), ("project", name), ("archived", active)]),
+  ]
+  let baseline : Array[Int] = []
+  for noise in [100, 300, 1000] {
+    let insert = "WITH RECURSIVE x(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM x WHERE i<" + (noise+10).to_string() +
+    ") INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,created_at,title,project,hidden_at)" +
+    " SELECT i,'ember','CHAT',i,i,'target',CASE WHEN i<=10 THEN 'target' ELSE 'other' END,CASE WHEN i>10 THEN 1 END FROM x"
+    match db.exec(insert) { Ok(_) => (), Err(e) => panic(e.message) }
+    for i in 0..<requests.length() {
+      let steps = chat_search_steps(db, requests[i], true)
+      if noise == 100 { baseline.push(steps) }
+      debug_assert(steps == baseline[i], "project query work grew")
+    }
+  }
+  let _ = chat_search_steps(db, base_codec::json_obj([("limit", limit), ("query", empty), ("archived", active)]), false)
+  let filter = station_store::ChatListFilter::{ ..station_store::ChatListFilter::empty(), project: Some("target"), archived: Some(false) }
+  for ws in [None, Some("home")] {
+    match store.search_chat_threads(ws, Some("home"), "", filter, 10) {
+      Ok((rows, total)) => debug_assert(total == 10 && rows.length() == 10, "store page")
+      Err(e) => panic(e.message)
+    }
+  }
+  store.close()
+}

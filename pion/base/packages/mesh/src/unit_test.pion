@@ -278,7 +278,7 @@ test "Options.says validation, head_of validation, dial_once & connect invalid p
   let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { mesh.close_k(k) })
 }
 
-test "mesh bind forwards default backup_timing (5000/15000) and omits when None" {
+test "mesh bind forwards default backup_timing (15000/45000) and omits when None" {
   let rt = effect::Runtime::new()
   let seen_args : Array[base_codec::Json] = []
   let mut sh_opt : Option[shell::Shell] = None
@@ -314,7 +314,7 @@ test "mesh bind forwards default backup_timing (5000/15000) and omits when None"
     _ => panic("m1 failed")
   }
   let s1 = base_codec::json_stringify(seen_args[0])
-  debug_assert(s1.contains("\"backupKeepAliveMs\":5000") && s1.contains("\"backupIdleMs\":15000"), s1)
+  debug_assert(s1.contains("\"backupKeepAliveMs\":15000") && s1.contains("\"backupIdleMs\":45000"), s1)
   let _ = run_sync(rt, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { m1.close_k(k) })
 
   let m2 = match run_sync(rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {

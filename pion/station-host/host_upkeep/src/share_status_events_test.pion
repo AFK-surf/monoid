@@ -6,10 +6,13 @@
 
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
+import "sql_db"
 import "station_sys"
 
-test "share_status_events: serve share.status routes HostStatusAsk async, not_lent emits BorrowUnavailable, recovery emits HostRecovered, and full queue fails open" {
-  let root = "/tmp/stillfail-share-ev-" + clock_monotonic_us().to_string()
+test "share_status_events: serve share.status routes HostStatusAsk async, not_lent emits BorrowUnavailable, recovery emits HostRecovered, and full queue fails open" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-ev-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
   let cfg = base_codec::json_obj([
     ("profiles", base_codec::json_arr([base_codec::json_obj([
@@ -22,6 +25,16 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
         ("allow", base_codec::json_arr([base_codec::json_str("st-b")])),
         ("workspaces", base_codec::json_arr([base_codec::json_str("w1")])),
       ])),
+    ]), base_codec::json_obj([
+      ("id", base_codec::json_str("diana-pool")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/diana-pool")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([
+        ("id", base_codec::json_str("sh-dianapool01")),
+        ("allow", base_codec::json_arr([])),
+        ("workspaces", base_codec::json_arr([base_codec::json_str("w1")])),
+      ])),
     ])])),
   ])
   debug_assert(station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
@@ -32,6 +45,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     answers: host_mesh::ReplyQueue::new(4),
     state: empty_state(),
     rosters: parse_rosters(share_json("{\"current\":true,\"station\":\"st-host\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"st-host\",\"st-b\"]}]}")),
+    rosters_unreadable: false,
     asks: Map::new(),
     next: 0L,
     passing: false,
@@ -62,7 +76,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     slot_freed: AtomicInt::new(0),
     skill_watch: None,
     watched: Map::new(),
-    sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,
+    sel:ShareSelectors::new(),pool: pool_empty(), pool_read_error: None, pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,pool_c:PoolConsumer::new(),
   }
   let ev_q = ShareEventQueue::new()
   sharing.lending.events = Some(ev_q)
@@ -75,8 +89,8 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
   let evs1 = ev_q.drain()
   debug_assert(evs1.length() == 1, "1 HostStatusAsk queued")
   match evs1[0] {
-    ShareEvent::HostStatusAsk(pid, recheck, restricted, preq) => {
-      debug_assert(pid == "diana" && !recheck && restricted == "Verification Portal", "HostStatusAsk fields match")
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana" && !recheck && restricted == "Verification Portal" && !verify_restricted, "HostStatusAsk fields match")
       answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
     _ => panic("expected HostStatusAsk event")
@@ -127,4 +141,76 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
   sharing.note_host_reachability("st-host", false)
   let drained = ev_q.drain()
   debug_assert(drained.length() == SHARE_STATUS_ASK_CAP + 2, "all 64 status asks + coalesced BorrowUnavailable + HostRecovered preserved")
+
+  // 5. Outside pool borrower `share.status` with restricted wording passes `restricted=""` (never trusts borrower text)
+  //    and sets `recheck=true` + `verify_restricted=true`, while non-restriction text leaves `verify_restricted=false`.
+  let pool_peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  sharing.pool = match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[{\"profile_id\":\"diana-pool\",\"share_id\":\"sh-dianapool01\",\"targets\":[{\"workspace\":\"ws-cust\",\"station\":\"" + pool_peer + "\"}]}]}") {
+    Ok(v) => v
+    Err(e) => panic("parse_pool_config: " + e)
+  }
+  let out_plane1 = host_mesh::PlaneInbox::new()
+  let out_req1 = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local("w1", pool_peer, "{\"method\":\"share.status\",\"id\":\"sh-dianapool01\",\"as\":\"ws-cust\",\"restricted\":\"This organization has been disabled.\"}", out_plane1),
+    outside: true,
+  }
+  sharing.serve(None, out_req1)
+  let out_evs1 = ev_q.drain()
+  debug_assert(out_evs1.length() == 1, "outside restricted share.status enqueues 1 HostStatusAsk")
+  match out_evs1[0] {
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana-pool" && recheck && restricted == "" && verify_restricted, "outside restricted sets restricted=\"\", recheck=true, verify_restricted=true")
+      answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+    _ => panic("expected outside HostStatusAsk")
+  }
+  let out_plane2 = host_mesh::PlaneInbox::new()
+  let out_req2 = host_mesh::PeerRequest::{
+    ..host_mesh::PeerRequest::local("w1", pool_peer, "{\"method\":\"share.status\",\"id\":\"sh-dianapool01\",\"as\":\"ws-cust\",\"restricted\":\"transient network timeout\"}", out_plane2),
+    outside: true,
+  }
+  sharing.serve(None, out_req2)
+  let out_evs2 = ev_q.drain()
+  debug_assert(out_evs2.length() == 1, "outside non-restricted share.status enqueues 1 HostStatusAsk")
+  match out_evs2[0] {
+    ShareEvent::HostStatusAsk(pid, recheck, restricted, verify_restricted, preq) => {
+      debug_assert(pid == "diana-pool" && !recheck && restricted == "" && !verify_restricted, "outside non-restricted leaves verify_restricted=false")
+      answer_json(preq, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    }
+    _ => panic("expected outside non-restricted HostStatusAsk")
+  }
+}
+
+test "share.get carries the current check and quota to the local copy only" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-snapshot-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "host")
+  let host = sp_sharing(root)
+  let config = "{\"profiles\":[{\"id\":\"sub\",\"name\":\"Claude\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1234567890\",\"allow\":[\"st-mate\"],\"workspaces\":[\"pool-ws\"]}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", config.to_bytes(), mode=384), "host config")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.exec("CREATE TABLE profile_status (profile TEXT PRIMARY KEY, check_json TEXT, quota_json TEXT)").is_ok(), "table")
+  let status = share_json(br_host_status())
+  debug_assert(db.run("INSERT INTO profile_status VALUES ('sub', ?1, ?2)", [base_codec::json_str(base_codec::json_stringify(jget(status, "check"))), base_codec::json_str(base_codec::json_stringify(jget(status, "quota")))]).is_ok(), "status")
+  db.close()
+  let inbox = host_mesh::PlaneInbox::new()
+  host.serve(None, host_mesh::PeerRequest::local("pool-ws", "st-mate", "{\"method\":\"share.get\",\"id\":\"sh-1234567890\"}", inbox))
+  let got = match spc_take_ans(inbox) { Some(Ok(a)) => a.json(); Some(Err(e)) => panic(e); None => panic("no share.get answer") }
+  debug_assert(base_codec::json_stringify(jget(got, "status")) == br_host_status(), "host snapshot")
+  let borrower = sp_sharing(root + "/borrower")
+  debug_assert(station_sys::mkdir_p(borrower.data), "borrower")
+  let queue : host_runtime::BoundedChan[PlacedStatus] = host_runtime::BoundedChan::new(1)
+  borrower.statuses = Some(queue)
+  borrower.state.borrowed.set("sh-1234567890", [("host", base_codec::json_str("st-pool"))])
+  debug_assert(queue.try_send(PlacedStatus::ready("other", "")), "fill the queue")
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(borrower.pending && profile_by_id_disk(borrower.data, "sh-1234567890").is_none(), "retry without exposing a copy")
+  let _ = queue.try_recv()
+  borrower.place(None, "sh-1234567890", "st-pool", got)
+  debug_assert(match queue.try_recv() { Ok(Some(item)) => item.id == "sh-1234567890" && item.status == br_host_status() && item.written.load() == 1; _ => false }, "local id and status")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+fn br_host_status() -> String {
+  "{\"check\":{\"state\":\"ok\",\"models\":[\"claude-opus-4-1\"]},\"quota\":{\"state\":\"ok\",\"windows\":[]}}"
 }

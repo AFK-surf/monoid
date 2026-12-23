@@ -206,7 +206,7 @@ fn run_terminals_hub_pump(
           HubCmd::ReserveNew(reply) => {
             let live_count = count_live_terminals(terms) + reserved.length()
             if live_count >= TERM_MOST {
-              let _ = reply.send(Err((429, "a station keeps 16 terminals at most: end one first")))
+              let _ = reply.send(Err((429, term_limit_text())))
             } else {
               let mut picked = ""
               let mut rng_err = ""
@@ -357,7 +357,7 @@ fn run_terminals_hub_pump(
                 let _ = reply.send(Ok((view_id, init_state, t.pending_in)))
               }
               _ => {
-                let _ = reply.send(Err((404, "no such terminal: it ended, or the station was set up anew")))
+                let _ = reply.send(Err((404, TERM_GONE_TEXT)))
               }
             }
           }

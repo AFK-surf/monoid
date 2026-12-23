@@ -28,6 +28,7 @@ let test_hash_4 : String = "ff00000000000000000000000000000000000000000000000000
 
 fn make_head(gen : String, to : Int64, made : Int64, batches : Array[String], files : Map[String, Int64], tf : Option[Map[String, Int64]], partial : Bool) -> Head {
   Head::{
+    light_files: None,
     v: 1,
     origin: test_station_a,
     workspace: "ws_main",
@@ -324,11 +325,15 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
   assert(rfc3986_encode("a b/c!d") == "a%20b%2Fc%21d")
 
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: "my-bucket",
+    broker_domain: "",
+    broker_token: "",
     prefix: "stillfail-backup",
     force_path_style: true,
     access_key_id: "AKIA1234567890",
@@ -861,11 +866,15 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
 
   // S3 get_object rejects Content-Length > max_bytes.
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "r2",
     name: "R2",
+    kind: "s3",
     endpoint: "https://s3.example.com",
     region: "auto",
     bucket: "b",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "AKIA",
@@ -1356,117 +1365,6 @@ test "copies restore sha256 verification rejects tampered batch, single file, tr
   }
 }
 
-fn md5_rotl(x : UInt, s : UInt) -> UInt {
-  (x << s) | (x >> (32U - s))
-}
-
-fn md5_load_le32(buf : Array[Byte], off : Int) -> UInt {
-  let b0 = (buf[off].to_int() & 0xFF).to_uint()
-  let b1 = (buf[off + 1].to_int() & 0xFF).to_uint()
-  let b2 = (buf[off + 2].to_int() & 0xFF).to_uint()
-  let b3 = (buf[off + 3].to_int() & 0xFF).to_uint()
-  b0 | (b1 << 8U) | (b2 << 16U) | (b3 << 24U)
-}
-
-fn md5_store_le32(out : Bytes, off : Int, v : UInt) -> Unit {
-  out[off] = (v & 0xFFU).to_int().to_byte()
-  out[off + 1] = ((v >> 8U) & 0xFFU).to_int().to_byte()
-  out[off + 2] = ((v >> 16U) & 0xFFU).to_int().to_byte()
-  out[off + 3] = ((v >> 24U) & 0xFFU).to_int().to_byte()
-}
-
-pub fn md5(data : Bytes) -> Bytes {
-  let orig_len = data.length()
-  let bit_len = orig_len.to_int64() * 8.to_int64()
-  let buf : Array[Byte] = []
-  for i in 0..<orig_len {
-    buf.push(data[i])
-  }
-  buf.push(0x80 as Byte)
-  while (buf.length() % 64) != 56 {
-    buf.push(0 as Byte)
-  }
-  for i in 0..<8 {
-    let shift = i * 8
-    buf.push(((bit_len >> shift) & 0xFF.to_int64()).to_int() as Byte)
-  }
-  let mut a0 : UInt = 0x67452301U
-  let mut b0 : UInt = 0xefcdab89U
-  let mut c0 : UInt = 0x98badcfeU
-  let mut d0 : UInt = 0x10325476U
-  let m : FixedArray[UInt] = FixedArray::make(16, 0U)
-  let mut off = 0
-  while off < buf.length() {
-    for j in 0..<16 {
-      m[j] = md5_load_le32(buf, off + j * 4)
-    }
-    let mut a = a0
-    let mut b = b0
-    let mut c = c0
-    let mut d = d0
-    for i in 0..<64 {
-      let mut f : UInt = 0U
-      let mut g = 0
-      if i < 16 {
-        f = (b & c) | ((b ^ 0xFFFFFFFFU) & d)
-        g = i
-      } else if i < 32 {
-        f = (d & b) | ((d ^ 0xFFFFFFFFU) & c)
-        g = (5 * i + 1) % 16
-      } else if i < 48 {
-        f = b ^ c ^ d
-        g = (3 * i + 5) % 16
-      } else {
-        f = c ^ (b | (d ^ 0xFFFFFFFFU))
-        g = (7 * i) % 16
-      }
-      let tmp = d
-      d = c
-      c = b
-      b = b + md5_rotl(a + f + md5_k[i] + m[g], md5_s[i])
-      a = tmp
-    }
-    a0 = a0 + a
-    b0 = b0 + b
-    c0 = c0 + c
-    d0 = d0 + d
-    off = off + 64
-  }
-  let out = Bytes::new(16)
-  md5_store_le32(out, 0, a0)
-  md5_store_le32(out, 4, b0)
-  md5_store_le32(out, 8, c0)
-  md5_store_le32(out, 12, d0)
-  out
-}
-
-pub fn md5_base64(data : Bytes) -> String {
-  base64::encode(md5(data))
-}
-
-pub fn classify_s3_status(status : Int, body_text : String) -> S3ErrorKind {
-  if status == 401 || status == 403 {
-    return S3ErrorKind::Auth
-  }
-  if status == 404 {
-    return S3ErrorKind::NotFound
-  }
-  let code = match extract_xml_tag(body_text, "Code") {
-    Some(c) => c
-    None => ""
-  }
-  let msg = match extract_xml_tag(body_text, "Message") {
-    Some(m) => m
-    None => ""
-  }
-  let summary = if code != "" || msg != "" {
-    "S3 " + status.to_string() + ": " + station_common::trim_ascii(code + " " + msg)
-  } else {
-    "S3 " + status.to_string()
-  }
-  S3ErrorKind::HttpError(status, summary)
-}
-
 pub fn S3Client::get_object(self : S3Client, key : String, max_bytes : Option[Int]) -> Result[Bytes, S3ErrorKind] {
   let res = match self.request("GET", key, Map::new(), Bytes::new(0), Map::new()) {
     Ok(r) => r
@@ -1509,89 +1407,6 @@ pub fn S3Client::get_object(self : S3Client, key : String, max_bytes : Option[In
     None => ()
   }
   Ok(res.body)
-}
-
-/// Paginated `POST /?delete` (`DeleteObjects`, 1000 keys/request with `Content-MD5`).
-pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result[S3DeleteResult, S3ErrorKind] {
-  let deleted : Array[String] = []
-  let errors : Array[S3DeleteError] = []
-  if keys.length() == 0 {
-    return Ok(S3DeleteResult::{ deleted: deleted, errors: errors })
-  }
-  let mut i = 0
-  while i < keys.length() {
-    let end = if i + delete_objects_batch < keys.length() { i + delete_objects_batch } else { keys.length() }
-    let sb = StringBuilder::new()
-    sb.write_string("<Delete><Quiet>false</Quiet>")
-    for k in i..<end {
-      sb.write_string("<Object><Key>")
-      sb.write_string(escape_xml(keys[k]))
-      sb.write_string("</Key></Object>")
-    }
-    sb.write_string("</Delete>")
-    let body = sb.to_string().to_bytes()
-    let content_md5 = md5_base64(body)
-    let query : Map[String, String] = Map::new()
-    query.set("delete", "")
-    let extra : Map[String, String] = Map::new()
-    extra.set("content-md5", content_md5)
-    extra.set("content-type", "application/xml")
-    let res = match self.request("POST", "", query, body, extra) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
-    let text = (res.body).to_string()
-    if res.status < 200 || res.status >= 300 {
-      return Err(classify_s3_status(res.status, text))
-    }
-    let accounted : Map[String, Bool] = Map::new()
-    let del_blocks = extract_all_xml_tags(text, "Deleted")
-    for j in 0..<del_blocks.length() {
-      match extract_xml_tag(del_blocks[j], "Key") {
-        Some(k) => {
-          deleted.push(k)
-          accounted.set(k, true)
-        }
-        None => ()
-      }
-    }
-    let err_blocks = extract_all_xml_tags(text, "Error")
-    for j in 0..<err_blocks.length() {
-      let blk = err_blocks[j]
-      let k = match extract_xml_tag(blk, "Key") {
-        Some(s) => s
-        None => ""
-      }
-      let code = match extract_xml_tag(blk, "Code") {
-        Some(s) => s
-        None => "UnknownError"
-      }
-      let msg = match extract_xml_tag(blk, "Message") {
-        Some(s) => s
-        None => ""
-      }
-      errors.push(S3DeleteError::{ key: k, code: code, message: msg })
-      if k != "" {
-        accounted.set(k, true)
-      }
-    }
-    for k in i..<end {
-      let key = keys[k]
-      match accounted.get(key) {
-        Some(_) => ()
-        None =>
-        errors.push(
-          S3DeleteError::{
-            key: key,
-            code: "MissingFromResponse",
-            message: "key omitted from S3 DeleteObjects response",
-          },
-        )
-      }
-    }
-    i = end
-  }
-  Ok(S3DeleteResult::{ deleted: deleted, errors: errors })
 }
 
 /// Total order: higher `rev`, then `gone: true` over live, then later `updated_at`, then canonical text.
@@ -1842,11 +1657,15 @@ pub fn carry_presets_for_asker(
 
 test "s3 multipart upload succeeds above threshold and aborts on part or complete failure" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "mp",
     name: "mp",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9000",
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -1992,19 +1811,23 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
     }),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline when transport cancelled mid-multipart")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled when transport cancelled mid-multipart")
   }
   debug_assert(cancel_aborted.length() == 1 && cancel_aborted[0] == "up-cancel", "cancelled multipart still issues AbortMultipartUpload via abort_send")
 }
 
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
   let target = NormalizedS3Target::{
+    include_attachments: true,
     id: "pc",
     name: "pc",
+    kind: "s3",
     endpoint: "http://127.0.0.1:9000",
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -2082,7 +1905,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   debug_assert(high_rate < low_rate, "LEDBAT high RTT queuing delay reduces effective rate below low RTT")
   debug_assert(high_wait > low_wait * 1.25, "LEDBAT high RTT queuing delay produces materially longer total wait")
 
-  // 3. Cancellation during pacing aborts immediately with Offline and sends 0 HTTP requests.
+  // 3. Cancellation during pacing aborts immediately with Cancelled and sends 0 HTTP requests.
   let mut http_calls = 0
   let cancel_pace = Pace::new()
   let c3 = S3Client::new(
@@ -2101,28 +1924,29 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
     }),
   )
   match c3.object_request("PUT", "k3", Map::new(), payload) {
-    Err(S3ErrorKind::Offline) => ()
-    _ => panic("expected Offline on cancelled pace sleep")
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on cancelled pace sleep")
   }
   debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
 }
 
-test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
+test "evictArchivedAfterDays: 7 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
   let none = read_backup_config(base_codec::json_obj([]))
-  assert(none.evict_archived_after_days == 15)
+  assert(none.evict_archived_after_days == 7)
   let at = fn(v : base_codec::Json) -> Int {
     read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("evictArchivedAfterDays", v)]))])).evict_archived_after_days
   }
   assert(at(base_codec::json_num(0.0)) == 0)
+  assert(at(base_codec::json_num(15.0)) == 15)
   assert(at(base_codec::json_num(30.0)) == 30)
   assert(at(base_codec::json_num(3650.0)) == 3650)
   // (a persisted value out of range or not whole is read as the default, never crashing reads)
-  assert(at(base_codec::json_num(3651.0)) == 15)
-  assert(at(base_codec::json_num(1.5)) == 15)
-  assert(at(base_codec::json_num(-1.0)) == 15)
-  assert(at(base_codec::json_str("7")) == 15)
+  assert(at(base_codec::json_num(3651.0)) == 7)
+  assert(at(base_codec::json_num(1.5)) == 7)
+  assert(at(base_codec::json_num(-1.0)) == 7)
+  assert(at(base_codec::json_str("15")) == 7)
   let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } })
-  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":15"))
+  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":7"))
   match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }) {
     Ok(r) => assert(r.backup.evict_archived_after_days == 0)
     Err(_) => assert(false)
@@ -2135,4 +1959,29 @@ test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, sai
     Ok(_) => assert(false)
     Err(e) => assert(e.contains("evictArchivedAfterDays"))
   }
+}
+
+test "pace adaptive rate limiting leaves the next send unchanged after refusing an immediate upload" {
+  let actual = Pace::new()
+  let ordinary = Pace::new()
+  let rate = 1000000.0
+  let initial = [RttSample::{ key:"keeper", ms:10.0 }]
+  let late = [RttSample::{ key:"keeper", ms:400.0 }]
+  debug_assert(actual.take_wait_ms(4096,rate,0.0,initial) == ordinary.take_wait_ms(4096,rate,0.0,initial), "same initial rate and debt")
+  debug_assert(!actual.try_take(2000000,rate,300.0,late), "decline an upload that would wait")
+  debug_assert(actual.take_wait_ms(200000,rate,301.0,initial) == ordinary.take_wait_ms(200000,rate,301.0,initial), "no reservation or rate change from the declined upload")
+  debug_assert(actual.try_take(4096,rate,10000.0,initial), "the shared burst admits an immediate upload")
+  let _ = ordinary.take_wait_ms(4096,rate,10000.0,initial)
+  debug_assert(actual.take_wait_ms(200000,rate,10001.0,initial) == ordinary.take_wait_ms(200000,rate,10001.0,initial), "success consumes the same shared capacity")
+}
+
+test "light file sizes are safe integers and survive both head codecs" {
+  let key = test_station_a
+  let files : Map[String,Int64] = Map::new()
+  files.set(key,17L)
+  let h = make_head("lz0abc12-deadbeef",10L,1000L,[],Map::new(),None,false)
+  let head = Head::{..h,light_files:Some(files)}
+  match as_head(head_to_json(head)) { Some(v) => assert(v.light().get(key) == Some(17L)); None => panic("light head") }
+  files.set(key,9007199254740992L)
+  assert(as_head(head_to_json(head)).is_none())
 }

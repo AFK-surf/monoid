@@ -1,0 +1,171 @@
+import "base_codec"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_vault"
+
+// An agent's vault tools in a workspace without security mode (secrets.ts `#placeOf`, `Cloud.vaultLock`): the vault
+// goes by its members' own locks (`personal_vault_lock`, `genesis` ""), never the plain library, which only a station
+// in no workspace keeps for them. The vault_mine_test world, its lock taken as members' own.
+
+fn pa_personal(w : VmWorld) -> lock::LockState { lock::LockState::{ ..w.lock_st, genesis: "", head: "", seq: 0.0 } }
+
+fn pa_list(w : VmWorld, session : String, access : VaultAccess, person : String = "") -> String {
+  match w.door.list_with(vm_caller(session), VM_WS, person, w.now, fn() -> VaultAccess { access }) {
+    Ok(s) => s
+    Err(e) => panic("secret_list in " + session + ": " + e)
+  }
+}
+
+fn pa_sealed_none(body : base_codec::Json) -> Bool {
+  match base_codec::json_get(body, "sealed") { Some(Arr(xs)) => xs.length() == 0; _ => false }
+}
+
+fn pa_save_args(name : String, value : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [("name", text(name)), ("about", text("its API")), ("kind", text("token")), ("reason", text("deploys"))]
+  if value != "" { fields.push(("value", text(value))) }
+  base_codec::json_obj(fields)
+}
+
+fn pa_save(w : VmWorld, session : String, args : base_codec::Json, access : VaultAccess) -> Result[MutationCard, GrantError] {
+  let (is_plain, lock_opt) = access.split()
+  request_save_in_db(w.db, vm_caller(session), VM_WS, args, w.now * 1000L, is_plain, Some(w.actor.unsaved), lock_state=lock_opt, held=Some(w.actor.held))
+}
+
+test "vault access: the plain library only in no workspace; enrolled, the lock its vault goes by, or none" {
+  let personal = station_cloud::personal_vault_lock("w1", station_cloud::PersonalLockSources::empty())
+  let pinned = lock::LockState::{ ..personal, genesis: "g", head: "h" }
+  let none = fn() -> Option[lock::LockState] { None }
+  debug_assert(access_of(NotEnrolled, fn() { Some(personal) }) is Plain, "in no workspace: the plain library")
+  debug_assert(access_of(Unlocked, fn() { Some(personal) }) is Locked(_), "enrolled, no security mode: members' own locks")
+  debug_assert(!(access_of(Unlocked, fn() { Some(personal) }) is Plain), "never the plain library once enrolled")
+  debug_assert(access_of(Unread, fn() { Some(pinned) }) is Locked(_), "security mode: its lock")
+  debug_assert(access_of(Unlocked, none) is Unavailable && access_of(Unread, none) is Unavailable, "no lock to go by: nothing")
+  debug_assert(same_access(Locked(personal), Locked(personal)) && same_access(Plain, Plain), "the same again")
+  debug_assert(!same_access(Locked(personal), Locked(pinned)) && !same_access(Plain, Locked(personal)), "safe mode turned on meanwhile")
+  debug_assert(!same_access(Locked(pinned), Locked(lock::LockState::{ ..pinned, head: "h2" })), "a pinned lock moved on")
+  debug_assert(Unavailable.split() is (false, None) && Plain.split() is (true, None) && Locked(personal).split() is (false, Some(_)), "split")
+}
+
+test "secret_list without security mode lists the member's vault items, never the plain library's words" {
+  let w = vm_world("pa_list")
+  let personal = pa_personal(w)
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let page = pa_list(w, "s1", Locked(personal))
+  debug_assert(page.contains("\"name\":\"GitHub\"") && page.contains("\"name\":\"Team GitHub\""), "alice's vaults' items: " + page)
+  debug_assert(!page.contains("no security mode"), "never the plain library: " + page)
+  debug_assert(page.contains("\"scope\":\"personal\"") && page.contains("\"scope\":\"workspace\""), "her own vault personal, the shared one the workspace's: " + page)
+  debug_assert(page.contains("\"vault\":\"" + VAULT_OFF + "\""), "her vault not on yet on a device here: " + page)
+  // One whose own lock is not heard here yet: nothing listed, told their vault turns on as they keep a credential.
+  vm_open(w, "s2", "carol@x.com", ["carol@x.com"])
+  let none = pa_list(w, "s2", Locked(personal))
+  debug_assert(none.starts_with("No secrets may be asked for here: this station holds none of the vault's items open to agents for whoever started this chat.") && none.ends_with(VAULT_OFF), none)
+  // In security mode one it does not name keeps nothing.
+  debug_assert(pa_list(w, "s2", Locked(w.lock_st)).ends_with(VAULT_NONE), "security mode: none")
+  debug_assert(pa_list(w, "s2", Locked(personal), person="").contains("whoever started this chat"), "who")
+  match w.door.list_with(vm_caller("s1"), VM_WS, "", w.now, fn() -> VaultAccess { Unavailable }) {
+    Err(e) => debug_assert(e == "workspace authorization unavailable", e)
+    Ok(s) => panic("no lock to go by lists nothing: " + s)
+  }
+  vm_close(w)
+}
+
+test "secret_use without security mode asks the member's vault item, approved and run by her device, ended as it goes" {
+  let w = vm_world("pa_use")
+  let personal = pa_personal(w)
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = match w.door.ask_with(vm_caller("s1"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("rerun CI"))]), w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(personal) }) {
+    Ok(a) => a
+    Err(e) => panic("secret_use: " + e)
+  }
+  debug_assert(asked.owner == "alice@x.com" && asked.reply.contains("for alice@x.com"), "her card, hers to decide: " + asked.reply)
+  let body = vm_body(w, asked.request)
+  debug_assert(field(body, "vault") == VM_VAULT && field(body, "box").starts_with("x25519:"), "a request of her vault, sealed to its box: " + base_codec::json_stringify(body))
+  let g = vm_grant(w, asked.request, w.alice_seed, lasts="hour", mine=form::Json::Null)
+  match w.actor.approve_locked(VM_WS, VM_WS, "alice", station_vault::lock_view_of(personal), g, w.now, viewer_email="alice@x.com") {
+    Ok(_) => ()
+    Err(e) => panic("approve by her own lock: " + grant_error(e))
+  }
+  let grant = match vm_claim(w, "s1", asked.request) { Ok(g) => g; Err(e) => panic("claim: " + grant_error(e)) }
+  debug_assert(grant.locked && grant.secret == VM_TOKEN, "the value through her device's grant")
+  debug_assert(grant_device_active(personal, grant), "her device on her own lock")
+  let devices = personal.devices.copy()
+  devices.remove(VM_ALICE_DEV)
+  let removed = lock::LockState::{ ..personal, devices: devices }
+  debug_assert(!grant_device_active(removed, grant), "her device taken off her own lock: the grant ends at once")
+  vm_close(w)
+}
+
+test "secret_save without security mode waits for the vault to turn on; in security mode one it does not name keeps nothing" {
+  let w = vm_world("pa_save")
+  let personal = pa_personal(w)
+  // Her own lock not heard here yet: waits unsealed in memory, a box for its grant, nothing in `vault`.
+  vm_open(w, "s1", "carol@x.com", ["carol@x.com"])
+  let card = match pa_save(w, "s1", pa_save_args("Kimi", "kimi-key-1"), Locked(personal)) { Ok(c) => c; Err(e) => panic("carol's save: " + grant_error(e)) }
+  let body = vm_body(w, card.request_id)
+  debug_assert(field(body, "vault") == "" && field(body, "box").starts_with("x25519:") && field(body, "owner") == "carol@x.com", base_codec::json_stringify(body))
+  debug_assert(pa_sealed_none(body) && !base_codec::json_stringify(body).contains("kimi-key-1"), "sealed to none yet, never written")
+  debug_assert(unsaved_get(Some(w.actor.unsaved), VM_WS, card.request_id) is Some(_), "kept in memory for her app to seal")
+  // A vault named for one not heard here yet is none of theirs: never put by in silence.
+  let named = fn(v : String) -> base_codec::Json {
+    match pa_save_args("Named", "n-1") { Obj(fs) => { let c : Array[(String, base_codec::Json)] = []; for kv in fs { c.push(kv) }; c.push(("vault", text(v))); base_codec::json_obj(c) }; j => j }
+  }
+  match pa_save(w, "s1", named("plain"), Locked(personal)) {
+    Err(Refused(403, why)) => debug_assert(why == "secrets now go into the encrypted vault", why)
+    _ => panic("the plain library named: refused")
+  }
+  match pa_save(w, "s1", named(VM_VAULT), Locked(personal)) {
+    Err(Refused(404, why)) => debug_assert(why == "no such encrypted vault", why)
+    _ => panic("another's vault named: none of hers")
+  }
+  // A member with no device set up for the vault yet: the same, her vault chosen as she turns it on.
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let mine = match pa_save(w, "s2", pa_save_args("Slack", "xoxb-1"), Locked(personal)) { Ok(c) => c; Err(e) => panic("alice's save: " + grant_error(e)) }
+  let b2 = vm_body(w, mine.request_id)
+  debug_assert(pa_sealed_none(b2) && field(b2, "box") != "", base_codec::json_stringify(b2))
+  // Typed in on its card: no fields held.
+  let typed = match pa_save(w, "s1", pa_save_args("Typed", ""), Locked(personal)) { Ok(c) => c; Err(e) => panic("typed: " + grant_error(e)) }
+  debug_assert(!(base_codec::json_get(vm_body(w, typed.request_id), "sealed") is Some(_)), "typed: nothing sealed")
+  // In security mode, one it does not name.
+  match pa_save(w, "s1", pa_save_args("Kimi", "kimi-key-2"), Locked(w.lock_st)) {
+    Err(Refused(403, why)) => debug_assert(why == "carol@x.com is not in the workspace's security mode: there is no vault of theirs to keep it in.", why)
+    _ => panic("security mode keeps nothing for one it does not name")
+  }
+  match pa_save(w, "s1", pa_save_args("Kimi", "kimi-key-3"), Unavailable) {
+    Err(Refused(409, _)) => ()
+    _ => panic("no lock to go by: nothing kept")
+  }
+  vm_close(w)
+}
+
+test "secret_describe and secret_delete without security mode go to the member's vault item" {
+  let w = vm_world("pa_mutate")
+  let personal = pa_personal(w)
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let args = base_codec::json_obj([("item", text("GitHub")), ("name", text("GitHub CI")), ("reason", text("clearer"))])
+  let d = match request_describe_in_db(w.db, vm_caller("s1"), VM_WS, args, w.now * 1000L, is_plain=false, lock_state=Some(personal)) { Ok(c) => c; Err(e) => panic("describe: " + grant_error(e)) }
+  debug_assert(field(vm_body(w, d.request_id), "vault") == VM_VAULT, "her vault's item")
+  let r = match request_delete_in_db(w.db, vm_caller("s1"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("rotated"))]), w.now * 1000L, is_plain=false, lock_state=Some(personal)) { Ok(c) => c; Err(e) => panic("delete: " + grant_error(e)) }
+  debug_assert(field(vm_body(w, r.request_id), "item") == VM_ITEM, "her vault's item")
+  // One whose own lock is not heard here: none listed (never "not a verified member").
+  vm_open(w, "s2", "carol@x.com", ["carol@x.com"])
+  match request_delete_in_db(w.db, vm_caller("s2"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("x"))]), w.now * 1000L, is_plain=false, lock_state=Some(personal)) {
+    Err(Refused(404, why)) => debug_assert(why.contains("is listed here"), why)
+    _ => panic("carol has nothing to delete")
+  }
+  vm_close(w)
+}
+
+test "secret_cancel withdraws its request in the store and in its body, as its card reads it" {
+  let w = vm_world("pa_cancel")
+  vm_open(w, "s1", "alice@x.com", ["alice@x.com"])
+  let asked = vm_asked(w, "s1", "GitHub")
+  match cancel_request_in_db(w.db, vm_caller("s1"), VM_WS, asked.request) { Ok(m) => debug_assert(m.starts_with("Withdrew request"), m); Err(e) => panic(e) }
+  let row = match w.db.first("SELECT status, json_extract(body,'$.status') AS said FROM vault_requests WHERE ws=? AND id=?", [text(VM_WS), text(asked.request)]) { Ok(Some(r)) => r; _ => panic("row") }
+  debug_assert(row_text(row, "status") == "withdrawn" && row_text(row, "said") == "withdrawn", "status and body: " + row_text(row, "said"))
+  match w.door.decided(VM_WS, asked.request) {
+    Some(d) => debug_assert(d.text is None, "nothing told the agent that withdrew it")
+    None => panic("decided: its card is closed")
+  }
+  vm_close(w)
+}

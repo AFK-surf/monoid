@@ -94,22 +94,6 @@ test "software.auto refused: shown as before, said failed where asked" {
   ch_must(core.doing.count() == 1, "said failed a moment")
 }
 
-test "automaticDecisions.save: its rule shown at once with a model it offers; one it does not offer is the station's to refuse" {
-  let rt = effect::Runtime::new()
-  let st1 = ChStation::new()
-  let core = pmx_core(rt, st1)
-  let rule = fn() -> base_codec::Json { present::cj_at(present::cj_at(present::cj_at(pmx_shown(core), "automaticDecisions"), "settings"), "completion") }
-  let _ = pmx_call(core, 1, "automaticDecisions.save", "\"input\":{\"completion\":{\"enabled\":true,\"model\":\"m1\"}}")
-  ch_must(present::cj_true(rule(), "enabled") && present::cj_text(rule(), "model") == Some("m1"), "shown on: " + base_codec::json_stringify(rule()))
-  st1.answer("PUT", "/automatic-decisions", 200, "{}")
-  let _ = rt.run_ready()
-  // (the station says it, its fields in another order)
-  pmx_read(core, st1, pmx_ov0().replace("{\"enabled\":false,\"model\":\"m1\"}", "{\"model\":\"m1\",\"enabled\":true}"))
-  ch_must(!core.puts_shown(), "said in any order: let go of")
-  let _ = pmx_call(core, 2, "automaticDecisions.save", "\"input\":{\"completion\":{\"enabled\":true,\"model\":\"m9\"}}")
-  ch_must(!core.puts_shown() && st1.count("PUT", "/automatic-decisions") == 2, "a model not offered goes as any operation does")
-}
-
 test "slack.identity: the viewer's Slack user shown at once, its overview read again as the answer says nothing" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

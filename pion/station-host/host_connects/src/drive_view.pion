@@ -1,23 +1,47 @@
 import "base_codec"
 import "host_runtime"
 import "host_upkeep"
+import "station_sys"
 
 extern "C" fn hc_win_drive_mask() -> Int
 
 // What the drive says of itself to who asks (api/routes/drive.ts `driveView`, api/overview.ts `drive`), the folders a
-// home member who may write picks roots from (drive.ts `folders`), and pinning them (routes/drive.ts `PUT /drive/roots`).
+// member who may write picks roots from (drive.ts `folders`), and pinning them (routes/drive.ts `PUT /drive/roots`).
 
 // The home's own folders offered as places to start from, as they are named on disk (drive.ts `PLACES`).
 let DRIVE_PLACES : Array[String] = ["Desktop", "Documents", "Downloads", "Movies", "Videos", "Music", "Pictures"]
 
+// Windows getenv can lose characters outside the current code page.
+fn connects_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
+fn drive_home_for(
+  is_win : Bool,
+  user_profile : Option[String],
+  system_drive : Option[String],
+  home : Option[String],
+  is_abs : (String) -> Bool,
+) -> String {
+  if is_win {
+    let profile = user_profile.unwrap_or("").trim().replace("\\", "/")
+    if is_abs(profile) { return profile }
+    let drive = system_drive.unwrap_or("").trim().replace("\\", "/")
+    if drive == "" { return "C:/" }
+    return if drive.ends_with("/") { drive } else { drive + "/" }
+  }
+  match home { Some(h) if h.trim() != "" => h.trim(); _ => "/" }
+}
+
 // The machine's home, where the folder picker starts.
 fn drive_home(w : World) -> String {
-  if hc_is_windows() == 1 {
-    let home = env_get(w, "USERPROFILE").unwrap_or("").trim().replace("\\", "/")
-    if drive_absolute(home) { return home }
-    return env_get(w, "SystemDrive").unwrap_or("C:") + "/"
-  }
-  match env_get(w, "HOME") { Some(h) if h.trim() != "" => h.trim(); _ => "/" }
+  drive_home_for(
+    hc_is_windows() == 1,
+    connects_env_get(w, "USERPROFILE"),
+    connects_env_get(w, "SystemDrive"),
+    connects_env_get(w, "HOME"),
+    drive_absolute,
+  )
 }
 
 // The words of who asks (`stillfail-lang`), else the station's.
@@ -64,16 +88,17 @@ pub fn configured_roots_from_cfg(cfg : base_codec::Json, viewer : DriveViewer) -
 }
 
 pub fn DriveHttpState::cached_root_state(self : DriveHttpState, path : String) -> Option[String] {
-  let m = self.helper_root_states.lock()
-  let v = m.get(path)
-  self.helper_root_states.unlock()
+  let v = self.helper_root_states.with_lock(fn(m) {
+    let v = m.get(path)
+    v
+  })
   v
 }
 
 pub fn DriveHttpState::set_cached_root_state(self : DriveHttpState, path : String, state : String) -> Unit {
-  let m = self.helper_root_states.lock()
-  m.set(path, state)
-  self.helper_root_states.unlock()
+  self.helper_root_states.with_lock(fn(m) {
+    m.set(path, state)
+  })
 }
 
 /// Off-actor refresh of configured root states into `DriveHttpState.helper_root_states` (works on Linux, macOS, Windows).
@@ -164,7 +189,7 @@ fn drive_roots_view(data : String, viewer : DriveViewer, helper_files : Option[H
 // GET /drive: its roots, what the viewer may do, and for one who reaches every folder, the home to start from; copies
 // into it, from its own folders or another station's, are made here (`transfers`).
 pub fn drive_view_json(w : World, data : String, viewer : DriveViewer, helper_files : Option[HelperFiles] = None, drive_state : Option[DriveHttpState] = None) -> base_codec::Json {
-  let anywhere = viewer.home && viewer.allow_anywhere
+  let anywhere = viewer.allow_anywhere
   let fields : Array[(String, base_codec::Json)] = [
     ("roots", drive_roots_view(data, viewer, helper_files=helper_files, drive_state=drive_state)),
     ("manage", base_codec::json_bool(viewer.manage)),
@@ -192,7 +217,7 @@ pub fn drive_overview_json(w : World, data : String, viewer : DriveViewer, drive
     if roots.length() > 0 { st.request_roots_refresh(roots) }
   }
   let fields : Array[(String, base_codec::Json)] = [("roots", drive_roots_view_list(roots, helper_files=hf, drive_state=drive_state, cached_only=true))]
-  if viewer.home && viewer.allow_anywhere {
+  if viewer.allow_anywhere {
     fields.push(("anywhere", base_codec::json_bool(true)))
     fields.push(("home", base_codec::json_str(drive_home(w))))
   }
@@ -293,7 +318,7 @@ fn drive_folders_with_backend(
   helper_files : Option[HelperFiles],
   backend_opt : Option[HelperBackend],
 ) -> Result[base_codec::Json, DriveErr] {
-  if !(viewer.home && viewer.allow_anywhere) { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
+  if !viewer.allow_anywhere { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
   let at = if asked == "" { home } else { asked }
   if !drive_absolute(at) { return Err(d_err(400, "invalid_request", "an absolute path")) }
   let at = if hc_is_windows() == 1 { at.replace("\\", "/") } else { at }
@@ -421,15 +446,26 @@ fn drive_folders_json(
   drive_folders_with_backend(protected_dirs(w, data), home, drive_words(w, data, viewer), viewer, asked, helper_files, backend_opt)
 }
 
-// PUT /drive/roots (routes/drive.ts): pinned by a home member who may write (every folder theirs), the folders it names
-// there and none of the station's own data, kept in config.json `drive.roots` through host_upkeep's one writer; a
-// config.json that does not read is left as it is. Answered with the drive as it is then.
+let DRIVE_MOST_ROOTS : Int = 32
+
+// The refusal of `n` roots asked at once (none while `n` is within the most).
+fn drive_roots_cap(n : Int) -> Option[DriveErr] {
+  if n <= DRIVE_MOST_ROOTS { return None }
+  Some(d_err_coded(400, "invalid_request", "roots: at most 32 paths", "station.refused.drive.tooManyRoots", args=[("limit", base_codec::json_int(32))]))
+}
+
+// PUT /drive/roots (routes/drive.ts): pinned by a member who may write (every folder outside the station's own data theirs),
+// kept in config.json `drive.roots` for the home workspace or `drive.workspaces[workspace]` for a joined one through
+// host_upkeep's one writer; a config.json that does not read is left as it is. Answered with the drive as it is then.
 fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : String, helper_files : Option[HelperFiles] = None, drive_state : Option[DriveHttpState] = None) -> Result[base_codec::Json, DriveErr] {
-  if !(viewer.home && viewer.allow_anywhere) { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
+  if !viewer.allow_anywhere { return Err(d_err(403, "permission", "a read-only member does not pin folders")) }
+  if !viewer.home && viewer.workspace == "" { return Err(d_err(400, "invalid_request", "workspace is required")) }
   let asked = match base_codec::json_parse(body_raw) {
     Ok(j) => match base_codec::json_get(j, "roots") { Some(Arr(xs)) => xs; _ => return Err(d_err(400, "invalid_request", "roots must be an array")) }
     Err(_) => return Err(d_err(400, "invalid_request", "a JSON object"))
   }
+  // (Node's `MOST_ROOTS`, checked before any one is: more than that is refused with the same words and code)
+  match drive_roots_cap(asked.length()) { Some(e) => return Err(e); None => () }
   let before = read_configured_roots_in_data(data, viewer)
   let prot = protected_dirs(w, data)
   let roots : Array[String] = []
@@ -437,7 +473,7 @@ fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : St
     let p = match x { Str(s) if s.trim() != "" => s.trim(); _ => return Err(d_err(400, "invalid_request", "roots: absolute paths")) }
     // (one named before stays even while it is not there, a disk not mounted: it is only checked when new)
     if !before.contains(p) {
-      if !drive_absolute(p) { return Err(d_err(400, "invalid_request", p + ": not an absolute path")) }
+      if !drive_absolute(p) { return Err(d_err_coded(400, "invalid_request", p + ": not an absolute path", "station.refused.drive.rootNotAbsolute", args=[("path", base_codec::json_str(station_ops::notice_quote(p)))])) }
       match stat_follow(p) {
         Ok(st) if st.is_dir => ()
         Ok(_) => return Err(d_err(409, "not_a_directory", p + ": not a folder"))
@@ -452,7 +488,13 @@ fn drive_put_roots(w : World, data : String, viewer : DriveViewer, body_raw : St
   for p in roots { rarr.push(base_codec::json_str(p)) }
   let written = host_upkeep::update_config(w, data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let drv : Array[(String, base_codec::Json)] = match base_codec::json_get(base_codec::json_obj(cfg), "drive") { Some(Obj(fs)) => fs; _ => [] }
-    base_codec::json_obj_set(drv, "roots", base_codec::json_arr(rarr))
+    if viewer.home {
+      base_codec::json_obj_set(drv, "roots", base_codec::json_arr(rarr))
+    } else {
+      let wss : Array[(String, base_codec::Json)] = match base_codec::json_get(base_codec::json_obj(drv), "workspaces") { Some(Obj(fs)) => fs; _ => [] }
+      base_codec::json_obj_set(wss, viewer.workspace, base_codec::json_arr(rarr))
+      base_codec::json_obj_set(drv, "workspaces", base_codec::json_obj(wss))
+    }
     base_codec::json_obj_set(cfg, "drive", base_codec::json_obj(drv))
     Ok(true)
   })

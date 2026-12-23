@@ -16,8 +16,8 @@ pub fn code_words(code : base_codec::Json, lang : String, origin : String) -> Op
   }
 }
 
-/// The `chat` topic of a chat asked for here (`new:…`) that its station has not made yet: no thread, named by no one
-/// yet (`core-views.new_chat`), its `queue` drawn as its outbox, and why its station could not make it (`failed`).
+/// The `chat` topic of a chat asked for here (`new:…`) that its station has not made yet: no thread, named as it was
+/// asked for (`title`, as its `chatRow` and `chatWatch` name it) or else a new chat (`core-views.new_chat`), its `queue` drawn as its outbox, and why its station could not make it (`failed`).
 pub fn project_pending_chat(
   queue : Array[base_codec::Json],
   failed : Option[String],
@@ -29,6 +29,10 @@ pub fn project_pending_chat(
   lang : String = "zh",
   online : Bool = true,
   origin : String = "",
+  made_key : Option[String] = None,
+  title : Option[String] = None,
+  project : Option[String] = None,
+  pin_folder : Option[String] = None,
 ) -> base_codec::Json {
   let outbox : Array[base_codec::Json] = []
   for i in 0..<queue.length() {
@@ -42,7 +46,7 @@ pub fn project_pending_chat(
   let out : Array[(String, base_codec::Json)] = [
     ("archived", base_codec::json_bool(false)),
     ("me", chat_viewer(viewer_email)),
-    ("title", base_codec::json_str(i18n::tr(lang, "core-views.new_chat"))),
+    ("title", base_codec::json_str(chat_title_or_new(title, lang))),
     ("cc", base_codec::json_arr([])),
     ("people", base_codec::json_arr([])),
     ("agents", base_codec::json_arr([])),
@@ -56,9 +60,17 @@ pub fn project_pending_chat(
     ("more", base_codec::json_bool(false)),
     ("newer", base_codec::json_bool(false)),
     ("offline", base_codec::json_bool(!online)),
-    ("pending", base_codec::json_bool(true)),
+    ("pending", base_codec::json_bool(made_key.is_none())),
     ("link", base_codec::json_obj([("state", base_codec::json_str(if online { "online" } else { "offline" }))])),
   ]
+  if let Some(fid) = pin_folder { out.push(("pinFolder",base_codec::json_str(fid))); out.push(("pinned",base_codec::json_bool(false))) }
+  if project is Some(p) && p.length() > 0 {
+    out.push(("project", base_codec::json_str(p)))
+  }
+  match made_key {
+    Some(k) => out.push(("key", base_codec::json_str(k)))
+    None => ()
+  }
   match failed {
     // (said again in the language now where its station sent the refusal's code)
     Some(f) => {

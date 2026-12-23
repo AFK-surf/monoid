@@ -1,3 +1,4 @@
+import "station_sys"
 // Top-level production parity tests for `station/test/waiting-progress.test.ts`:
 // Exercises `post.pion::post_state_at` -> `waiting_timers.pion::arm_mid_turn_wait` /
 // `slide_mid_turn_wait` / `cancel_mid_turn_wait` / `poll_mid_turn_waits` on real SQLite.
@@ -9,22 +10,26 @@ import "sql_db"
 import "station_jobs"
 import "station_store"
 
-test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" {
+test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" (w : World) {
+  station_sys::set_world(w)
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  debug_assert(install_progress_last_post(db).is_ok(), "record progress posts")
   let key = "chat:wp-1"
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc','/w','tok',1,1,1,'ws1')", [base_codec::json_str(key)]).is_ok(), "session")
   debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C1','100.1',?1,1)", [base_codec::json_str(key)]).is_ok(), "thread")
   debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)]).is_ok(), "ts")
   debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-wp',?1,1,'input',1000)", [base_codec::json_str(key)]).is_ok(), "turn")
 
-  let owner = wt_test_owner("/tmp/wp-test-" + clock_monotonic_us().to_string())
+  let owner = wt_test_owner(station_sys::tmpdir() + "/wp-test-" + clock_monotonic_us().to_string())
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
 
   // 1. Call top-level `post_state_at` with wall-clock now_ms=1700000000000 and monotonic now_mono_ms=10000ms.
@@ -47,6 +52,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   }
   let decl_after = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "err" }
   debug_assert(decl_after == "", "clears declared after steering so agent re-declares, got " + decl_after)
+  debug_assert(handle_turn_written(db, owner, key, "turn-wp", 1700000071000L).is_ok(), "ack 60s direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-wp")
 
   // 2. Re-declare waiting(30s) at mono=80000ms, then slide at mono=100000ms (active tool call).
   let wait2 = base_codec::json_obj([
@@ -63,6 +70,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
     Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (30 seconds)"), "steer mentions 30s")
     _ => panic("expected second waitOver steer")
   }
+  debug_assert(handle_turn_written(db, owner, key, "turn-wp", 1700000131000L).is_ok(), "ack 30s direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-wp")
 
   // 3. Re-declare waiting(30s) then declare all_done -> cancels mid-turn wait cleanly.
   let _ = post_state_at(db, owner, key, wait2, false, 1700000140000L, now_mono_ms=140000L)
@@ -105,6 +114,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let decl_after_watch = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "err" }
   debug_assert(decl_after_watch == "", "declared must be cleared after watch-ended steer, got " + decl_after_watch)
   debug_assert(poll_mid_turn_waits(db, owner, 120000L) == 0, "no second steer after entry removed")
+  debug_assert(handle_turn_written(db, owner, key, "turn-wp", 1700000267000L).is_ok(), "ack watch-ended direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-wp")
 
   // 5. Mid-turn wait carries 10-minute silent progress reminder when silence >= 600s (`waiting-progress.test.ts:492-508`).
   let wait_long = base_codec::json_obj([
@@ -121,6 +132,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
     }
     _ => panic("expected 600s mid-turn steer with silent progress reminder")
   }
+  debug_assert(handle_turn_written(db, owner, key, "turn-wp", 602001L).is_ok(), "ack 600s direct written")
+  let _ = handle_turn_read(db, owner, key, "turn-wp")
 
   // 6. Mid-turn wait handover across restart (`waiting-progress.test.ts:139-182`):
   // snapshot_mid_turn_waits -> left_running -> write_handover_file -> claim_handover_file -> restore_handed.
@@ -165,7 +178,8 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   db.close()
 }
 
-test "parity(waiting-progress): active runner first waiting crossing handover preserves reply and fires waitOver once" {
+test "parity(waiting-progress): active runner first waiting crossing handover preserves reply and fires waitOver once" (w : World) {
+  station_sys::set_world(w)
   // Part A: Active runner's first `waiting` committed off-actor and its `StateWriteDone` is still queued
   // in the actor mailbox when `settle_for_handover_at` runs -> must apply `MID_TURN_WAITS`, send the
   // committed HTTP 200 reply, capture `midWaitingMs` in `handover.json`, and steer exactly once after expiry.
@@ -189,6 +203,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   let hooks = ActorHooks::{
     clock: Some(ActorClock::new(1700000000000L, 500000L)),
     runner_launches: None,
+    suppress_host_daemons: false,
   }
   let owner = TurnOwner::{ ..wt_test_owner(dir), hooks: Some(hooks) }
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
@@ -197,17 +212,19 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-ho-1", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
   // Warm runner stays alive across settle (joined channel never receives -> left_turns keeps turn-ho-1).
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
-  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "st-1", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
+  owner.warm.set(key, WarmRunner::{ id: rid, stamp: "st-1", signature: "sig", box: wbox, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
 
   // Enqueue queued StateWriteDone with NO prior MID_TURN_WAITS entry for this turn.
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match box_r { Ok(m) => m; Err(e) => panic(e) }
   let rep_ch : Channel[host_http::Reply] = Channel::new(1)
-  debug_assert(box.send(Request::StateWriteDone(key, "turn-ho-1", "waiting", 60L, false, true, 1L, 1L, Some((host_http::Pending::waiting(rep_ch), reply(200, "{\"ok\":\"queued\"}"))))), "enqueue StateWriteDone")
+  debug_assert(box.send(Request::StateWriteDone(key, "turn-ho-1", "waiting", 60L, false, true, true, 1L, 1L, "", Some((host_http::Pending::waiting(rep_ch), reply(200, "{\"ok\":\"queued\"}"))))), "enqueue StateWriteDone")
   let (handed, told) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 1700000000000L }, wait_ms=20L)
   debug_assert(handed.get(key) == Some("turn-ho-1"), "active runner turn handed over")
   let got_rep = match rep_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("settle_for_handover_at must deliver queued StateWriteDone reply") }
@@ -230,6 +247,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: next_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-ho-1", thread_id: 1L, trigger_ts: "", opening: false,
+    direct_ack: 0,
+    compact: false,
   })
   let (claimed_a, _) = claim_handover_file(run_dir)
   restore_handed(db, next_owner, claimed_a, 1700000010000L, 2000000L)
@@ -241,6 +260,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     _ => panic("Part A: expected waitOver steer")
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 2120000L) == 0, "Part A: no duplicate steer")
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000061000L).is_ok(), "Part A: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
 
   // Part B: Off-actor StateWriteRetryJob commits `waiting(45s)` AFTER `handover.json` snapshotted an
   // empty `MID_TURN_WAITS` and actor mailbox is already stopped -> worker delivers HTTP 200 via
@@ -257,6 +278,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     data: dir,
     session: key,
     turn_id: "turn-ho-1",
+    held_id: "",
     post: false,
     args_str: base_codec::json_stringify(base_codec::json_obj([
       ("kind", base_codec::json_str("waiting")),
@@ -268,7 +290,7 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     done: host_http::Pending::waiting(late_ch),
     busy_wait_ms: 5000,
     deadline_ms: 5000L,
-    on_busy: None,
+    unposted_text: false,
   }
   late_job.run_with_clock(fn() -> Int64 { 1700000100500L })
   let late_rep = match late_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("Part B: late StateWriteRetryJob must deliver HTTP 200 fallback") }
@@ -284,6 +306,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     _ => panic("Part B: expected waitOver steer from DB fallback")
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 3120000L) == 0, "Part B: no duplicate steer")
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000146000L).is_ok(), "Part B: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
 
   // Part C: Stale snapshot (60s, decl_seq=10, 5s left) superseded by post-snapshot re-declaration
   // with DIFFERENT seconds (600s, decl_seq=11): successor must ignore stale 5s snapshot and arm 600s.
@@ -303,6 +327,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     _ => panic("Part C: expected 600s steer")
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 4700000L) == 0, "Part C: no duplicate steer")
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000261000L).is_ok(), "Part C: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
 
   // Part D: Stale snapshot (60s, decl_seq=20, 5s left) superseded by post-snapshot re-declaration
   // with SAME seconds (60s, decl_seq=21): decl_seq mismatch still prevents stale 5s timer from firing early.
@@ -322,6 +348,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     _ => panic("Part D: expected 60s steer")
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 5120000L) == 0, "Part D: no duplicate steer")
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000361000L).is_ok(), "Part D: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
 
   // Part E: Legacy snapshot format without `midWaitingDeclSeq` (decl_seq=0):
   //   E1) first-time wait (`state_seq=1`) with matching seconds (60s) preserves remaining 35s;
@@ -346,6 +374,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part E1 steer text: " + msg)
     _ => panic("Part E1: expected legacy 60s steer")
   }
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000436000L).is_ok(), "Part E1: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
   let legacy_mid2 : Map[String, (Int64, Int64, Int64)] = Map::new()
   legacy_mid2.set(key, (5000L, 60L, 0L))
   let exported_e2 = left_running(db, dir, 1700000450000L, [(key, rid, "")], handed, now_mono=950000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid2))
@@ -361,6 +391,8 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (300 seconds)"), "Part E2 steer text: " + msg)
     _ => panic("Part E2: expected DB fallback 300s steer")
   }
+  debug_assert(handle_turn_written(db, next_owner, key, "turn-ho-1", 1700000481000L).is_ok(), "Part E2: ack direct written")
+  let _ = handle_turn_read(db, next_owner, key, "turn-ho-1")
   let legacy_mid3 : Map[String, (Int64, Int64, Int64)] = Map::new()
   legacy_mid3.set(key, (5000L, 60L, 0L))
   let exported_e3 = left_running(db, dir, 1700000500000L, [(key, rid, "")], handed, now_mono=980000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid3))

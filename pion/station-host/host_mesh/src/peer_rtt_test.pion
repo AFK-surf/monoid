@@ -1,3 +1,4 @@
+import "station_sys"
 // Connection-layer peer RTT sampling parity tests (station/src/mesh/peer.ts:661 `rtts()`):
 // Verifies Plane issues asynchronous `conn.paths` on Connect completion (never using cold dial latency),
 // extracts `selected` path `rttMs` from both shell (`{"value":[...]}`) and front (`{"paths":[...]}`) replies,
@@ -7,17 +8,18 @@ import "base_codec"
 import "host_shim"
 
 fn find_probe_serial(p : Plane, conn_id : Int64) -> Int64 {
-  let probes = p.inbox.peer_rtts.probes.lock()
-  let mut found = 0L
-  for k in probes.keys() {
-    let (cid, _) = probes[k]
-    if cid == conn_id { found = k; break }
-  }
-  p.inbox.peer_rtts.probes.unlock()
-  found
+  p.inbox.peer_rtts.probes.with_lock(fn(probes) {
+    let mut found = 0L
+    for k in probes.keys() {
+      let (cid, _) = probes[k]
+      if cid == conn_id { found = k; break }
+    }
+    found
+  })
 }
 
-test "parity(replica-pace): Plane probes conn.paths on Connect, records selected rttMs, and clears on close" {
+test "parity(replica-pace): Plane probes conn.paths on Connect, records selected rttMs, and clears on close" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let root = spool_scratch("peer-rtt")
   let p = stream_test_plane(root, peer, true)
@@ -140,7 +142,8 @@ test "parity(replica-pace): Plane probes conn.paths on Connect, records selected
   debug_assert(p.inbox.sample_peer_rtts().length() == 0, "late conn.paths reply after close must be ignored")
 }
 
-test "parity(replica-pace): pre-connect dial failure preserves RTT of another active connection to the same peer" {
+test "parity(replica-pace): pre-connect dial failure preserves RTT of another active connection to the same peer" (w : World) {
+  station_sys::set_world(w)
   let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let root = spool_scratch("peer-rtt-dial-fail")
   let p = stream_test_plane(root, peer, true)

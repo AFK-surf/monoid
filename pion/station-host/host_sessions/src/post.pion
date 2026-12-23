@@ -3,6 +3,7 @@ import "builders_core"
 import "host_connects"
 import "readops_core"
 import "sql_db"
+import "station_common"
 import "station_store"
 import "station_sys"
 
@@ -84,6 +85,7 @@ pub struct StateWriteRetryJob {
   data : String
   session : String
   turn_id : String
+  held_id : String
   post : Bool
   args_str : String
   rid : String
@@ -91,14 +93,15 @@ pub struct StateWriteRetryJob {
   done : host_http::Pending
   busy_wait_ms : Int
   deadline_ms : Int64
-  on_busy : Option[() -> Unit]
+  unposted_text : Bool
 }
 
 fn StateWriteRetryJob::run(self : StateWriteRetryJob, w : World) -> Unit {
   self.run_with_clock(fn() -> Int64 { clock_now_ms(w) })
 }
 
-fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64) -> Unit {
+// (`on_busy`: tests, told of each attempt the store was busy for)
+fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> Int64, on_busy~ : () -> Unit = fn() { () }) -> Unit {
   if host_runtime::cancelled(self.stop) {
     answer(self.rid, Err("station stopping"), self.done)
     return
@@ -147,6 +150,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
       allow_sync_prep=false,
       out_seq=Some(seq_out),
       out_posted=Some(posted),
+      unposted_text=self.unposted_text,
     )
     wdb.close()
     match res {
@@ -163,7 +167,9 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           // Deliver the HTTP 200 strictly through the actor after `apply_state_write_post_commit`
           // arms/cancels `MID_TURN_WAITS` and updates `progress_post`, falling back to direct send
           // only if the actor mailbox has already stopped.
-          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", decl_seq, prog_seq, Some((self.done, rep)))) {
+          let is_posted = self.post && field(args, "withdraw") == ""
+          let held_id = if is_posted { self.held_id } else { "" }
+          if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", is_posted, decl_seq, prog_seq, held_id, Some((self.done, rep)))) {
             // (what was said, told to the devices as the store wrote it: `post_state_core`'s thread change). The actor takes
             // one request a wake, so each sent has its own: one wake for both left the next request asked behind it.
             wake()
@@ -177,7 +183,7 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
         break
       }
       Err(why) if why == "SQLITE_BUSY" => {
-        match self.on_busy { Some(cb) => cb(); None => () }
+        on_busy()
         if now_fn() >= deadline_at {
           reply_body = Some(text_result("database is busy; ask again shortly", true))
           break
@@ -278,10 +284,11 @@ fn post_state_async(
   args : base_codec::Json,
   done : host_http::Pending,
   post : Bool = false,
+  held_id~ : String = "",
 ) -> Option[base_codec::Json] {
   let turn_id = match owner.active.get(key) {
     Some(run) => run.turn
-    None => match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
+    None => match db.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => text_column(r, "id")
       _ => ""
     }
@@ -289,7 +296,8 @@ fn post_state_async(
   if (!post || field(args, "kind") != "") && turn_id == "" {
     return Some(text_result("no active turn", true))
   }
-  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false) {
+  let unposted_text = !post && has_unposted_said(owner, key, turn_id)
+  match post_state_core(db, Some(owner), owner.data, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), try_now=true, expected_turn=turn_id, allow_sync_prep=false, unposted_text=unposted_text) {
     Ok(res) => Some(res)
     Err(why) if why == "SQLITE_BUSY" || why.starts_with("PENDING_PREP:") => {
       let job = StateWriteRetryJob::{
@@ -297,6 +305,7 @@ fn post_state_async(
         data: owner.data,
         session: key,
         turn_id: turn_id,
+        held_id: held_id,
         post: post,
         args_str: base_codec::json_stringify(args),
         rid: base_codec::json_stringify(id),
@@ -304,7 +313,7 @@ fn post_state_async(
         done: done,
         busy_wait_ms: 5000,
         deadline_ms: 30000L,
-        on_busy: None,
+        unposted_text: unposted_text,
       }
       if waits.submit(Job::StateWriteRetry(job)) {
         return None
@@ -316,7 +325,8 @@ fn post_state_async(
 }
 
 fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
-  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged) {
+  let unposted_text = !post && match owner.active.get(key) { Some(r) => has_unposted_said(owner, key, r.turn); None => false }
+  match post_state_core(db, Some(owner), owner.data, key, args, post, now_ms, now_mono_ms=now_mono_ms, try_now=false, expected_turn="", allow_sync_prep=true, places=places, pre_staged=pre_staged, unposted_text=unposted_text) {
     Ok(res) => res
     Err(why) => text_result(why, true)
   }
@@ -338,6 +348,7 @@ fn post_state_core(
   places : Option[host_connects::Places] = None,
   pre_staged : Option[PreStagedPost] = None,
   out_posted : Option[Array[base_codec::Json]] = None,
+  unposted_text : Bool = false,
 ) -> Result[base_codec::Json, String] {
   let sender = base_codec::json_str(key)
   let to = field(args,"to")
@@ -388,9 +399,9 @@ fn post_state_core(
     let run_tx = fn() -> Result[String, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
         let turn = if expected_turn != "" {
-          t.first("SELECT id FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL LIMIT 1",[base_codec::json_str(expected_turn),sender])?
+          t.first("SELECT id,kind,person,thread,started_at FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL LIMIT 1",[base_codec::json_str(expected_turn),sender])?
         } else {
-          t.first("SELECT id FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1",[sender])?
+          t.first("SELECT id,kind,person,thread,started_at FROM turns WHERE session_key=? AND ended_at IS NULL ORDER BY +started_at DESC LIMIT 1",[sender])?
         }
         if kind != "" && turn.is_none() {
           return Err(reject(if expected_turn != "" { "the turn ended while checking the question" } else { "no active turn" }))
@@ -421,8 +432,10 @@ fn post_state_core(
           let num = match tid { Num(d,repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64()); _ => return Err(reject("invalid thread id")) }
           let withdraw = field(args,"withdraw")
           if withdraw != "" {
-            let changed = t.run("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)])?
+            let changed = t.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)",[sender,sql_db::int64_to_json(now_ms),tid,base_codec::json_str(withdraw)], tid)?
             if changed == 0 { return Err(reject("no open card at that message")) }
+            // (the closed card told to the thread's devices as committed: store.ts `closeCard`)
+            posted.push(comma_thread_row(tid))
             return Ok("Card withdrawn.")
           }
           // (a card goes with the words that ask it: conversations.ts)
@@ -430,21 +443,9 @@ fn post_state_core(
           let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
           let card = match prop(args,"card") {
             Null => None
-            value => {
-              if field(value,"type") == "login" {
-                if field(value,"login").trim() == "" { return Err(reject("login card requires login id")) }
-                Some(base_codec::json_stringify(value))
-              } else {
-                let card = match ConversationCard::from_json_value(value) { Ok(c) => c; Err(e) => return Err(reject(e)) }
-                if card.kind == "options" {
-                  let opts = card.options.unwrap_or([])
-                  if opts.length() < 1 || opts.length() > 6 { return Err(reject("choose between one and six options")) }
-                  for opt in opts {
-                    if opt.label.trim() == "" || (opt.action.is_some() && opt.action != Some("reply") && opt.action != Some("close")) { return Err(reject("invalid option")) }
-                  }
-                } else if card.kind != "text" { return Err(reject("unsupported conversational card")) }
-                Some(card.to_json())
-              }
+            value => match validate_and_serialize_card(value) {
+              Ok(s) => Some(s)
+              Err(e) => return Err(reject(e))
             }
           }
           let ws_dir = text_column(th, "workspace")
@@ -545,8 +546,18 @@ fn post_state_core(
             }
             _ => None
           }
+          if !post && kind == "all_done" && about.is_none() && unposted_text && !cmft_host_isolated(t, key) {
+            match turn {
+              Some(tr) => if is_unreplied_person_turn_in_tx(t, key, tr)? {
+                return Err(reject(UNPOSTED_ALL_DONE))
+              }
+              None => ()
+            }
+          }
         }
-        let mut clear_about_null = false
+        // As Node's chat_post (conversations.ts): a state's about is what was said, else for need_human the card still
+        // pending in the chat (this post's, when it carries one); all_done and waiting with no about say none.
+        let mut clear_about_null = kind != "" && kind != "need_human" && about.is_none()
         if post && kind == "need_human" && about.is_none() && post_card.is_none() {
           match readops_core::state_pending_card(t, base_codec::json_obj([("threads", base_codec::json_arr([post_tid]))])) {
             Ok(Arr(xs)) if xs.length() == 3 => {
@@ -565,10 +576,10 @@ fn post_state_core(
           let final_attachments : Option[String] = match pre_staged {
             Some(ps) => if ps.attachments_json != "" { Some(ps.attachments_json) } else { None }
             None => if post_paths.length() > 0 && post_ws != "" {
-              let uploads_real = match uploads_of(owner_data, post_ws) {
+              let uploads_real = match uploads_of_session(owner_data, key, post_ws) {
                 Some(u) => {
                   let _ = station_sys::mkdir_p(u)
-                  match uploads_of(owner_data, post_ws) {
+                  match uploads_of_session(owner_data, key, post_ws) {
                     Some(r) => r
                     None => return Err(reject("cannot use chat uploads directory"))
                   }
@@ -579,7 +590,7 @@ fn post_state_core(
                 Some(p) => p
                 None => host_connects::Places::new(station_sys::os_name() == "darwin", "", own=owner_data)
               }
-              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places) {
+              match copy_attachments(post_ws, uploads_real, post_paths, now_ms, post_places, inline_previews=true) {
                 Ok(items) => {
                   for item in items {
                     let p = field(item, "path")
@@ -594,8 +605,12 @@ fn post_state_core(
             }
           }
           let msg = station_store::NewMessage::{thread:post_num,ts:None,author_kind:"agent",author:key,agent_identity:Some(post_identity),text:Some(post_text),attachments:final_attachments,quotes:None,declared:optional(state),client:None,card:post_card,options:None,proposal:None,at:now_ms}
-          let (n,_) = station_store::insert_message_in_tx(t,msg)?
+          let mentioned_viewers : Array[String] = []
+          let (n,_) = station_store::insert_message_in_tx(t,msg,mentioned_out=Some(mentioned_viewers))?
           posted.push(agent_post_change(msg, n))
+          for mv in mentioned_viewers {
+            posted.push(mentioned_change_json(mv, post_num, n))
+          }
           thread = post_tid
           number = sql_db::int64_to_json(n)
           stamp = base_codec::json_str(station_store::format_message_ts(msg.at,n))
@@ -621,7 +636,7 @@ fn post_state_core(
             }
             None => ()
           }
-          match t.first("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id])? {
+          match t.first_outflow_session("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id], key)? {
             Some(sr) => {
               seq_box.push(match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
               seq_box.push(match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L })
@@ -643,7 +658,12 @@ fn post_state_core(
             None => ()
           }
         }
-        if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + post_titled(t, match owner_opt { Some(o) => Some(o.box); None => None }, post_num, args)) } else { Ok("Recorded state "+kind+".") }
+        if post {
+          // (a title it gave told with what was posted, once committed: never from inside this transaction)
+          let titled = post_titled(t, None, post_num, args)
+          if titled.starts_with(TITLED_PREFIX) { posted.push(comma_thread_row(sql_db::int64_to_json(post_num))) }
+          Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." }) + titled)
+        } else { Ok("Recorded state "+kind+".") }
       })
     }
     result = if try_now { station_store::try_now_db(db, run_tx) } else { run_tx() }
@@ -688,7 +708,7 @@ fn post_state_core(
               let tid = match x { Num(d, _) => d.to_int64(); _ => 0L }
               if tid > 0L {
                 while true {
-                  match builders_core::card_posts_step(db, tid, limit=64) {
+                  match builders_core::card_posts_step(db, tid, limit=128, scan_limit=2048) {
                     Ok(true) => break
                     Ok(false) => ()
                     Err(_) => break
@@ -707,9 +727,15 @@ fn post_state_core(
     Ok(s) => {
       // What was said, told to the devices that see its thread as the store wrote it (store.ts `addEntries`' thread
       // change: events.ts tells it `thread` with its entries at once).
-      if posted.length() > 0 {
+      if posted.length() == 0 {
+        if let Some(owner) = owner_opt { owner.comma_bridge.nudge_rows([comma_session_row(key)]) }
+      } else {
         match owner_opt {
-          Some(owner) => match owner.told { Some(tell) => tell(posted); None => () }
+          Some(owner) => {
+            match owner.told { Some(tell) => tell(posted); None => () }
+            forward_mentioned_to_copies(owner.copies, posted)
+            cloud_notify_agent_posted(None, db, owner_data, owner, posted, now_ms)
+          }
           // (off the actor: told by it once it has the state written, `StateWriteRetryJob`)
           None => match out_posted {
             Some(out) => { for c in posted { out.push(c) } }
@@ -743,6 +769,15 @@ fn post_state_core(
             progress_seq=committed_prog_seq,
             db=Some(db),
           )
+          if post && field(args, "withdraw") == "" {
+            note_turn_posted(owner, key, committed_turn)
+          }
+          if posted.length() > 0 || field(args, "withdraw").trim() != "" {
+            match owner.mcp {
+              Some(m) if m.asks.has_any_pending() => m.prune_ended_in_thread(m.writer.w, db, owner.data, None)
+              _ => ()
+            }
+          }
         }
         None => ()
       }

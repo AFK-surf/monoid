@@ -42,21 +42,15 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
   let offered = share
   let share = if sf::more_held() { None } else { share }
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
+  if offered is Some(_) || sf::comma_look_now() {
+    v.points(.Is(true)).as_ground() |> ignore
+  }
+  match offered {
+    Some(s) => message_menu_node(v, s)
+    Option::None => ()
+  }
   let node = v.box(fn(row) {
     sf::style_node(row, fn() { if share is Some(_) { msg_row_share() } else { msg_row() } }, loc="src/sfpages/message_others_node.pion@stillfail")
-    match share {
-      // (pointed at over all of it, its ⋯ shown then, nothing pressed for it: an old view's box with an id, hovered;
-      // what is pressed in it, its name, time, links, as ever; a ground, no control: the arrow over it, said by nothing)
-      Some(_) => row.points(.Is(true)).as_ground() |> ignore
-      Option::None =>
-      if sf::comma_look_now() {
-        row.points(.Is(true)).as_ground() |> ignore
-      }
-    }
-    match offered {
-      Some(s) => message_menu_node(row, s)
-      Option::None => ()
-    }
     row.box(fn(col) {
       sf::style_node(col, fn() { if share is Some(_) { msg_main_share() } else { msg_main() } }, loc="src/sfpages/message_others_node.pion@stillfail")
       col.box(fn(head) {
@@ -74,7 +68,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
         }
         if sf::comma_look_now() && !sf::more_held() {
           head.box(fn(tw) {
-            tw.alpha(.By(fn() { if !sf::comma_look() || sf::hovered_item_node(row) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
+            tw.alpha(.By(fn() { if sf::hovered_item_node(v) || (menu_on.v)() { 1.0 } else { 0.0 } }), loc="src/sfpages/message_others_node.pion@stillfail") |> ignore
             message_time_node(tw, here.tips, time)
           }, loc="src/sfpages/message_others_node.pion@stillfail")
           |> ignore
@@ -102,7 +96,7 @@ fn message_others_node(v : view::View, here : MessageNodeHere, time : () -> Opti
               }, at_start=false)
               // (at once, as the old row's hand_shown: shown by where the hand is, no coming or going of its own, so
               // the ⋯ of a row the pointer left is gone as it leaves, not still there beside the next's)
-              room.show(fn() { sf::hovered_item_node(row) || open() }, at_once=true, fn(m) {
+              room.show(fn() { sf::hovered_item_node(v) || open() }, at_once=true, fn(m) {
                 sf::icon_button_node(m, "more", fn() { sf::t("web-main.menu.more") }, fn() {
                   // (the message lit while it shows, by its key: every piece of a long one, as its right click's)
                   let k = signals::untracked(s.key)
@@ -223,8 +217,8 @@ fn msg_space(s : ui::Space) -> Double {
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
-fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, side : () -> Double, top : () -> Double, s : () -> sfbase::Elsewhere) -> MessageRowNode {
-  message_row_frame_node(v, fn() { key }, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s) })
+fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, s : () -> sfbase::Elsewhere) -> MessageRowNode {
+  message_row_frame_node(v, key, side, top, fn(m) { sent_elsewhere_body(m, src, here, key, s) })
 }
 
 ///|
@@ -232,7 +226,8 @@ fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// Entry::id). Its words, where it has any, are what is read in it and picked of it (of its key, as an agent's are);
 /// a link in them held (or right clicked) its menu. No link's card nor a chat's title for a bare link: what was said
 /// elsewhere comes with neither (Elsewhere has no `links`), as the old row had none.
-fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, s : () -> sfbase::Elsewhere) -> Unit {
+fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, s : () -> sfbase::Elsewhere) -> Unit {
+  let agent_of = here_agent_of(v, here)
   let surface = fn() {
     match s().place {
       Some(p) => p.surface
@@ -241,7 +236,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
   }
   let agent = fn() {
     let e = s()
-    if e.received { "" } else { message_agent_of(here, e.by.agent) }
+    if e.received { "" } else { agent_of(e.by.agent) }
   }
   message_others_node(v, here, fn() { s().time }, fn(av) {
     av.pick(fn() { s().received }, fn(a, received) {
@@ -258,17 +253,22 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
         message_agent_card_node(pic, src, here, agent, pointed=true)
       }
     }, loc="src/sfpages/message_others_node.pion@stillfail")
-  }, fn(h) { message_name_node(h, src, here, fn() { s().by.name }, agent, fn() { "" }) }, Some(fn(r) { elsewhere_route_node(r, s) }), fn(b) {
+  }, fn(h) {
+    // (one come from there is a person's, never one of the chat's agents: its block taken only for another such
+    // (chat_body_shape), no card watched for)
+    message_name_node(h, src, here, fn() { s().by.name }, agent, fn() { "" }, may_be_agent=!signals::untracked(s).received)
+  }, Some(fn(r) { elsewhere_route_node(r, s) }), fn(b) {
     // (its words in its body itself, as they are (none: nothing of them laid out); what is read in it starts there,
     // under its head line; what is picked of it of its key, its words alone)
-    let w = sf::markdown_node(b, fn() { s().text }, size=fn() { body_size }, typography=fn() {
+    let w = sf::markdown_node(b, fn() { s().text }, chat_agents=fn(h) { sfbase::refs_live_agents(src, h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, size=fn() { body_size }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
-      let to = collections::ordered_map_get_mapkey(sf::md_links_to(signals::untracked(fn() { s().text }), Option::None), href).unwrap_or(sf::no_link_to)
-      message_link_held_for(href, rect, to, src=src)
+    }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, on_link_hold=Some(fn(href, rect) {
+      let text = signals::untracked(fn() { s().text })
+      let to = collections::ordered_map_get_mapkey(sf::md_links_to(text, Option::None), href).unwrap_or(sf::no_link_to)
+      message_link_held_for(href, rect, to, src=src, chat_title=chat_link_title_in(text, href), chat=sfbase::chat_ref(here.station, here.session))
     }), loc="src/sfpages/message_others_node.pion@stillfail")
     w.read_from() |> ignore
-    ui::picked_of(w, key, whole=true) |> ignore
+    picked_of_by(w, key)
     // (its files, where it came with some: one from elsewhere is said whole as it comes, never given more after; none
     // made for the many that come with none)
     if signals::untracked(fn() { s().attachments.length() > 0 }) {

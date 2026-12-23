@@ -1,6 +1,9 @@
+import "comma_tokens"
+import "comma_ui"
 import "collections"
 import "glass"
 import "headless"
+import "hostapi"
 import "motion"
 import "signals"
 import "ui"
@@ -32,91 +35,67 @@ fn node_fitted(v : view::View, labels : Array[String], room : Double, base : Dou
 /// 2pt pad, 6pt raised thumb (`raised` + `shadow-xs`) sliding on `comma_spring_unit()`, calm primary/muted ink.
 fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit, pad : Double, gap : Double, widths : () -> Array[Double], height_by : () -> Double, text_size : () -> Double, said : String, render_item? : Option[(view::View, Int, () -> Bool) -> Unit], loc~ : String = "") -> view::View {
   let render_item = match render_item { Some(v) => v, None => Option::None }
-  let pad = 2.0
   let count = signals::untracked(labels).length()
-  headless::radio_group(made_for=loc, parent, fn() { said }, chosen, choose, kind=.Radio, axis=.Horizontal, fn(g, rg) {
-    let idx_way = motion::NodeWay::new(signals::untracked(chosen).to_double())
-    g.reacts(chosen, at_start=false, fn(i) {
-      idx_way.go(g, i.to_double(), comma_spring_unit(), loc="src/controls/seg_node.pion@ui")
-    })
-    g
-    .row(.Is(true), loc="src/controls/seg_node.pion@ui")
-    .padding(.Is((pad, pad, pad, pad)), loc="src/controls/seg_node.pion@ui")
-    .gap(.Is(gap), loc="src/controls/seg_node.pion@ui")
-    .height(.By(fn() { Some(height_by()) }), loc="src/controls/seg_node.pion@ui")
-    .radius(.Is(comma_control_corner), loc="src/controls/seg_node.pion@ui")
-    .ground(.By(fn() {
+  let made : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  comma_ui::segmented_control_node(parent, fn() { said }, chosen, choose, fn(i) { "\{i}" },
+    gap=gap, padding=(pad, pad, pad, pad),
+    indicator_radius=fn() { comma_menu_row_corner },
+    indicator_ground=fn() { theme().p.raised },
+    indicator_shadow=fn() { comma_ui::elevation(comma_tokens::shadow_xs, comma_tokens::shadow_dark_xs) },
+    track_radius=comma_control_corner,
+    track_ground=fn() {
       let t = theme()
       if t.dark { t.p.canvas } else { t.p.card2 }
-    }), loc="src/controls/seg_node.pion@ui")
-    |> ignore
-    // Sliding raised thumb painted behind labels on `comma_spring_unit()`.
-    let thumb_geom = fn() -> (Double, Double) {
-      let ws = widths()
-      let n = ws.length()
-      if n <= 0 {
-        return (pad, 0.0)
-      }
-      let pos = dclamp(idx_way.shown(g), 0.0, (n - 1).to_double())
-      let i0 = pos.floor().to_int()
-      let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
-      let f = pos - i0.to_double()
-      let mut x0 = pad
-      for j in 0..<i0 {
-        x0 = x0 + ws[j] + gap
-      }
-      let x1 = if i1 > i0 { x0 + ws[i0] + gap } else { x0 }
-      let w0 = ws[i0]
-      let w1 = ws[i1]
-      (x0 + (x1 - x0) * f, w0 + (w1 - w0) * f)
-    }
-    g.box(fn(th) {
-      th
-      .over(.Is(true), loc="src/controls/seg_node.pion@ui")
-      .points(.Is(false))
-      .offset(.By(fn() { (thumb_geom().0, pad) }), loc="src/controls/seg_node.pion@ui")
-      .width(.By(fn() { Some(thumb_geom().1) }), loc="src/controls/seg_node.pion@ui")
-      .height(.By(fn() { Some(dmax(0.0, height_by() - 2.0 * pad)) }), loc="src/controls/seg_node.pion@ui")
-      .radius(.Is(comma_menu_row_corner), loc="src/controls/seg_node.pion@ui")
-      .ground(.By(fn() { theme().p.raised }), loc="src/controls/seg_node.pion@ui")
-      .shadow(.By(comma_shadow_xs), loc="src/controls/seg_node.pion@ui")
+    },
+    on_view=fn(g) { made.v = Some(g) }, loc=loc, fn(g, rg, indicator) {
+      g
+      // (as wide as its options and their pad, never stretched by what holds it: a wider track leaves its last thumb's
+      // corner off its own, `pad` from three edges but more from the fourth)
+      .width(.By(fn() {
+        let ws = widths()
+        Some(collections::arr_fold(ws, 2.0 * pad, fn(s, w) { s + w }) + gap * dmax(0.0, (ws.length() - 1).to_double()))
+      }), loc="src/controls/seg_node.pion@ui")
+      .height(.By(fn() { Some(height_by()) }), loc="src/controls/seg_node.pion@ui")
       |> ignore
-    }, loc="src/controls/seg_node.pion@ui")
-    |> ignore
-    for k in 0..<count {
-      let idx = k
-      rg.item(g, fn() { idx }, fn() { collections::arr_get(labels(), idx).unwrap_or("") }, fn(opt, item) {
-        opt
-        .row(.Is(true), loc="src/controls/seg_node.pion@ui")
-        .lines_up(.Is(Some(.Middle)), loc="src/controls/seg_node.pion@ui")
-        .lies_along(.Is(.Middle), loc="src/controls/seg_node.pion@ui")
-        .width(.By(fn() { collections::arr_get(widths(), idx) }), loc="src/controls/seg_node.pion@ui")
-        .height(.By(fn() { Some(dmax(0.0, height_by() - 2.0 * pad)) }), loc="src/controls/seg_node.pion@ui")
-        .radius(.Is(comma_menu_row_corner), loc="src/controls/seg_node.pion@ui")
-        .focus_ring_theme(loc="src/controls/seg_node.pion@ui")
-        |> ignore
-        match render_item {
-          Some(rf) => rf(opt, idx, fn() { item.chosen() })
-          Option::None =>
-          opt.box(fn(w) {
-            w
-            .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
-            .words_look(.By(fn() {
-              let sz = text_size()
-              view::WordsLook::{ size: sz, weight: 500, line: ui::tree_theme().text_line * sz, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-            }), loc="src/controls/seg_node.pion@ui")
-            .ink(.By(fn() {
-              let p = theme().p
-              if item.chosen() || item.hovered() { p.text } else { p.muted }
-            }), loc="src/controls/seg_node.pion@ui")
-            |> ignore
-          }, loc="src/controls/seg_node.pion@ui")
+      // Swapping unequal labels moves the options without resizing the track. The indicator reads their
+      // previous rects before layout, so it needs another frame even when the total width stays the same.
+      g.reacts(widths, fn(_) { ui::after_drawn_frame(fn() { if g.alive() { hostapi::request_frame() } }) }, at_start=false)
+      for k in 0..<count {
+        let idx = k
+        rg.item(g, fn() { idx }, fn() { collections::arr_get(labels(), idx).unwrap_or("") }, fn(opt, item) {
+          indicator.register("\{idx}", opt)
+          opt
+          .row(.Is(true), loc="src/controls/seg_node.pion@ui")
+          .lines_up(.Is(Some(.Middle)), loc="src/controls/seg_node.pion@ui")
+          .lies_along(.Is(.Middle), loc="src/controls/seg_node.pion@ui")
+          .width(.By(fn() { collections::arr_get(widths(), idx) }), loc="src/controls/seg_node.pion@ui")
+          .height(.By(fn() { Some(dmax(0.0, height_by() - 2.0 * pad)) }), loc="src/controls/seg_node.pion@ui")
+          .radius(.Is(comma_menu_row_corner), loc="src/controls/seg_node.pion@ui")
+          .focus_ring_theme(loc="src/controls/seg_node.pion@ui")
           |> ignore
-        }
-      }, loc="src/controls/seg_node.pion@ui")
-      |> ignore
-    }
-  }, loc="src/controls/seg_node.pion@ui")
+          match render_item {
+            Some(rf) => rf(opt, idx, fn() { item.chosen() })
+            Option::None =>
+            opt.box(fn(w) {
+              w
+              .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
+              .words_look(.By(fn() {
+                let sz = text_size()
+                view::WordsLook::{ size: sz, weight: 500, line: ui::tree_theme().text_line * sz, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+              }), loc="src/controls/seg_node.pion@ui")
+              .ink(.By(fn() {
+                let p = theme().p
+                if item.chosen() || item.hovered() { p.text } else { p.muted }
+              }), loc="src/controls/seg_node.pion@ui")
+              |> ignore
+            }, loc="src/controls/seg_node.pion@ui")
+            |> ignore
+          }
+        }, loc="src/controls/seg_node.pion@ui")
+        |> ignore
+      }
+  }) |> ignore
+  collections::opt_unwrap(made.v)
 }
 
 ///|
@@ -149,8 +128,8 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
     }
   }
   let in_viewer_pill = parent.lent(viewer_tools_pill_lent).unwrap_or(false)
-  let seg_pad = if in_viewer_pill { 2.0 } else { segmented_pad }
-  let seg_base_h = if in_viewer_pill { tool_side - 2.0 * seg_pad } else { segmented_h }
+  let seg_pad = if comma_look_set.untracked() || in_viewer_pill { 2.0 } else { segmented_pad }
+  let seg_base_h = if in_viewer_pill { viewer_tool_side_of(parent) - 2.0 * seg_pad } else { segmented_h }
   let gaps = fn() { segmented_gap * (labels().length() - 1).to_double() }
   // (as wide as its columns, its track round them: what it is laid out before it gives way)
   let whole = fn() { collections::arr_fold(cols(), 0.0, fn(a, c) { a + c }) + gaps() + 2.0 * seg_pad }
@@ -215,7 +194,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
           .laid_nowhere(.By(fn() { !menu() }), loc="src/controls/seg_node.pion@ui")
           .padding(.Is((seg_pad, seg_pad, seg_pad, seg_pad)), loc="src/controls/seg_node.pion@ui")
           .height(.By(fn() { Some(opt_h() + 2.0 * seg_pad) }), loc="src/controls/seg_node.pion@ui")
-          .radius(.By(fn() { if comma_look() { comma_control_corner } else { opt_h() / 2.0 + seg_pad } }), loc="src/controls/seg_node.pion@ui")
+          .radius(.By(fn() { control_corner_live(fn() { opt_h() / 2.0 + seg_pad }) }), loc="src/controls/seg_node.pion@ui")
           .ground(.By(glass::ctrl_seg_embedded_track_ink), loc="src/controls/seg_node.pion@ui")
           |> ignore
           let words = fn() { collections::arr_get(labels(), chosen()).unwrap_or("") }
@@ -310,6 +289,9 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
   let labels = fn() { labels_now.get() }
   let chosen_now = signals::computed(fn(_) { chosen() }, loc="src/controls/seg_node.pion@ui")
   let chosen = fn() { chosen_now.get() }
+  // (in a small panel beside what opened it, whose rows and chips are the size of a menu's, theirs)
+  let in_small = in_small_panel_node(parent)
+  let words_size = fn() { ui::tree_theme().text_size(if in_small { .Ui } else { .Base }) }
   parent.by_room(fn(inner, given) {
     let thumb = match thumb {
       Some(kept) => kept
@@ -317,7 +299,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     }
     let track_h = fn() {
       inner.words_redone() |> ignore
-      let (_, line) = ui::tree_theme().text_size(.Base)
+      let (_, line) = words_size()
       dmax(segmented_narrow_h, node_sp(inner, line).ceil() + 2.0 * seg_inset)
     }
     inner
@@ -332,7 +314,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     // with their sides: Seg's flex)
     let fit : () -> Option[Fitted] = fn() {
       inner.words_redone() |> ignore
-      let base = ui::tree_theme().text_size(.Base).0
+      let base = words_size().0
       let size = node_sp(inner, base)
       let room = given.width() - 2.0 * seg_inset
       let need = collections::arr_fold(labels(), 0.0, fn(s, l) { s + node_words_w(l, size) + 2.0 * seg_side })
@@ -347,7 +329,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     // one number)
     let shared = fn() {
       inner.words_redone() |> ignore
-      let size = node_sp(inner, ui::tree_theme().text_size(.Base).0)
+      let size = node_sp(inner, words_size().0)
       seg_shares(given.width() - 2.0 * seg_inset, collections::arr_map(labels(), fn(l) { node_words_w(l, size) + 2.0 * seg_side }))
     }
     let menu = fn() { (match fit() { Option::Some(at) if ((match at.fit { Fit::Menu => true, _ => false })) => true, _ => false }) }
@@ -370,7 +352,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
     let seg = if comma_look_set.untracked() {
       comma_segmented_node(inner, labels, chosen, choose, seg_inset, 0.0, item_widths, track_h, fn() {
         inner.words_redone() |> ignore
-        let base = ui::tree_theme().text_size(.Base).0
+        let base = words_size().0
         let k = smaller()
         if k == 1.0 { base } else { node_sp_of(inner, node_sp(inner, base) * k) }
       }, said, loc=loc)
@@ -383,7 +365,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
           .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
           .words_look(.By(fn() {
             opt.words_redone() |> ignore
-            let (size, line) = ui::tree_theme().text_size(.Base)
+            let (size, line) = words_size()
             let k = smaller()
             let (size, line) = if k == 1.0 {
               (size, line)
@@ -429,7 +411,8 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
       .grow(.Is(1.0), loc="src/controls/seg_node.pion@ui")
       .laid_nowhere(.By(fn() { !menu() }), loc="src/controls/seg_node.pion@ui")
       .height(.By(fn() { Some(track_h()) }), loc="src/controls/seg_node.pion@ui")
-      .radius(.By(fn() { track_h() / 2.0 }), loc="src/controls/seg_node.pion@ui")
+      // (a capsule; in Comma's look a control's corner, rounded-md, as its select is)
+      .radius(.By(fn() { control_corner_live(fn() { track_h() / 2.0 }) }), loc="src/controls/seg_node.pion@ui")
       .ground(.By(glass::ctrl_seg_embedded_track_ink), loc="src/controls/seg_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/seg_node.pion@ui")
       .padding(.Is((seg_inset + seg_menu_in, seg_inset, seg_inset + seg_menu_in, seg_inset)), loc="src/controls/seg_node.pion@ui")
@@ -547,7 +530,7 @@ pub fn segmented_node_height(look : Look) -> Double {
 
 ///|
 /// A choice of a few ways, an icon each, among a bar's buttons (segmented's of icons in a bar: `bar` with `icons`), as
-/// nodes in `parent`, over mbui's headless radio group: as high as the bar's buttons, its track 2 round its options, each
+/// nodes in `parent`, over Invar's headless radio group: as high as the bar's buttons, its track 2 round its options, each
 /// option square, the chosen one on the lifted thumb, which goes to the one chosen as that changes; its icons the ink
 /// where chosen or pointed at, else muted. `ways` are its options by key (each key's icon and what it is called, read
 /// out and its tip), as they are now; `chosen` the key chosen, `choose` told the one pressed (the one chosen again
@@ -556,7 +539,7 @@ pub fn segmented_node_height(look : Look) -> Double {
 pub fn seg_icons_node(parent : view::View, ways : () -> Array[(String, String, String)], chosen : () -> String, choose : (String) -> Unit, said? : String, tips? : TipLayer, loc~ : String = "") -> view::View {
   let said = match said { Some(v) => v, None => "" }
 
-  let pad = segmented_bar_pad
+  let pad = if comma_look_set.untracked() { 2.0 } else { segmented_bar_pad }
   let high = icon_button_side - 2.0 * pad
   let at = fn() {
     let ws = ways()

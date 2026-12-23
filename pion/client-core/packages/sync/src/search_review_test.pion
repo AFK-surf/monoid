@@ -1,6 +1,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "sql"
 import "store"
 
 fn review_search_row(
@@ -82,7 +83,7 @@ test "search review: local message limit follows scope, listed chats and exclusi
   }
   db.said.push((station, 10, 1, 1, 1000L, "needle visible"))
   let _ = dp_sub(core, 1, "chatSearch", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"needle\",\"messages\":1,\"exclude\":\"excluded\"")
-  let _ = rt.run_ready()
+  ss_walk(core, rt)
   let view = ws_search_pushed(core, 1)
   ss_must(view.contains("needle visible") && !view.contains("needle archived") && !view.contains("needle excluded") && !view.contains("needle elsewhere"), "only the listed hit in this scope counts: " + view)
   core.stop()
@@ -146,6 +147,12 @@ test "search review: shareIn opens the older result shown by the picker" {
 }
 
 test "search review: local and station messages keep their authors, snippets and real chat rows" {
+  for expanded in [false, true] {
+    review_message_merge(expanded)
+  }
+}
+
+fn review_message_merge(expanded : Bool) -> Unit {
   let rt = effect::Runtime::new()
   let db = SimAccountDb::new(rt)
   let remote = HeldStation::new()
@@ -158,10 +165,15 @@ test "search review: local and station messages keep their authors, snippets and
   db.entries.set(station + " 10", [(1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\"}")])
   db.said.push((station, 10, 1, 1, 1000L, "plan deploy"))
   db.said.push((station, 10, 2, 2, 1100L, "deploy without a cached entry"))
-  let _ = ws_search(core, 1, "deploy")
-  let _ = rt.run_ready()
+  let kind = if expanded { ",\"kind\":\"message\"" } else { "" }
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"deploy\"" + kind)
+  ss_walk(core, rt)
   let local = ws_search_pushed(core, 1)
-  ss_must(local.contains("Deployment Notes") && local.contains("\"by\":\"Lin\"") && local.contains("\"marks\":[{\"from\":5,\"to\":11}]") && local.contains("\"createdAt\":1000"), "local message projection: " + local)
+  if expanded {
+    ss_must(local.contains("Deployment Notes") && local.contains("\"by\":\"Lin\"") && local.contains("\"marks\":[{\"from\":5,\"to\":11}]") && local.contains("\"createdAt\":1000"), "local message projection: " + local)
+  } else {
+    ss_must(local.contains("\"seq\":2,\"chat\":") && local.contains("\"moreInChat\":1") && !local.contains("\"createdAt\":1000"), "newest local hit")
+  }
   let message_rows = present::cj_arr(present::cj_at(search_decode(local), "value"), "messages")
   let result_chat = present::cj_at(message_rows[0], "chat")
   let sidebar = dp_value(dp_sub(core, 2, "chats", ",\"scope\":\"" + OPS_WS + "\""))
@@ -172,13 +184,18 @@ test "search review: local and station messages keep their authors, snippets and
   for field in ["id", "title", "agents", "thread", "last", "originKind", "originText", "unread", "pinned"] {
     ss_must(dp_s(present::cj_at(result_chat, field)) == dp_s(present::cj_at(visible, field)), "search and sidebar agree on " + field)
   }
-  let before = review_count_search_reads(db, store::sql_search_listed_messages())
+  let before = review_count_said_parts(db)
   rt.advance(150)
-  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"message\",\"hits\":[{\"thread\":10,\"seq\":2,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy without a cached entry\",\"at\":1100},{\"thread\":10,\"seq\":4,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy remotely indexed\",\"at\":1150},{\"thread\":11,\"seq\":1,\"chat\":\"remote\",\"chatTitle\":\"Remote Changelog\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}]}]}")
+  rdc_answer(remote, if expanded { "GET /search?q=deploy&kinds=message&limit=50" } else { "GET /search?q=deploy&limit=6" }, 0, 200, "{\"groups\":[{\"kind\":\"message\",\"hits\":[{\"thread\":10,\"seq\":2,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy without a cached entry\",\"at\":1100},{\"thread\":10,\"seq\":4,\"chat\":\"local\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"deploy remotely indexed\",\"at\":1150},{\"thread\":11,\"seq\":1,\"chat\":\"remote\",\"chatTitle\":\"Remote Changelog\",\"authorKind\":\"agent\",\"author\":\"session-1\",\"agentIdentity\":{\"runtime\":\"claude\",\"model\":\"claude-opus-4-6\"},\"text\":\"deploy complete\",\"at\":1200}]}]}")
   let _ = rt.run_ready()
   let merged = ws_search_pushed(core, 1)
   ss_must(merged.contains("Remote Changelog") && merged.contains("Opus") && !merged.contains("\"by\":\"session-1\""), "agent display name: " + merged)
-  ss_must(merged.contains("\"seq\":2,\"chat\":") && !merged.contains("\"by\":\"\""), "station reply fills the missing local author: " + merged)
+  if expanded {
+    ss_must(merged.contains("\"seq\":2,\"chat\":") && !merged.contains("\"by\":\"\""), "station reply fills the missing local author: " + merged)
+    ss_must(!merged.contains("moreInChat"), "expanded station hits")
+  } else {
+    ss_must(merged.contains("\"moreInChat\":2"), "count survives station hydration")
+  }
   let merged_messages = present::cj_arr(present::cj_at(search_decode(merged), "value"), "messages")
   let mut saw_remote = false
   for message in merged_messages {
@@ -191,20 +208,26 @@ test "search review: local and station messages keep their authors, snippets and
     }
   }
   ss_must(saw_remote, "the station found a sequence not in the local index")
-  ss_must(before == 1 && review_count_search_reads(db, store::sql_search_listed_messages()) == before, "the station answer did not scan the local messages again")
+  ss_must(before == 1 && review_count_said_parts(db) == before, "the station answer did not scan the local messages again")
   db.said.push((station, 10, 3, 3, 1300L, "deploy again"))
   review_search_row(core, station, "new-chat", 13, 0, "{\"title\":\"Deploy a new chat\"}")
   core.search_entries_changed([station])
+  ss_must(review_count_said_parts(db) == before && ws_search_pushed(core, 1) == "", "no repeat of the last page before the walk")
+  ss_walk(core, rt)
   let changed = ws_search_pushed(core, 1)
-  ss_must(review_count_search_reads(db, store::sql_search_listed_messages()) == before + 1 && changed.contains("deploy again"), "a committed local change reads messages once")
-  ss_must(changed.contains("Deploy a new chat"), "a committed local change is found")
+  if expanded {
+    ss_must(review_count_said_parts(db) == before + 1 && changed.contains("deploy again") && changed.contains("plan deploy"), "a committed local change walks the messages once")
+  } else {
+    ss_must(review_count_said_parts(db) == before + 1 && changed.contains("deploy again") && changed.contains("\"moreInChat\":3"), "incremental collapsed hit")
+    ss_must(changed.contains("Deploy a new chat"), "a committed local change is found")
+  }
   core.stop()
 }
 
-fn review_count_search_reads(db : SimAccountDb, sql : String) -> Int {
+fn review_count_said_parts(db : SimAccountDb) -> Int {
   let mut count = 0
   for statement in db.ran {
-    if statement == sql {
+    if statement.starts_with(store::sql_said_part_head()) {
       count += 1
     }
   }
@@ -223,7 +246,7 @@ test "search review: a closed chatSearch does not retain queries and reopens wit
     let params = ",\"scope\":\"" + OPS_WS + "\",\"query\":\"" + term + "\",\"messages\":10"
     let initial = dp_value(dp_sub(core, 1, "chatSearch", params))
     ss_must(present::cj_arr(initial, "messages").length() == 0, "a reopened topic reads chats first")
-    let _ = rt.run_ready()
+    ss_walk(core, rt)
     let pushed = ws_search_pushed(core, 1)
     if term == "old" {
       ss_must(pushed.contains("old words"), "the reopened terms find the message")
@@ -270,7 +293,7 @@ test "search review: chatSearch keeps other stations' chats but restricts its me
   for item in items {
     ss_must(present::cj_true(item, "otherStation") == (present::cj_text(item, "station") == Some(elm)), "the other station's chat is marked")
   }
-  let _ = rt.run_ready()
+  ss_walk(core, rt)
   let view = ws_search_pushed(core, 1)
   ss_must(view.contains("deploy here") && !view.contains("deploy there"), "only this station contributes messages")
   ss_must(view.contains("\"stationEmoji\":\"🍁\""), "a filtered message uses the multi-station sidebar row")
@@ -378,4 +401,220 @@ test "search review: non-ASCII search scans bounded candidate pages without grow
   let s1 = measure(200)
   let s3 = measure(600)
   ss_must(s1 == 2 && s3 == 2, "expected 1 bounded candidate page + 1 hydrate query at 200 and 600, got " + s1.to_string() + " vs " + s3.to_string())
+}
+
+test "a local message clock does not rank a station-only chat" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let remote = HeldStation::new()
+  let core = ops_core(rt, db, remote)
+  let st = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}")
+  core.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { rt.now() })
+  review_search_row(core, st, "local", 10, 0, "{\"title\":\"Notes\",\"thread\":10}")
+  db.said.push((st, 10, 1, 1, 1000L, "deploy"))
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  rt.advance(150)
+  rdc_answer(remote, "GET /search?q=deploy&limit=6", 0, 200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"other\",\"thread\":11,\"title\":\"deploy B\",\"at\":100},{\"chat\":\"local\",\"thread\":10,\"title\":\"deploy A\",\"at\":200}]}]}")
+  let _ = rt.run_ready()
+  let view = ws_search(core, 2, "deploy")
+  let items = present::cj_arr(view, "items")
+  ss_must(present::cj_arr(view, "messages").length() == 1 && items.length() == 2 && search_text(items[0], "id") == "local", "station rank: " + dp_s(view))
+  core.stop()
+}
+
+test "search collapse keeps one newest hit per chat and expands every message" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\"}]}")
+  for pair in [(10, 4), (11, 2), (12, 1)] {
+    review_search_row(core, station, "room" + pair.0.to_string(), pair.0, 0, "{\"title\":\"Room\"}")
+    for n in 1..<(pair.1 + 1) {
+      db.said.push((station, pair.0, n, n, (1000 - pair.0 * 10 + n).to_int64(), "needle match"))
+    }
+  }
+  let _ = ws_search(core, 1, "needle")
+  ss_walk(core, rt)
+  let all = present::cj_at(search_decode(ws_search_pushed(core, 1)), "value")
+  let hits = present::cj_arr(all, "messages")
+  ss_must(hits.length() == 3 && !dp_s(all).contains("moreInChatAtLeast") && present::cj_true(all, "messagesMore"), "three chats and more: " + dp_s(all))
+  ss_must(search_n(hits[0], "seq") == 4.0 && search_n(hits[0], "moreInChat") == 3.0 && search_n(hits[1], "moreInChat") == 1.0 && !dp_s(hits[2]).contains("moreInChat"), "only grouped messages have counts")
+  let _ = dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"needle\",\"kind\":\"message\"")
+  ss_walk(core, rt)
+  let expanded = ws_search_pushed(core, 2)
+  ss_must(present::cj_arr(present::cj_at(search_decode(expanded), "value"), "messages").length() == 7 && !expanded.contains("moreInChat"), "seven separate messages")
+  core.stop()
+}
+
+test "search frecency prioritizes repeated opens within a title tier" {
+  let rt = effect::Runtime::new()
+  let remote = HeldStation::new()
+  let core = ws_search_core(rt, remote)
+  let station = OPS_WS + "/st1"
+  review_search_row(core, station, "old", 1, 0, "{\"title\":\"needle plan\"}")
+  review_search_row(core, station, "new", 2, 0, "{\"title\":\"needle news\"}")
+  review_search_row(core, station, "weak", 3, 0, "{\"title\":\"notes\",\"last\":{\"text\":\"needle\"}}")
+  review_search_row(core, station, "archived", 4, 1, "{\"title\":\"needle past\"}")
+  for n in 0..<3 {
+    rt.advance(61000)
+    if n < 2 { core.refs_opened(station, "old") }
+    core.refs_opened(station, "weak")
+    core.refs_opened(station, "archived")
+  }
+  let _ = ws_search(core, 1, "needle")
+  rt.advance(200)
+  ss_walk(core, rt)
+  remote.answer(200, "{\"groups\":[{\"kind\":\"chat\",\"hits\":[{\"chat\":\"archived\",\"thread\":4,\"title\":\"needle past\",\"archived\":true}]}]}")
+  let _ = rt.run_ready()
+  let rows = present::cj_arr(ws_search(core, 4, "needle"), "items")
+  ss_must(rows.length() == 4 && search_text(rows[0], "id") == "old" && search_text(rows[1], "id") == "new" && search_text(rows[2], "id") == "archived" && search_text(rows[3], "id") == "weak", "title tier, archive and opens: " + dp_s(base_codec::json_arr(rows)))
+  core.stop()
+}
+
+test "search frecency persists deduplicated opens and reads each workspace once" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { rt.now() })
+  let st = OPS_WS + "/st1"
+  let key = st + "\u{1}room"
+  core.refs_opened(st, "room")
+  let first = rt.now()
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush first open")
+  let gen = core.db.write_generation()
+  rt.advance(59999)
+  core.refs_opened(st, "room")
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush dedup open")
+  ss_must(core.db.write_generation() == gen && core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)), "deduplicated within a minute")
+  rt.advance(2)
+  core.refs_opened(st, "room")
+  let second = rt.now()
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "flush second open")
+  core.station_searches.clear()
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, second)), "same chat counted after a minute and reloaded")
+  let before = db.ran.length()
+  ss_must(core.refs_frecency_in(OPS_WS).length() == 1 && db.ran.length() == before, "warm read needs no SQL")
+  ss_must(core.refs_frecency_in("elsewhere").length() == 0, "workspace isolation")
+  db.fail_pref_key = "frecency"
+  rt.advance(61000)
+  let losses_before = core.db.soon_rollback_count()
+  core.refs_opened(st, "room")
+  if store::row_cache_trusted(core.db) {
+    ss_must(core.db.flush_soon() is sql::SqlResult::Err(_), "failed pref flush returns err")
+  } else {
+    ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "unstaged failed open already rolled back")
+  }
+  ss_must(core.db.soon_rollback_count() == losses_before + 1L, "failed SQLITE_FULL write rolls back")
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, second)), "failed write leaves no cached increment")
+  core.stop()
+}
+
+test "search review focus updates do not count as new opens" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  core.set_choose_host(fn(_ : String) -> Bool { false }, fn() -> Int64 { rt.now() })
+  let st = OPS_WS + "/st1"
+  let focus = fn(n : Int, session : String) {
+    let seq = n.to_string()
+    let _ = cfp_wire(core, "{\"id\":" + seq + ",\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + st + "\",\"session\":\"" + session + "\",\"seen\":" + seq + ",\"endSeq\":" + seq + "}}}")
+  }
+  focus(1, "room")
+  let key = st + "\u{1}room"
+  let first = rt.now()
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)), "first focus opens the chat")
+  for n in 2..<5 {
+    rt.advance(61000)
+    let gen = core.db.write_generation()
+    focus(n, "room")
+    ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((1, first)) && core.db.write_generation() == gen, "reading updates must not record opens")
+  }
+  focus(5, "other")
+  focus(6, "room")
+  ss_must(core.refs_frecency_in(OPS_WS).get(key) == Some((2, rt.now())), "returning counts once")
+  core.stop()
+}
+
+test "search review truncated local messages have a lower bound" {
+  let rt = effect::Runtime::new()
+  let core = swc_core(rt, SimAccountDb::new(rt), HeldStation::new(), 1200)
+  let _ = ws_search(core, 1, "deploy")
+  ss_walk(core, rt)
+  let hits = present::cj_arr(swc_value(ws_search_pushed(core, 1)), "messages")
+  ss_must(hits.length() == 1 && search_n(hits[0], "moreInChat") == 7.0 && present::cj_true(hits[0], "moreInChatAtLeast"), "partial source count")
+  core.stop()
+}
+
+test "search history scoped persisted and bounded" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let put = fn(ws : String, p : String) {
+    cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + ws + "\"," + p + "}}")
+  }
+  let add = fn(q : String) { put(OPS_WS, "\"query\":\"" + q + "\"") }
+  let first = add("  Title  ")
+  ss_must(first.contains("\"queries\":[\"Title\"]"), first)
+  let gen = core.db.write_generation()
+  let _ = add("Title")
+  ss_must(core.db.write_generation() == gen, "identical edit")
+  let _ = add("Next")
+  ss_must(add("TITLE").contains("[\"TITLE\",\"Next\"]"), "case and order")
+  for i in 0..<9 { let _ = add(i.to_string()) }
+  core.station_searches.clear()
+  let idle = dp_s(ws_search(core, 1, ""))
+  ss_must(idle.contains("\"recentQueries\":[\"8\",\"7\",\"6\",\"5\",\"4\",\"3\",\"2\",\"1\"]"), idle)
+  ss_must(!dp_s(ws_search(core, 2, "needle")).contains("recentQueries"), "typed search")
+  let other = "elsewhere"
+  ss_must(put(other, "\"query\":\"private\"").contains("[\"private\"]"), "separate history")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(other).join(",") == "private" && core.refs_search_history_in(OPS_WS).join(",") == "8,7,6,5,4,3,2,1", "separate persisted histories")
+  let warm = db.ran.length()
+  ss_must(core.refs_search_history_in(other).length() == 1 && core.refs_search_history_in(OPS_WS).length() == 8 && db.ran.length() == warm, "warm histories need no SQL")
+  core.membership.revoked.set(other, true)
+  let before = core.db.write_generation()
+  ss_must(put(other, "\"clear\":true").contains("\"error\"") && core.refs_search_history_in(other).is_empty() && core.db.write_generation() == before, "revocation blocks reads and writes")
+  core.membership.revoked.remove(other)
+  ss_must(!add("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").contains("\"queries\""), "length")
+  let _ = add("Title")
+  ss_must(!put(OPS_WS, "\"remove\":\"title\"").contains("Title"), "remove")
+  ss_must(put(OPS_WS, "\"clear\":true").contains("\"queries\":[]"), "clear")
+  ss_must(!dp_s(ws_search(core, 4, "")).contains("recentQueries"), "absent when empty")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(OPS_WS).is_empty() && core.refs_search_history_in(other).join(",") == "private", "clear only first workspace")
+  let cold = db.ran.length()
+  ss_must(core.refs_search_history_in(OPS_WS).is_empty() && db.ran.length() == cold, "warm empty history")
+  let _ = add("new")
+  let _ = put(other, "\"clear\":true")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(other).is_empty() && core.refs_search_history_in(OPS_WS).join(",") == "new", "clear only second workspace")
+  ss_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "commit before fault injection")
+  db.fail_pref_key = "searchHistory"
+  ss_must(add("failed").contains("\"error\""), "failed write")
+  db.fail_pref_key = ""
+  ss_must(core.refs_search_history_in(OPS_WS).join(",") == "new", "cache rollback")
+  core.station_searches.clear()
+  ss_must(core.refs_search_history_in(OPS_WS).join(",") == "new", "persisted rollback")
+  core.stop()
+}
+
+test "search history rejects conflicting actions" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  for other in ["\"remove\":\"a\"", "\"clear\":true"] {
+    let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"query\":\"a\"," + other + "}}")
+    ss_must(result.contains("\"code\":\"invalid_params\""), result)
+  }
+}
+
+test "search history clear reports read errors" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  db.fail_sql_contains = "workspace_pref"
+  let result = cfp_wire(core, "{\"id\":10,\"call\":\"search.history\",\"params\":{\"scope\":\"" + OPS_WS + "\",\"clear\":true}}")
+  ss_must(result.contains("\"code\":\"sql_error\""), result)
 }

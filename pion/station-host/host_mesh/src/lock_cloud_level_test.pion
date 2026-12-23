@@ -245,7 +245,7 @@ test "the log a pinned chain binds a member by, not kept here: asked of the plan
   }
   let asks_of = fn(p : Plane) -> Int {
     let mut n = 0
-    for f in p.queued { if f.contains("\"type\":\"person_lock.get\"") && f.contains(pg) && f.contains("\"after\":-1") { n = n + 1 } }
+    for f in p.queued.to_array() { if f.contains("\"type\":\"person_lock.get\"") && f.contains(pg) && f.contains("\"after\":-1") { n = n + 1 } }
     n
   }
   // Bound as the socket opens: asked then.
@@ -281,7 +281,7 @@ test "an owner's device brings a station of a pinned chain that did not move a n
   let ep = lp_pub_hex(lp_seed(284))
   let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
   let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let (fs_a, fs_b) = lcl_pair(ws, st_a, st_b)
   // A: pinned, not moved.
   let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
@@ -299,10 +299,6 @@ test "an owner's device brings a station of a pinned chain that did not move a n
   lcl_must(fs_a.files.get("/a/mesh/lock.json") == file_before, "lock.json as it was")
   lcl_must(lock_cloud_level(store_a, ws) && lock_cloud_level(store_a, ws, off=false), "still the control plane's to keep level")
   match store_a.chain(ws=None) { Some(kl) => match kl.state { Some(s) => lcl_must(s.moved is None && kl.aside.length() == 0, "not moved, nothing aside"); None => panic("no state") }; None => panic("unpinned") }
-  // (the tests' stations alone take one: scripts/e2e-local.sh's moved rounds)
-  a.members.allow_moved = true
-  let (allowed, _) = a.lock_route(viewer, "POST", "", "{\"entries\":[" + moved_raw + "]}", 1000L, secs)
-  lcl_must(allowed != 403, "taken where the tests' switch says so")
   // B: a chain that moved before, given its own `moved` again: no refusal of it, and kept as it was.
   let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
   store_b.peers_current = true
@@ -323,7 +319,7 @@ test "a station with no chain pinned, or its lock turned off, is brought a genes
   let ep = lp_pub_hex(lp_seed(294))
   let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
   let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
-  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let viewer = Viewer::{ managed_by_org: false, org_mode: "", sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
   let body = "{\"entries\":[" + gen.raw_json + "," + moved_raw + "]}"
   let refused = fn(p : Plane, store : station_cloud::CloudStore, why : String) -> Unit {
     let (status, text) = p.lock_route(viewer, "POST", "", body, 1000L, secs)
@@ -353,9 +349,4 @@ test "a station with no chain pinned, or its lock turned off, is brought a genes
   store_a.plane_lock_hashes.set("", moved_hash)
   let (status, text) = a.lock_route(viewer, "POST", "", body, 1000L, secs)
   lcl_must(!text.contains("handover_disabled"), "not refused as a handover: " + status.to_string() + " " + text)
-  // (the tests' stations alone take one the plane never said, scripts/e2e-local.sh)
-  let _ = store_a.plane_lock_hashes.remove("")
-  a.members.allow_moved = true
-  let (_, allowed) = a.lock_route(viewer, "POST", "", body, 1000L, secs)
-  lcl_must(!allowed.contains("handover_disabled"), "the tests' switch")
 }

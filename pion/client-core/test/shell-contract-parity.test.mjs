@@ -1,20 +1,19 @@
-// Three-way shell contract gate: what the Pion side (`pion/base/packages/shell/src/net_ops.pion` and every production
-// Pion caller of the shell's network ops in `pion/base` and `pion/client-core`) and the TypeScript core
-// (`client/core-ts/src/hosts/bridge.ts`) send as a network op's JSON arguments, against what the Rust shell
-// (`client/shell/src/*.rs`) reads for that op. Read mechanically from the three sources, never written out here a
-// second time:
+// Shell contract gate: what the Pion side (`pion/base/packages/shell/src/net_ops.pion` and every production Pion
+// caller of the shell's network ops in `pion/base` and `pion/client-core`) sends as a network op's JSON arguments,
+// against what the Rust shell (`client/shell/src/*.rs`) reads for that op. Read mechanically from both sources, never
+// written out here a second time:
 //
-//   - every op either core sends (`ws.*`, `fetch`, `fetch.cancel`, `stream.*`, `iroh.*`, `conn.*`, `istream.*`) is one
+//   - every op the core sends (`ws.*`, `fetch`, `fetch.cancel`, `stream.*`, `iroh.*`, `conn.*`, `istream.*`) is one
 //     the shell dispatches;
-//   - every argument a core sends is one the shell reads for that op (a misspelt or stale field is read as absent,
+//   - every argument the core sends is one the shell reads for that op (a misspelt or stale field is read as absent,
 //     silently taking the shell's default), and of the JSON type the shell reads it as;
-//   - every argument the shell requires (`str_of`, `id_of`, `port_of`, …: refused when absent) is sent by each core
-//     that sends the op;
+//   - every argument the shell requires (`str_of`, `id_of`, `port_of`, …: refused when absent) is sent by every call
+//     of the op;
 //   - a Pion field is never given the variable named after another field of the same call (`("duplex",
 //     json_bool(binary))`: the copy-paste that once made every binary socket a duplex one).
 //
 // `node --test pion/client-core/test/shell-contract-parity.test.mjs` (no build, no install): `pion-ui.yml`'s
-// `pion-ui-check` runs it whenever `net_ops.pion`, `bridge.ts` or `client/shell/src/` change.
+// `pion-ui-check` runs it whenever `net_ops.pion` or `client/shell/src/` change.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -36,7 +35,12 @@ export function closeOf(src, open) {
   const stack = [];
   for (let i = open; i < src.length; i++) {
     const c = src[i];
-    if (c === "/" && src[i + 1] === "/") { i = src.indexOf("\n", i); if (i < 0) return src.length; continue; }
+    // A Pion raw string runs to the end of its line, including any quotes and brackets.
+    if ((c === "#" && src[i + 1] === "|") || (c === "/" && src[i + 1] === "/")) {
+      i = src.indexOf("\n", i);
+      if (i < 0) return src.length;
+      continue;
+    }
     if (c === "/" && src[i + 1] === "*") { i = src.indexOf("*/", i + 2) + 1; continue; }
     if (c === '"' || c === "'" || c === "`") {
       // (a Rust lifetime `'a` is not a string: a quote followed by a word and no closing quote right after)
@@ -60,6 +64,11 @@ export function topLevelParts(text) {
   let start = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    if (c === "#" && text[i + 1] === "|") {
+      i = text.indexOf("\n", i);
+      if (i < 0) break;
+      continue;
+    }
     if (c === '"' || c === "`" || (c === "'" && !/[A-Za-z_]/.test(text[i + 1] ?? ""))) {
       for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "\\") i++;
       continue;
@@ -327,49 +336,10 @@ export function pionCalls(file, src) {
   return calls;
 }
 
-// ── The TypeScript core: what each call sends ──
-
-/// The keys of an object literal's text (`{ a, b: x, ...(c ? { d: 1 } : {}) }`), spread literals' too.
-function tsKeys(objText) {
-  const inner = objText.trim().replace(/^\{/, "").replace(/\}$/, "");
-  const keys = [];
-  for (const part of topLevelParts(inner)) {
-    if (part.startsWith("...")) {
-      for (const lit of part.matchAll(/\{([^{}]*)\}/g)) keys.push(...tsKeys(`{${lit[1]}}`));
-      continue;
-    }
-    const m = /^(?:"([\w.]+)"|(\w+))\s*(?::|$)/.exec(part);
-    if (m) keys.push(m[1] ?? m[2]);
-  }
-  return keys;
-}
-
-/// Every in-scope op `bridge.ts` sends (`bridge.call`, `bridge.sync`, `native.call`, `native.callSync`) with its keys.
-export function tsCalls(file, src) {
-  const calls = [];
-  for (const c of src.matchAll(/\b(?:bridge|#bridge|native)\.(call|sync|callSync)\(\s*(?:[\w.#+]+\s*,\s*)?"([\w.]+)"\s*,/g)) {
-    const op = c[2];
-    if (!IN_SCOPE.test(op)) continue;
-    const open = c.index + c[0].indexOf("(");
-    const args = topLevelParts(src.slice(open + 1, closeOf(src, open) - 1));
-    const at = args.findIndex((a) => a === `"${op}"`);
-    let obj = (args[at + 1] ?? "").trim();
-    const stringified = /^JSON\.stringify\(([\s\S]*)\)$/.exec(obj);
-    if (stringified) obj = stringified[1].trim();
-    const line = src.slice(0, c.index).split("\n").length;
-    const third = (args[at + 2] ?? "null").trim();
-    // (`cond ? { … } : { … }`: what either literal sends)
-    const literals = [...obj.matchAll(/\{[^{}]*\}/g)].map((x) => x[0]);
-    const keys = obj.startsWith("{") ? tsKeys(obj) : literals.length > 0 ? [...new Set(literals.flatMap(tsKeys))] : null;
-    calls.push({ file, line, op, keys, json: obj, bytes: third !== "null" && third !== "undefined" });
-  }
-  return calls;
-}
-
 // ── The contract ──
 
 /// What does not hold, in words: every call's op and fields against the shell's.
-export function contractProblems({ rust, pion, ts }) {
+export function contractProblems({ rust, pion }) {
   const problems = [];
   for (const c of pion) {
     const where = `${c.file}:${c.line} ${c.op}`;
@@ -390,16 +360,6 @@ export function contractProblems({ rust, pion, ts }) {
     }
     for (const [k, r] of reads) {
       if ((r.required || (r.unlessBytes && !c.bytes)) && !sent.has(k)) problems.push(`${where}: never sends "${k}", which the shell requires for ${c.op}`);
-    }
-  }
-  for (const c of ts) {
-    const where = `${c.file}:${c.line} ${c.op}`;
-    const reads = rust.get(c.op);
-    if (!reads) { problems.push(`${where}: the shell dispatches no ${c.op}`); continue; }
-    if (c.keys === null) { problems.push(`${where}: its arguments (${c.json.slice(0, 80)}) cannot be read mechanically: pass an object literal`); continue; }
-    for (const k of c.keys) if (!reads.has(k)) problems.push(`${where}: sends "${k}", which the shell never reads for ${c.op} (read: ${[...reads.keys()].join(", ") || "none"})`);
-    for (const [k, r] of reads) {
-      if ((r.required || (r.unlessBytes && !c.bytes)) && !c.keys.includes(k)) problems.push(`${where}: never sends "${k}", which the shell requires for ${c.op}`);
     }
   }
   return problems;
@@ -423,12 +383,18 @@ function sources() {
     ...listFiles("pion/client-core/packages", (p) => p.endsWith(".pion") && !p.endsWith("_test.pion")),
   ];
   const pion = pionFiles.flatMap((f) => pionCalls(f, read(f)));
-  const tsFile = "client/core-ts/src/hosts/bridge.ts";
-  const ts = tsCalls(tsFile, read(tsFile));
-  return { rust, pion, ts };
+  return { rust, pion };
 }
 
-test("the shell dispatches every network op either core sends, reading every field they send as they send it", () => {
+test("Pion raw lines keep their quotes, brackets and commas out of the call syntax", () => {
+  const raw = '#|}, "unclosed\n  #|], (';
+  const call = `(first,\n  ${raw}\n, last)`;
+  assert.equal(closeOf(call + " next", 0), call.length);
+  assert.deepEqual(topLevelParts(call.slice(1, -1)), ["first", raw, "last"]);
+  assert.deepEqual(topLevelParts("first, " + raw), ["first", raw]);
+});
+
+test("the shell dispatches every network op the core sends, reading every field they send as they send it", () => {
   const s = sources();
   // (the scanners found what they are to hold: an empty scan is a broken scanner, not a clean contract)
   for (const op of ["ws.open", "ws.next", "ws.send", "ws.close", "fetch", "stream.open", "stream.read", "iroh.bind", "iroh.connect", "conn.openBi", "istream.read"]) {
@@ -440,8 +406,8 @@ test("the shell dispatches every network op either core sends, reading every fie
   const netOps = s.pion.filter((c) => c.file.endsWith("net_ops.pion"));
   assert.ok(netOps.length >= 20, `net_ops.pion's calls found (${netOps.length})`);
   const wsOpen = netOps.find((c) => c.op === "ws.open");
-  assert.deepEqual(wsOpen.fields.map((f) => f.key), ["url", "headers", "protocols", "binary", "duplex", "control", "timeoutMs"]);
-  assert.ok(s.ts.some((c) => c.op === "ws.open") && s.ts.some((c) => c.op === "fetch.cancel"), "bridge.ts's calls found");
+  assert.deepEqual(wsOpen.fields.map((f) => f.key), ["url", "headers", "protocols", "binary", "duplex", "control", "timeoutMs", "entry"]);
+  assert.ok(s.pion.some((c) => c.op === "fetch.cancel"), "the core's fetch.cancel found");
   assert.deepEqual(contractProblems(s), []);
 });
 
@@ -456,14 +422,12 @@ test("the gate refuses what drifted: a field the shell never reads, a wrong type
     pion(`self.call_k("ws.send", base_codec::json_obj([("text", base_codec::json_str(t))]), k)`),
     pion(`self.call_k("ws.opened", base_codec::json_obj([("url", base_codec::json_str(url))]), k)`),
   ];
-  const said = bad.map((calls) => contractProblems({ rust, pion: calls, ts: [] }));
+  const said = bad.map((calls) => contractProblems({ rust, pion: calls }));
   assert.match(said[0].join("\n"), /"duplex" is given binary, the value of "binary"/);
   assert.match(said[1].join("\n"), /sends "timeout_ms", which the shell never reads/);
   assert.match(said[2].join("\n"), /sends "binary" as string, the shell reads it as bool/);
   assert.match(said[3].join("\n"), /never sends "id", which the shell requires/);
   assert.match(said[4].join("\n"), /the shell dispatches no ws\.opened/);
   const good = pion(`let pairs = [("url", base_codec::json_str(url)), ("binary", base_codec::json_bool(binary)), ("duplex", base_codec::json_bool(duplex))]\n  self.call_k("ws.open", base_codec::json_obj(pairs), k)`);
-  assert.deepEqual(contractProblems({ rust, pion: good, ts: [] }), []);
-  const ts = tsCalls("b.ts", `bridge.call("ws.open", { url, protocols, binary: true, duplx: true })`);
-  assert.match(contractProblems({ rust, pion: [], ts }).join("\n"), /sends "duplx", which the shell never reads/);
+  assert.deepEqual(contractProblems({ rust, pion: good }), []);
 });

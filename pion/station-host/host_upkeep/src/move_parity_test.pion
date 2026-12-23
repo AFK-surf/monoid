@@ -6,8 +6,9 @@ import "station_sys"
 
 // Parity tests for station/test/move-sizes.test.ts and station/test/move-accounts.test.ts.
 
-test "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZES_BATCH places, and measures real rooms" {
-  let dir = "/tmp/host-upkeep-move-sizes-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+test "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZES_BATCH places, and measures real rooms" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-upkeep-move-sizes-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let room = dir + "/sessions/chat/c-1/workspace"
   debug_assert(station_sys::mkdir_p(room), "room dir")
   let payload = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -49,7 +50,7 @@ test "move-sizes parity: move_sizes_answer rejects empty fromData and >MOVE_SIZE
     }
     _ => panic("sized array missing")
   }
-  let _ = remove_tree_under_root("/tmp", dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
 test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, and hand_end" {
@@ -69,8 +70,13 @@ test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, an
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:live', 'chat', 'thread', 'claude', 'p-live', '/w/1', 't1', 1, 1, NULL)", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:empty-ws', 'chat', 'thread', 'claude', 'p-live', '/w/1b', 't1b', 1, 1, '')", [])
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES ('chat:arch', 'chat', 'thread', 'claude', 'p-arch', '/w/2', 't2', 1, 1, NULL, 99)", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, archived_at) VALUES ('chat:arch-other', 'chat', 'thread', 'claude', 'p-arch', '/w/2b', 't2b', 1, 1, 'ws-other', 99)", [])
   let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:gone', 'chat', 'thread', 'claude', 'p-arch', '/w/3', 't3', 1, 1, 'ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:handed', 'chat', 'thread', 'claude', 'p-arch', '/w/4', 't4', 1, 1, 'handed:ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:coming', 'chat', 'thread', 'claude', 'p-arch', '/w/5', 't5', 1, 1, 'coming:ws-home')", [])
+  let _ = db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:retired', 'chat', 'thread', 'claude', 'p-arch', '/w/6', 't6', 1, 1, 'retired:ws-home')", [])
   let _ = db.run("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('chat:gone', 'st-b', 'ws-home', 1, 1, 1)", [])
 
   // account_item_of maps share / machine / own consistently.
@@ -78,11 +84,16 @@ test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, an
   debug_assert(account_item_of(machine_claude, "m", "st-a") == "machine:m", "machine account item id")
   debug_assert(account_item_of(borrowed, "b", "st-a") == "share:sh1", "shared account item id")
 
-  // chat_movable enforces workspace, not archived, not handed_over.
+  // chat_movable allows live/archived home chats (NULL or ''), refuses cross-ws, handed_over, and reserved prefixes.
   debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:live").is_ok(), "live home chat movable")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:empty-ws").is_ok(), "empty-ws home chat movable")
   debug_assert(chat_movable(db, "ws-home", "ws-other", "chat:live").is_err(), "other ws refused")
-  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch").is_err(), "archived chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch").is_ok(), "archived home chat movable")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:arch-other").is_err(), "cross-ws archived chat refused")
   debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:gone").is_err(), "handed_over chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:handed").is_err(), "handed:<ws> chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:coming").is_err(), "coming:<ws> chat refused")
+  debug_assert(chat_movable(db, "ws-home", "ws-home", "chat:retired").is_err(), "retired:<ws> chat refused")
 
   // hand_end distinguishes Went vs NotGone.
   debug_assert(match hand_end(db, "chat:gone", "st-b") { Went => true; _ => false }, "hand_end Went")
@@ -91,7 +102,8 @@ test "move-accounts parity: account_lendable, move_uses_answer, chat_movable, an
   db.close()
 }
 
-test "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes" {
+test "move-sizes parity: carry_sizes caps walk at most files and reports complete=false with partial bytes" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = tmp + "/host-upkeep-move-sizes-most-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let room = dir + "/sessions/chat/c-cap/workspace"
@@ -129,7 +141,8 @@ test "move-sizes parity: carry_sizes caps walk at most files and reports complet
   debug_assert(station_sys::lstat_raw(dir).is_none(), "move-sizes-most dir removed")
 }
 
-test "move-plan-bounded parity: worktree_remote discovers linked git worktree origin URL and rejects invalid worktrees" {
+test "move-plan-bounded parity: worktree_remote discovers linked git worktree origin URL and rejects invalid worktrees" (w : World) {
+  station_sys::set_world(w)
   let tmp = station_sys::tmpdir()
   let dir = tmp + "/host-upkeep-wt-remote-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
   let bare_git = dir + "/repos/myrepo/.git"
@@ -149,6 +162,7 @@ test "move-plan-bounded parity: worktree_remote discovers linked git worktree or
     "write git config",
   )
   debug_assert(station_sys::write_file_atomic(wt_dir + "/.git", ("gitdir: " + wt_meta + "\n").to_bytes()), "write linked .git")
+  debug_assert(station_sys::write_file_atomic(wt_meta + "/gitdir", (wt_dir + "/.git\n").to_bytes()), "write worktree gitdir")
   // Positive control: relative gitdir points at the real existing bare_git/worktrees/wt1 config on disk,
   // proving worktree_remote rejects relative paths by rule rather than missing-file ENOENT.
   debug_assert(station_sys::lstat_raw(rel_dir + "/../../../../../repos/myrepo/.git/worktrees/wt1").is_some(), "relative gitdir target exists")

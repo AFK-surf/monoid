@@ -3,7 +3,7 @@ import "signals"
 import "ui"
 
 // Tests for `glass_lift_surface`: continuous flat-to-liquid-glass elevation across `t=0.0`, `t=0.35`, `t=1.0`,
-// spring overshoot (`-0.1` / `1.2`), `MBUI_GLASS=solid` degradation, and Light/Dark `Tester::audit()` cleanliness.
+// spring overshoot (`-0.1` / `1.2`), `INVAR_GLASS=solid` degradation, and Light/Dark `Tester::audit()` cleanliness.
 
 ///|
 fn lift_approx(a : Double, b : Double) -> Bool {
@@ -87,7 +87,7 @@ test "glass_lift_surface transitions cleanly across rest, mid-hold, full lift, a
 }
 
 ///|
-test "glass_lift_surface degrades cleanly under MBUI_GLASS=solid with smooth raised card fade" {
+test "glass_lift_surface degrades cleanly under INVAR_GLASS=solid with smooth raised card fade" {
   for dark in [false, true] {
     let progress = signals::signal(0.0, same=fn(a, b) { a == b })
     let t = ui::Tester::new(fn(_c) { }, w=390.0, h=400.0, dark=dark, platform=2, loc="src/controls/glass_lift_node_wbtest.mbt:89:13-89:78@ui")

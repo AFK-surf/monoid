@@ -23,7 +23,7 @@ pub fn check_row_node(parent : view::View, label : () -> String, on : () -> Bool
     style_node(r, fn() {
       let base = check_row_box().then(ui::style(min_h=.Fixed(theme().items.least)))
       if card_words {
-        let x = card_foot_words_in(button_height())
+        let x = if comma_look_set.untracked() { 8.0 } else { card_foot_words_in(button_height()) }
         base.then(ui::style(pl=room(x), pr=room(x), radius=look_radius(small_radius)))
       } else {
         base
@@ -95,7 +95,7 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
   let card = on_card_node(parent)
   // (a narrow row in a panel is round where it stands in from the panel's sides (panel_row_corner): its mark stands
   // out of its corner there, as on a card)
-  let panel_round = narrow && !card && !at.small && (match panel_row_at(at, own=card_pad - corner_inset, card=card) {
+  let panel_round = narrow && !card && !at.small && (match panel_row_at(at, own=card_pad_now() - corner_inset, card=card) {
     Some(p) => panel_row_corner(at, p.out) > 0.0
     Option::None => at.sides > 0.5 && panel_row_corner(at, 0.0) > 0.0
   })
@@ -104,7 +104,7 @@ pub fn check_mark_node(parent : view::View, on : () -> Bool, mixed? : () -> Bool
   let inset = if narrow && !card && !at.small && !panel_round {
     0.0
   } else {
-    let pad = match panel_row_at(at, own=if narrow { card_pad - corner_inset } else { desk_list_out }, card=card) {
+    let pad = match panel_row_at(at, own=if narrow { card_pad_now() - corner_inset } else { desk_list_out }, card=card) {
       Some(p) => p.side
       Option::None => if narrow && !card { pg_room_in } else { text_in }
     }

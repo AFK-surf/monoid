@@ -2,7 +2,6 @@ import "codec"
 import "collections"
 import "core"
 import "dmath"
-import "halt"
 import "sf"
 import "sfbase"
 import "sffixture"
@@ -10,10 +9,10 @@ import "signals"
 import "ui"
 import "utf16"
 
-// A job's sheet on 小屏 (open_job: what it holds nodes, job_node): each of its words where the host's sheet of its old
-// body drew them (recorded from that body, apps/mbui/src/sfapp/sheets.mbt's job_detail before it was made nodes, on the
-// same made-up job: chat-job's 盯 CI), its 输出 pressed where it is drawn: its output where the old one's was, the
-// choice's thumb gone to it; 停止 pressing it asks the core to stop it.
+// A job's sheet on 小屏 (open_job: what it holds nodes, job_node): each of its words where it is drawn (recorded on the
+// made-up job chat-job's 盯 CI: its line apart by room, its command on its bar, its notices a timeline, its last output
+// a row of its own), its 输出 pressed where it is drawn: its output where it was recorded, the choice's thumb gone to it;
+// 停止 pressing it asks the core to stop it.
 
 ///|
 /// The words in the job's sheet (its lower share), each where it is drawn (to half a point) and how big: those drawn
@@ -23,7 +22,7 @@ fn job_words_seen(seen : Array[(String, Double, Double, Double, Double)], chat :
 }
 
 ///|
-/// What the old body's sheet showed of 盯 CI as it opened, what it said (its words, where each was and how big, to half a
+/// What the sheet shows of 盯 CI as it opened, what it said (its words, where each was and how big, to half a
 /// point).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order_test.pion: job_said_was
@@ -34,7 +33,7 @@ fn job_words_seen(seen : Array[(String, Double, Double, Double, Double)], chat :
 // moved to 00_init_order_test.pion: job_output_was
 
 ///|
-/// The old sheet's output's box (its ground, the ink at 5%: where it was and how big) and the choice's thumb under 输出.
+/// The sheet's output's box (its ground, the ink at 5%: where it was and how big) and the choice's thumb under 输出.
 // moved to 00_init_order_test.pion: job_output_box_was
 
 ///|
@@ -52,7 +51,7 @@ test "小屏: a job's sheet whose body is nodes: each of its words where the old
   let t = (match screen_played("chat-job", ui::move_most_ms) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
   let said = words_below(t, sheet_share)
-  t.tap_text("输出")
+  t.tap_text("配置与日志")
   t.run_for(ui::move_most_ms)
   let output = words_below(t, sheet_share)
   let ground = sf::alpha(sf::theme().p.text, job_output_ink)
@@ -121,7 +120,7 @@ test "phone job output follows new lines after a touch scroll back to the end" {
 fn job_follows_output(touch : Bool) -> Unit {
   let t = (match screen_played("chat-job", ui::move_most_ms) { Ok(v2) => v2, Err(e) => panic((e).to_string()) })
   t.run_for(ui::move_most_ms)
-  t.tap_text("输出")
+  t.tap_text("配置与日志")
   t.run_for(ui::move_most_ms)
   // (at its end as it opened, its four lines all there: more come than its box shows, kept at its end)
   sffixture::fix_now(fn() { sffixture::fix_job_more.v += job_lines_come })
@@ -202,7 +201,7 @@ fn job_long_sheet(log : signals::Signal[codec::Json]) -> ui::Tester {
   open_fixture_over("chat-job", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/job_sheet_wbtest.mbt:207:11-207:100@stillfail")
   t.run_for(ui::move_most_ms)
-  t.tap_text("输出")
+  t.tap_text("配置与日志")
   t.run_for(ui::move_most_ms)
   t
 }
@@ -267,11 +266,61 @@ test "小屏: a job's output of 300 coloured lines: in the frame a line comes, w
   if !(job_long_end(t) == (true, job_long_words(next.v - 1))) { panic("assert_eq failed at job_sheet_wbtest.mbt:274: at its 300, followed to the line come") }
   let two = job_frame_after(t, fn() { more(2) })
   if !(job_long_end(t) == (true, job_long_words(next.v - 1))) { panic("assert_eq failed at job_sheet_wbtest.mbt:276: two come, followed to the last") }
-  halt::println(("a line more: \{invar_dbg_tree_frame(one)}; at its 300: \{invar_dbg_tree_frame(capped)}; two at once: \{invar_dbg_tree_frame(two)}").to_string())
+  ui::log(("a line more: \{invar_dbg_tree_frame(one)}; at its 300: \{invar_dbg_tree_frame(capped)}; two at once: \{invar_dbg_tree_frame(two)}").to_string())
   // One line came, one row made, its words alone measured once (static by default: no entrance height animation);
   // as many again for each line more come at once, whatever rows show.
   if !(one.made > 0) { panic("assertion failed at job_sheet_wbtest.mbt:280: the line come made: \{invar_dbg_tree_frame(one)}") }
   if !(one.measured == 1) { panic("assert_eq failed at job_sheet_wbtest.mbt:281: the line come's words alone measured: \{invar_dbg_tree_frame(one)}") }
   if !((capped.made, capped.measured) == (one.made, one.measured)) { panic("assert_eq failed at job_sheet_wbtest.mbt:282: at its 300 as under them: \{invar_dbg_tree_frame(capped)} \{invar_dbg_tree_frame(one)}") }
   if !((two.made, two.measured) == (2 * one.made, 2 * one.measured)) { panic("assert_eq failed at job_sheet_wbtest.mbt:283: two come: twice one's: \{invar_dbg_tree_frame(two)} \{invar_dbg_tree_frame(one)}") }
+}
+
+///|
+test "phone job notice clocks remain readable at large system text sizes" {
+  let phone = ("phone", 360.0, 740.0, 2, "")
+  let t = screen_in("chat-job", phone, "en", font_scale=1.6, loc="src/sfapp/job_sheet_wbtest_test.pion@stillfail")
+  let clocks = ["14:05", "13:58"]
+  let clipped = collections::arr_filter(t.squeeze_faults(), fn(f) {
+    collections::arr_iter(clocks).any(fn(clock) { f.contains(clock) })
+  })
+  if !clipped.is_empty() { panic("job notice clocks are cut: " + clipped.join("\n")) }
+  for clock in clocks {
+    if t.find(clock) is Option::None { panic("job notice clock is missing: " + clock) }
+  }
+}
+
+///|
+test "小屏: a watch's sheet shows its runs first: what it is for, a stretch with nothing new folded and opened, a run pressed closes the sheet for its post" {
+  new_run()
+  let src = sffixture::fixture("chat-job-reflect")
+  open_fixture_over("chat-job-reflect", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/job_sheet_wbtest_test.pion:300@stillfail")
+  t.run_for(ui::move_most_ms)
+  for w in ["执行记录", "配置与日志", "13 次运行", "今天", "12/16", "5 次检查无新进展"] {
+    if !(t.find(w) is Some(_)) { panic(w + " not shown: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  }
+  if t.find("sh /Users/alex") is Some(_) { panic("a watch's command on its first view") }
+  t.click(.Button, label="5 次检查无新进展")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with("无新进展") }) is Some(_)) { panic("the stretch opened") }
+  let went = sfbase::go_tos_said.untracked()
+  t.click(.Button, has="更新 ledger.md 3 项")
+  t.run_for(sheet_way_ms(t))
+  if !(sfbase::go_tos_said.untracked() == went + 1) || sf::presenting() { panic("its post gone to, the sheet closed") }
+}
+
+///|
+test "小屏: a watch's sheet opened before it ran once shows its runs as its first comes, the sheet still open" {
+  new_run()
+  sffixture::fix_reflect_runs.v = 0
+  let src = sffixture::fixture("chat-job-reflect")
+  open_fixture_over("chat-job-reflect", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/job_sheet_wbtest_test.pion:345@stillfail")
+  t.run_for(ui::move_most_ms)
+  let ran = fn() { collections::arr_iter(t.words()).find_first(fn(w) { w.0.contains("更新 ledger.md 3 项") }) is Some(_) }
+  if ran() { panic("no run yet") }
+  sffixture::fix_now(fn() { sffixture::fix_reflect_runs.v = 1 })
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() { panic("the sheet closed") }
+  if !ran() { panic("its first run not shown: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
 }

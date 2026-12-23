@@ -203,7 +203,7 @@ test "touch wide: an agent's history as the agent writes builds no old view's ro
 // stays there as the agent works on (words come, a step ends), what was seen staying where the wheel put it. (desktop
 // 0.1.8131: within the head's height of its foot, whatever laid the panel out again, a row come to show, the agent's
 // next word, took it back to its foot: under an agent at work it could not be read up from its end at all.) What is
-// pressed open at its foot stays under the hand (mbui's press_stays.mbt).
+// pressed open at its foot stays under the hand (Invar's view/press_stays.pion).
 
 ///|
 /// The app in a desktop's window, an agent's history (as `history` says it) beside its chat.
@@ -375,10 +375,10 @@ test "the desk's history beside a chat: scrolling across turns reuses row views 
   let down_computes = w3.computes - w2.computes
   let down_measured = w3.measured - w2.measured
   let down_bound = w3.bound - w2.bound
-  // (details start folded so the list viewport is ~730px tall, we scroll 40 ticks total, and scrolling up mounts the floating jump-to-bottom button once)
+  // (details start folded so the list viewport is ~730px tall, we scroll 40 ticks total, and scrolling up mounts the floating jump-to-bottom button once) (#1207 GapWorker 2-row prefetch adds +1 compute)
   if !(total_made <= 245 &&
     total_let_go <= 20 &&
-    total_computes <= 34 &&
+    total_computes <= 35 &&
     total_laid <= 640 &&
     total_measured <= 42 &&
     total_bound <= 335) { panic("assertion failed at history_fling_test.mbt:389: total=(\{total_made}, \{total_let_go}, \{total_computes}, \{total_laid}, \{total_measured}, \{total_bound})") }

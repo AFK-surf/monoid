@@ -4,6 +4,8 @@ pub let SAID_LATEST_SQL : String = "SELECT n, author_kind, author FROM entries I
 
 pub let SAID_STATE_SQL : String = "SELECT s.said_n, s.said_other_n, s.said_other_known,\n    g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM thread_state s LEFT JOIN said_state_guard g ON g.thread = s.thread WHERE s.thread = ?1\n  UNION ALL SELECT NULL, NULL, NULL, g.author, g.other_n, g.ready FROM said_state_guard g\n    WHERE g.thread = ?1 AND NOT EXISTS (SELECT 1 FROM thread_state s WHERE s.thread = ?1) LIMIT 1"
 
+pub let SAID_OTHER_KIND_SQL : String = "SELECT author_kind FROM entries WHERE thread = ?1 AND n = ?2"
+
 pub let SAID_SCAN_SQL : String = "SELECT n, author_kind, author FROM entries INDEXED BY entries_said\n  WHERE thread = ?1 AND kind = 'message' AND letter IS NULL AND n < ?2 ORDER BY n DESC LIMIT ?3"
 
 pub let LEGACY_SAID_SCAN_SQL : String = "SELECT n, author_kind, author FROM legacy_said WHERE thread = ?1 AND n < ?2 ORDER BY n DESC LIMIT ?3"
@@ -48,9 +50,29 @@ pub let CARD_POST_NEXT_SQL : String = "SELECT n FROM card_posts WHERE thread=? A
 
 pub let CARD_POST_SAMPLE_SQL : String = "SELECT n FROM card_posts WHERE thread=? ORDER BY n LIMIT 65"
 
-pub let SESSION_ACTIVITY_SQL : String = "SELECT s.key, ((SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) +\n         (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL)) AS pending, l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at FROM sessions s\n     LEFT JOIN turns l ON l.id = (SELECT id FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+// What a session's pending count and last turn are read by. The probes in `g` are read once a statement: with no
+// delivery or letter waiting (as most of the time) no session seeks its pending index. The last turn is sought by
+// rowid, so `t2` reads `turns_by_session` alone and `l` its row by the integer key, not `id`'s index twice.
+// (Neither `t2` nor the letters' probe names its index: a store from before may have none.)
+pub let SESSION_PENDING_PROBES_SQL : String = "EXISTS (SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL) AS has_del,\n    EXISTS (SELECT 1 FROM letter_deliveries WHERE delivered_at IS NULL) AS has_ldel"
 
-pub let WATCHING_OF_SQL : String = "SELECT j.* FROM active_watch_jobs w INDEXED BY active_watch_jobs_session\n  CROSS JOIN jobs j ON j.id = w.job WHERE w.session IN (SELECT value FROM json_each(?)) ORDER BY j.started_at DESC, j.rowid"
+pub let SESSION_PENDING_SQL : String = "(CASE WHEN g.has_del THEN (SELECT COUNT(*) FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) ELSE 0 END +\n         CASE WHEN g.has_ldel THEN (SELECT COUNT(*) FROM letter_deliveries d WHERE d.session = s.key AND d.delivered_at IS NULL) ELSE 0 END) AS pending"
+
+pub let SESSION_LAST_TURN_FIELDS_SQL : String = "l.id AS turn_id, l.kind, l.outcome, l.declared, l.wait_seconds, l.wait_for, l.wait_watch, l.need, l.about_thread, l.about_n, l.about_ts, l.detail, l.started_at, l.ended_at"
+
+pub let SESSION_LAST_TURN_JOIN_SQL : String = "\n     LEFT JOIN turns l ON l.rowid = (SELECT t2.rowid FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
+
+let SESSION_ACTIVITY_HEAD_SQL : String = "WITH g AS MATERIALIZED (SELECT " + SESSION_PENDING_PROBES_SQL + ")\nSELECT s.key, " + SESSION_PENDING_SQL + ", " + SESSION_LAST_TURN_FIELDS_SQL
+
+/// Every session's activity (store.ts SESSION_ACTIVITY).
+pub let SESSION_ACTIVITY_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN sessions s" + SESSION_LAST_TURN_JOIN_SQL
+
+/// SESSION_ACTIVITY of the sessions `readops_core::key_set_json` lists (?1), driven from json_each.
+pub let SESSION_ACTIVITY_OF_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + SESSION_LAST_TURN_JOIN_SQL
+
+// Takes `readops_core::key_set_json`'s list. RUNNING_OF_SQL keeps its IN list: driven from json_each it reads
+// `jobs_state` once a key on a database with no statistics.
+pub let WATCHING_OF_SQL : String = "SELECT j.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM active_watch_jobs)) g\n  CROSS JOIN json_each(?) k CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session\n  ON w.session = k.value CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid"
 
 pub let WATCHING_ALL_SQL : String = "SELECT j.* FROM active_watch_jobs w\n  CROSS JOIN jobs j ON j.id = w.job ORDER BY j.started_at DESC, j.rowid"
 
@@ -58,11 +80,41 @@ pub let RUNNING_OF_SQL : String = "SELECT * FROM jobs WHERE session_key IN (SELE
 
 pub let JOBS_RUNNING_SQL : String = "SELECT * FROM jobs WHERE state = 'running' ORDER BY started_at DESC, port, rowid"
 
-pub let SHARES_OF_SQL : String = "SELECT * FROM chat_shares WHERE session IN (SELECT value FROM json_each(?))"
+// SHARES_OF_SQL and OPENERS_OF_SQL take `readops_core::key_set_json`'s list: json_each drives one primary-key seek a
+// key with no list subquery, each key once, in the order an `IN` list's seeks gave.
+// These and WATCHING_OF_SQL, OPENED_OF_SQL and WAITING_LED_OF_SQL first look once (g) for any local row of the table
+// they seek, so a station with none answers in a step instead of a seek a key.
+pub let SHARES_OF_SQL : String = "SELECT s.* FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM chat_shares)) g CROSS JOIN json_each(?) j CROSS JOIN chat_shares s ON s.session = j.value"
 
-pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM opened_chats o LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent WHERE o.child_station = '' AND o.child IN (SELECT value FROM json_each(?))"
+pub let OPENERS_OF_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, p.title AS parent_title FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE child_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value LEFT JOIN sessions p ON o.parent_station = '' AND p.key = o.parent"
 
-pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.parent_station = '' AND o.parent IN (SELECT value FROM json_each(?)) ORDER BY o.created_at, o.rowid"
+pub let OPENED_OF_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, c.title AS child_title, o.led, o.state, c.archived_at AS child_archived, o.created_at, o.rowid FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child WHERE o.child_station <> '' OR c.key IS NOT NULL"
+
+// The view reads of OPENERS_OF_SQL and OPENED_OF_SQL (`readops_chats` openers_of_ordered and openers_opened_ordered):
+// the same rows, but a column read from the wide `sessions` row only where the view uses it. A parent's title only
+// for a link with no opener_title, a child's title only for one with no title, a child's archived_at on the fallback
+// statement (or via the tiny partial covering index `sessions_archived_key` on `OPENED_VIEW_*_ARCHIVED_KEY_SQL` without
+// touching wide `sessions` rows); whether a local child is still there by its primary key alone.
+// The other columns are NULL where the view reads only the link's own.
+let OPENED_VIEW_HEAD_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, CASE WHEN o.title IS NULL AND o.child_station = '' THEN (SELECT c.title FROM sessions c WHERE c.key = o.child) END AS child_title, o.led, o.state, CASE WHEN o.child_station = '' THEN (SELECT c.archived_at FROM sessions c WHERE c.key = o.child) END AS child_archived, o.created_at, o.rowid"
+
+let OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL : String = "SELECT o.parent, o.child_station, o.child, o.title, CASE WHEN o.title IS NULL AND o.child_station = '' THEN (SELECT c.title FROM sessions c WHERE c.key = o.child) END AS child_title, o.led, o.state, CASE WHEN o.child_station = '' AND EXISTS (SELECT 1 FROM sessions c INDEXED BY sessions_archived_key WHERE (c.archived_at IS NOT NULL) = 1 AND c.key = o.child AND c.archived_at IS NOT NULL) THEN 1 END AS child_archived, o.created_at, o.rowid"
+
+let OPENED_VIEW_KEPT_SQL : String = "(o.child_station <> '' OR EXISTS (SELECT 1 FROM sessions c WHERE c.key = o.child))"
+
+pub let OPENED_VIEW_OF_SQL : String = OPENED_VIEW_HEAD_SQL + " FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value WHERE " + OPENED_VIEW_KEPT_SQL
+
+pub let OPENED_VIEW_ALL_SQL : String = OPENED_VIEW_HEAD_SQL + " FROM opened_chats o WHERE o.parent_station = '' AND " + OPENED_VIEW_KEPT_SQL
+
+pub let OPENED_VIEW_OF_ARCHIVED_KEY_SQL : String = OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL + " FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.parent_station = '' AND o.parent = j.value WHERE " + OPENED_VIEW_KEPT_SQL
+
+pub let OPENED_VIEW_ALL_ARCHIVED_KEY_SQL : String = OPENED_VIEW_HEAD_ARCHIVED_KEY_SQL + " FROM opened_chats o WHERE o.parent_station = '' AND " + OPENED_VIEW_KEPT_SQL
+
+let OPENERS_VIEW_HEAD_SQL : String = "SELECT o.child, o.parent_station, o.parent, o.opener_title, o.led, CASE WHEN o.opener_title IS NULL AND o.parent_station = '' THEN (SELECT p.title FROM sessions p WHERE p.key = o.parent) END AS parent_title"
+
+pub let OPENERS_VIEW_OF_SQL : String = OPENERS_VIEW_HEAD_SQL + " FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE child_station = '')) g CROSS JOIN json_each(?) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value"
+
+pub let OPENERS_VIEW_ALL_SQL : String = OPENERS_VIEW_HEAD_SQL + " FROM opened_chats o WHERE o.child_station = ''"
 
 pub let SHOWN_SESSIONS_SQL : String = "SELECT * FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC"
 
@@ -70,24 +122,24 @@ pub let WAITING_JOBS_ALL_SQL : String = "SELECT DISTINCT session_key FROM jobs I
 
 pub let WAITING_JOBS_OF_SQL : String = "SELECT DISTINCT session_key FROM jobs INDEXED BY jobs_state WHERE state = 'running' AND watch = 0\n  AND session_key IN (SELECT value FROM json_each(?1))"
 
-pub let WAITING_LED_ALL_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))"
+pub let WAITING_LED_ALL_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.child_station <> '' OR c.key IS NOT NULL)\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))"
 
-pub let WAITING_LED_OF_SQL : String = "SELECT DISTINCT o.parent FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n  WHERE o.parent_station = '' AND o.led = 1 AND c.archived_at IS NULL\n  AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped'))\n  AND o.parent IN (SELECT value FROM json_each(?1))"
+// Each parent stops at its first waiting child instead of reading them all; ?1 holds no key twice.
+pub let WAITING_LED_OF_SQL : String = "SELECT j.value AS parent FROM (SELECT 1 WHERE EXISTS (SELECT 1 FROM opened_chats WHERE parent_station = '')) g\n  CROSS JOIN json_each(?1) j\n  WHERE EXISTS (SELECT 1 FROM opened_chats o LEFT JOIN sessions c ON o.child_station = '' AND c.key = o.child\n    WHERE o.parent_station = '' AND o.parent = j.value AND o.led = 1 AND c.archived_at IS NULL\n    AND (o.child_station <> '' OR c.key IS NOT NULL)\n    AND (o.state IS NULL OR o.state NOT IN ('all_done', 'stopped')))"
 
-pub let SAID_BATCH_SQL : String = "SELECT t.value AS thread,\n       e.n, e.author_kind, e.author,\n       s.said_n, s.said_other_n, s.said_other_known,\n       g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM json_each(?1) t\n  LEFT JOIN entries e ON e.thread = t.value\n    AND e.n = (SELECT MAX(n) FROM entries INDEXED BY entries_said WHERE thread = t.value AND kind = 'message' AND letter IS NULL)\n  LEFT JOIN thread_state s ON s.thread = t.value\n  LEFT JOIN said_state_guard g ON g.thread = t.value"
+pub let SAID_BATCH_SQL : String = "SELECT t.value AS thread,\n       e.n, e.author_kind, e.author,\n       s.said_n, s.said_other_n, s.said_other_known,\n       CASE WHEN e.author_kind = 'person' THEN (\n         SELECT o.author_kind FROM entries o WHERE o.thread = t.value AND o.n = CASE\n           WHEN s.said_n = e.n AND s.said_other_known = 1 THEN s.said_other_n\n           WHEN g.ready = 1 AND g.author = e.author THEN g.other_n END\n       ) END AS other_kind,\n       g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM json_each(?1) t\n  LEFT JOIN entries e ON e.thread = t.value\n    AND e.n = (SELECT MAX(n) FROM entries INDEXED BY entries_said WHERE thread = t.value AND kind = 'message' AND letter IS NULL)\n  LEFT JOIN thread_state s ON s.thread = t.value\n  LEFT JOIN said_state_guard g ON g.thread = t.value"
 
-pub let LISTED_LAST_SAID_ALL_SQL : String = "SELECT t.thread, m.n, m.ts, m.author_kind, m.author,\n    CASE\n      WHEN m.text IS NULL THEN NULL\n      WHEN m.author_kind = 'person' AND m.text LIKE '<cmft-event %' THEN m.text\n      WHEN length(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 200\n        THEN substr(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)), 1, 200) || 'x'\n      ELSE trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))\n    END AS text,\n    NULL AS attachments,\n    CASE\n      WHEN trim(COALESCE(m.text, ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) = ''\n        THEN m.quotes\n      ELSE NULL\n    END AS quotes,\n    m.declared, m.client, m.agent_identity, m.created_at, m.edited_at, m.letter\n  FROM thread_state t\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n"
+/// Use the same bounded preview for a head and for the message before a run of notices.
+pub let LISTED_PREVIEW_SQL : String = "SELECT m.thread, m.n, m.ts, m.author_kind, m.author,\n    CASE\n      WHEN m.text IS NULL THEN NULL\n      WHEN m.author_kind = 'person' AND m.text LIKE '<cmft-event %' THEN m.text\n      WHEN length(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 200\n        THEN substr(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)), 1, 200) || 'x'\n      ELSE trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))\n    END AS text,\n    NULL AS attachments,\n    CASE\n      WHEN trim(COALESCE(m.text, ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) = ''\n        THEN m.quotes\n      ELSE NULL\n    END AS quotes,\n    m.declared, m.client, m.agent_identity, m.created_at, m.edited_at, m.letter\n"
 
-pub let LISTED_LAST_SAID_OF_SQL : String = "SELECT t.thread, m.n, m.ts, m.author_kind, m.author,\n    CASE\n      WHEN m.text IS NULL THEN NULL\n      WHEN m.author_kind = 'person' AND m.text LIKE '<cmft-event %' THEN m.text\n      WHEN length(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 200\n        THEN substr(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)), 1, 200) || 'x'\n      ELSE trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))\n    END AS text,\n    NULL AS attachments,\n    CASE\n      WHEN trim(COALESCE(m.text, ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) = ''\n        THEN m.quotes\n      ELSE NULL\n    END AS quotes,\n    m.declared, m.client, m.agent_identity, m.created_at, m.edited_at, m.letter\n  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n"
+pub let LISTED_LAST_SAID_ALL_SQL : String = LISTED_PREVIEW_SQL + "  FROM thread_state t\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n"
 
-/// The latest letter queued for an agent in the chat. Each subquery seeks the thread's primary key.
-pub let LATEST_LETTER_TASK_AT_SQL : String = "CASE WHEN t.surface = 'chat' THEN (SELECT l.at FROM letters l WHERE l.thread = t.id AND l.n = (SELECT d.n FROM letter_deliveries d WHERE d.thread = t.id ORDER BY d.n DESC LIMIT 1)) END"
+pub let LISTED_LAST_SAID_OF_SQL : String = LISTED_PREVIEW_SQL + "  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n"
+
+pub let LISTED_LAST_SAID_AT_SQL : String = LISTED_PREVIEW_SQL + "  FROM merged m WHERE m.thread = ?1 AND m.n = ?2"
 
 pub let LISTED_FIRST_TEXT_ALL_SQL : String = "SELECT t.thread, substr(m.text, 1, 300) AS t\n  FROM thread_state t\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n"
 
 pub let LISTED_FIRST_TEXT_OF_SQL : String = "SELECT t.thread, substr(m.text, 1, 300) AS t\n  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n"
 
 pub let ASKER_BEFORE_SQL : String = "SELECT author FROM entries INDEXED BY entries_people_by_n WHERE thread = ?1 AND n < ?2\n  AND author_kind = 'person' AND kind = 'message' ORDER BY n DESC LIMIT 1"
-
-/// station/src/store/said-state.ts `SAID_INFORMATIONAL`: the station's own notice at ?2 of thread ?1 that asks nothing.
-pub let SAID_INFORMATIONAL_SQL : String = "SELECT 1 AS x FROM entries WHERE thread = ?1 AND n = ?2 AND kind = 'message' AND author_kind = 'station' AND COALESCE(text, '') NOT LIKE '⚠️%' AND (change IS NOT NULL OR (json_valid(notice) AND COALESCE(json_extract(notice, '$.failed'), 0) = 0 AND json_extract(notice, '$.key') IN ('station.notice.runAccountChanged', 'station.notice.runChanged', 'station.notice.compacted', 'station.notice.cleared', 'station.notice.afresh', 'station.notice.afreshCold', 'station.notice.overageCredits', 'station.notice.overageCreditsUnlimited', 'station.notice.vaultReused', 'station.session.opened')))"

@@ -1,0 +1,103 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "views"
+import "wire"
+
+test "profile reuse compares number bits, tokens, and ordered fields" {
+  for pair in [("1", "1.0"), ("1e2", "100"), ("0", "-0"), ("{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}"), ("[{\"a\":1}]", "[{\"a\":1.0}]")] {
+    owi_must(!json_exact_eq(owi_parse(pair.0), owi_parse(pair.1)), pair.0)
+  }
+  owi_must(!json_exact_eq(base_codec::json_num(0.0), base_codec::json_num(-0.0)), "zero bits")
+  owi_must(!json_exact_eq(base_codec::Json::Num(1.0, "1"), base_codec::Json::Num(2.0, "1")), "number value")
+  owi_must(json_exact_eq(owi_parse("[{\"a\":\"\\u0061\\\"\"}]"), owi_parse("[{\"a\":\"a\\\"\"}]")), "same string")
+  let a = owi_parse("{\"id\":\"p\",\"v\":1}")
+  let b = owi_parse("{\"id\":\"p\",\"v\":2}")
+  let c = owi_parse("{\"v\":3}")
+  let old = base_codec::json_arr([a, b, c])
+  let copy = fn(v : base_codec::Json) -> base_codec::Json { owi_parse(base_codec::json_stringify(v)) }
+  owi_must(physical_equal(reuse_unchanged_profiles(old, copy(old)), old), "no-op array")
+  for ps in [[b, c, a], [a, b], [c, a], [a, b, c, a]] {
+    match reuse_unchanged_profiles(old, copy(base_codec::json_arr(ps))) {
+      base_codec::Json::Arr(xs) => {
+        owi_must(xs.length() == ps.length(), "length")
+        for i in 0..<ps.length() { owi_must(physical_equal(xs[i], ps[i]), "position") }
+      }
+      _ => panic("expected array")
+    }
+  }
+  let changed = owi_parse("[{\"id\":\"p\",\"v\":5},{\"v\":4}]")
+  owi_must(base_codec::json_stringify(reuse_unchanged_profiles(old, changed)) == base_codec::json_stringify(changed), "all changed")
+}
+
+fn reuse_snapshot(core : ClientCore) -> String {
+  sab_read_profiles(core)
+  let rows : Array[String] = []
+  for table in ["station", "station_part", "station_part_profiles", "station_fit", "profile_row"] {
+    match core.db.all("SELECT * FROM " + table) {
+      sql::SqlResult::Ok(rs) if rs.length() == 1 => rows.push(base_codec::json_stringify(base_codec::json_arr(rs[0])))
+      _ => panic("missing row in " + table)
+    }
+  }
+  let events = core.outbox.take()
+  owi_must(events.length() > 0, "overview event")
+  for ev in events {
+    match ev {
+      CoreEvent::OverviewChanged(st, cols) => rows.push("overview " + st + " " + cols.join(","))
+      CoreEvent::OverlayApplied(st, a, b) => rows.push("overlay " + st + " " + a + " " + b)
+      _ => panic("unexpected event")
+    }
+  }
+  rows.join("\n")
+}
+
+fn reuse_station(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> (ClientCore, Array[base_codec::Json]) {
+  let core = owf_core(rt, sh, name)
+  let ps = ots_profiles(6, 0)
+  owf_whole(core, sab_fields(ps))
+  match kept_profile_rows_made(core.db, OR_ST, sab_key(), "en", present::fm_served, sab_decorate) {
+    sql::SqlResult::Ok(n) => owi_must(n == 1, "initial row")
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  owi_must(sab_fits(core) && owf_profile_rows(core) != "", "initial rows")
+  core.outbox.clear()
+  (core, ps)
+}
+
+fn reuse_write(kind : String, warm : Bool) -> String {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = reuse_station(rt, sh, "whole")
+  ps[0] = oph_profile(0, 42, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[0]))
+  core.outbox.clear()
+  if !warm {
+    core.events.rd.kept = None
+    core.events.rd.kept_json = None
+  }
+  let start = sh.ran.length()
+  ps[3] = oph_profile(3, 81, "ok")
+  let raw = base_codec::json_stringify(base_codec::json_obj(sab_fields(ps)))
+  match kind {
+    "read" => match owi_parse(raw) {
+      base_codec::Json::Obj(fs) => core.events.finish_overview_read(fs)
+      _ => panic("overview")
+    }
+    "whole" => owf_event(core, "overview", raw)
+    _ => owf_event(core, "overview-patch", "{\"set\":{\"profiles\":" + base_codec::json_stringify(base_codec::json_arr(ps)) + "}}")
+  }
+  if warm {
+    for i in start..<sh.ran.length() { owi_must(!sh.ran[i].starts_with("SELECT profiled, rows FROM profile_row"), "no warm row read") }
+  }
+  let result = reuse_snapshot(core)
+  sh.dispose()
+  result
+}
+
+test "profile reuse preserves all rows and events for a replacement, a whole overview and a completed read" {
+  for kind in ["patch", "whole", "read"] {
+    owi_must(reuse_write(kind, true) == reuse_write(kind, false), kind)
+  }
+}

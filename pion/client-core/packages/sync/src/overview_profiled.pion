@@ -1,0 +1,102 @@
+// A station's profiled overview (`OVERVIEW_PROFILED_FIELDS`: its profiles, sharing, logins), as the model panel's
+// starred defaults, a new chat's page and the lenders read it of every station of the workspace: parsed once a row,
+// not again each evaluation. On a writable connection whose `station_fit` is kept, what it parsed to is kept across
+// evaluations as the lenders' projections are (`profiled_overviews`, let go of with `borrow_overviews` by
+// `drop_borrow`, `reset_borrow` and `drop_stations`, a station's every overview write accounted by
+// `rows_account_step` as far as its proved delta moved it, and any other write to the stations' tables by `sync_borrow_cache`).
+
+import "base_codec"
+import "present"
+import "sql"
+import "store"
+
+/// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
+/// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
+/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
+fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  self.note_overview_read(station)
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return None
+  }
+  self.sync_overview_cache()
+  let scoped = self.overview_cache.scope_depth > 0
+  let across = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  if across {
+    self.sync_borrow_cache()
+  }
+  match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
+    Some(cached) => cached
+    None => {
+      let computed = match (if across { self.overview_cache.profiled_overviews.get(station) } else { None }) {
+        Some(kept) => kept
+        None => {
+          let (made, read_ok) = match (if scoped && self.overview_cache.full.contains(station) { self.overview_persisted_if_held(station) } else { None }) {
+            Some(Some(full_ov)) => (Some(project_overview_profiled(full_ov)), true)
+            Some(None) => (None, true)
+            None => match store::station_view_part_text_result(self.db, station, "profiled") {
+              sql::SqlResult::Err(_) => (None, false)
+              sql::SqlResult::Ok(Some(text)) => {
+                let v = store::station_part_parsed(text)
+                (if present::cj_is_obj(v) { Some(v) } else { None }, true)
+              }
+              sql::SqlResult::Ok(None) => (None, true)
+            }
+          }
+          if !read_ok {
+            return None
+          }
+          if across {
+            if self.overview_cache.profiled_overviews.length() >= 512 {
+              self.overview_cache.profiled_overviews.clear()
+            }
+            self.overview_cache.profiled_overviews.set(station, made)
+          }
+          made
+        }
+      }
+      if scoped {
+        self.overview_cache.profiled.set(station, computed)
+      }
+      computed
+    }
+  }
+}
+
+/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
+/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
+/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
+pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  match self.overview_profiled_raw(station) {
+    Some(v) => Some(self.overview_profiles_shown(station, v))
+    None => None
+  }
+}
+
+/// What an overview write told with its delta lets go of of what the lenders' projections keep of `station`: each one
+/// only where what it is made of moved (`fit_changed` all of them), and all of them where the delta is not known or not
+/// `trusted` (its baselines not proved to be the rows as they stood before the write).
+fn OverviewCache::drop_borrow_delta(self : OverviewCache, station : String, delta : Option[OverviewDelta]) -> Unit {
+  let d = match delta {
+    Some(d) if d.trusted => d
+    _ => {
+      self.drop_borrow(station)
+      return
+    }
+  }
+  if d.borrow_changed || d.fit_changed {
+    self.borrow_overviews.remove(station)
+  }
+  if d.model_changed || d.fit_changed {
+    self.ov_index_cache.remove(station)
+    self.model_let_go(station)
+  }
+  if d.profiled_changed || d.fit_changed {
+    self.liked_profiles.remove(station)
+    self.profiled_overviews.remove(station)
+    self.page_pool = None
+    self.pool_profiles.remove(station)
+  }
+  if d.fit_changed {
+    self.fit_readable.remove(station)
+  }
+}

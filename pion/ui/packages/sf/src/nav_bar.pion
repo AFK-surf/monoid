@@ -27,8 +27,9 @@ pub fn nav_bar_node(parent : view::View, back : () -> String, title : () -> Stri
   let sub = match sub { Some(v) => v, None => fn() { "" } }
   let top = match top { Some(v) => v, None => fn() { 0.0 } }
   let trailing_pill = match trailing_pill { Some(v) => v, None => true }
-  let trailing_pad = match trailing_pad { Some(v) => v, None => 3.0 }
+  let trailing_pad = match trailing_pad { Some(v) => v, None => nav_pill_pad() }
   let dismiss = match dismiss { Some(v) => v, None => false }
+  let line_h = nav_pill_h()
 
   parent.box(made_for=loc, fn(b) {
     b
@@ -54,7 +55,7 @@ pub fn nav_bar_node(parent : view::View, back : () -> String, title : () -> Stri
         col.box(fn(l) {
           // (no wider than the room between its sides: a long name is cut there, not centred past back and the end)
           l
-          .height(.Is(Some(nav_line_h)), loc="src/controls/nav_bar.pion@ui")
+          .height(.Is(Some(line_h)), loc="src/controls/nav_bar.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/nav_bar.pion@ui")
           .clips(.Is(true), loc="src/controls/nav_bar.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/nav_bar.pion@ui")
@@ -74,7 +75,7 @@ pub fn nav_bar_node(parent : view::View, back : () -> String, title : () -> Stri
       |> ignore
       // back and what is at the end, on the 40pt capsule line at its top
       i.box(fn(e) {
-        e.over(.Is(true), loc="src/controls/nav_bar.pion@ui").row(.Is(true), loc="src/controls/nav_bar.pion@ui").height(.Is(Some(nav_line_h)), loc="src/controls/nav_bar.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/nav_bar.pion@ui") |> ignore
+        e.over(.Is(true), loc="src/controls/nav_bar.pion@ui").row(.Is(true), loc="src/controls/nav_bar.pion@ui").height(.Is(Some(line_h)), loc="src/controls/nav_bar.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/nav_bar.pion@ui") |> ignore
         // (back only where there is somewhere to go: a page with nowhere back, a pane's beside a list, has none, as
         // page_node's Back; a chevron saying nothing would be a press with no name and no way)
         e.show(fn() { back() != "" }, at_once=true, fn(k) { nav_back_circle_node(k, back, on_back, dismiss=dismiss, loc="src/controls/nav_bar.pion@ui") }, loc="src/controls/nav_bar.pion@ui")
@@ -83,9 +84,9 @@ pub fn nav_bar_node(parent : view::View, back : () -> String, title : () -> Stri
           Some(f) => {
             let draw = fn(t : view::View) {
               if trailing_pill {
-                bar_pill_group_node(t, f, height=nav_line_h, pad=trailing_pad, gap=2.0, adaptive=true, loc="src/controls/nav_bar.pion@ui") |> ignore
+                bar_pill_group_node(t, f, height=line_h, pad=trailing_pad, keys=dmax(0.0, line_h - 2.0 * trailing_pad), gap=2.0, adaptive=true, loc="src/controls/nav_bar.pion@ui") |> ignore
               } else {
-                t.row(.Is(true), loc="src/controls/nav_bar.pion@ui").height(.Is(Some(nav_line_h)), loc="src/controls/nav_bar.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/nav_bar.pion@ui") |> ignore
+                t.row(.Is(true), loc="src/controls/nav_bar.pion@ui").height(.Is(Some(line_h)), loc="src/controls/nav_bar.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/nav_bar.pion@ui") |> ignore
                 f(t)
               }
             }

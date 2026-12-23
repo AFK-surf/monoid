@@ -47,7 +47,8 @@ fn fx_live_turn(n : Int64, dir : String, env : Array[(String, String)], resume :
   (said, res, kind[0])
 }
 
-test "fx (Pion): a key its provider refused fails the turn as a sign-in's, by what fx said of it" {
+test "fx (Pion): a key its provider refused fails the turn as a sign-in's, by what fx said of it" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-refused")
   let (_, res, kind) = fx_live_turn(990301L, dir, [("FAKE_FX_FAIL", "1"), ("AI_GATEWAY_API_KEY", "bad")], "", "Use chat_post.", "hi")
@@ -58,7 +59,8 @@ test "fx (Pion): a key its provider refused fails the turn as a sign-in's, by wh
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): a turn it failed is classified by its last message alone, the model's text before it never" {
+test "fx (Pion): a turn it failed is classified by its last message alone, the model's text before it never" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-last")
   let (_, res, kind) = fx_live_turn(990302L, dir, [("FAKE_FX_FAIL", "Monthly Google AI Ultra plan allowance used up; resets in 1 d. All Gemini models share it. Use a Gemini API key: fx login google --api-key."), ("FAKE_FX_SAID", "The 401 in auth.ts comes from its rate limit check.")], "", "Use chat_post.", "hi")
@@ -69,7 +71,8 @@ test "fx (Pion): a turn it failed is classified by its last message alone, the m
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): a refusal is always a failed turn, one the failure words do not know (its content filter's) the model's, in fx's own words" {
+test "fx (Pion): a refusal is always a failed turn, one the failure words do not know (its content filter's) the model's, in fx's own words" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-filter")
   let (_, res, kind) = fx_live_turn(990303L, dir, [("FAKE_FX_FAIL", "Blocked by the content filter. Change your request and send it again."), ("FAKE_FX_SAID", "Got HTTP 401 and 429 earlier.")], "", "Use chat_post.", "hi")
@@ -80,7 +83,8 @@ test "fx (Pion): a refusal is always a failed turn, one the failure words do not
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): a kept session fx no longer has goes on in a new one, given the instructions, its turn not failed, its note written" {
+test "fx (Pion): a kept session fx no longer has goes on in a new one, given the instructions, its turn not failed, its note written" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-lost")
   // (the station's transcript of it kept, fx's own copy gone)
@@ -105,7 +109,8 @@ test "fx (Pion): a kept session fx no longer has goes on in a new one, given the
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): a kept session is resumed without its history, the instructions given again once only where they changed" {
+test "fx (Pion): a kept session is resumed without its history, the instructions given again once only where they changed" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-resume")
   let (_, first, _) = fx_live_turn(990305L, dir, [], "", "Use chat_post.", "hi")
@@ -147,7 +152,8 @@ test "fx (Pion): an account's probe asks for no turn, and reads each model's lev
   if efforts != "{\"fx\":{\"gemini-4-hydrogen\":[\"low\",\"high\"],\"gemini-4-neon\":[\"low\",\"high\",\"xhigh\"]}}" { panic(efforts) }
 }
 
-test "fx (Pion): another model between turns is set alone, its effort once it said the new model's options; an effort alone keeps the process; its context goes with a handover" {
+test "fx (Pion): another model between turns is set alone, its effort once it said the new model's options; an effort alone keeps the process; its context goes with a handover" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fx-retune")
   let stop = host_runtime::CancelToken::new()
   let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
@@ -180,7 +186,8 @@ test "fx (Pion): another model between turns is set alone, its effort once it sa
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): FX_HOME is absolute under a relative --data, as fx.ts fxHome resolves it; the data directory is left as given" {
+test "fx (Pion): FX_HOME is absolute under a relative --data, as fx.ts fxHome resolves it; the data directory is left as given" (w : World) {
+  station_sys::set_world(w)
   let cwd = match station_sys::getcwd() { Some(c) => c; None => return }
   // (a profile's home under a relative `--data`, as host_load and profile_config make it)
   if fx_home_abs("data/homes/p") != cwd + "/data/homes/p/fx/home" { panic(fx_home_abs("data/homes/p")) }
@@ -193,7 +200,8 @@ test "fx (Pion): FX_HOME is absolute under a relative --data, as fx.ts fxHome re
   }
 }
 
-test "fx (Pion): fx's notice kept bounded as it comes, a long message's last paragraph still read whole and classified" {
+test "fx (Pion): fx's notice kept bounded as it comes, a long message's last paragraph still read whole and classified" (w : World) {
+  station_sys::set_world(w)
   if station_sys::os_name() == "win32" { return }
   let dir = rl_temp_dir("fx-live-long")
   let long = StringBuilder()
@@ -206,7 +214,8 @@ test "fx (Pion): fx's notice kept bounded as it comes, a long message's last par
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): its last message and that message's id go with a handover, a refusal after it classified by its notice as before" {
+test "fx (Pion): its last message and that message's id go with a handover, a refusal after it classified by its notice as before" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fx-handover-said")
   let stop = host_runtime::CancelToken::new()
   let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
@@ -246,7 +255,8 @@ test "fx (Pion): its last message and that message's id go with a handover, a re
   rl_rm_tree(dir)
 }
 
-test "fx (Pion): another runtime's handover snapshot says no message id, as before" {
+test "fx (Pion): another runtime's handover snapshot says no message id, as before" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("kiro-handover-said")
   let stop = host_runtime::CancelToken::new()
   let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }

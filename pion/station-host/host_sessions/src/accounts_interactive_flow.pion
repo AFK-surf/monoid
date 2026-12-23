@@ -60,6 +60,37 @@ fn ProfileLogins::cleanup_home_async(self : ProfileLogins, home : String) -> Uni
   }
 }
 
+// A new sign-in's home that made no profile, removed once its account's own Chrome has ended (at once where none was
+// opened or it ended; never while one is still there, nor where its end was not confirmed: then kept, said).
+fn ProfileLogins::drop_login_home(self : ProfileLogins, p : ProfileLogin) -> Unit {
+  match p.page.browser_gone_now() {
+    Some(Ok(_)) => self.cleanup_home_async(p.home)
+    Some(Err(_)) => ()
+    None => {
+      p.page.wait_then(2,1)
+      self.homes_after_browser.push((p.page,p.home))
+    }
+  }
+}
+
+// The homes waiting on their Chrome's end whose Chrome ended: removed (or kept where that end was not confirmed).
+fn ProfileLogins::homes_after_browser_ended(self : ProfileLogins) -> Bool {
+  if self.homes_after_browser.length() == 0 { return false }
+  let left : Array[(host_connects::LoginPageLife,String)] = []
+  let mut any = false
+  for item in self.homes_after_browser {
+    let (life,home) = item
+    match life.browser_gone_now() {
+      Some(Ok(_)) => { life.waited(); self.cleanup_home_async(home); any = true }
+      Some(Err(_)) => { life.waited(); any = true }
+      None => left.push(item)
+    }
+  }
+  self.homes_after_browser.clear()
+  for item in left { self.homes_after_browser.push(item) }
+  any
+}
+
 fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : ProfileLogin, err : String) -> Unit {
   let mut can_cleanup = true
   match self.interactive.get(id) {
@@ -73,9 +104,10 @@ fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : Profil
   }
   p.state = "failed"
   p.error = Some(err)
+  self.clear_login_egress(id)
   self.close_page(p, if p.fresh { "" } else { p.home })
   if p.fresh && p.created.is_none() && can_cleanup {
-    self.cleanup_home_async(p.home)
+    self.drop_login_home(p)
   }
 }
 
@@ -90,6 +122,7 @@ fn ProfileLogins::launch_interactive_login_with(
   workspace : String = "",
   words : Option[host_upkeep::Words] = None,
   colab_urls : Option[ColabUrls] = None,
+  egress_proxy_url~ : Option[String] = None,
 ) -> host_http::Reply {
   let kind = match interactive_kind_of(provider, runtime) {
     Some(k) => k
@@ -120,7 +153,7 @@ fn ProfileLogins::launch_interactive_login_with(
       }
       Err(e) => return said(500, "cannot start Colab sign-in: " + e)
     }
-    Console | Kimi | Copilot => ("starting", None, "", "", 5000L, 0L, true)
+    Console | Kimi | KimiGlobal | Copilot => ("starting", None, "", "", 5000L, 0L, true)
   }
   self.next_run_id += 1L
   let run_id = self.next_run_id
@@ -140,6 +173,8 @@ fn ProfileLogins::launch_interactive_login_with(
     url: init_url,
     user_code: None,
     error: None,
+    callback_error: None,
+    cli_missing: false,
     started_at: now,
     expires_at: now + PROFILE_LOGIN_TIMEOUT_MS,
     created: None,
@@ -169,21 +204,26 @@ fn ProfileLogins::launch_interactive_login_with(
     gate,
     device_code: "",
     device_id: "",
+    auth_base: "",
     cursor_uuid,
     cursor_verifier,
     poll_interval_ms: poll_ms,
     next_poll_at: next_poll,
     in_flight,
     words,
+    egress_proxy_url,
   }
   self.pending.set(id, p)
   self.interactive.set(id, st)
+  match egress_proxy_url { Some(u) => self.login_egress_proxy_url.set(id, u); None => () }
+  self.sync_update_hold()
   match kind {
     Cursor | Colab => ()
-    Console | Kimi | Copilot => {
-      if !self.submit_interactive(LoginDeviceStart(id, run_id, provider, home, cancel)) {
+    Console | Kimi | KimiGlobal | Copilot => {
+      if !self.submit_interactive(LoginDeviceStart(id, run_id, provider, home, cancel, egress_proxy_url)) {
         let _ = self.pending.remove(id)
         let _ = self.interactive.remove(id)
+        self.clear_login_egress(id)
         host_runtime::cancel(cancel)
         let _ = gate.try_cancel()
         return said(503, "the station is busy; try again shortly")
@@ -200,7 +240,7 @@ fn ProfileLogins::on_interactive_started(
   self : ProfileLogins,
   id : String,
   run_id : Int64,
-  result : Result[(String, String, String, Int64, Int64, String), String],
+  result : Result[(String, String, String, Int64, Int64, String, String), String],
 ) -> Bool {
   let p = match self.pending.get(id) { Some(x) => x; None => return false }
   let st = match self.interactive.get(id) { Some(x) => x; None => return false }
@@ -212,7 +252,7 @@ fn ProfileLogins::on_interactive_started(
       self.fail_interactive(id, p, interactive_tr(st.words, failed_key, [("error", e)]))
       true
     }
-    Ok((device_code, user_code, url, expires_in_ms, interval_ms, device_id)) => {
+    Ok((device_code, user_code, url, expires_in_ms, interval_ms, device_id, auth_base)) => {
       let now = host_shim::wall_ms()
       let cap = if expires_in_ms < PROFILE_LOGIN_TIMEOUT_MS { expires_in_ms } else { PROFILE_LOGIN_TIMEOUT_MS }
       p.state = "needs_approval"
@@ -221,6 +261,7 @@ fn ProfileLogins::on_interactive_started(
       p.expires_at = p.started_at + cap
       st.device_code = device_code
       st.device_id = device_id
+      st.auth_base = auth_base
       st.poll_interval_ms = if interval_ms >= 0L { interval_ms } else { 5000L }
       st.next_poll_at = now + st.poll_interval_ms
       true
@@ -246,7 +287,7 @@ fn ProfileLogins::on_interactive_polled(
           let next_iv = (st.poll_interval_ms * 12L) / 10L
           st.poll_interval_ms = if next_iv > 5000L { 5000L } else if next_iv < 1000L { 1000L } else { next_iv }
         }
-        Console | Kimi | Copilot => {
+        Console | Kimi | KimiGlobal | Copilot => {
           if slow_down { st.poll_interval_ms = st.poll_interval_ms + 5000L }
         }
         Colab => ()
@@ -276,8 +317,12 @@ fn ProfileLogins::on_interactive_polled(
       p.state = "verifying"
       st.next_poll_at = 0L
       st.in_flight = true
-      if !self.submit_interactive(LoginFinish(id, run_id, st.provider, p.runtime, p.home, p.fresh, st.device_id, access, refresh, expires_in_ms, org, st.cancel, st.gate)) {
+      st.gate.hold_page(p.page)
+      if !self.submit_interactive(LoginFinish(id, run_id, st.provider, p.runtime, p.home, p.fresh, st.device_id, st.auth_base, access, refresh, expires_in_ms, org, st.cancel, st.gate, st.egress_proxy_url)) {
         self.fail_interactive(id, p, "the station is busy; try again shortly")
+      } else {
+        // (its page's work is done: closed now, its account's own Chrome ending while the commit is prepared)
+        self.close_page(p, p.home)
       }
       true
     }
@@ -313,10 +358,13 @@ fn ProfileLogins::on_interactive_finished(
       st.next_poll_at = 0L
       p.state = "done"
       p.error = None
-      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | Colab => false }
+      let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | KimiGlobal | Colab => false }
+      let proxy_opt = st.egress_proxy_url
       let _ = self.interactive.remove(id)
+      self.clear_login_egress(id)
       match settled {
         Created(pid) => {
+          match proxy_opt { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, pid, u); None => () }
           p.created = Some(pid)
           self.close_page(p, self.data + "/homes/" + pid)
           (true, Some((pid, notify_share)))
@@ -339,7 +387,7 @@ fn ProfileLogins::tick_interactive_polls(self : ProfileLogins, now : Int64) -> U
     let p = match self.pending.get(id) { Some(x) => x; None => continue }
     if p.state != "needs_approval" || now >= p.expires_at { continue }
     st.in_flight = true
-    if !self.submit_interactive(LoginPoll(id, st.run_id, st.provider, p.runtime, st.device_code, st.device_id, st.cursor_uuid, st.cursor_verifier, st.cancel)) {
+    if !self.submit_interactive(LoginPoll(id, st.run_id, st.provider, p.runtime, st.device_code, st.device_id, st.auth_base, st.cursor_uuid, st.cursor_verifier, st.cancel, st.egress_proxy_url)) {
       st.in_flight = false
       st.next_poll_at = now + st.poll_interval_ms
     }

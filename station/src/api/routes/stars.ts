@@ -10,7 +10,7 @@
 import { type Answer, type Request, error, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
-import { RecordRefusal, type Stars, canonical, mergeStars, starsOf } from "../../../../client/core-ts/src/preset-records.ts";
+import { RecordRefusal, type Stars, canonical, mergeStars, starsOf } from "../../../../shared/preset-records.ts";
 
 /// Where they are kept (the store's `model_stars`).
 export type StarsKept = { modelStars(ws: string, sub: string): string | null; putModelStars(ws: string, sub: string, stars: string): void };

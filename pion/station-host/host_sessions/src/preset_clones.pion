@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_http"
+import "host_runtime"
 import "host_upkeep"
 import "nodepath"
 import "proc"
@@ -29,12 +30,14 @@ struct HeldClone {
 }
 
 struct PresetClones {
+  // The upkeep workers need only know whether a clone is running.
+  mut active : AtomicInt
   by_ws : Mutex[Map[String,Array[HeldClone]]]
   sweep_lock : Mutex[Array[Bool]]
 }
 
 fn PresetClones::new() -> PresetClones {
-  PresetClones::{by_ws:Mutex::new(Map::new()),sweep_lock:Mutex::new([false])}
+  PresetClones::{active:AtomicInt::new(0),by_ws:Mutex::new(Map::new()),sweep_lock:Mutex::new([false])}
 }
 
 fn clone_shown(c : HeldClone) -> base_codec::Json {
@@ -226,38 +229,40 @@ fn clone_there(repos_dir : String, repo : String) -> Option[String] {
 }
 
 fn PresetClones::list(self : PresetClones, ws : String) -> Array[base_codec::Json] {
-  let g = self.by_ws.lock()
-  let out : Array[base_codec::Json] = []
-  match g.get(ws) {
-    Some(xs) => {
-      let mut i = xs.length() - 1
-      while i >= 0 { out.push(clone_shown(xs[i])); i -= 1 }
+  let out = self.by_ws.with_lock(fn(g) {
+    let out : Array[base_codec::Json] = []
+    match g.get(ws) {
+      Some(xs) => {
+        let mut i = xs.length() - 1
+        while i >= 0 { out.push(clone_shown(xs[i])); i -= 1 }
+      }
+      None => ()
     }
-    None => ()
-  }
-  self.by_ws.unlock()
+    out
+  })
   out
 }
 
 fn PresetClones::drop(self : PresetClones, ws : String, id : String, events : Option[MemberEvents]) -> Bool {
   let mut found = false
-  let g = self.by_ws.lock()
-  match g.get(ws) {
-    Some(all) => {
-      let kept : Array[HeldClone] = []
-      for c in all {
-        if c.id == id { found = true } else { kept.push(c) }
+  self.by_ws.with_lock(fn(g) {
+    match g.get(ws) {
+      Some(all) => {
+        let kept : Array[HeldClone] = []
+        for c in all {
+          if c.id == id { found = true } else { kept.push(c) }
+        }
+        if found { g.set(ws,kept) }
       }
-      if found { g.set(ws,kept) }
+      None => ()
     }
-    None => ()
-  }
-  self.by_ws.unlock()
+  })
   if found { match events { Some(ev) => tell_presets(ev); None => () } }
   found
 }
 
-fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String, ws : String, given : base_codec::Json, by : String, now : Int64, events : Option[MemberEvents]) -> Result[base_codec::Json,String] {
+// (`told`: where the clone, on its own thread, tells the presets changed)
+fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String, ws : String, given : base_codec::Json, by : String, now : Int64, events : Option[MemberEvents], told~ : Option[host_runtime::Mailbox[Request]] = None) -> Result[base_codec::Json,String] {
   let url = clone_url(given)?
   let kept = safe_clone_url(url)
   let repo = repo_name_of(kept)
@@ -279,42 +284,42 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
   let mut clone_name = ""
   let mut owner_part = ""
   let mut id_err : Option[String] = None
-  let g = self.by_ws.lock()
-  let all = g.get(ws).unwrap_or([])
-  for c in all {
-    if c.repo == repo && c.state == "cloning" {
-      existing_shown = Some(clone_shown(c))
-      break
-    }
-  }
-  if existing_shown.is_none() {
-    let rest : Array[HeldClone] = []
-    for c in all { if c.repo != repo { rest.push(c) } }
-    while rest.length() >= CLONE_KEPT_MOST {
-      let mut drop_idx = -1
-      for i in 0..<rest.length() { if rest[i].state == "failed" { drop_idx = i; break } }
-      if drop_idx < 0 { break }
-      let next : Array[HeldClone] = []
-      for i in 0..<rest.length() { if i != drop_idx { next.push(rest[i]) } }
-      rest.clear()
-      for x in next { rest.push(x) }
-    }
-    let parts = repo.split("/")
-    let last_part = if parts.length() > 0 { parts[parts.length() - 1] } else { repo }
-    owner_part = if parts.length() >= 2 { clone_dir_name(parts[parts.length() - 2]) } else { "" }
-    match station_sys::random_hex(5) {
-      Ok(h) => {
-        clone_id = "c-" + h
-        clone_name = clone_dir_name(last_part)
-        let clone = HeldClone::{id:clone_id,ws,url:kept,repo,name:clone_name,state:"cloning",error:None,by,started_at:now,dropped:false}
-        rest.push(clone)
-        g.set(ws,rest)
-        started_shown = Some(clone_shown(clone))
+  self.by_ws.with_lock(fn(g) {
+    let all = g.get(ws).unwrap_or([])
+    for c in all {
+      if c.repo == repo && c.state == "cloning" {
+        existing_shown = Some(clone_shown(c))
+        break
       }
-      Err(e) => id_err = Some(e)
     }
-  }
-  self.by_ws.unlock()
+    if existing_shown.is_none() {
+      let rest : Array[HeldClone] = []
+      for c in all { if c.repo != repo { rest.push(c) } }
+      while rest.length() >= CLONE_KEPT_MOST {
+        let mut drop_idx = -1
+        for i in 0..<rest.length() { if rest[i].state == "failed" { drop_idx = i; break } }
+        if drop_idx < 0 { break }
+        let next : Array[HeldClone] = []
+        for i in 0..<rest.length() { if i != drop_idx { next.push(rest[i]) } }
+        rest.clear()
+        for x in next { rest.push(x) }
+      }
+      let parts = repo.split("/")
+      let last_part = if parts.length() > 0 { parts[parts.length() - 1] } else { repo }
+      owner_part = if parts.length() >= 2 { clone_dir_name(parts[parts.length() - 2]) } else { "" }
+      match station_sys::random_hex(5) {
+        Ok(h) => {
+          clone_id = "c-" + h
+          clone_name = clone_dir_name(last_part)
+          let clone = HeldClone::{id:clone_id,ws,url:kept,repo,name:clone_name,state:"cloning",error:None,by,started_at:now,dropped:false}
+          rest.push(clone)
+          g.set(ws,rest)
+          started_shown = Some(clone_shown(clone))
+        }
+        Err(e) => id_err = Some(e)
+      }
+    }
+  })
   match id_err { Some(e) => return Err(e); None => () }
   match existing_shown { Some(v) => return Ok(v); None => () }
   match events { Some(ev) => tell_presets(ev); None => () }
@@ -323,54 +328,66 @@ fn PresetClones::start(self : PresetClones, w : World, s : Scope, data : String,
   let cid = clone_id
   let cname = clone_name
   let cowner = owner_part
-  let cevents = events
+  let active = self.active
+  let _ = active.fetch_add(1)
   spawn(s,fn() -> Unit {
-    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,move cevents)
+    run_preset_clone(w,move by_ws,move sweep_lock,repos_dir,ws,cid,cname,url,cowner,told)
+    let _ = active.fetch_add(-1)
   })
   Ok(started_shown.unwrap_or(base_codec::json_obj([])))
 }
 
 fn is_clone_dropped_by_id(by_ws : Mutex[Map[String,Array[HeldClone]]], ws : String, id : String) -> Bool {
-  let g = by_ws.lock()
-  let mut dropped = true
-  match g.get(ws) {
-    Some(xs) => {
-      for c in xs { if c.id == id { dropped = c.dropped; break } }
+  let dropped = by_ws.with_lock(fn(g) {
+    let mut dropped = true
+    match g.get(ws) {
+      Some(xs) => {
+        for c in xs { if c.id == id { dropped = c.dropped; break } }
+      }
+      None => ()
     }
-    None => ()
-  }
-  by_ws.unlock()
+    dropped
+  })
   dropped
 }
 
-fn mark_clone_failed_by_id(by_ws : Mutex[Map[String,Array[HeldClone]]], ws : String, id : String, said : String, events : Option[MemberEvents]) -> Unit {
+fn mark_clone_failed_by_id(by_ws : Mutex[Map[String,Array[HeldClone]]], ws : String, id : String, said : String, told : Option[host_runtime::Mailbox[Request]]) -> Unit {
   let mut changed = false
-  let g = by_ws.lock()
-  match g.get(ws) {
-    Some(xs) => {
-      for i in 0..<xs.length() {
-        let c = xs[i]
-        if c.id == id && !c.dropped && c.state != "failed" {
-          xs[i] = HeldClone::{id:c.id,ws:c.ws,url:c.url,repo:c.repo,name:c.name,state:"failed",error:Some(clone_error_of(said)),by:c.by,started_at:c.started_at,dropped:c.dropped}
-          changed = true
+  by_ws.with_lock(fn(g) {
+    match g.get(ws) {
+      Some(xs) => {
+        for i in 0..<xs.length() {
+          let c = xs[i]
+          if c.id == id && !c.dropped && c.state != "failed" {
+            xs[i] = HeldClone::{id:c.id,ws:c.ws,url:c.url,repo:c.repo,name:c.name,state:"failed",error:Some(clone_error_of(said)),by:c.by,started_at:c.started_at,dropped:c.dropped}
+            changed = true
+          }
         }
       }
+      None => ()
     }
+  })
+  if changed { presets_told(told) }
+}
+
+// The presets changed, told members' streams through the sessions actor, whose events they are (a clone runs on a
+// thread of its own).
+fn presets_told(told : Option[host_runtime::Mailbox[Request]]) -> Unit {
+  match told {
+    Some(box) => if box.send(Request::Told("presets", "{}", "{}", "presets")) { wake() }
     None => ()
   }
-  by_ws.unlock()
-  if changed { match events { Some(ev) => tell_presets(ev); None => () } }
 }
 
 fn sweep_cloning_once(sweep_lock : Mutex[Array[Bool]], repos_dir : String) -> Unit {
-  let g = sweep_lock.lock()
-  if !g[0] {
-    for n in station_sys::read_dir(repos_dir).unwrap_or([]) {
-      if n.starts_with(CLONE_TEMP_PREFIX) { clone_rm_rf(nodepath::join("/",[repos_dir,n])) }
+  sweep_lock.with_lock(fn(g) {
+    if !g[0] {
+      for n in station_sys::read_dir(repos_dir).unwrap_or([]) {
+        if n.starts_with(CLONE_TEMP_PREFIX) { clone_rm_rf(nodepath::join("/",[repos_dir,n])) }
+      }
+      g[0] = true
     }
-    g[0] = true
-  }
-  sweep_lock.unlock()
+  })
 }
 
 fn clone_git_argv(url : String, temp : String) -> Array[String] {
@@ -381,7 +398,7 @@ fn clone_git_argv(url : String, temp : String) -> Array[String] {
   ]
 }
 
-fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, events : Option[MemberEvents]) -> Unit {
+fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], sweep_lock : Mutex[Array[Bool]], repos_dir : String, ws : String, clone_id : String, clone_name : String, url : String, owner : String, told : Option[host_runtime::Mailbox[Request]]) -> Unit {
   let _ = station_sys::mkdir_p(repos_dir)
   sweep_cloning_once(sweep_lock,repos_dir)
   if is_clone_dropped_by_id(by_ws,ws,clone_id) { return }
@@ -393,7 +410,7 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
   let argv = clone_git_argv(url,temp)
   let child = match proc::child_spawn(w,argv,opts) {
     Ok(c) => c
-    Err(e) => { mark_clone_failed_by_id(by_ws,ws,clone_id,e.to_string(),events); return }
+    Err(e) => { mark_clone_failed_by_id(by_ws,ws,clone_id,e.to_string(),told); return }
   }
   let mut stderr = ""
   let deadline = clock_monotonic_us() / 1000L + CLONE_TIMEOUT_MS
@@ -434,7 +451,7 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
     clone_rm_rf(temp)
     if !is_clone_dropped_by_id(by_ws,ws,clone_id) {
       let msg = if late { stderr + "\ngit clone took longer than 30 minutes and was stopped" } else { stderr }
-      mark_clone_failed_by_id(by_ws,ws,clone_id,msg,events)
+      mark_clone_failed_by_id(by_ws,ws,clone_id,msg,told)
     }
     return
   }
@@ -448,18 +465,18 @@ fn run_preset_clone(w : World, by_ws : Mutex[Map[String,Array[HeldClone]]], swee
   }
   if !placed {
     clone_rm_rf(temp)
-    mark_clone_failed_by_id(by_ws,ws,clone_id,"the clone could not be put in the repository cache",events)
+    mark_clone_failed_by_id(by_ws,ws,clone_id,"the clone could not be put in the repository cache",told)
     return
   }
-  let g = by_ws.lock()
-  match g.get(ws) {
-    Some(xs) => {
-      let next : Array[HeldClone] = []
-      for c in xs { if c.id != clone_id { next.push(c) } }
-      g.set(ws,next)
+  by_ws.with_lock(fn(g) {
+    match g.get(ws) {
+      Some(xs) => {
+        let next : Array[HeldClone] = []
+        for c in xs { if c.id != clone_id { next.push(c) } }
+        g.set(ws,next)
+      }
+      None => ()
     }
-    None => ()
-  }
-  by_ws.unlock()
-  match events { Some(ev) => tell_presets(ev); None => () }
+  })
+  presets_told(told)
 }

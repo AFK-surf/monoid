@@ -1,0 +1,898 @@
+// The opened chats view of some sessions (`openers_of_ordered`, `openers_opened_ordered`: what `GET /chats`, its
+// marks and thread views read at every ask) and the parents leading a chat that waits (`waiting_led_all_cached`),
+// kept for the process by the store's file and filled as asked: what a key was asked of is kept with what it gave,
+// none or `[]` too, so a later ask of the same keys reads nothing and one of more reads only those not asked yet. What
+// is kept stands while `sql_db::opened_view_write_gen` stays (this process's commits to `opened_chats` or to the
+// columns of `sessions` the view reads move it, before and after they land) and, past `OPENED_VIEW_RECHECK_MS`, while
+// the connection it was read on says the same `PRAGMA data_version` (another process's commit). Nothing is kept or
+// read from here where `sql_db::Db::opened_view_cache_gen` says none: within a transaction but a read snapshot with
+// nothing written, of a store with no file of its own, or while a commit that may change the view is under way. An
+// ask of every session's links (`None`) is never kept: links are never deleted, so all of them only grow.
+import "base_codec"
+import "host_shim"
+import "readops_core"
+import "sql_db"
+
+let OPENED_VIEW_MAX_FILES : Int = 16
+
+let OPENED_VIEW_MAX_PARENTS : Int = 16384
+
+let OPENED_VIEW_MAX_ROWS : Int = 65536
+
+let OPENED_VIEW_MAX_CHILDREN : Int = 16384
+
+let OPENED_VIEW_MAX_WAITING_LED : Int = 16384
+
+// Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
+let OPENED_VIEW_RECHECK_MS : Int64 = 15000L
+
+/// A value of a row as read, kept as it was (an integer's text past 2^53 too).
+enum CachedAtom {
+  Null
+  Num(Double, String)
+  Str(String)
+  Raw(String)
+}
+
+fn own_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn own_ext_token(tok : Option[(String, Int)]) -> Option[(String, Int)] {
+  match tok {
+    Some((fk, eg)) => Some((own_str(fk), eg))
+    None => None
+  }
+}
+
+fn cached_atom(v : base_codec::Json) -> CachedAtom {
+  match v {
+    base_codec::Json::Null => CachedAtom::Null
+    base_codec::Json::Num(d, r) => CachedAtom::Num(d, own_str(r))
+    base_codec::Json::Str(s) => CachedAtom::Str(own_str(s))
+    other => CachedAtom::Raw(sql_db::stringify_json(other))
+  }
+}
+
+fn CachedAtom::to_json(self : CachedAtom) -> base_codec::Json {
+  match self {
+    CachedAtom::Null => base_codec::json_null()
+    CachedAtom::Num(d, r) => base_codec::Json::Num(d, r)
+    CachedAtom::Str(s) => base_codec::json_str(s)
+    CachedAtom::Raw(t) =>
+    match base_codec::json_parse(t) {
+      base_codec::JsonParseResult::Ok(v) => v
+      _ => base_codec::json_null()
+    }
+  }
+}
+
+/// A session's opener as `openers_of_ordered` names it.
+struct CachedOpenerRow {
+  station : CachedAtom
+  parent : CachedAtom
+  title : CachedAtom
+  led : Bool
+}
+
+/// A chat a session opened as `openers_opened_ordered` names it, with what orders it.
+struct CachedOpenedRow {
+  station : CachedAtom
+  child : CachedAtom
+  title : CachedAtom
+  led : Bool
+  active : Bool
+  asks : Bool
+  archived : Bool
+  created_at : CachedAtom
+  rowid : Int64
+}
+
+fn atom_str(a : CachedAtom) -> Option[String] {
+  match a {
+    CachedAtom::Str(s) => Some(s)
+    _ => None
+  }
+}
+
+struct OpenedViewFile {
+  gen : Int
+  ring_seq : Int
+  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  conn : Int64
+  dv : Int64
+  ext_token : Option[(String, Int)]
+  checked_at_ms : Int64
+  /// When it was begun, against the others (the oldest let go first once `OPENED_VIEW_MAX_FILES` are).
+  seq : Int
+  /// By parent asked, its links in `(created_at, rowid)` order (`[]`: none).
+  by_parent : Map[String, Array[CachedOpenedRow]]
+  /// By child asked, its opener (none: none).
+  by_child : Map[String, Option[CachedOpenerRow]]
+  /// Reverse index: child_key -> parents in `by_parent` that list this child.
+  child_to_parents : Map[String, Array[String]]
+  /// Reverse index: local parent_key -> children in `by_child` whose opener has `parent == parent_key`.
+  opener_parent_to_children : Map[String, Array[String]]
+  total_opened_rows : Int
+  /// What WAITING_LED_ALL_SQL gave (each parent as read, in its order), once asked: it reads only `opened_chats` and
+  /// the columns of `sessions` the view's generation watches.
+  waiting_led_all : Option[Array[String]]
+}
+
+let OPENED_VIEW_KEPT : Mutex[Map[String, OpenedViewFile]] = Mutex::new(Map::new())
+
+let OPENED_VIEW_SEQ : AtomicInt = AtomicInt::new(0)
+
+let OPENED_VIEW_OFF : AtomicInt = AtomicInt::new(0)
+
+// What the view did, for tests and measures: data_version looked at, statements read to fill, asks answered whole.
+let OPENED_VIEW_DV_CHECKS : AtomicInt = AtomicInt::new(0)
+
+let OPENED_VIEW_FILLS : AtomicInt = AtomicInt::new(0)
+
+let OPENED_VIEW_HITS : AtomicInt = AtomicInt::new(0)
+
+/// Lets go of everything kept (tests).
+pub fn clear_opened_view_cache() -> Unit {
+  OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit { m.clear() })
+}
+
+/// Turns keeping off (true) or on: off, every ask reads the store as before (measures).
+pub fn set_opened_view_cache_off(off : Bool) -> Unit {
+  let now = OPENED_VIEW_OFF.load()
+  let _ = OPENED_VIEW_OFF.fetch_add((if off { 1 } else { 0 }) - now)
+}
+
+/// (data_version looked at, statements read to fill, asks answered with none read) since the process began.
+pub fn opened_view_cache_counts() -> (Int, Int, Int) {
+  (OPENED_VIEW_DV_CHECKS.load(), OPENED_VIEW_FILLS.load(), OPENED_VIEW_HITS.load())
+}
+
+/// How many stores' views are kept (tests).
+pub fn opened_view_kept_files() -> Int {
+  let mut n = 0
+  OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit { n = m.length() })
+  n
+}
+
+fn add_to_rev(rev : Map[String, Array[String]], k : String, v : String) -> Unit {
+  match rev.get(k) {
+    Some(arr) => {
+      if !arr.contains(v) { arr.push(own_str(v)) }
+    }
+    None => rev.set(own_str(k), [own_str(v)])
+  }
+}
+
+/// Sets a new array under `k`, never changing the one there: `apply_opened_view_touches` walks a reverse index's array
+/// while the drops it makes remove from that same entry.
+fn remove_from_rev(rev : Map[String, Array[String]], k : String, v : String) -> Unit {
+  match rev.get(k) {
+    Some(arr) => {
+      if !arr.contains(v) { return }
+      let next : Array[String] = []
+      for x in arr {
+        if x != v { next.push(x) }
+      }
+      if next.length() == 0 {
+        let _ = rev.remove(k)
+      } else {
+        rev.set(own_str(k), next)
+      }
+    }
+    None => ()
+  }
+}
+
+fn drop_parent(
+  by_parent : Map[String, Array[CachedOpenedRow]],
+  child_to_parents : Map[String, Array[String]],
+  total_rows : Int,
+  p : String,
+) -> Int {
+  match by_parent.get(p) {
+    Some(rows) => {
+      let _ = by_parent.remove(p)
+      for r in rows {
+        match atom_str(r.child) {
+          Some(c) => remove_from_rev(child_to_parents, c, p)
+          None => ()
+        }
+      }
+      total_rows - rows.length()
+    }
+    None => total_rows
+  }
+}
+
+fn put_parent(
+  by_parent : Map[String, Array[CachedOpenedRow]],
+  child_to_parents : Map[String, Array[String]],
+  total_rows : Int,
+  p : String,
+  rows : Array[CachedOpenedRow],
+) -> Int {
+  let total = drop_parent(by_parent, child_to_parents, total_rows, p)
+  let pk = own_str(p)
+  by_parent.set(pk, rows)
+  for r in rows {
+    match atom_str(r.child) {
+      Some(c) => add_to_rev(child_to_parents, c, pk)
+      None => ()
+    }
+  }
+  total + rows.length()
+}
+
+fn drop_child(
+  by_child : Map[String, Option[CachedOpenerRow]],
+  opener_parent_to_children : Map[String, Array[String]],
+  c : String,
+) -> Unit {
+  match by_child.get(c) {
+    Some(Some(r)) => {
+      let _ = by_child.remove(c)
+      if r.station is CachedAtom::Null {
+        match atom_str(r.parent) {
+          Some(p) => remove_from_rev(opener_parent_to_children, p, c)
+          None => ()
+        }
+      }
+    }
+    Some(None) => {
+      let _ = by_child.remove(c)
+    }
+    None => ()
+  }
+}
+
+fn put_child(
+  by_child : Map[String, Option[CachedOpenerRow]],
+  opener_parent_to_children : Map[String, Array[String]],
+  c : String,
+  opt : Option[CachedOpenerRow],
+) -> Unit {
+  drop_child(by_child, opener_parent_to_children, c)
+  let ck = own_str(c)
+  by_child.set(ck, opt)
+  match opt {
+    Some(r) =>
+    if r.station is CachedAtom::Null {
+      match atom_str(r.parent) {
+        Some(p) => add_to_rev(opener_parent_to_children, p, ck)
+        None => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn apply_opened_view_touches(
+  db : sql_db::Db,
+  f : OpenedViewFile,
+  touches : Array[sql_db::OpenedViewTouch],
+  gen0 : Int,
+  ring0 : Int,
+  checked_ms : Int64,
+) -> Option[OpenedViewFile] {
+  let pruned = view_copy(f)
+  let mut total = pruned.total_opened_rows
+  let mut waiting_led_all = pruned.waiting_led_all
+  let inserted : Array[String] = []
+  let inserted_seen : Map[String, Bool] = Map::new()
+  for t in touches {
+    match t {
+      sql_db::OpenedViewTouch::All => return None
+      sql_db::OpenedViewTouch::Child(c, aw) => {
+        drop_child(pruned.by_child, pruned.opener_parent_to_children, c)
+        match pruned.child_to_parents.get(c) {
+          Some(ps) => {
+            for p in ps {
+              total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+            }
+          }
+          None => ()
+        }
+        if aw { waiting_led_all = None }
+      }
+      sql_db::OpenedViewTouch::Link(p, c, aw) => {
+        total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+        drop_child(pruned.by_child, pruned.opener_parent_to_children, c)
+        match pruned.child_to_parents.get(c) {
+          Some(old_ps) => {
+            for old_p in old_ps {
+              total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, old_p)
+            }
+          }
+          None => ()
+        }
+        if aw { waiting_led_all = None }
+      }
+      sql_db::OpenedViewTouch::Session(k, aw) => {
+        drop_child(pruned.by_child, pruned.opener_parent_to_children, k)
+        match pruned.child_to_parents.get(k) {
+          Some(ps) => {
+            for p in ps {
+              total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+            }
+          }
+          None => ()
+        }
+        match pruned.opener_parent_to_children.get(k) {
+          Some(chs) => {
+            for ch in chs {
+              drop_child(pruned.by_child, pruned.opener_parent_to_children, ch)
+            }
+          }
+          None => ()
+        }
+        if aw { waiting_led_all = None }
+      }
+      sql_db::OpenedViewTouch::SessionInserted(k) => {
+        if !inserted_seen.contains(k) {
+          inserted_seen.set(k, true)
+          inserted.push(k)
+        }
+      }
+      sql_db::OpenedViewTouch::Parent(p, aw) => {
+        total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+        match pruned.opener_parent_to_children.get(p) {
+          Some(chs) => {
+            let copy : Array[String] = []
+            for ch in chs { copy.push(ch) }
+            for ch in copy {
+              drop_child(pruned.by_child, pruned.opener_parent_to_children, ch)
+            }
+          }
+          None => ()
+        }
+        if aw { waiting_led_all = None }
+      }
+    }
+  }
+  if inserted.length() > 0 {
+    for k in inserted {
+      drop_child(pruned.by_child, pruned.opener_parent_to_children, k)
+      match pruned.opener_parent_to_children.get(k) {
+        Some(chs) => {
+          for ch in chs {
+            drop_child(pruned.by_child, pruned.opener_parent_to_children, ch)
+          }
+        }
+        None => ()
+      }
+    }
+    if inserted.length() == 1 {
+      match db.first("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1", [base_codec::json_str(inserted[0])]) {
+        Ok(Some(row)) => {
+          let p = readops_core::js_text(sql_db::row_val(row, "parent"))
+          total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+          waiting_led_all = None
+        }
+        Ok(None) => ()
+        Err(_) => return None
+      }
+    } else {
+      match db.all("SELECT o.child, o.parent FROM json_each(?1) j CROSS JOIN opened_chats o ON o.child_station = '' AND o.child = j.value", [readops_core::key_set_json(inserted)]) {
+        Ok(rows) => {
+          for row in rows {
+            let p = readops_core::js_text(sql_db::row_val(row, "parent"))
+            total = drop_parent(pruned.by_parent, pruned.child_to_parents, total, p)
+            waiting_led_all = None
+          }
+        }
+        Err(_) => return None
+      }
+    }
+  }
+  Some(OpenedViewFile::{ ..pruned, gen: gen0, ring_seq: ring0, checked_at_ms: checked_ms, total_opened_rows: total, waiting_led_all: waiting_led_all })
+}
+
+fn opened_view_new_anchor(db : sql_db::Db, dv_read : Option[Int64]) -> Option[(Int64, Option[(String, Int)])] {
+  match db.external_write_token() {
+    Some(tok) => Some((0L, own_ext_token(Some(tok))))
+    None =>
+    match dv_read {
+      Some(v) => Some((v, None))
+      None => {
+        let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
+        match db.data_version() {
+          Ok(v) => Some((v, None))
+          Err(_) => None
+        }
+      }
+    }
+  }
+}
+
+/// What kept view, if any, stands for `db` now: one at `(gen0, ring0)` (or incrementally pruned via
+/// `opened_view_touched_since`), still within its window or told by the file stamp / data_version to be.
+/// Returns `Ok((view, moved, (old_seq, old_gen, old_ring)))` or `Err(anchor_opt)`.
+fn opened_view_standing(
+  db : sql_db::Db,
+  path : String,
+  gen0 : Int,
+  ring0 : Int,
+  now_ms : Int64,
+) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[(Int64, Option[(String, Int)])]] {
+  let mut hit : Option[OpenedViewFile] = None
+  OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit {
+    hit = m.get(path)
+  })
+  let f = match hit {
+    Some(v) => v
+    None => return Err(opened_view_new_anchor(db, None))
+  }
+  let in_window = now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OPENED_VIEW_RECHECK_MS
+  if f.gen == gen0 && f.ring_seq == ring0 {
+    if in_window {
+      return Ok((f, false, (f.seq, f.gen, f.ring_seq)))
+    }
+    let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
+    let mut dv_read : Option[Int64] = None
+    let unchanged = match f.ext_token {
+      Some((fk, eg)) => db.external_unchanged(fk, eg) && db.opened_view_cache_gens() == Some((gen0, ring0))
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return Err(None)
+        }
+        dv_read = Some(dv0)
+        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+      }
+    }
+    if unchanged {
+      let again = OpenedViewFile::{ ..f, checked_at_ms: now_ms }
+      OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit {
+        match m.get(path) {
+          Some(now) if now.seq == f.seq && now.gen == gen0 && now.ring_seq == ring0 => m.set(path, again)
+          _ => ()
+        }
+      })
+      return Ok((again, false, (again.seq, again.gen, again.ring_seq)))
+    }
+    return Err(opened_view_new_anchor(db, dv_read))
+  }
+  let mut checked_ms = f.checked_at_ms
+  let mut dv_read : Option[Int64] = None
+  if !in_window {
+    let _ = OPENED_VIEW_DV_CHECKS.fetch_add(1)
+    let unchanged = match f.ext_token {
+      Some((fk, eg)) => db.external_unchanged(fk, eg) && db.opened_view_cache_gens() == Some((gen0, ring0))
+      None => {
+        let dv0 = match db.data_version() {
+          Ok(v) => v
+          Err(_) => return Err(None)
+        }
+        dv_read = Some(dv0)
+        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+      }
+    }
+    if !unchanged {
+      return Err(opened_view_new_anchor(db, dv_read))
+    }
+    checked_ms = now_ms
+  }
+  match sql_db::opened_view_touched_since(f.ring_seq) {
+    Some(touches) => {
+      match apply_opened_view_touches(db, f, touches, gen0, ring0, checked_ms) {
+        Some(pruned) => return Ok((pruned, true, (f.seq, f.gen, f.ring_seq)))
+        None => ()
+      }
+    }
+    None => ()
+  }
+  Err(opened_view_new_anchor(db, dv_read))
+}
+
+/// Keeps `f` for `path`, in place of what was kept of it (or, if none, the oldest once `OPENED_VIEW_MAX_FILES` are).
+/// One filled from a kept view (`from` its `(seq, gen, ring_seq)`) goes in only while that is still what is kept.
+fn opened_view_keep(path : String, f : OpenedViewFile, from : Option[(Int, Int, Int)]) -> Unit {
+  OPENED_VIEW_KEPT.with_lock(fn(m : Map[String, OpenedViewFile]) -> Unit {
+    match from {
+      Some((seq, old_gen, old_ring)) =>
+      match m.get(path) {
+        Some(now) if now.seq == seq && now.gen == old_gen && now.ring_seq == old_ring => ()
+        _ => return
+      }
+      None => ()
+    }
+    if !m.contains(path) && m.length() >= OPENED_VIEW_MAX_FILES {
+      let mut oldest : Option[(String, Int)] = None
+      for name in m.keys() {
+        let seq = m[name].seq
+        match oldest {
+          Some((_, s)) if s <= seq => ()
+          _ => oldest = Some((name, seq))
+        }
+      }
+      match oldest {
+        Some((name, _)) => {
+          let _ = m.remove(name)
+        }
+        None => ()
+      }
+    }
+    m.set(path, f)
+  })
+}
+
+fn station_or_none(v : base_codec::Json) -> base_codec::Json {
+  if base_codec::json_eq(v, base_codec::json_str("")) {
+    base_codec::json_null()
+  } else {
+    v
+  }
+}
+
+/// The openers of `keys` (each once, in key order) as OPENERS_VIEW_OF_SQL reads them.
+fn openers_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, CachedOpenerRow], sql_db::SqlError] {
+  let out : Map[String, CachedOpenerRow] = Map::new()
+  let _ = OPENED_VIEW_FILLS.fetch_add(1)
+  match db.each_row(readops_core::OPENERS_VIEW_OF_SQL, [readops_core::key_set_json(keys)], fn(cur : sql_db::RowCursor) -> Unit {
+    out.set(
+      own_str(readops_core::js_text(cur.json(0))),
+      CachedOpenerRow::{
+        station: cached_atom(station_or_none(cur.json(1))),
+        parent: cached_atom(cur.json(2)),
+        title: cached_atom(readops_core::or_else(cur.json(3), cur.json(5))),
+        led: cur.is_one(4),
+      },
+    )
+  }) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e)
+  }
+}
+
+/// The links of `keys` (each once) as `opened_view_sql(db, true)` reads them, by parent in `(created_at, rowid)` order.
+fn opened_read(db : sql_db::Db, keys : Array[String]) -> Result[Map[String, Array[CachedOpenedRow]], sql_db::SqlError] {
+  let out : Map[String, Array[(base_codec::Json, Int64, CachedOpenedRow)]] = Map::new()
+  let js : Array[base_codec::Json] = []
+  for k in keys {
+    js.push(base_codec::json_str(k))
+  }
+  let _ = OPENED_VIEW_FILLS.fetch_add(1)
+  match db.each_row(opened_view_sql(db, true), [readops_core::ids_json(js)], fn(cur : sql_db::RowCursor) -> Unit {
+    let led = cur.is_one(5)
+    let state = cur.json(6)
+    let archived = !cur.is_null(7)
+    let active = led && !archived &&
+    !base_codec::json_eq(state, base_codec::json_str("all_done")) &&
+    !base_codec::json_eq(state, base_codec::json_str("stopped"))
+    let asks = active &&
+    (base_codec::json_eq(state, base_codec::json_str("need_human")) ||
+      base_codec::json_eq(state, base_codec::json_str("failed")))
+    let created_at = cur.json(8)
+    let rowid = cur.raw_i64(9)
+    let row = CachedOpenedRow::{
+      station: cached_atom(station_or_none(cur.json(1))),
+      child: cached_atom(cur.json(2)),
+      title: cached_atom(readops_core::or_else(cur.json(3), cur.json(4))),
+      led: led,
+      active: active,
+      asks: asks,
+      archived: archived,
+      created_at: cached_atom(created_at),
+      rowid: rowid,
+    }
+    let key = readops_core::js_text(cur.json(0))
+    match out.get(key) {
+      Some(arr) => arr.push((created_at, rowid, row))
+      None => out.set(own_str(key), [(created_at, rowid, row)])
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let sorted : Map[String, Array[CachedOpenedRow]] = Map::new()
+  for k in out.keys() {
+    let rows = out[k]
+    let ordered = if rows.length() > 1 {
+      readops_core::stable_sort(rows, fn(a, b) -> Int { readops_core::time_row_cmp(a.0, a.1, b.0, b.1) })
+    } else {
+      rows
+    }
+    let kept : Array[CachedOpenedRow] = []
+    for r in ordered {
+      kept.push(r.2)
+    }
+    sorted.set(k, kept)
+  }
+  Ok(sorted)
+}
+
+fn opener_json(r : CachedOpenerRow) -> base_codec::Json {
+  opened_named(r.station.to_json(), r.parent.to_json(), r.title.to_json(), led=r.led)
+}
+
+fn opened_json(r : CachedOpenedRow) -> base_codec::Json {
+  opened_named(r.station.to_json(), r.child.to_json(), r.title.to_json(), led=r.led, active=r.active, asks=r.asks, archived=r.archived)
+}
+
+/// Each of `arr` once, in SQLite BINARY order (`readops_core::key_set_json`'s).
+fn sorted_keys(arr : Array[String]) -> Array[String] {
+  let sorted : Array[String] = []
+  for k in arr {
+    sorted.push(k)
+  }
+  sorted.sort()
+  let out : Array[String] = []
+  for i in 0..<sorted.length() {
+    if i == 0 || sorted[i] != sorted[i - 1] {
+      out.push(sorted[i])
+    }
+  }
+  out
+}
+
+/// Each of `arr` once, first seen first.
+fn first_seen_keys(arr : Array[String]) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for k in arr {
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push(k)
+    }
+  }
+  out
+}
+
+fn empty_view(gen : Int, ring_seq : Int, conn : Int64, dv : Int64, ext_token : Option[(String, Int)], now_ms : Int64) -> OpenedViewFile {
+  OpenedViewFile::{
+    gen: gen,
+    ring_seq: ring_seq,
+    conn: conn,
+    dv: dv,
+    ext_token: ext_token,
+    checked_at_ms: now_ms,
+    seq: OPENED_VIEW_SEQ.fetch_add(1),
+    by_parent: Map::new(),
+    by_child: Map::new(),
+    child_to_parents: Map::new(),
+    opener_parent_to_children: Map::new(),
+    total_opened_rows: 0,
+    waiting_led_all: None,
+  }
+}
+
+/// A copy of `f` (its maps new, of this thread: what is kept is shared as it stands, never changed).
+fn view_copy(f : OpenedViewFile) -> OpenedViewFile {
+  let by_parent : Map[String, Array[CachedOpenedRow]] = Map::new()
+  for k in f.by_parent.keys() {
+    by_parent.set(k, f.by_parent[k])
+  }
+  let by_child : Map[String, Option[CachedOpenerRow]] = Map::new()
+  for k in f.by_child.keys() {
+    by_child.set(k, f.by_child[k])
+  }
+  let child_to_parents : Map[String, Array[String]] = Map::new()
+  for k in f.child_to_parents.keys() {
+    let src = f.child_to_parents[k]
+    let dst : Array[String] = []
+    for x in src { dst.push(x) }
+    child_to_parents.set(k, dst)
+  }
+  let opener_parent_to_children : Map[String, Array[String]] = Map::new()
+  for k in f.opener_parent_to_children.keys() {
+    let src = f.opener_parent_to_children[k]
+    let dst : Array[String] = []
+    for x in src { dst.push(x) }
+    opener_parent_to_children.set(k, dst)
+  }
+  OpenedViewFile::{
+    ..f,
+    by_parent: by_parent,
+    by_child: by_child,
+    child_to_parents: child_to_parents,
+    opener_parent_to_children: opener_parent_to_children,
+  }
+}
+
+/// Where the view stands for `db` at `now_ms`: a kept one (`Ok((view, moved, from))`), or the
+/// `(gen, ring_seq, dv, ext_token)` a new one is begun with (`Err(Some(..))`), or none (`Err(None)`).
+fn opened_view_for(
+  db : sql_db::Db,
+  now_ms : Int64,
+) -> Result[(OpenedViewFile, Bool, (Int, Int, Int)), Option[(Int, Int, Int64, Option[(String, Int)])]] {
+  if OPENED_VIEW_OFF.load() != 0 {
+    return Err(None)
+  }
+  let (gen0, ring0) = match db.opened_view_cache_gens() {
+    Some(pair) => pair
+    None => return Err(None)
+  }
+  match opened_view_standing(db, db.path(), gen0, ring0, now_ms) {
+    Ok(v) => Ok(v)
+    Err(Some((dv, tok))) => Err(Some((gen0, ring0, dv, tok)))
+    Err(None) => Err(None)
+  }
+}
+
+/// `openers_of_ordered` at `now_ms`: the openers of `ids`, from what is kept where it stands.
+pub fn openers_of_ordered_at(db : sql_db::Db, ids : Option[Array[String]], now_ms : Int64) -> Array[(String, base_codec::Json)] {
+  let arr = match ids {
+    Some(a) => a
+    None => return openers_of_ordered_uncached(db, ids)
+  }
+  if arr.length() == 0 {
+    return []
+  }
+  let keys = sorted_keys(arr)
+  let (base, moved, from) = match opened_view_for(db, now_ms) {
+    Ok((f, m, fr)) => (f, m, Some(fr))
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
+    Err(None) => return openers_of_ordered_uncached(db, ids)
+  }
+  let missing : Array[String] = []
+  for k in keys {
+    if !base.by_child.contains(k) {
+      missing.push(k)
+    }
+  }
+  let view = if missing.length() == 0 {
+    let _ = OPENED_VIEW_HITS.fetch_add(1)
+    if moved && db.opened_view_cache_gens() == Some((base.gen, base.ring_seq)) {
+      opened_view_keep(db.path(), base, from)
+    }
+    base
+  } else {
+    let got = match openers_read(db, missing) {
+      Ok(m) => m
+      Err(_) => return openers_of_ordered_uncached(db, ids)
+    }
+    let next = match from {
+      Some(_) if !moved => view_copy(base)
+      _ => base
+    }
+    for k in missing {
+      put_child(next.by_child, next.opener_parent_to_children, k, got.get(k))
+    }
+    if next.by_child.length() <= OPENED_VIEW_MAX_CHILDREN && db.opened_view_cache_gens() == Some((next.gen, next.ring_seq)) {
+      opened_view_keep(db.path(), next, from)
+    }
+    next
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for k in keys {
+    match view.by_child.get(k) {
+      Some(Some(r)) => out.push((k, opener_json(r)))
+      _ => ()
+    }
+  }
+  out
+}
+
+/// `openers_opened_ordered` at `now_ms`: the openers and opened chats of `ids`, from what is kept where it stands.
+pub fn openers_opened_ordered_at(
+  db : sql_db::Db,
+  ids : Option[Array[String]],
+  now_ms : Int64,
+) -> Result[(Array[(String, base_codec::Json)], Array[(String, Array[base_codec::Json])]), readops_core::ReadError] {
+  let arr = match ids {
+    Some(a) => a
+    None => return openers_opened_ordered_uncached(db, ids)
+  }
+  let openers = openers_of_ordered_at(db, ids, now_ms)
+  if arr.length() == 0 {
+    return Ok((openers, []))
+  }
+  let keys = first_seen_keys(arr)
+  let (base, moved, from) = match opened_view_for(db, now_ms) {
+    Ok((f, m, fr)) => (f, m, Some(fr))
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
+    Err(None) => return Ok((openers, opened_uncached(db, ids)))
+  }
+  let missing : Array[String] = []
+  for k in keys {
+    if !base.by_parent.contains(k) {
+      missing.push(k)
+    }
+  }
+  let view = if missing.length() == 0 {
+    let _ = OPENED_VIEW_HITS.fetch_add(1)
+    if moved && db.opened_view_cache_gens() == Some((base.gen, base.ring_seq)) {
+      opened_view_keep(db.path(), base, from)
+    }
+    base
+  } else {
+    let got = match opened_read(db, missing) {
+      Ok(m) => m
+      Err(_) => return Ok((openers, opened_uncached(db, ids)))
+    }
+    let next = match from {
+      Some(_) if !moved => view_copy(base)
+      _ => base
+    }
+    let mut total = next.total_opened_rows
+    for k in missing {
+      let rows = match got.get(k) {
+        Some(r) => r
+        None => []
+      }
+      total = put_parent(next.by_parent, next.child_to_parents, total, k, rows)
+    }
+    let kept = OpenedViewFile::{ ..next, total_opened_rows: total }
+    if kept.by_parent.length() <= OPENED_VIEW_MAX_PARENTS && total <= OPENED_VIEW_MAX_ROWS && db.opened_view_cache_gens() == Some((kept.gen, kept.ring_seq)) {
+      opened_view_keep(db.path(), kept, from)
+    }
+    kept
+  }
+  // Each parent's links are in order and rowids are the table's own: parents ordered by their first link give the
+  // order of every link sorted whole and grouped by first parent seen.
+  let firsts : Array[(base_codec::Json, Int64, String, Array[CachedOpenedRow])] = []
+  for k in keys {
+    match view.by_parent.get(k) {
+      Some(rows) => if rows.length() > 0 { firsts.push((rows[0].created_at.to_json(), rows[0].rowid, k, rows)) }
+      None => ()
+    }
+  }
+  let ordered = if firsts.length() > 1 {
+    readops_core::stable_sort(firsts, fn(a, b) -> Int { readops_core::time_row_cmp(a.0, a.1, b.0, b.1) })
+  } else {
+    firsts
+  }
+  let opened : Array[(String, Array[base_codec::Json])] = []
+  for p in ordered {
+    let items : Array[base_codec::Json] = []
+    for r in p.3 {
+      items.push(opened_json(r))
+    }
+    opened.push((p.2, items))
+  }
+  Ok((openers, opened))
+}
+
+/// The parents leading a chat that still waits, of every session (WAITING_LED_ALL_SQL, each as read): kept with the
+/// view where it stands, read again only once a write to `opened_chats` or to the watched columns of `sessions` moves it.
+pub fn waiting_led_all_cached(db : sql_db::Db) -> Result[Array[String], readops_core::ReadError] {
+  waiting_led_all_at(db, host_shim::now_ms())
+}
+
+fn waiting_led_all_read(db : sql_db::Db) -> Result[Array[String], readops_core::ReadError] {
+  let rows = match db.all(readops_core::WAITING_LED_ALL_SQL, []) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let out : Array[String] = []
+  for r in rows {
+    out.push(own_str(readops_core::js_text(readops_core::field(r, "parent"))))
+  }
+  Ok(out)
+}
+
+/// `waiting_led_all_cached` at `now_ms`.
+pub fn waiting_led_all_at(db : sql_db::Db, now_ms : Int64) -> Result[Array[String], readops_core::ReadError] {
+  let (base, moved, from) = match opened_view_for(db, now_ms) {
+    Ok((f, m, fr)) => (f, m, Some(fr))
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), false, None)
+    Err(None) => return waiting_led_all_read(db)
+  }
+  match base.waiting_led_all {
+    Some(kept) => {
+      let _ = OPENED_VIEW_HITS.fetch_add(1)
+      if moved && db.opened_view_cache_gens() == Some((base.gen, base.ring_seq)) {
+        opened_view_keep(db.path(), base, from)
+      }
+      return Ok(kept)
+    }
+    None => ()
+  }
+  let _ = OPENED_VIEW_FILLS.fetch_add(1)
+  let got = match waiting_led_all_read(db) {
+    Ok(a) => a
+    Err(e) => return Err(e)
+  }
+  let next = match from {
+    Some(_) if !moved => view_copy(base)
+    _ => base
+  }
+  let kept = OpenedViewFile::{ ..next, waiting_led_all: Some(got) }
+  if got.length() <= OPENED_VIEW_MAX_WAITING_LED && db.opened_view_cache_gens() == Some((kept.gen, kept.ring_seq)) {
+    opened_view_keep(db.path(), kept, from)
+  }
+  Ok(got)
+}

@@ -229,7 +229,7 @@ fn handle_model_server_ready_with(
   sid : String,
   res : Result[String, String],
   deliver_fn : (Array[String]) -> Unit,
-  post_notice_fn : (Int64, String) -> Unit,
+  post_notice_fn : (String, Int64, String) -> Unit,
 ) -> Unit {
   let waiting_keys : Array[String] = []
   for key in owner.model_servers.served_waiting.keys() {
@@ -262,21 +262,20 @@ fn handle_model_server_ready_with(
         let _ = owner.model_servers.served_sessions.remove(key)
         let _ = owner.model_servers.served_grants.remove(key)
         let _ = owner.model_servers.served_addresses.remove(key)
-        match db.first("SELECT id FROM threads WHERE home=?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(key)]) {
-          Ok(Some(r)) => match row_id(r, "id") {
-            Ok(tid) => post_notice_fn(tid, err_msg)
-            Err(_) => ()
-          }
+        // (said where the station's words for the session go, a platform's thread too: actor.ts `postNotice`, as
+        // session_actions.pion `session_notice_thread` finds it, never only the session's own still.fail chat)
+        match session_notice_thread(db, key) {
+          Ok(Some(tid)) => post_notice_fn(key, tid, err_msg)
           _ => ()
         }
-        match db.first("SELECT thread, n FROM deliveries WHERE session=?1 AND delivered_at IS NULL ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+        match db.first("SELECT thread, n FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL ORDER BY rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
           Ok(Some(r)) => match (r.get("thread"), r.get("n")) {
             (Some(th), Some(nn)) => {
               let newest = base_codec::json_stringify(base_codec::json_arr([
                 base_codec::json_arr([base_codec::json_bool(false), th, nn]),
                 base_codec::json_int64(0L),
               ]))
-              owner.failed_input.set(key, newest)
+              fail_input(owner, key, newest)
             }
             _ => ()
           }
@@ -308,7 +307,7 @@ fn handle_model_server_ready(
         Ok(_) => ()
       }
     },
-    fn(tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, tid, msg) },
+    fn(key : String, tid : Int64, msg : String) -> Unit { post_retry_failure_notice(w, db, key, tid, msg) },
   )
 }
 
@@ -375,13 +374,13 @@ fn profile_serving_view_json(p : base_codec::Json, lang : String) -> Option[base
 
 /// Builds `ProfileWork` for `POST /profiles/:id/check`, preserving `byPerson` so pressing Check
 /// starts or retries a station-served model server (`station/src/accounts/index.ts` `askedCheck`).
-fn profile_check_work_from_body(id : String, p : base_codec::Json, body : base_codec::Json, ticket : Int64, prev_check_json~ : String = "") -> ProfileWork {
+fn profile_check_work_from_body(id : String, p : base_codec::Json, body : base_codec::Json, ticket : Int64, prev_check_json~ : String = "", rediscover_decision~ : Bool = false) -> ProfileWork {
   let recheck = prop(body, "recheck") is Bool(true)
   let by_person = prop(body, "byPerson") is Bool(true)
   if by_person {
-    CheckAnyByPerson(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json)
+    CheckAnyByPerson(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json, rediscover_decision)
   } else {
-    CheckAny(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json)
+    CheckAny(id, base_codec::json_stringify(p), recheck, ticket, "", prev_check_json, rediscover_decision)
   }
 }
 
@@ -419,6 +418,8 @@ fn check_profile_with_quota_person(
   by_person : Bool,
   share~ : Option[host_upkeep::ShareHandle] = None,
   assets~ : String = "",
+  prev_check~ : Option[base_codec::Json] = None,
+  keep_models_on_codex_err~ : Bool = true,
 ) -> (base_codec::Json, Option[base_codec::Json]) {
   let lang = station_lang_code(w, data)
   check_profile_with_quota_person_with(
@@ -431,7 +432,8 @@ fn check_profile_with_quota_person(
       }
     },
     fn() -> (base_codec::Json, Option[base_codec::Json]) {
-      check_profile_with_quota(w, stop, data, prof, recheck, share=share, assets=assets)
+      let refresh = recheck || (by_person && field(prof, "runtime") == "acp")
+      check_profile_with_quota(w, stop, data, prof, refresh, share=share, assets=assets, prev_check=prev_check, keep_models_on_codex_err=keep_models_on_codex_err)
     },
   )
 }

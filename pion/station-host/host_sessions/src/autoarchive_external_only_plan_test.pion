@@ -1,0 +1,113 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn aa_eqp_details(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) {
+    Ok(r) => r
+    Err(e) => panic("eqp failed: " + e.message)
+  }
+  let mut out = ""
+  for r in rows {
+    let d = match sql_db::row_val(r, "detail") {
+      Str(s) => s
+      _ => ""
+    }
+    if out != "" { out = out + "\n" }
+    out = out + d
+  }
+  out
+}
+
+test "autoarchive(session_is_external_only): CROSS JOIN drives from thread_sessions_session with O(1) VM steps over 5000 chat threads" {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  match station_store::init_schema(db, 1) {
+    Ok(_) => ()
+    Err(e) => panic("init_schema: " + e.message)
+  }
+
+  let seed_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "WITH RECURSIVE cnt(x) AS (SELECT 0 UNION ALL SELECT x + 1 FROM cnt WHERE x < 4999) " +
+      "INSERT INTO threads(surface, channel, thread_ts, created_at) " +
+      "SELECT ?1, 'CHAT', 'bg-' || x, 1000 FROM cnt",
+      [base_codec::json_str(station_store::STILLFAIL_SURFACE)],
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES" +
+      "('s-ext', 'sl', 'thread', 'claude', 'cc', '/w/ext', 'tok-ext', 1000, 1000)," +
+      "('s-chat', 'ember', 'thread', 'claude', 'cc', '/w/chat', 'tok-chat', 1000, 1000)," +
+      "('s-mixed', 'sl', 'thread', 'claude', 'cc', '/w/mix', 'tok-mix', 1000, 1000)," +
+      "('s-none', 'ember', 'thread', 'claude', 'cc', '/w/none', 'tok-none', 1000, 1000)",
+    )?
+
+    let _ = t.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(10001, 'slack', 'C1', 'ext-1', 1000)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(10002, ?1, 'CHAT', 'chat-1', 1000)",
+      [base_codec::json_str(station_store::STILLFAIL_SURFACE)],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(10003, 'slack', 'C1', 'mix-sl', 1000)",
+      [],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(10004, ?1, 'CHAT', 'mix-ch', 1000)",
+      [base_codec::json_str(station_store::STILLFAIL_SURFACE)],
+    )?
+
+    let _ = t.exec(
+      "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES" +
+      "(10001, 's-ext', 'sl', 1000)," +
+      "(10002, 's-chat', 'ember', 1000)," +
+      "(10003, 's-mixed', 'sl', 1000)," +
+      "(10004, 's-mixed', 'ember', 1000)",
+    )?
+    Ok(())
+  })
+  debug_assert(seed_res.is_ok(), "seed 5000 chat threads and 4 target sessions")
+
+  let plan = aa_eqp_details(db, SESSION_EXTERNAL_ONLY_CHAT_SQL, [
+    base_codec::json_str("s-ext"),
+    base_codec::json_str(station_store::STILLFAIL_SURFACE),
+  ])
+  debug_assert(
+    plan.contains("SEARCH ts USING INDEX thread_sessions_session"),
+    "EQP must drive from thread_sessions_session, got: " + plan,
+  )
+  debug_assert(
+    !plan.contains("sqlite_autoindex_threads_1"),
+    "EQP must not invert join onto sqlite_autoindex_threads_1, got: " + plan,
+  )
+
+  let mut max_steps = 0
+  let mut observed_queries = 0
+  db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    observed_queries += 1
+    if vm_steps > max_steps { max_steps = vm_steps }
+  }))
+
+  let r_ext = session_is_external_only(db, base_codec::json_str("s-ext"))
+  let r_chat = session_is_external_only(db, base_codec::json_str("s-chat"))
+  let r_mixed = session_is_external_only(db, base_codec::json_str("s-mixed"))
+  let r_none = session_is_external_only(db, base_codec::json_str("s-none"))
+  db.set_query_observer(None)
+
+  debug_assert(match r_ext { Ok(true) => true; _ => false }, "slack-only session must be external_only=true")
+  debug_assert(match r_chat { Ok(false) => true; _ => false }, "chat-only session must be external_only=false")
+  debug_assert(match r_mixed { Ok(false) => true; _ => false }, "mixed slack+chat session must be external_only=false")
+  debug_assert(match r_none { Ok(false) => true; _ => false }, "session without threads must be external_only=false")
+  debug_assert(observed_queries >= 7, "query observer must record session_is_external_only queries")
+  debug_assert(
+    max_steps < 250,
+    "single-query VM steps must stay O(1) (< 250) with 5000 chat threads, got: " + max_steps.to_string(),
+  )
+
+  db.close()
+}

@@ -1,0 +1,81 @@
+import "base_codec"
+import "host_connects"
+
+// Direct writes tell the index after commit. They do not add a second member event.
+fn comma_thread_row(id : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", id)])
+}
+
+fn comma_session_row(key : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])
+}
+
+fn comma_inbound_rows(on_rows : Option[(Array[base_codec::Json]) -> Unit], thread : Int64, made : Array[String]) -> Unit {
+  if thread == 0L { return }
+  if let Some(tell) = on_rows {
+    let rows = [comma_thread_row(base_codec::json_int64(thread))]
+    for key in made { rows.push(comma_session_row(key)) }
+    tell(rows)
+  }
+}
+
+fn comma_sink(bridge : host_connects::CommaBridge) -> Option[(Array[base_codec::Json]) -> Unit] {
+  Some(fn(rows : Array[base_codec::Json]) -> Unit { bridge.nudge_rows(rows) })
+}
+
+// A write's rows go to members' streams and the Comma index together, through `MemberEvents::changed` (whose `on_rows`
+// is the index's nudge), never the index alone: a change told only to the index never reaches devices. With no events
+// wired (a test's owner) the index is nudged directly.
+fn told_rows(owner : TurnOwner, rows : Array[base_codec::Json]) -> Unit {
+  if rows.length() == 0 { return }
+  match owner.told {
+    Some(tell) => tell(rows)
+    None => owner.comma_bridge.nudge_rows(rows)
+  }
+}
+
+fn owner_rows_sink(owner : TurnOwner) -> Option[(Array[base_codec::Json]) -> Unit] {
+  Some(fn(rows : Array[base_codec::Json]) -> Unit { told_rows(owner, rows) })
+}
+
+// Thread-safe row sink for worker threads: routes SSE / Comma row notifications
+// back onto the sessions actor thread via `Request::ToldRows`.
+fn mailbox_rows_sink(box : host_runtime::Mailbox[Request]) -> Option[(Array[base_codec::Json]) -> Unit] {
+  Some(fn(rows : Array[base_codec::Json]) -> Unit {
+    if rows.length() == 0 { return }
+    if box.try_send(Request::ToldRows(base_codec::json_stringify(base_codec::json_arr(rows)))) { wake() }
+  })
+}
+
+fn events_rows_sink(events : MemberEvents) -> Option[(Array[base_codec::Json]) -> Unit] {
+  Some(fn(rows : Array[base_codec::Json]) -> Unit { events.changed(rows) })
+}
+
+// Rows told where `on_rows` says, or to the index alone where nothing does (a test's caller with no events).
+fn rows_or_index(on_rows : Option[(Array[base_codec::Json]) -> Unit], bridge : host_connects::CommaBridge, rows : Array[base_codec::Json]) -> Unit {
+  if rows.length() == 0 { return }
+  match on_rows {
+    Some(tell) => tell(rows)
+    None => bridge.nudge_rows(rows)
+  }
+}
+
+// The opener `parent` here told of chat `child` it opened on `child_station` ("" here) at `at` (store.ts `insertOpened`).
+fn opened_mark_row(child_station : String, child : String, parent : String, title : base_codec::Json, at : Int64) -> base_codec::Json {
+  let opened = base_codec::json_obj([
+    ("childStation", base_codec::json_str(child_station)), ("child", base_codec::json_str(child)), ("parent", base_codec::json_str(parent)),
+    ("title", title), ("openerTitle", base_codec::json_null()), ("createdAt", base_codec::json_int64(at)),
+  ])
+  base_codec::json_obj([("type", base_codec::json_str("chatMark")), ("thread", base_codec::json_null()), ("session", base_codec::json_str(parent)), ("opened", opened)])
+}
+
+fn told_thread_row(said : base_codec::Json) -> base_codec::Json {
+  let fields = [("type", base_codec::json_str("thread")), ("id", prop(said, "id"))]
+  match prop(said, "entries") {
+    base_codec::Json::Arr(es) if es.length() > 0 => fields.push(("entries", base_codec::json_arr(es)))
+    _ => ()
+  }
+  if let Some(closed) = base_codec::json_get(said, "closed") { fields.push(("closed", closed)) }
+  if prop(said, "quiet") is base_codec::Json::Bool(true) { fields.push(("quiet", base_codec::json_bool(true))) }
+  base_codec::json_obj(fields)
+}

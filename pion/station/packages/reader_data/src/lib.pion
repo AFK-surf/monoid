@@ -14,7 +14,7 @@ import "sql_db"
 import "sqlite_ffi"
 
 /// Result of a single read operation inside a snapshot: either a `base_codec::Json` value
-/// or a lossless pre-serialized JSON string (used by `policyChecks` and `usage` to preserve
+/// or a lossless pre-serialized JSON string (used by `usage` to preserve
 /// lone surrogates, JS numeric-key ordering, and exact formatting without lossy roundtrip).
 pub enum ReadResult {
   JsonVal(base_codec::Json)
@@ -39,12 +39,14 @@ pub struct Reader {
   pub data : String
   pub sep : String
   pub state : readops_core::ReaderState
+  pub memory_cache : readops_local::MemoryCache
 }
 
 pub fn Reader::new(
   client : builders_core::ShellClient,
   data : String,
   sep : String,
+  memory_cache : Option[readops_local::MemoryCache] = None,
 ) -> Reader {
   Reader::{
     client: client,
@@ -54,6 +56,10 @@ pub fn Reader::new(
     data: data,
     sep: sep,
     state: readops_core::ReaderState::new(client, sep),
+    memory_cache: match memory_cache {
+      Some(c) => c
+      None => readops_local::MemoryCache::new()
+    },
   }
 }
 
@@ -74,15 +80,15 @@ pub fn Reader::close(self : Reader) -> Unit {
   }
 }
 
-/// The 55 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
-let MOVED_OPS : Array[String] = [
+/// The 54 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
+let MOVED_OPS : ImmArray[String] = [
   "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard",
   "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid",
   "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork",
-  "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
+  "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
   "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
   "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
-  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
+  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageRecap", "usageWorkload",
   "outflowUsage", "timeline", "transcriptState", "tailRead", "sessionPlace", "internalCardEditPage",
   "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours", "changed",
 ]
@@ -94,6 +100,38 @@ pub fn moved(op : String) -> Bool {
     }
   }
   false
+}
+
+/// Forward a non-null outer `"now"` into `changed`'s inner `args` only when inner `args` is `null`
+/// or an object whose `"now"` is omitted or `null` (an existing non-null inner `"now"` wins, and
+/// non-object inner `args` such as arrays/scalars pass through unchanged).
+fn changed_inner_args(args : base_codec::Json) -> base_codec::Json {
+  let inner_args = readops_core::json_val_or_null(args, "args")
+  match readops_core::json_val(args, "now") {
+    Some(now) if !(now is base_codec::Json::Null) => match inner_args {
+      base_codec::Json::Obj(fs) => match readops_core::json_val(inner_args, "now") {
+        None => {
+          let out = fs.copy()
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        Some(base_codec::Json::Null) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for i in 0..<fs.length() {
+            if fs[i].0 != "now" {
+              out.push(fs[i])
+            }
+          }
+          out.push(("now", now))
+          base_codec::json_obj(out)
+        }
+        _ => inner_args
+      }
+      base_codec::Json::Null => base_codec::json_obj([("now", now)])
+      _ => inner_args
+    }
+    _ => inner_args
+  }
 }
 
 /// Replace/set `"args"` on an `ask` JSON object for `changed` inner dispatch.
@@ -122,11 +160,32 @@ pub fn Reader::db_now(self : Reader) -> Result[sql_db::Db, readops_core::ReadErr
     None => {
       match sql_db::Db::attach(self.db_path, wait_ms=5000) {
         Ok(d) => {
+          // (a page cache and temporary b-trees for reads, within their budget: `sql_db::READ_CONN_PRAGMAS`)
+          match d.set_read_pragmas() {
+            Ok(_) => ()
+            Err(e) => {
+              d.close()
+              return Err(readops_core::ReadError::Sql(e))
+            }
+          }
           self.reading = Some(d)
           Ok(d)
         }
         Err(e) => Err(readops_core::ReadError::Sql(e))
       }
+    }
+  }
+}
+
+fn Reader::writer_now(self : Reader) -> Result[sql_db::Db, readops_core::ReadError] {
+  match self.writer {
+    Some(d) => Ok(d)
+    None => match sql_db::Db::attach(self.db_path, wait_ms=0) {
+      Ok(d) => {
+        self.writer = Some(d)
+        Ok(d)
+      }
+      Err(e) => Err(readops_core::ReadError::Sql(e))
     }
   }
 }
@@ -139,25 +198,17 @@ pub fn Reader::checkpoint(
   self : Reader,
   hard : Bool = false,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
-  let db = match self.writer {
-    Some(d) => d
-    None => {
-      match sql_db::Db::attach(self.db_path, wait_ms=0) {
-        Ok(d) => {
-          self.writer = Some(d)
-          d
-        }
-        Err(e) => return Err(readops_core::ReadError::Sql(e))
-      }
-    }
+  let db = match self.writer_now() {
+    Ok(d) => d
+    Err(e) => return Err(e)
   }
   let rows_res = if hard {
-    match db.exec("PRAGMA busy_timeout = 1000") {
+    match db.set_busy_timeout_ms(1000) {
       Ok(_) => ()
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }
     let done = db.all_ordered("PRAGMA wal_checkpoint(TRUNCATE)", [])
-    match db.exec("PRAGMA busy_timeout = 0") {
+    match db.set_busy_timeout_ms(0) {
       Ok(_) => done
       Err(reset_err) => {
         db.close()
@@ -179,7 +230,7 @@ pub fn Reader::checkpoint(
 }
 
 /// Execute one read inside an already-opened snapshot transaction, returning either
-/// `ReadResult::JsonVal` or lossless `ReadResult::PreSerialized` (`policyChecks`, `usage`).
+/// `ReadResult::JsonVal` or lossless `ReadResult::PreSerialized` (`usage`).
 pub fn Reader::answer_in_result(
   self : Reader,
   db : sql_db::Db,
@@ -189,12 +240,6 @@ pub fn Reader::answer_in_result(
 ) -> Result[ReadResult, readops_core::ReadError] {
   let args = readops_core::json_val_or_null(ask, "args")
   match op {
-    "policyChecks" => {
-      match readops_core::policy_checks_json_str(db, args) {
-        Ok(s) => Ok(ReadResult::PreSerialized(s))
-        Err(e) => Err(e)
-      }
-    }
     "usage" => {
       match readops_usage::usage_page_json_str(db, self.state, self.data, ask) {
         Ok(s) => Ok(ReadResult::PreSerialized(s))
@@ -229,7 +274,7 @@ pub fn Reader::answer_in_result(
 }
 
 /// Internal read dispatcher inside an already-opened snapshot transaction for `base_codec::Json` ops
-/// (used by `answer_in_result` and `changed` recursion; lossless `policyChecks` / `usage` are
+/// (used by `answer_in_result` and `changed` recursion; lossless `usage` is
 /// handled directly by `answer_in_result` without any lossy re-parse).
 fn Reader::answer_in(
   self : Reader,
@@ -253,11 +298,10 @@ fn Reader::answer_in(
     "openedChatSaid" => readops_core::opened_chat_said(db, args)
     "widgetState" => readops_core::widget_state(db, args)
     "transcriptFile" => readops_core::transcript_file(db, self.state, self.data, args)
-    "memory" => readops_local::memory(self.client, self.data, self.sep, args)
+    "memory" => readops_local::memory_cached(self.memory_cache, self.client, self.data, self.sep, args)
     "machineSessions" => readops_local::machine_sessions(db, self.client, self.sep, args)
     "machineSession" => readops_local::machine_session(db, self.client, self.sep, args)
     "sessionsAtWork" => readops_core::sessions_at_work(db, args)
-    "policyChecks" => Err(readops_core::ReadError::App("use answer_in_result for lossless policyChecks"))
     "recentConnectPeople" => readops_core::recent_connect_people(db, args)
     "usageTurns" => readops_local::usage_turns(db, args)
     "usageCalls" => readops_local::usage_calls(db, args)
@@ -268,7 +312,13 @@ fn Reader::answer_in(
     "searchChatList" => readops_chats::search_chat_list(db, args)
     "threadList" => readops_chats::thread_list(db)
     "sharedOf" => readops_chats::shared_of(db, self.client, self.data, self.sep, ask)
-    "sharedChats" => readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+    "sharedChats" => {
+      let result = readops_chats::shared_chats(db, self.client, self.data, self.sep, ask)
+      match result {
+        Ok(rows) if readops_core::json_val(args, "slim") is Some(base_codec::Json::Bool(true)) => Ok(readops_core::shared_slim_list(rows))
+        _ => result
+      }
+    }
     "chatMarks" => readops_views::chat_marks(db, self.client, self.data, self.sep, ask)
     "entries" => readops_views::thread_entries(db, self.client, self.data, self.sep, ask)
     "letters" => readops_views::thread_letters(db, self.client, self.data, self.sep, ask)
@@ -285,6 +335,7 @@ fn Reader::answer_in(
     "openJobs" => readops_views::open_jobs(db, self.client, self.data, self.sep, signals, ask)
     "resourceChats" => readops_views::resource_chats(db, self.client, self.data, self.sep, ask)
     "usage" => Err(readops_core::ReadError::App("use answer_in_result for lossless usage"))
+    "usageRecap" => readops_usage::usage_recap_json(db, self.state, self.data, ask)
     "outflowUsage" => readops_usage::outflow_usage(db, self.state, self.data, ask)
     "timeline" => readops_local::timeline(db, self.state, self.data, ask)
     "transcriptState" => readops_local::transcript_state(db, self.state, self.data, args)
@@ -299,7 +350,7 @@ fn Reader::answer_in(
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
           if list == "chats" || list == "sharedChats" || list == "sessions" || list == "threads" {
-            let inner_args = readops_core::json_val_or_null(args, "args")
+            let inner_args = changed_inner_args(args)
             let inner = with_inner_args(ask, inner_args)
             match self.answer_in(db, list, inner, signals) {
               Ok(list_val) => {
@@ -327,7 +378,7 @@ fn Reader::answer_in(
                     Some(rs) => readops_core::sorted_runtimes_csv(rs)
                     None => ""
                   }
-                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, lang + "\u{0}" + rt_csv, sql_db::stringify_json(projected_list)))
+                  signals.shared_etag = Some(readops_core::s1a_etag("shared", viewer, readops_core::shared_scope(lang, rt_csv, readops_core::json_val(inner_args, "slim") is Some(base_codec::Json::Bool(true))), sql_db::stringify_json(projected_list)))
                 }
                 Ok(readops_core::changed_of(list, list_val, args))
               }
@@ -344,7 +395,8 @@ fn Reader::answer_in(
   }
 }
 
-/// Ensure the lazy read connection is attached (`wait_ms=5000`), apply `ask.catalog` if present
+/// Learn the maps of Node's an ask gives (`ReaderState::learn_known`), ensure the lazy read connection is attached
+/// (`wait_ms=5000`), apply `ask.catalog` if present
 /// BEFORE `BEGIN` (retaining it even if the read errors), then execute `answer_in_result` inside
 /// `sql_db::Db::read_snapshot_err`.
 pub fn Reader::read_result(
@@ -353,6 +405,9 @@ pub fn Reader::read_result(
   ask : base_codec::Json,
   signals : readops_core::ReadSignals,
 ) -> Result[ReadResult, readops_core::ReadError] {
+  // What Node keeps of the station (names, processes, client keys), learned first, before anything can fail: Node
+  // gives each only as it changes (station/src/read/pool.ts `give`), so a read leaving one out reads it as held.
+  let ask = self.state.learn_known(ask)
   let db = match self.db_now() {
     Ok(d) => d
     Err(e) => return Err(e)
@@ -369,7 +424,7 @@ pub fn Reader::read_result(
 }
 
 /// Execute a read in a snapshot and serialize its response to wire JSON text (preserving
-/// lossless pre-serialized responses for `policyChecks` and `usage`).
+/// lossless pre-serialized responses for `usage`).
 pub fn Reader::read_text(
   self : Reader,
   op : String,
@@ -385,7 +440,7 @@ pub fn Reader::read_text(
 
 /// Lossless read entrypoint for `W7-G` (`--serve`): executes `op` in a read snapshot,
 /// discards `ReadSignals` (not used by `--serve`), and returns the exact wire JSON string
-/// without any lossy re-parse of `policyChecks` or `usage`.
+/// without any lossy re-parse of `usage`.
 pub fn Reader::read_text_for_serve(
   self : Reader,
   op : String,
@@ -459,15 +514,19 @@ pub fn classify_ask(line : String) -> AskKind {
 fn cold_connection(db : Option[sql_db::Db]) -> Unit {
   match db {
     Some(d) => {
-      let _ = d.exec("PRAGMA cache_size = -1048576")
-      let _ = d.exec("PRAGMA shrink_memory")
+      let _ = d.set_cache_size_kib(1048576)
+      d.release_memory()
     }
     None => ()
   }
 }
 
 pub fn Reader::answer(self : Reader, line : String) -> Answer {
-  match classify_ask(line) {
+  self.answer_kind(classify_ask(line))
+}
+
+fn Reader::answer_kind(self : Reader, kind : AskKind) -> Answer {
+  match kind {
     AskKind::ErrStatus(id, status, err) => Answer::ErrStatus(id, status, err)
     AskKind::Checkpoint(id, hard) => {
       match self.checkpoint(hard=hard) {
@@ -495,6 +554,27 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
   }
 }
 
+// Only the stdio loop measures a lazy open. A failed attach is the answer to this request.
+fn Reader::data_answer(self : Reader, kind : AskKind, attach_us : Array[Int64]) -> Answer {
+  attach_us[0] = -1L
+  match kind {
+    AskKind::Moved(id, _, _) if self.reading.is_none() => {
+      let began = clock_monotonic_us()
+      let db = self.db_now()
+      attach_us[0] = clock_monotonic_us() - began
+      if db is Err(e) { return Answer::ErrStatus(id, 500, readops_core::read_error_message(e)) }
+    }
+    AskKind::Checkpoint(id, _) if self.writer.is_none() => {
+      let began = clock_monotonic_us()
+      let db = self.writer_now()
+      attach_us[0] = clock_monotonic_us() - began
+      if db is Err(e) { return Answer::ErrStatus(id, 500, readops_core::read_error_message(e)) }
+    }
+    _ => ()
+  }
+  self.answer_kind(kind)
+}
+
 /// Write an `Answer` to stdout using `sql_db::stringify_json` + `host_shim::write_stdout_frame_header_json`
 /// for text responses (`bytes` last, MB-aligned numeric `id` formatting, header U+2028/U+2029 escaped,
 /// raw UTF-8 body bytes untouched) and `client.say_line` for error responses (`main.mbt:106-116`).
@@ -502,12 +582,25 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
 pub let READ_SLOW_US : Int64 = 200000L
 
 pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : String = "") -> Bool {
-  let with_sql = fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+  say_data_answer(client, ans, sql, -1L, -1L, -1L)
+}
+
+// Build the same header for stdout on success and for the refusal line on failure.
+// A success carries its UTF-8 byte count last, including for an empty body.
+fn data_header(
+  ans : Answer, bytes : Int, sql : String,
+  took_us : Int64, cpu_us : Int64, attach_us : Int64,
+) -> base_codec::Json {
+  let add_details = fn(fields : Array[(String, base_codec::Json)]) -> Unit {
     if sql != "" { fields.push(("sql", base_codec::json_str(sql))) }
+    if took_us >= READ_SLOW_US {
+      fields.push(("readerUs", base_codec::json_int64(took_us)))
+      if cpu_us >= 0L { fields.push(("readerCpuUs", base_codec::json_int64(cpu_us))) }
+      if attach_us >= 0L { fields.push(("attachUs", base_codec::json_int64(attach_us))) }
+    }
   }
   match ans {
-    Answer::OkText(id, text, prep_up, prep_ws, shared_etag) => {
-      let body = text.to_bytes()
+    Answer::OkText(id, _, prep_up, prep_ws, shared_etag) => {
       let head : Array[(String, base_codec::Json)] = [("id", id)]
       match prep_up {
         Some(session) => head.push(("prepareUpJobs", base_codec::json_str(session)))
@@ -520,16 +613,14 @@ pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : Strin
         Some(tag) => head.push(("etag", base_codec::json_str(tag)))
         None => ()
       }
-      with_sql(head)
-      head.push(("bytes", base_codec::json_int(body.length())))
-      let header_json = sql_db::stringify_json(base_codec::json_obj(head))
-      host_shim::write_stdout_frame_header_json(header_json, body)
+      add_details(head)
+      head.push(("bytes", base_codec::json_int(bytes)))
+      base_codec::json_obj(head)
     }
     Answer::ErrStatus(id, status, err) => {
       let fields = [("id", id), ("status", base_codec::json_int(status)), ("error", base_codec::json_str(err))]
-      with_sql(fields)
-      let obj = base_codec::json_obj(fields)
-      client.say_line(sql_db::stringify_json(obj))
+      add_details(fields)
+      base_codec::json_obj(fields)
     }
     // (Node passes the code on as `errorCode`: station/src/read/pool.ts)
     Answer::ErrCoded(id, status, err, code) => {
@@ -539,34 +630,64 @@ pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : Strin
         base_codec::Json::Obj(_) => fields.push(("errorCode", code))
         _ => ()
       }
-      with_sql(fields)
-      let obj = base_codec::json_obj(fields)
-      client.say_line(sql_db::stringify_json(obj))
+      add_details(fields)
+      base_codec::json_obj(fields)
     }
   }
 }
 
+fn say_data_answer(
+  client : builders_core::ShellClient, ans : Answer, sql : String,
+  took_us : Int64, cpu_us : Int64, attach_us : Int64,
+) -> Bool {
+  match ans {
+    Answer::OkText(_, text, _, _, _) => {
+      let body = text.to_bytes()
+      let head = data_header(ans, body.length(), sql, took_us, cpu_us, attach_us)
+      host_shim::write_stdout_frame_header_json(sql_db::stringify_json(head), body)
+    }
+    _ => client.say_line(sql_db::stringify_json(data_header(ans, 0, sql, took_us, cpu_us, attach_us)))
+  }
+}
+
+// A hard checkpoint can close its writer while restoring the timeout. Read these
+// slots after the answer so a closed writer cannot be attributed to the read connection.
+fn data_connection[T](kind : AskKind, reading : Option[T], writer : Option[T]) -> Option[T] {
+  match kind {
+    AskKind::Moved(_, _, _) => reading
+    AskKind::Checkpoint(_, _) => writer
+    _ => None
+  }
+}
+
+fn data_ready() -> base_codec::Json {
+  base_codec::json_obj([
+    (
+      "ready",
+      base_codec::json_obj([
+        ("loadedMs", base_codec::json_int(0)),
+        ("openedMs", base_codec::json_int(0)),
+        ("slowUs", base_codec::json_int64(READ_SLOW_US)),
+      ]),
+    ),
+  ])
+}
+
 /// Main entrypoint for `stillfail-pion --data <dir> [--sep <sep>]` (`main.mbt:1260-1271`).
 pub fn run_data(data : String, sep : String) -> Int {
+  // Standalone pion-reader subprocess serves an out-of-process Node writer whose commits do not move this process's write generations.
+  readops_chats::set_search_chats_cache_off(true)
   let shell_dir = data + "/shell"
   if !host_shim::start(shell_dir, true) {
     return 1
   }
   let client = builders_core::ShellClient::new()
   let reader = Reader::new(client, data, sep)
-  let ready = base_codec::json_obj([
-    (
-      "ready",
-      base_codec::json_obj([
-        ("loadedMs", base_codec::json_int(0)),
-        ("openedMs", base_codec::json_int(0)),
-      ]),
-    ),
-  ])
-  if !client.say_line(sql_db::stringify_json(ready)) {
+  if !client.say_line(sql_db::stringify_json(data_ready())) {
     reader.close()
     return 1
   }
+  let attach_us = [-1L]
   let mut write_failed = false
   while true {
     match client.next_line() {
@@ -574,22 +695,19 @@ pub fn run_data(data : String, sep : String) -> Int {
       Some(line) => {
         if line != "" {
           let t0 = clock_monotonic_us()
-          let ans = reader.answer(line)
+          let cpu0 = sql_db::thread_cpu_ns()
+          let kind = classify_ask(line)
+          let ans = reader.data_answer(kind, attach_us)
           let took = clock_monotonic_us() - t0
-          // (the statements of the read's own connection, never another's)
-          let sql = if took >= READ_SLOW_US {
-            match reader.reading {
-              Some(db) => db.turn_line(took)
-              None =>
-              match reader.writer {
-                Some(db) => db.turn_line(took)
-                None => ""
-              }
-            }
-          } else {
-            ""
+          let mut sql = ""
+          let mut cpu_us = -1L
+          if took >= READ_SLOW_US {
+            let cpu1 = sql_db::thread_cpu_ns()
+            if cpu0 > 0L && cpu1 >= cpu0 { cpu_us = (cpu1 - cpu0) / 1000L }
+            let db = data_connection(kind, reader.reading, reader.writer)
+            if db is Some(d) { sql = d.turn_line(took) }
           }
-          if !say_answer(client, ans, sql=sql) {
+          if !say_data_answer(client, ans, sql, took, cpu_us, attach_us[0]) {
             write_failed = true
             break
           }

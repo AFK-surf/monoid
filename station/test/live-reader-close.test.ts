@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { LiveHub } from "../src/sessions/live.ts";
+import { readerSkip } from "./prereq.ts";
 
-const skip = pionBinary() === null ? "the reader is not built here" : false;
+const skip = readerSkip(pionBinary(), "the reader is not built here");
 const said = (text: string, id: string) =>
   `${JSON.stringify({ type: "assistant", timestamp: "2026-11-16T00:00:00Z", message: { id, content: [{ type: "text", text }] } })}\n`;
 

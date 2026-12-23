@@ -1,10 +1,9 @@
-// Waiting, drawn one way everywhere (sf/waiting.mbt). Three kinds:
+// Waiting, drawn one way everywhere (sf/waiting.mbt). Two kinds:
 // - a page or list read for the first time: `Waiting`, what will come drawn as it will be, by its own parts, of made-up
 //   words, in its bones (`Bones`: its words bars, its pictures and icons shapes, its outline its own), breathing, no
 //   words (the page's frame, its bar, title and composer, drawn as ever around it); what could not be read said over
 //   them in red;
-// - a row or button at work: `Spinner` in its place (DoingMark where it is a core call), in one of two sizes;
-// - what has a size on its way (a file, an update): `Progress`.
+// - a row or button at work: `Spinner` in its place (DoingMark where it is a core call), in one of two sizes.
 // Words (a pill, a line) come only after a moment (LATER_MS), so what is there at once shows none; what failed says so
 // at once, in red.
 import { forwardRef, useContext, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "preact/compat";
@@ -131,15 +130,5 @@ export function Waiting({ sample, text, error, note, fill = false, children }: {
       {children}
       <Bones still={!reading} fill={fill}>{sample}</Bones>
     </div>
-  );
-}
-
-/** How much has come of what has a size (0…1), or a bar that sweeps while that is not known (`part` null). */
-export function Progress({ part, label, className }: { part: number | null; label?: string; className?: string }) {
-  return (
-    <span className={className ? `${css.track} ${className}` : css.track} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100}
-      aria-valuenow={part === null ? undefined : Math.round(part * 100)}>
-      <span className={css.progress} style={part === null ? undefined : { width: `${Math.min(1, Math.max(0, part)) * 100}%` }} data-unknown={part === null || undefined} />
-    </span>
   );
 }

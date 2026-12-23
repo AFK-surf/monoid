@@ -5,7 +5,7 @@ import { type Json, STILLFAIL_SURFACE } from "./rows.ts";
 import { usageTotalsComplete } from "./usage-totals-source.ts";
 import { usageCompactionsReady } from "./usage-compactions.ts";
 import { type ContextSnapshot, hasCompactUsage, noteCompactContexts, compactContexts, seedCompactContext } from "./usage-compact.ts";
-import { usage15mQuery, usage15mSince } from "./usage-15m.ts";
+import { type UsageGroup, usage15mGroups, usage15mSince } from "./usage-15m.ts";
 
 /// A model call read from a transcript (or a turn's calls, told at once: `calls` of them). Tokens as the provider bills
 /// them. `context`: of a main-thread call, what its session's context held after it (null: not told); `window`: the
@@ -27,12 +27,7 @@ export type UsageFor = { turn: string | null; person: string | null; thread: num
 /// A turn as usage takes it: when it started, and whom it worked for.
 export type UsageTurn = { id: string; startedAt: number; of: UsageFor };
 
-/// The calls of one day (in the asker's time zone) for one thread, person, profile and model, added up.
-export type UsageGroup = {
-  day: string; session: string; thread: number | null; person: string | null; profile: string | null; runtime: string;
-  model: string | null; fast: boolean; calls: number; input: number; cacheRead: number; cacheWrite: number;
-  cacheWriteLong: number; output: number;
-};
+export type { UsageGroup } from "./usage-15m.ts";
 
 /// Stands for i64::MIN as a turn's start: before every call.
 const EARLIEST = Number.MIN_SAFE_INTEGER;
@@ -47,7 +42,7 @@ export function installUsageCounter(db: DatabaseSync, now: number): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec("CREATE TABLE IF NOT EXISTS usage_counter (id INTEGER PRIMARY KEY CHECK (id = 1), since INTEGER NOT NULL, through INTEGER NOT NULL)");
-    db.prepare("INSERT OR IGNORE INTO usage_counter VALUES (1, ?, ?)").run(now, now);
+    db.prepare("INSERT OR IGNORE INTO usage_counter (id, since, through) VALUES (1, ?, ?)").run(now, now);
     const current = columnsOf();
     if (!current.has("counter_cutoff")) db.exec("ALTER TABLE usage_files ADD COLUMN counter_cutoff INTEGER");
     if (!current.has("counter_anchor")) db.exec("ALTER TABLE usage_files ADD COLUMN counter_anchor TEXT");
@@ -114,8 +109,11 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
        ${compact ? "" : `ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), ${GEN_GROWN}`}`,
     );
     const known = db.prepare("SELECT output, gen_ms FROM usage WHERE id = ?");
-    const grow = compact ? db.prepare(`UPDATE usage SET output = MAX(output, ?1), ${GEN_GROWN.replaceAll("excluded.output", "?1").replaceAll("excluded.gen_ms", "?3")}
-      WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)`) : null;
+    // A call recorded before grows in place on every store: an upsert's INSERT would run usage_cache_dirty_replace
+    // (BEFORE INSERT, before its conflict is found) and note the session to be made again whole for columns the cache
+    // statistic never reads (usage-cache.ts).
+    const grow = db.prepare(`UPDATE usage SET output = MAX(output, ?1), ${GEN_GROWN.replaceAll("excluded.output", "?1").replaceAll("excluded.gen_ms", "?3")}
+      WHERE id = ?2 AND (output < ?1 OR gen_ms < ?3)`);
     for (const [c, of] of calls) {
       const was = known.get(c.id) as { output: number; gen_ms: number } | undefined;
       const genMs = c.genMs ?? 0;
@@ -129,7 +127,7 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
         seeded = true;
         if (usageTotalsComplete(db, file.session)) snapshot = seedCompactContext(db, file.session);
       }
-      if (was !== undefined && grow !== null) grow.run(c.output, c.id, genMs);
+      if (was !== undefined) grow.run(c.output, c.id, genMs);
       else insert.run(
         c.id, c.at, file.session, of.turn, of.thread, of.person, of.profile, runtime, c.model, c.subagent ? 1 : 0, c.fast ? 1 : 0,
         c.input, c.cacheRead, c.cacheWrite, c.cacheWriteLong, c.output, c.calls, c.context, c.window, genMs,
@@ -152,10 +150,15 @@ export function recordUsage(db: DatabaseSync, path: string, file: UsageFile, run
   return added;
 }
 
-/// The turns running, then those ended since `?` (usageActiveSessions).
-export const ACTIVE_SESSIONS = "SELECT session_key FROM turns WHERE ended_at IS NULL UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?";
+/// The turns running, then those ended since `?1` (usageActiveSessions). A turn never ended counts only while its
+/// session runs or it began since `?1`: one a stopped or archived session left open (a crash, an old station) would
+/// otherwise bring its session, and every transcript of its runtimes in every profile's home, into every read.
+export const ACTIVE_SESSIONS = `SELECT t.session_key FROM turns t JOIN sessions s ON s.key = t.session_key
+  WHERE t.ended_at IS NULL AND (s.running = 1 OR t.started_at >= ?1)
+  UNION ALL SELECT session_key FROM turns WHERE ended_at >= ?1`;
 
-/// usage_active_sessions: sessions whose transcripts may have grown since `since`: a turn running, or ended since then.
+/// usage_active_sessions: sessions whose transcripts may have grown since `since`: a turn running (its session running,
+/// or the turn begun since then), or ended since then.
 export function usageActiveSessions(db: DatabaseSync, since: number): string[] {
   // Each half by the index on when turns ended, the sessions made distinct here: asked as one OR, or as a UNION or a
   // DISTINCT, the station's SQLite (node's, 3.53; not the sqlite3 command's) answers it in order of session by reading
@@ -258,8 +261,7 @@ export function usageGroupOf(r: Json): UsageGroup {
 /// usage_groups: the calls from `from` until `to` (ms), added up by day in the asker's time zone (`utcOffsetMin`) and
 /// by thread, person, profile and model, from their quarters (store/usage-15m.ts).
 export function usageGroups(db: DatabaseSync, from: number, to: number, utcOffsetMin: number): UsageGroup[] {
-  const query = usage15mQuery(BigInt(Math.trunc(from)), BigInt(Math.trunc(to)), BigInt(Math.trunc(utcOffsetMin)), null);
-  return query === null ? [] : (db.prepare(query.sql).all(...query.args) as Json[]).map(usageGroupOf);
+  return usage15mGroups(db, BigInt(Math.trunc(from)), BigInt(Math.trunc(to)), BigInt(Math.trunc(utcOffsetMin)), null);
 }
 
 /// A session's calls, added up by model (its day, thread, person and profile left empty): what its execution details

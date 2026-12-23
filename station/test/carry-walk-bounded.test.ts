@@ -13,9 +13,10 @@ import { type CarriedFile, type CarryIndex, type Gathered, inProgram } from "../
 import { gather, linesOf } from "./carry-reference.ts";
 import { Store } from "../src/store/store.ts";
 import { HOME, chat, dataDir } from "./replica-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 type Json = any;
-const skip = pionBinary() === null ? "the station's reader is not built here" : false;
+const skip = readerSkip(pionBinary(), "the station's reader is not built here");
 
 /// Every file a gathering's lists name.
 function listedOf(g: Gathered): CarriedFile[] {

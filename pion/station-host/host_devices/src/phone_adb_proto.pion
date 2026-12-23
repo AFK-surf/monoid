@@ -309,13 +309,17 @@ fn path_is_file(p : String) -> Bool {
 
 fn adb_windows(os : String) -> Bool { os == "win32" }
 
+fn adb_path_entry(entry : String, windows : Bool) -> String {
+  let raw = entry.trim()
+  if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+    raw.slice(1, raw.length() - 1).trim()
+  } else { raw }
+}
+
 fn adb_path_binary(path : String, windows : Bool, exists : (String) -> Bool) -> Option[String] {
   let binary = if windows { "adb.exe" } else { "adb" }
   for dir in path.split(if windows { ";" } else { ":" }) {
-    let raw = dir.trim()
-    let folder = if windows && raw.length() >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
-      raw.slice(1,raw.length()-1)
-    } else { raw }
+    let folder = adb_path_entry(dir, windows)
     if folder != "" {
       let file = folder+"/"+binary
       if exists(file) { return Some(file) }
@@ -329,16 +333,16 @@ fn adb_path_binary(path : String, windows : Bool, exists : (String) -> Bool) -> 
 pub fn find_adb_bin(w : World) -> Option[String] {
   let windows = adb_windows(station_sys::os_name())
   let name = if windows { "adb.exe" } else { "adb" }
-  match env_get(w, "STILLFAIL_ADB") {
+  match device_env_get(w, "STILLFAIL_ADB") {
     Some(p) if p.trim() != "" => {
       if path_is_file(p.trim()) { return Some(p.trim()) }
       return None
     }
     _ => ()
   }
-  if let Some(file) = adb_path_binary(env_get(w,"PATH").unwrap_or(""),windows,path_is_file) { return Some(file) }
+  if let Some(file) = adb_path_binary(device_env_get(w, "PATH").unwrap_or(""),windows,path_is_file) { return Some(file) }
   for env_key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-    match env_get(w, env_key) {
+    match device_env_get(w, env_key) {
       Some(root) if root.trim() != "" => {
         let cand = root.trim() + "/platform-tools/" + name
         if path_is_file(cand) { return Some(cand) }
@@ -347,7 +351,7 @@ pub fn find_adb_bin(w : World) -> Option[String] {
     }
   }
   if windows {
-    if let Some(local) = env_get(w,"LOCALAPPDATA") {
+    if let Some(local) = device_env_get(w, "LOCALAPPDATA") {
       let candidate = local + "/Android/Sdk/platform-tools/" + name
       if path_is_file(candidate) { return Some(candidate) }
     }

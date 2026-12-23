@@ -1209,7 +1209,7 @@ fn ClientCore::tofu_wal_migrate_k(self : ClientCore, sub : String, ok : () -> Bo
 fn ClientCore::tofu_wal_orphan(self : ClientCore, w : base_codec::Json) -> Bool {
   let ws = vj_text(w, "ws")
   ws.length() > 0 && self.membership.cloud_commit_seq() > 0L && !self.membership.known_workspaces().contains(ws) &&
-  !self.membership.has_pending_auth_confirm(ws)
+  !self.workspace_cloud_confirm_pending(ws)
 }
 
 /// What a set-up's record left (`setup`'s and `setupPreview`'s first step; `deep` false: `confirmRecovery`'s, the

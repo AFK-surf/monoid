@@ -1,0 +1,599 @@
+// R16 unit, invalidation, read-replay, and byte-for-byte SHA-256 parity tests for
+// Wave 201 `sourced_options`, `auto_merge`, `sourced_made`, and `auto_pool_made`.
+import "base_codec"
+import "crypto"
+import "i18n"
+import "present"
+import "protocol"
+import "shell"
+import "store"
+
+fn capc_sha(j : base_codec::Json) -> String {
+  crypto::sha256_hex(base_codec::json_stringify(j).to_bytes())
+}
+
+fn capc_sorted_keys(m : Map[String, Bool]) -> Array[String] {
+  let ks = m.keys()
+  ks.sort()
+  ks
+}
+
+fn capc_ref_sourced(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[present::ChooseStation], lang : String) -> Array[base_codec::Json] {
+  let all = present::cj_arr(overview, "profiles")
+  let by_id : Map[String, base_codec::Json] = Map::new()
+  for q in 0..<all.length() {
+    if !present::cj_false(all[q], "enabled") {
+      by_id.set(cj_string(all[q], "id").unwrap_or(""), all[q])
+    }
+  }
+  let by_st : Map[String, present::ChooseStation] = Map::new()
+  for s in 0..<stations.length() { by_st.set(stations[s].id, stations[s]) }
+  let out : Array[base_codec::Json] = []
+  for o in options {
+    let mut local = false
+    let mut lent : Option[String] = None
+    for a in present::cj_fields(present::cj_at(o, "accounts")) {
+      for b in present::cj_arr_of(a.1) {
+        let p = by_id.get(cj_string(b, "id").unwrap_or("")).unwrap_or(base_codec::Json::Null)
+        let share = present::cj_at(p, "share")
+        if cj_string(share, "role") != Some("user") { local = true; break }
+        if lent.is_none() { lent = Some(cj_string(share, "host").unwrap_or("")) }
+      }
+      if local { break }
+    }
+    if local || lent.is_none() {
+      out.push(present::cj_with(o, "availability", base_codec::json_str("here")))
+      continue
+    }
+    let host = lent.unwrap_or("")
+    let st = by_st.get(host)
+    let mark = match st {
+      Some(x) => {
+        let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(x.name))]
+        match x.emoji { Some(e) if e.length() > 0 => fs.push(("emoji", base_codec::json_str(e))); _ => () }
+        match x.icon { Some(c) if c.length() > 0 => fs.push(("icon", base_codec::json_str(c))); _ => () }
+        base_codec::json_obj(fs)
+      }
+      None => base_codec::json_obj([("name", base_codec::json_str(if host.length() > 8 { host.slice(0, 8) } else { host }))])
+    }
+    let name = cj_string(mark, "name").unwrap_or("")
+    let o2 = present::cj_with(o, "availability", base_codec::json_str("borrowed"))
+    let o3 = present::cj_with(o2, "from", base_codec::json_str(name))
+    let o4 = present::cj_with(o3, "fromStation", mark)
+    out.push(present::cj_with(o4, "fromText", base_codec::json_str(i18n::tr(lang, "core-views.models.borrowed_from", args=[("station", name)]))))
+  }
+  out
+}
+
+fn capc_ref_auto_merge(group : Array[base_codec::Json]) -> base_codec::Json {
+  let mut entry = j_set_field(group[0], "accounts", base_codec::json_obj([]))
+  if group.length() == 1 { return entry }
+  let runs : Array[String] = []
+  let ids : Array[String] = []
+  let levels : Map[String, Array[String]] = Map::new()
+  let sizes : Map[String, Array[Double]] = Map::new()
+  let mut borrowed = true
+  let mut spent = true
+  for o in group {
+    if present::cj_none(present::cj_at(o, "fromStation")) { borrowed = false }
+    if !present::cj_is_obj(present::cj_at(o, "spent")) { spent = false }
+    for id in json_strs(o, "ids") { if !ids.contains(id) { ids.push(id) } }
+    for rt in json_strs(o, "runtimes") {
+      if !levels.contains(rt) {
+        runs.push(rt)
+        levels.set(rt, [])
+        sizes.set(rt, [])
+      }
+      let es = levels.get(rt).unwrap_or([])
+      for e in json_strs(present::cj_at(o, "efforts"), rt) { if !es.contains(e) { es.push(e) } }
+      let cs = sizes.get(rt).unwrap_or([])
+      for c in present::ch_numbers(present::cj_arr(present::cj_at(o, "contexts"), rt)) {
+        if !present::ch_has_num(cs, c) {
+          let mut i = cs.length()
+          cs.push(c)
+          while i > 0 && cs[i - 1] > c { cs[i] = cs[i - 1]; i -= 1 }
+          cs[i] = c
+        }
+      }
+    }
+  }
+  let rts = auto_ordered(runs, present::runtime_kinds())
+  let efforts : Array[(String, base_codec::Json)] = []
+  let contexts : Array[(String, base_codec::Json)] = []
+  for rt in rts {
+    let es = auto_ordered(levels.get(rt).unwrap_or([]), ["low", "medium", "high", "xhigh", "max"])
+    efforts.push((rt, present::ch_str_arr(es)))
+    let cs : Array[base_codec::Json] = []
+    for c in sizes.get(rt).unwrap_or([]) { cs.push(base_codec::json_num(c)) }
+    if cs.length() > 0 { contexts.push((rt, base_codec::json_arr(cs))) }
+  }
+  if !spent { entry = present::cj_without(entry, "spent") }
+  if !borrowed {
+    for f in ["fromStation", "fromStationName", "from", "fromText"] { entry = present::cj_without(entry, f) }
+    entry = j_set_field(entry, "availability", base_codec::json_str("here"))
+  }
+  if ids.length() > 0 { entry = j_set_field(entry, "ids", present::ch_str_arr(ids)) }
+  entry = j_set_field(entry, "runtimes", present::ch_str_arr(rts))
+  entry = j_set_field(entry, "efforts", base_codec::json_obj(efforts))
+  j_set_field(entry, "contexts", base_codec::json_obj(contexts))
+}
+
+fn capc_ov(id : String, model : String, rt : String, host : String = "", spent_until_ms : Int64 = 0L, auto_on : Bool = true) -> String {
+  let share = if host.length() > 0 {
+    ",\"share\":{\"id\":\"sh-" + id + "\",\"role\":\"user\",\"host\":\"" + host + "\"}"
+  } else {
+    ""
+  }
+  let quota = if spent_until_ms > 0L {
+    ",\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":100,\"resetsAt\":" + spent_until_ms.to_string() + "}]}"
+  } else {
+    ",\"quota\":{\"state\":\"ok\",\"checkedAt\":990000,\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":10,\"resetsAt\":1990000}]}"
+  }
+  let auto_s = if auto_on { "{\"enabled\":true,\"canEdit\":true}" } else { "{\"enabled\":false,\"canEdit\":true}" }
+  let prov = if rt == "agy" { "google" } else if rt == "codex" { "openai" } else { "anthropic" }
+  "{\"viewer\":{\"via\":\"local\"},\"autoChats\":" + auto_s + ",\"sharing\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
+  "\"schedulingEnforced\":true,\"claudeTui\":true,\"modelSpeeds\":true,\"accountSubsets\":true,\"sessionRuntimeChange\":true," +
+  "\"updates\":[{\"id\":\"claude\",\"name\":\"claude\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"codex\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\"},{\"id\":\"agy\",\"name\":\"agy\",\"installed\":true,\"newer\":false,\"updatable\":false,\"state\":\"idle\"}]," +
+  "\"connects\":[],\"logins\":[],\"slackTeams\":[],\"slackUsers\":[],\"processes\":[]," +
+  "\"contextCaps\":{\"runtimes\":[\"codex\",\"claude\"],\"windows\":{\"" + model + "\":1000000},\"least\":200000}," +
+  "\"profiles\":[{\"id\":\"" + id + "\",\"name\":\"Acc " + id + "\",\"email\":\"" + id + "@example.com\",\"runtime\":\"" + rt + "\",\"runtimes\":[\"" + rt + "\"],\"models\":[\"" + model + "\"]," +
+  "\"efforts\":[\"low\",\"medium\",\"high\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"fast\":false,\"priority\":0,\"serves\":true,\"shares\":true," +
+  "\"home\":\"/h/" + id + "\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"" + rt + "\",\"providerMark\":\"" + prov + "\"," +
+  "\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990000,\"plan\":\"pro\",\"modelEfforts\":{\"" + rt + "\":{\"" + model + "\":[\"high\",\"low\"]}}}" + share + quota + "}]}"
+}
+
+fn capc_row(addr : String, running : Int, joined : Bool = false) -> base_codec::Json {
+  base_codec::json_obj([
+    ("station", base_codec::json_str(addr)),
+    ("id", base_codec::json_str(present::choose_station_id(addr))),
+    ("joined", base_codec::json_bool(joined)),
+    ("online", base_codec::json_bool(true)),
+    ("acceptAutoChats", base_codec::json_bool(true)),
+    ("overview", base_codec::json_obj([("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(running)), ("warm", base_codec::json_int(0))]))])),
+  ])
+}
+
+fn capc_station(id : String, name : String, emoji : Option[String] = None, icon : Option[String] = None) -> present::ChooseStation {
+  present::ChooseStation::{
+    station: OPS_WS + "/" + id,
+    id,
+    name,
+    online: true,
+    joined: false,
+    unprotected: false,
+    overview: base_codec::Json::Null,
+    emoji,
+    icon,
+  }
+}
+
+test "R16-1: sourced_made and auto_pool_made stay strictly bounded over 10000 rotating rounds and clear on drop/clear" {
+  let (core, dbs) = pool_open(6)
+  let choice_sol = cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}")
+  let addrs : Array[String] = []
+  for i in 1..<7 {
+    let addr = pcs_address(i)
+    addrs.push(addr)
+    ce_send(core, addr, "overview", capc_ov("p" + i.to_string(), "gpt-6-sol", if i % 2 == 0 { "claude" } else { "codex" }))
+  }
+  // Build 20 distinct 2-station and 3-station overlapping subsets (> cap 16) over real stations.
+  let pools : Array[Array[base_codec::Json]] = []
+  for i in 0..<6 {
+    for j in (i + 1)..<6 {
+      pools.push([capc_row(addrs[i], i, joined=i % 2 == 0), capc_row(addrs[j], j, joined=j % 2 == 1)])
+    }
+  }
+  for i in 0..<5 {
+    pools.push([capc_row(addrs[i], 0), capc_row(addrs[(i + 1) % 6], 1), capc_row(addrs[(i + 2) % 6], 2)])
+  }
+  let raw1 = core.choose_model_overview_or_null(addrs[0])
+  let opts1 = core.choose_models_of(addrs[0], raw1, OPS_WS, Some(false))
+  let empty_st : Array[present::ChooseStation] = []
+
+  let mut saw_sourced_cap = false
+  let mut saw_sourced_evict = false
+  let mut saw_pool_cap = false
+  let mut saw_pool_evict = false
+  for i in 0..<10000 {
+    let prev_p = core.choose.auto_pool_made.length()
+    let pool = pools[i % pools.length()]
+    let _ = core.choose_auto_pool_options(OPS_WS, pool, choice_sol)
+    let cur_p = core.choose.auto_pool_made.length()
+    if cur_p == 16 { saw_pool_cap = true }
+    if prev_p == 16 && cur_p < 16 { saw_pool_evict = true }
+
+    let prev_s = core.choose.sourced_made.length()
+    let ws_rot = "ws-" + (i % 10).to_string()
+    let st_rot = ws_rot + "/st-" + (i % 9).to_string()
+    let joined_rot = i % 2 == 0
+    let res_s = core.choose_sourced_options(st_rot, ws_rot, joined_rot, opts1, raw1, empty_st)
+    let cur_s = core.choose.sourced_made.length()
+    if cur_s == 64 { saw_sourced_cap = true }
+    if prev_s == 64 && cur_s < 64 {
+      saw_sourced_evict = true
+      let hit_s = core.choose_sourced_options(st_rot, ws_rot, joined_rot, opts1, raw1, empty_st)
+      ch_must(physical_equal(res_s, hit_s), "newly inserted sourced key hits immediately after eviction")
+    }
+    if cur_s > 64 {
+      panic("sourced_made exceeded cap 64 at round " + i.to_string() + ": " + cur_s.to_string())
+    }
+    if cur_p > 16 {
+      panic("auto_pool_made exceeded cap 16 at round " + i.to_string() + ": " + cur_p.to_string())
+    }
+  }
+  ch_must(saw_sourced_cap && saw_sourced_evict, "sourced_made reached cap 64 and triggered eviction")
+  ch_must(saw_pool_cap && saw_pool_evict, "auto_pool_made reached cap 16 and triggered eviction")
+  ch_must(core.choose.sourced_made.length() > 0 && core.choose.sourced_made.length() <= 64, "sourced bounded non-empty")
+  ch_must(core.choose.auto_pool_made.length() > 0 && core.choose.auto_pool_made.length() <= 16, "auto_pool bounded non-empty")
+  for k in core.choose.auto_pool_made.keys() {
+    match core.choose.auto_pool_made.get(k) {
+      Some(m) => {
+        ch_must(m.models_key_set.length() > 0, "retained auto_pool_made has non-empty models_key_set")
+        ch_must(m.by_key.length() > 0, "retained auto_pool_made has non-empty by_key")
+      }
+      None => panic("missing pool entry")
+    }
+  }
+
+  // Non-aggregate panel entry (models_key == "") is immediately evicted when same station's models_made rebuilds
+  core.choose.sourced_made.clear()
+  let panel_key = choose_sourced_cache_key(addrs[0], OPS_WS, false)
+  let _ = core.choose_sourced_options(addrs[0], OPS_WS, false, opts1, raw1, empty_st)
+  ch_must(core.choose.sourced_made.contains(panel_key), "panel sourced entry populated")
+  let raw1_new = cp_j(capc_ov("p1", "gpt-6-astra", "codex"))
+  let _ = core.choose_models_of_keyed(addrs[0], raw1_new, OPS_WS, Some(false))
+  ch_must(!core.choose.sourced_made.contains(panel_key), "panel sourced entry with empty models_key evicted on models_made rebuild")
+
+  // drop_workspace removes matching workspace/stations from models_made, sourced_made, and auto_pool_made
+  core.choose.models_made.clear()
+  core.choose.sourced_made.clear()
+  core.choose.auto_pool_made.clear()
+  let _ = core.choose_models_of_keyed("wsA/s1", raw1, "wsA", Some(false))
+  let _ = core.choose_models_of_keyed("wsB/s2", raw1, "wsB", Some(false))
+  let _ = core.choose_sourced_options("wsA/s1", "wsA", false, opts1, raw1, empty_st)
+  let _ = core.choose_sourced_options("wsB/s2", "wsB", false, opts1, raw1, empty_st)
+  let dummy_src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: raw1, options: opts1, ix: choose_ov_index(raw1) }
+  core.choose_auto_pool_cache_put("wsA\u{1}wsA/s1\u{2}0", 16L, [raw1], ["wsA/s1\u{1}wsA\u{1}-"], [raw1], false, empty_st, opts1, [dummy_src], Map::new())
+  core.choose_auto_pool_cache_put("wsB\u{1}wsB/s2\u{2}0", 16L, [raw1], ["wsB/s2\u{1}wsB\u{1}-"], [raw1], false, empty_st, opts1, [dummy_src], Map::new())
+  core.choose.drop_workspace("wsA", ["wsA/s1"])
+  ch_must(core.choose.models_made.length() == 1 && core.choose.models_made.contains("wsB/s2\u{1}wsB\u{1}-"), "drop_workspace models_made")
+  ch_must(core.choose.sourced_made.length() == 1 && core.choose.sourced_made.contains("wsB/s2\u{1}wsB\u{1}0"), "drop_workspace sourced")
+  ch_must(core.choose.auto_pool_made.length() == 1 && core.choose.auto_pool_made.contains("wsB\u{1}wsB/s2\u{2}0"), "drop_workspace auto_pool")
+
+  core.choose.clear()
+  ch_must(core.choose.models_made.length() == 0 && core.choose.sourced_made.length() == 0 && core.choose.auto_pool_made.length() == 0, "clear empties all three caches")
+  dbs.dispose()
+}
+
+test "R16-2: full invalidation matrix (SSE, edits, puts, rollback, minute, lang, stations, row, perms, models_made.clear, first)" {
+  let (core, dbs) = pool_open(3)
+  let addr1 = pcs_address(1)
+  let addr2 = pcs_address(2)
+  let addr3 = pcs_address(3)
+  let mut now_ms = 1000000L
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { now_ms })
+  core.lang = "en"
+  let row1 = capc_row(addr1, 0)
+  let row2 = capc_row(addr2, 5)
+  let pool = [row1, row2]
+
+  // Seed: st1 lent from host st3 with spent window; st2 local
+  ce_send(core, addr1, "overview", capc_ov("p1", "gpt-6-sol", "codex", host="st3", spent_until_ms=now_ms + 3600000L))
+  ce_send(core, addr2, "overview", capc_ov("p2", "claude-opus-5-5", "claude"))
+  ce_send(core, addr3, "overview", capc_ov("p3", "gemini-4-neon", "agy"))
+  let _ = ce_refreshes(core, protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] })
+
+  // 2a) Cold vs SSE update (new Json object)
+  let a0 = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  let s0 = base_codec::json_stringify(base_codec::json_arr(a0.options))
+  ch_must(s0.contains("gpt-6-sol") && s0.contains("claude-opus-5-5"), "initial union: " + s0)
+  ce_send(core, addr2, "overview", capc_ov("p2", "gpt-6-astra", "codex"))
+  let a1 = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  let s1 = base_codec::json_stringify(base_codec::json_arr(a1.options))
+  ch_must(s1.contains("gpt-6-astra") && !s1.contains("claude-opus-5-5"), "SSE invalidates auto_pool_made")
+
+  // 2b) Optimistic profile_models.edits overlay and revert
+  core.profile_models.edits.set(pm_key(addr2, "p2"), [cp_j("{\"addModels\":[\"custom-overlay-model\"]}")])
+  let a_edit = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  ch_must(base_codec::json_stringify(base_codec::json_arr(a_edit.options)).contains("custom-overlay-model"), "edits overlay invalidates cache")
+  core.profile_models.edits.clear()
+  let a_revert = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  ch_must(!base_codec::json_stringify(base_codec::json_arr(a_revert.options)).contains("custom-overlay-model"), "clearing edits reverts")
+
+  // 2c) Optimistic puts.shown overlay and revert
+  let put_at = PutAt::Item("profiles", "p2")
+  let put_k = puts_key(addr2, put_at)
+  let put_fields : Map[String, Array[PutField]] = Map::new()
+  put_fields.set(PUT_ITEM_GONE, [PutField::{ value: base_codec::Json::Null, how: PUT_REMOVED, seq: 1, state: 0, known_by: 0 }])
+  core.puts.shown.set(put_k, PutShown::{ at: put_at, ws: OPS_WS, gen: core.auth.workspace_auth_gen(OPS_WS), fields: put_fields })
+  let a_put = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  ch_must(!base_codec::json_stringify(base_codec::json_arr(a_put.options)).contains("gpt-6-astra"), "puts overlay invalidates cache")
+  core.puts.shown.remove(put_k)
+  let a_unput = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  ch_must(base_codec::json_stringify(base_codec::json_arr(a_unput.options)).contains("gpt-6-astra"), "clearing puts restores")
+
+  // 2d) Outer transaction rollback leaves no dirty cache
+  let dirty_ov = cp_j(capc_ov("p2", "dirty-rollback-model", "codex"))
+  let ev2 = match core.station_events(addr2) { Some(e) => e; None => panic("missing st2 events") }
+  let rb_res = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match ev2.write_overview(b, dirty_ov, []) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    let a_dirty = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+    ch_must(base_codec::json_stringify(base_codec::json_arr(a_dirty.options)).contains("dirty-rollback-model"), "dirty model visible before rollback")
+    sql::SqlResult::Err(shell::ShellError::{ message: "test rollback" })
+  })
+  ch_must(rb_res is sql::SqlResult::Err(_), "tx rolled back")
+  let a_after_rb = core.choose_auto_pool_options(OPS_WS, pool, base_codec::json_obj([]))
+  let rb_s = base_codec::json_stringify(base_codec::json_arr(a_after_rb.options))
+  ch_must(!rb_s.contains("dirty-rollback-model") && rb_s.contains("gpt-6-astra"), "rollback leaves no dirty cache: " + rb_s)
+
+  // 2e) Minute boundary advances spent wording
+  let raw_spent = core.choose_model_overview_or_null(addr1)
+  let opts_spent = core.choose_models_of(addr1, raw_spent, OPS_WS, Some(false))
+  let st_meta = [capc_station("st3", "Studio", emoji=Some("S"))]
+  let src_m0 = core.choose_sourced_options(addr1, OPS_WS, false, opts_spent, raw_spent, st_meta)
+  let spent_m0 = base_codec::json_stringify(present::cj_at(src_m0[0], "spent"))
+  now_ms += 60000L
+  let opts_spent_m1 = core.choose_models_of(addr1, raw_spent, OPS_WS, Some(false))
+  let src_m1 = core.choose_sourced_options(addr1, OPS_WS, false, opts_spent_m1, raw_spent, st_meta)
+  let spent_m1 = base_codec::json_stringify(present::cj_at(src_m1[0], "spent"))
+  ch_must(spent_m0 != spent_m1, "minute rollover invalidates sourced_made: " + spent_m0 + " vs " + spent_m1)
+
+  // 2f) Language switch updates fromText
+  let from_en = cj_string(src_m1[0], "fromText").unwrap_or("")
+  core.lang = "zh"
+  let src_zh = core.choose_sourced_options(addr1, OPS_WS, false, opts_spent_m1, raw_spent, st_meta)
+  let from_zh = cj_string(src_zh[0], "fromText").unwrap_or("")
+  ch_must(from_en != from_zh && from_zh.contains("Studio"), "lang switch invalidates fromText: " + from_en + " vs " + from_zh)
+  core.lang = "en"
+
+  // 2g) Station metadata change invalidates used_stations=true entry even when raw is unchanged
+  let src_st_a = core.choose_sourced_options(addr1, OPS_WS, false, opts_spent_m1, raw_spent, [capc_station("st3", "Alpha", emoji=Some("A"))])
+  let src_st_b = core.choose_sourced_options(addr1, OPS_WS, false, opts_spent_m1, raw_spent, [capc_station("st3", "Beta", icon=Some("cpu"))])
+  ch_must(cj_string(src_st_a[0], "from") == Some("Alpha") && cj_string(src_st_b[0], "from") == Some("Beta"), "station name change misses")
+  ch_must(cj_string(present::cj_at(src_st_b[0], "fromStation"), "icon") == Some("cpu"), "station icon change misses")
+  ch_must(present::cj_none(present::cj_at(src_st_b[0], "fromStation")) == false && present::cj_string(present::cj_at(src_st_b[0], "fromStation"), "emoji").is_none(), "station emoji cleared")
+
+  // used_stations=false stays cached across station metadata changes
+  let raw_local = core.choose_model_overview_or_null(addr2)
+  let opts_local = core.choose_models_of(addr2, raw_local, OPS_WS, Some(false))
+  let loc_a = core.choose_sourced_options(addr2, OPS_WS, false, opts_local, raw_local, [capc_station("st3", "Alpha")])
+  let loc_b = core.choose_sourced_options(addr2, OPS_WS, false, opts_local, raw_local, [capc_station("st3", "Gamma")])
+  ch_must(physical_equal(loc_a, loc_b), "local-only sourced_made ignores station metadata changes")
+
+  // 2h) Pool row field change (`running` count) refreshes sources without stale row
+  ce_send(core, addr1, "overview", capc_ov("p1", "gpt-6-sol", "codex"))
+  ce_send(core, addr2, "overview", capc_ov("p2", "gpt-6-sol", "codex"))
+  let pool_r1 = [capc_row(addr1, 0), capc_row(addr2, 9)]
+  let pool_r2 = [capc_row(addr1, 9), capc_row(addr2, 0)]
+  let choice_sol = cp_j("{\"model\":\"gpt-6-sol\",\"runtime\":\"codex\"}")
+  let a_r1 = core.choose_auto_pool_options(OPS_WS, pool_r1, choice_sol)
+  let a_r2 = core.choose_auto_pool_options(OPS_WS, pool_r2, choice_sol)
+  ch_must(physical_equal(a_r1.options, a_r2.options), "same raw reuses options array")
+  ch_must(cj_string(core.choose_auto_rank(OPS_WS, a_r1, remember=false).unwrap_or(base_codec::Json::Null), "station") == Some(addr1), "rank picks st1")
+  ch_must(cj_string(core.choose_auto_rank(OPS_WS, a_r2, remember=false).unwrap_or(base_codec::Json::Null), "station") == Some(addr2), "rank picks st2 after row running changes")
+
+  // 2i) models_made.clear() invalidates auto_pool_made and sourced bypass
+  let runs_before = core.choose.models_runs
+  core.choose.models_made.clear()
+  let _ = core.choose_auto_pool_options(OPS_WS, pool_r2, choice_sol)
+  ch_must(core.choose.models_runs > runs_before, "models_made.clear forces rebuild")
+
+  // 2j) Cross-station `first` reuse with borrowed profile stays invalidated by real station meta change and models_made.clear
+  let borrowed_ov = capc_ov("pb", "gpt-6-sol", "codex", host="st3")
+  ce_send(core, addr1, "overview", borrowed_ov)
+  ce_send(core, addr2, "overview", borrowed_ov)
+  let pool_same = [capc_row(addr1, 0), capc_row(addr2, 0)]
+  core.choose.models_made.clear()
+  let runs_same0 = core.choose.models_runs
+  let a_same0 = core.choose_auto_pool_options(OPS_WS, pool_same, choice_sol)
+  ch_must(core.choose.models_runs == runs_same0 + 1, "identical cross-station overviews share station_models via first")
+  ch_must(cj_string(a_same0.options[0], "from") == Some("st3"), "initial borrowed host name is st3")
+  let runs_same1 = core.choose.models_runs
+  let a_same1 = core.choose_auto_pool_options(OPS_WS, pool_same, choice_sol)
+  ch_must(core.choose.models_runs == runs_same1 && physical_equal(a_same0.options, a_same1.options), "warm hit after first reuse")
+  // Real station metadata mutation via workspace roster invalidates both sourced_made and auto_pool_made
+  pool_roster(core, [
+    base_codec::json_obj([("id", base_codec::json_str("st1")), ("name", base_codec::json_str("st1"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st2")), ("name", base_codec::json_str("st2"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st3")), ("name", base_codec::json_str("Studio-Renamed")), ("emoji", base_codec::json_str("R"))]),
+  ])
+  let raw_b1 = core.choose_model_overview_or_null(addr1)
+  let opts_b1 = core.choose_models_of(addr1, raw_b1, OPS_WS, Some(false))
+  let src_renamed = core.choose_sourced_options(addr1, OPS_WS, false, opts_b1, raw_b1, core.choose_station_metas(OPS_WS))
+  ch_must(cj_string(src_renamed[0], "from") == Some("Studio-Renamed"), "real station metadata change invalidates sourced_made")
+  let a_renamed = core.choose_auto_pool_options(OPS_WS, pool_same, choice_sol)
+  ch_must(cj_string(a_renamed.options[0], "from") == Some("Studio-Renamed"), "real station metadata change invalidates auto_pool_made")
+  ch_must(cj_string(present::cj_at(a_renamed.options[0], "fromStation"), "emoji") == Some("R"), "updated station emoji propagates")
+  core.choose.models_made.clear()
+  let runs_same2 = core.choose.models_runs
+  let a_same2 = core.choose_auto_pool_options(OPS_WS, pool_same, choice_sol)
+  ch_must(core.choose.models_runs == runs_same2 + 1 && capc_sha(base_codec::json_arr(a_same2.options)) == capc_sha(base_codec::json_arr(a_renamed.options)), "models_made.clear invalidates first-reused pool")
+
+  // 2l) Same-minute cross-countdown-rounding: warming B alone then building [A, B] lets `first` (A) win over B's stale sourced_made
+  now_ms = 1020000L // minute = 17
+  let reset_at = 1110000L // 90s remaining at 1020000L -> "2m"; 40s remaining at 1070000L -> "1m"
+  let spent_same_ov = capc_ov("ps", "gpt-6-sol", "codex", spent_until_ms=reset_at)
+  ce_send(core, addr1, "overview", spent_same_ov)
+  ce_send(core, addr2, "overview", spent_same_ov)
+  core.choose.models_made.clear()
+  core.choose.sourced_made.clear()
+  core.choose.auto_pool_made.clear()
+  // Warm B alone at 1020000L (same minute 17)
+  let raw_b = core.choose_model_overview_or_null(addr2)
+  let (opts_b, mk_b) = core.choose_models_of_keyed(addr2, raw_b, OPS_WS, Some(false))
+  let (src_b_warm, _) = core.choose_sourced_options_tracked(addr2, OPS_WS, false, opts_b, raw_b, core.choose_station_metas(OPS_WS), models_key=mk_b)
+  let b_old_spent = cj_string(present::cj_at(src_b_warm[0], "spent"), "text").unwrap_or("")
+  // Advance within same minute 17 across countdown rounding boundary
+  now_ms = 1070000L
+  let a_first_wins = core.choose_auto_pool_options(OPS_WS, [capc_row(addr1, 0), capc_row(addr2, 0)], choice_sol)
+  ch_must(a_first_wins.sources.length() == 2, "both sources present")
+  let a_spent = cj_string(present::cj_at(a_first_wins.sources[0].options[0], "spent"), "text").unwrap_or("")
+  let b_spent = cj_string(present::cj_at(a_first_wins.sources[1].options[0], "spent"), "text").unwrap_or("")
+  ch_must(a_spent != b_old_spent, "countdown text crossed rounding boundary: " + b_old_spent + " -> " + a_spent)
+  ch_must(physical_equal(a_first_wins.sources[1].options, a_first_wins.sources[0].options) && b_spent == a_spent, "first match wins over B stale sourced_made")
+
+  // 2k) overview_readable_cached == Some(false) excludes station immediately
+  mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(addr2)])
+  ch_must(core.overview_readable_cached(addr2) == Some(false), "readable=0")
+  let a_perm = core.choose_auto_pool_options(OPS_WS, pool_same, choice_sol)
+  ch_must(a_perm.sources.length() == 1 && a_perm.sources[0].addr == addr1, "unreadable station excluded immediately")
+  dbs.dispose()
+}
+
+test "R16-3: cold vs warm evaluate_view_topic records identical read/choice dependency sets and refreshes on patch/choice" {
+  let (core, dbs) = pnb_open()
+  let addr = pcs_address(1)
+  let addr2 = pcs_address(2)
+  let nc_topic = protocol::Topic::{ name: "newChat", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let pk_topic = protocol::Topic::{ name: "pick", params: [("station", base_codec::json_str(addr)), ("of", base_codec::json_str("new"))] }
+  let nc_key = protocol::topic_key(nc_topic)
+  let pk_key = protocol::topic_key(pk_topic)
+
+  core.choose.clear()
+  core.pick_forget(pk_key)
+  let (ev_nc_cold, reads_nc_cold) = core.noting_overview_reads(fn() -> Option[protocol::CoreEvent] { core.evaluate_view_topic(1L, nc_topic) })
+  let saved_nc_cold = capc_sorted_keys(core.overview_cache.new_chat_reads.get(OPS_WS).unwrap_or(Map::new()))
+  let deps_nc_cold = capc_sorted_keys(core.choose.records_by_topic.get(nc_key).unwrap_or(Map::new()))
+  let (ev_pk_cold, reads_pk_cold) = core.noting_overview_reads(fn() -> Option[protocol::CoreEvent] { core.evaluate_view_topic(2L, pk_topic) })
+  let deps_pk_cold = capc_sorted_keys(core.choose.records_by_topic.get(pk_key).unwrap_or(Map::new()))
+
+  core.pick_forget(pk_key)
+  let (ev_nc_warm, reads_nc_warm) = core.noting_overview_reads(fn() -> Option[protocol::CoreEvent] { core.evaluate_view_topic(3L, nc_topic) })
+  let saved_nc_warm = capc_sorted_keys(core.overview_cache.new_chat_reads.get(OPS_WS).unwrap_or(Map::new()))
+  let deps_nc_warm = capc_sorted_keys(core.choose.records_by_topic.get(nc_key).unwrap_or(Map::new()))
+  let (ev_pk_warm, reads_pk_warm) = core.noting_overview_reads(fn() -> Option[protocol::CoreEvent] { core.evaluate_view_topic(4L, pk_topic) })
+  let deps_pk_warm = capc_sorted_keys(core.choose.records_by_topic.get(pk_key).unwrap_or(Map::new()))
+
+  ch_must(capc_sorted_keys(reads_nc_cold) == capc_sorted_keys(reads_nc_warm), "newChat overview read set parity")
+  ch_must(saved_nc_cold == saved_nc_warm, "new_chat_reads parity")
+  ch_must(deps_nc_cold.length() > 0 && deps_nc_cold == deps_nc_warm, "newChat records_by_topic parity")
+  ch_must(capc_sorted_keys(reads_pk_cold) == capc_sorted_keys(reads_pk_warm), "pick(new) overview read set parity")
+  ch_must(deps_pk_cold.length() > 0 && deps_pk_cold == deps_pk_warm, "pick(new) records_by_topic parity")
+  ch_must(reads_pk_warm.length() == 15, "pick(new) warm still notes all 15 stations: " + reads_pk_warm.length().to_string())
+
+  let pk_sha_before = match (ev_nc_cold, ev_nc_warm, ev_pk_cold, ev_pk_warm) {
+    (Some(protocol::CoreEvent::Value(_, nc0, _)), Some(protocol::CoreEvent::Value(_, nc1, _)), Some(protocol::CoreEvent::Value(_, pk0, _)), Some(protocol::CoreEvent::Value(_, pk1, _))) => {
+      ch_must(capc_sha(nc0) == capc_sha(nc1), "newChat cold vs warm sha parity")
+      let s0 = capc_sha(pk0)
+      ch_must(s0 == capc_sha(pk1), "pick(new) cold vs warm sha parity")
+      s0
+    }
+    _ => panic("expected Value events")
+  }
+
+  // Real local overview-patch on one read station triggers pick refresh and produces new value
+  let _ = core.drain_frame()
+  ce_send(core, addr2, "overview-patch", "{\"set\":{\"profiles\":[{\"id\":\"p-patched\",\"name\":\"Patched\",\"email\":\"p@example.com\",\"runtime\":\"codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-patched-model\"],\"efforts\":[\"high\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"fast\":false,\"priority\":0,\"serves\":true,\"shares\":true,\"home\":\"/h/p\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"codex\",\"providerMark\":\"openai\",\"check\":{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":990001,\"plan\":\"pro\"}}]}}")
+  let st_t = StationTally::new()
+  let ch_t = ChatTally::new()
+  for ev in core.drain_frame() {
+    if !core.tally_chat_event(ch_t, ev) { let _ = core.tally_station_event(st_t, ch_t, ev) }
+  }
+  let mut pick_refreshed = 0
+  for refresh in core.station_tally_refresh(st_t, ch_t, []) {
+    match refresh {
+      ChatRefresh::Topic("pick", only) => if only(pk_topic) { pick_refreshed += 1 }
+      _ => ()
+    }
+  }
+  ch_must(pick_refreshed > 0, "overview-patch on read station triggers pick refresh")
+  core.pick_forget(pk_key)
+  match core.evaluate_view_topic(5L, pk_topic) {
+    Some(protocol::CoreEvent::Value(_, pk_patched, _)) => {
+      let s_patched = base_codec::json_stringify(pk_patched)
+      ch_must(capc_sha(pk_patched) != pk_sha_before && s_patched.contains("gpt-6-patched-model"), "overview-patch produces new pick value")
+    }
+    _ => panic("expected patched pick Value")
+  }
+
+  // Real choice modification triggers choice-record refresh and produces new value
+  let _ = core.handle_request(protocol::CoreRequest::Subscribe(6L, pk_topic, false, None, None, protocol::SubGen::none()))
+  let _ = core.take_choice_record_refreshes()
+  let pk_sha_pre_choice = match core.evaluate_view_topic(6L, pk_topic) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => capc_sha(v)
+    _ => panic("expected pre-choice pick Value")
+  }
+  core.choose_put(choose_auto_choice_key(OPS_WS), Some(cp_j("{\"model\":\"gpt-6-patched-model\",\"runtime\":\"codex\",\"effort\":\"high\"}")))
+  let choice_refs = core.take_choice_record_refreshes()
+  ch_must(choice_refs.contains(pk_key), "choice update triggers record_refreshes for pick(new)")
+  core.pick_forget(pk_key)
+  match core.evaluate_view_topic(7L, pk_topic) {
+    Some(protocol::CoreEvent::Value(_, pk_after_choice, _)) => {
+      ch_must(capc_sha(pk_after_choice) != pk_sha_pre_choice, "choice update produces new pick value")
+      ch_must(cj_string(present::cj_at(pk_after_choice, "value"), "model") == Some("gpt-6-patched-model"), "pick value reflects updated choice")
+    }
+    _ => panic("expected post-choice pick Value")
+  }
+  dbs.dispose()
+}
+
+test "R16-4: byte-for-byte SHA-256 parity for single-pass sourced_options and auto_merge" {
+  let h1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let h2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let ov = cp_j(
+    "{\"profiles\":[" +
+    "{\"id\":\"loc\",\"runtimes\":[\"codex\"]}," +
+    "{\"id\":\"b1\",\"runtimes\":[\"codex\"],\"share\":{\"role\":\"user\",\"host\":\"" + h1 + "\"}}," +
+    "{\"id\":\"b2\",\"runtimes\":[\"claude\"],\"share\":{\"role\":\"user\",\"host\":\"" + h2 + "\"}}" +
+    "]}",
+  )
+  let stations = [
+    capc_station(h1, "Studio", emoji=Some("S"), icon=Some("laptop")),
+    capc_station(h2, "Mini"),
+  ]
+  let options = [
+    cp_j("{\"model\":\"m1\",\"accounts\":{\"codex\":[{\"id\":\"loc\"},{\"id\":\"b1\"}]}}"),
+    cp_j("{\"model\":\"m2\",\"availability\":\"here\",\"from\":\"old\",\"fromStation\":{\"name\":\"old\"},\"fromText\":\"old\",\"accounts\":{\"codex\":[{\"id\":\"b1\"}]}}"),
+    cp_j("{\"model\":\"m3\",\"accounts\":{\"claude\":[{\"id\":\"b2\"}]}}"),
+    cp_j("{\"model\":\"m4\",\"accounts\":{}}"),
+  ]
+  for lang in ["en", "zh"] {
+    let got = base_codec::json_arr(present::sourced_options(options, ov, stations, lang))
+    let want = base_codec::json_arr(capc_ref_sourced(options, ov, stations, lang))
+    let gs = base_codec::json_stringify(got)
+    let ws = base_codec::json_stringify(want)
+    ch_must(gs.length() == ws.length() && crypto::sha256_hex(gs.to_bytes()) == crypto::sha256_hex(ws.to_bytes()), "sourced_options parity " + lang)
+  }
+
+  let groups : Array[Array[base_codec::Json]] = [
+    // mixed borrowed + local, spent + unspent, overlapping ids/efforts/contexts
+    [
+      cp_j("{\"model\":\"gpt-6-sol\",\"ids\":[\"gpt-6-sol\",\"openai/gpt-6-sol\"],\"runtimes\":[\"codex\"],\"efforts\":{\"codex\":[\"high\",\"low\"]},\"contexts\":{\"codex\":[400000,200000]},\"accounts\":{\"codex\":[{\"id\":\"a\"}]},\"availability\":\"borrowed\",\"fromStation\":{\"name\":\"S\"},\"fromStationName\":\"S\",\"from\":\"S\",\"fromText\":\"from S\",\"spent\":{\"until\":99,\"text\":\"x\"}}"),
+      cp_j("{\"model\":\"gpt-6-sol\",\"ids\":[\"openai/gpt-6-sol\",\"gpt-6-sol-alt\"],\"runtimes\":[\"claude\",\"codex\"],\"efforts\":{\"codex\":[\"xhigh\",\"high\"],\"claude\":[\"max\",\"medium\"]},\"contexts\":{\"codex\":[500000,200000],\"claude\":[200000]},\"accounts\":{},\"availability\":\"here\"}"),
+    ],
+    // all borrowed + all spent
+    [
+      cp_j("{\"model\":\"m-b\",\"ids\":[\"m-b\"],\"runtimes\":[\"agy\"],\"efforts\":{\"agy\":[\"low\"]},\"contexts\":{\"agy\":[]},\"accounts\":{\"agy\":[]},\"availability\":\"borrowed\",\"fromStation\":{\"name\":\"Mini\"},\"from\":\"Mini\",\"fromText\":\"from Mini\",\"spent\":{\"until\":10,\"text\":\"s\"}}"),
+      cp_j("{\"model\":\"m-b\",\"ids\":[\"m-b\",\"m-b2\"],\"runtimes\":[\"agy\"],\"efforts\":{\"agy\":[\"medium\"]},\"contexts\":{\"agy\":[300000]},\"accounts\":{\"agy\":[]},\"availability\":\"borrowed\",\"fromStation\":{\"name\":\"Mini\"},\"from\":\"Mini\",\"fromText\":\"from Mini\",\"spent\":{\"until\":20,\"text\":\"s2\"}}"),
+    ],
+    // missing optional fields (tests exact appended key order)
+    [
+      cp_j("{\"model\":\"m-min\"}"),
+      cp_j("{\"model\":\"m-min\",\"ids\":[\"x\",\"y\"],\"runtimes\":[\"codex\"],\"efforts\":{\"codex\":[\"medium\"]},\"contexts\":{\"codex\":[200000]}}"),
+    ],
+    // empty strings and duplicates in ids, runtimes, and efforts (parity with json_strs)
+    [
+      cp_j("{\"model\":\"m-empty\",\"ids\":[\"\",\"m-empty\",\"m-empty\"],\"runtimes\":[\"\",\"codex\",\"codex\"],\"efforts\":{\"\":[\"low\"],\"codex\":[\"\",\"high\",\"high\"]},\"contexts\":{\"codex\":[200000]}}"),
+      cp_j("{\"model\":\"m-empty\",\"ids\":[\"\",\"m-empty\",\"m-empty-2\"],\"runtimes\":[\"claude\",\"codex\",\"\"],\"efforts\":{\"claude\":[\"\",\"low\",\"low\"],\"codex\":[\"low\",\"\"]},\"contexts\":{\"claude\":[200000]}}"),
+    ],
+  ]
+  // a station that names no runtime missing keeps the product's order, the reference's
+  let src = AutoSource::{ row: capc_row("wsA/s1", 0), addr: "wsA/s1", raw: ov, options: [], ix: choose_ov_index(ov) }
+  for i in 0..<groups.length() {
+    let pairs : Array[(AutoSource, base_codec::Json)] = []
+    for o in groups[i] { pairs.push((src, o)) }
+    let merged = auto_merge(pairs)
+    let got = base_codec::json_stringify(merged)
+    let want = base_codec::json_stringify(capc_ref_auto_merge(groups[i]))
+    ch_must(got.length() == want.length() && crypto::sha256_hex(got.to_bytes()) == crypto::sha256_hex(want.to_bytes()), "auto_merge parity #" + i.to_string() + ": " + got + " vs " + want)
+    if i == 3 {
+      ch_must(!present::ch_has(json_strs(merged, "ids"), "") && present::cj_arr(merged, "ids").length() == 2, "auto_merge filters empty ids")
+      ch_must(!present::ch_has(json_strs(merged, "runtimes"), "") && present::cj_arr(merged, "runtimes").length() == 2, "auto_merge filters empty runtimes")
+      ch_must(present::cj_none(present::cj_at(present::cj_at(merged, "efforts"), "")), "auto_merge omits empty runtime key in efforts")
+      ch_must(present::cj_arr(present::cj_at(merged, "efforts"), "codex").length() == 2, "auto_merge filters empty efforts")
+    }
+  }
+}

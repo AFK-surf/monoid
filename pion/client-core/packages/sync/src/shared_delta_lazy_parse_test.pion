@@ -1,0 +1,175 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "wire"
+
+test "shared_delta_lazy_parse: plain keys, integer order and last id win" {
+  let raw = " {\"rows\":[{\"id\":\"old\",\"id\":\"7\"},{\"id\":\"7\"},{},{\"id\":\"x\",\"id\":0},{\"id\":\"\"}],\"extra\":[true,null],\"order\":[7,-0,-1,\"a\"]} "
+  let d = match chat_shared_delta_scan(raw) { Some(x) => x; None => panic("plain delta") }
+  ses_must(d.order.join(",") == "7,0,-1,a" && d.rows.length() == 2, "order and usable rows")
+  for row in d.rows {
+    ses_must(row.id == "7" && j_str(parse_lineage_json(raw.slice(row.start, row.end)), "id") == row.id, "row bounds")
+  }
+  ses_must(d.gone(Map::new()).is_none(), "incomplete order")
+  for text in [
+    "{\"order\":[],\"rows\":[{\"i\\u0064\":\"x\"}]}",
+    "{\"order\":[],\"rows\":[{\"id\":\"\\u0078\"}]}",
+    "{\"order\":[],\"rows\":[],\"rows\":[]}",
+    "{\"order\":[],\"order\":[],\"rows\":[]}",
+    "{\"order\":[],\"rows\":[0]}",
+    "{\"order\":[1.0],\"rows\":[]}",
+    "{\"order\":[1e1],\"rows\":[]}",
+    "{\"order\":[\"\"],\"rows\":[]}",
+    "{\"ord\\u0065r\":[],\"rows\":[]}",
+  ] {
+    ses_must(chat_shared_delta_scan(text).is_none() && shared_http_parse(OpenedTexts::new(), text, true) is base_codec::JsonParseResult::Ok(_), "codec fallback " + text)
+  }
+}
+
+test "shared_delta_lazy_parse: invalid tail fails before the first savepoint" {
+  let rows : Array[String] = []
+  for row in mss_rows(0, 98, 2) { rows.push(base_codec::json_stringify(row)) }
+  let head = "{\"order\":[],\"rows\":[" + rows.join(",") + ",{\"id\":\"last\",\"x\":"
+  let open : Array[String] = []
+  let close : Array[String] = []
+  for i in 0..<(base_codec::JSON_PARSE_MAX_DEPTH - 3) {
+    open.push("[")
+    close.push("]")
+  }
+  let deep = open.join("") + close.join("")
+  ses_must(chat_shared_delta_scan(head + deep + "}]}").is_some(), "exact depth")
+  let invalid = ["[1,]}]}", "\"unfinished", "[" + deep + "]}]}", "1}],\"extra\":falsee}", "1}]}x"]
+  // The codec can accept overflow as infinity on some targets.
+  for tail in ["1e999}]}", "1}],\"extra\":1e999}"] {
+    let raw = head + tail
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Err(_) => invalid.push(tail)
+      base_codec::JsonParseResult::Ok(_) => {
+        let d = match chat_shared_delta_scan(raw) { Some(x) => x; None => panic("codec accepted overflow") }
+        ses_must(d.rows.length() == 99 && parse_raw_shared_row(OpenedTexts::new(), raw, d.rows[98]).is_some(), "accepted tail decodes")
+      }
+    }
+  }
+  for tail in invalid {
+    let raw = head + tail
+    ses_must(chat_shared_delta_scan(raw).is_none(), "malformed tail accepted")
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let ev = or_core(rt, sh, "lazy-invalid").events
+    b6c1_seed_baseline(ev, [ses_shared_row(0)])
+    let before = sds_dump(ev.db)
+    let at = sh.ran.length()
+    let tr = StationTransport::{
+      request_k: fn(_m, _p, _h, _b, k) { k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: raw.to_bytes() })) },
+      stream_k: fn(_p, _h, _c, _k) -> Unit {},
+    }
+    let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+    ses_must(b6c1_fetch_sync(rt, sy) is effect::Exit::Failed(_), "failed reply")
+    ses_must(fsl_writes(sh, at, sh.ran.length()) == 0 && before == sds_dump(ev.db), "no partial write")
+    sh.dispose()
+  }
+}
+
+// Large opened fields leave a marker in the reader's LRU only when decoded.
+// Place one on either side of the first yield and one at the end.
+fn lazy_case(n : Int) -> MssCase {
+  let truth = mss_rows(0, n, 2)
+  let opened = parse_lineage_json(oct_opened(50))
+  for i in [0, 13, 25, 82] {
+    if i < n { truth[i] = j_set_field(truth[i], "opened", opened) }
+  }
+  let before = mss_rows(0, 5, 1)
+  for row in mss_rows(n, n + 3, 1) { before.push(row) }
+  MssCase::{ before, truth, delta: true, selves: ["alice@example.com"] }
+}
+
+fn lazy_run(mode : String, n : Int) -> Unit {
+  let c = lazy_case(n)
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let ev = or_core(rt, sh, "lazy-" + mode).events
+  b6c1_seed_baseline(ev, c.before)
+  let texts = ev.rd.hot_chats.texts
+  let tr = StationTransport::{
+    request_k: fn(m, p, _h, body, k) {
+      ses_must(m == "POST" && p == "/changed/shared", "delta request")
+      k(effect::Exit::Succeeded(b6c1_station_changed_reply(body, c.truth)))
+    },
+    stream_k: fn(_p, _h, _c, _k) -> Unit {},
+  }
+  let sy = SyncScheduler::new("ws", ev.station, ev, tr)
+  let answers : Array[effect::Exit[Int]] = []
+  let _ = rt.fork_quiet_named("lazy-list", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let first = [true]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if first[0] && ev.woke.shared_delta_projected > 0 {
+      first[0] = false
+      ses_must(ev.woke.shared_delta_projected <= 13 && texts.order.join(",") == "sh-0", "only first slice parsed")
+      if mode == "abort" { sy.transport_epoch += 1L }
+      if mode == "live" {
+        let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(25, rev=3)) }]))
+      }
+    }
+    true
+  })
+  ses_must(!first[0] && answers.length() == 1, "one answer")
+  if mode == "abort" {
+    ses_must(answers[0] is effect::Exit::Failed(_) && texts.order.join(",") == "sh-0", "no parsing after abort")
+  } else {
+    ses_must(answers[0] is effect::Exit::Succeeded(_), "completed")
+    if mode == "live" {
+      ses_must(!texts.by_id.contains("sh-25") && texts.by_id.contains("sh-82"), "skip live row")
+    } else {
+      let other = sqlite_shell::SqliteShell::new(rt)
+      let ref_ev = or_core(rt, other, "lazy-reference").events
+      b6c1_seed_baseline(ref_ev, c.before)
+      let gone : Array[String] = []
+      for i in n..<(n + 3) { gone.push("sh-" + i.to_string()) }
+      let _ = pcb_ok(ref_ev.apply_shared_changed_delta(c.truth, gone))
+      mss_same(sds_dump(ev.db), sds_dump(ref_ev.db), mode)
+      ses_must(oct_dump(ev.db) == oct_dump(ref_ev.db), "opened content")
+      other.dispose()
+    }
+  }
+  sh.dispose()
+}
+
+test "shared_delta_lazy_parse: bounded decode, live replacement, cancellation and small replies" {
+  lazy_run("whole", 83)
+  lazy_run("live", 83)
+  lazy_run("abort", 83)
+  lazy_run("small", 12)
+}
+
+test "shared_delta_lazy_parse: marks handoff keeps the raw reply through the marks transaction" {
+  let rt = effect::Runtime::new()
+  let c = lazy_case(83)
+  let r = mss_open(rt, "lazy-marks", c, empty_marks=true)
+  let ev = r.ev
+  let texts = ev.rd.hot_chats.texts
+  ses_must(ev.woke.staged_delta_raw.is_some() && ev.woke.staged_delta_changed.is_none() && texts.order.length() == 0, "raw staging")
+  let answers : Array[effect::Exit[Array[String]]] = []
+  let _ = rt.fork_quiet_named("lazy-marks", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    r.sy.fetch_marks_k(effect::priority_shown(), fn(ex : effect::Exit[Array[String]]) -> Unit {
+      answers.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let handed = [false]
+  let _ = rt.run_ready_while(fn() -> Bool {
+    if !ev.has_staged_shared() && ev.woke.shared_delta_projected == 0 {
+      handed[0] = true
+      ses_must(texts.order.length() == 0, "no decode in marks transaction")
+    }
+    if ev.woke.shared_delta_projected == 13 { ses_must(texts.order.join(",") == "sh-0", "first staged slice") }
+    true
+  })
+  ses_must(handed[0] && answers.length() == 1 && answers[0] is effect::Exit::Succeeded(_) && texts.by_id.contains("sh-82"), "marks completion")
+  mss_same(mss_dump(ev.db, true), mss_reference(rt, c, [], empty_marks=true), "marks rows")
+  r.sh.dispose()
+}

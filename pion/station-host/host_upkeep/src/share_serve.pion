@@ -12,8 +12,14 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid share request")); return } }
   let method = jstr(request,"method")
   let id = jstr(request,"id")
-  // (a consumer of an account pool, another workspace's: share_pool.pion)
-  if req.outside && self.serve_pool(w,req,method,id,request) { return }
+  // (an account pool's notice to this consumer, or a consumer's ask of this pool station: share_pool.pion)
+  if req.outside {
+    if method == "share.changed" || method == "share.slots" || method == "share.copilotInvalidate" {
+      self.heard_from_pool(w,req,method,id,request)
+      return
+    }
+    if self.serve_pool(w,req,method,id,request) { return }
+  }
   if method == "share.copilotInvalidate" {
     match self.state.borrowed.get(id) {
       Some(h) if jstr(base_codec::json_obj(h),"host") == req.peer => self.borrowed_copilot.forget(id)
@@ -51,6 +57,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.take" || method == TAKE_SELECTOR || method == "share.takeModelPolicy" || method == "share.takeSelectorModelPolicy" {
+    if self.pool_console_only() {
+      req.answer(Err("this station's profiles are managed by Monoid Console"))
+      return
+    }
     if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.takeModelPolicy" && method != "share.takeSelectorModelPolicy" {
       req.answer(Err(POLICY_MOVE_UPGRADE))
       return
@@ -59,6 +69,10 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     return
   }
   if method == "share.borrow" || method == "share.borrowModelPolicy" {
+    if self.pool_console_only() {
+      req.answer(Err("this station's profiles are managed by Monoid Console"))
+      return
+    }
     if jstr(jget(request, "profile"), "modelPolicy") == "allowlist" && method != "share.borrowModelPolicy" {
       req.answer(Err(POLICY_MOVE_UPGRADE))
       return
@@ -96,19 +110,22 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
       answer_json(req,base_codec::json_obj(fields))
     }
     "share.get" => {
-      let email = if subscription(p) { email_of(w,self.data,p) } else { None }
+      let email = if subscription(p) { email_of(w, self.data, p, cache=Some(self.slots.email_cache)) } else { None }
       match self.state.hosted.get(id) {
         Some(h) => { base_codec::json_obj_set(told_of(h),req.peer,version); match self.state.save(w,self.data) { Err(e) => sh_log(w,"share: " + e); Ok(_) => () } }
         None => ()
       }
       let quota = match self.state.hosted.get(id) { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
-      let ak = resolve_account_key(self.data,p)
-      let cap = resolve_account_cap(self.data,p,self.slots)
-      let other_active = self.host_other_active_for(ak,req.peer,sh_now(w))
+      let idx = self.build_slot_index(include_pool=false)
+      let ak = self.slots.account_key(self.data, p)
+      let cap = profile_cap(self.slots, p, idx.account_cap.get(ak).unwrap_or(None))
+      idx.count_remote(self.slots, sh_now(w))
+      let other_active = idx.other_active(ak, req.peer)
       self.slots.answered(id,req.peer,slot_sig(other_active,cap))
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let get_fields : Array[(String,base_codec::Json)] = [
         ("version",version),("profile",borrow_profile_for(p, policy_capable(request))),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
+        ("status",self.status_answer(p)),
         ("allow",self.allow_now(p)),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
         ("otherActive",base_codec::json_int(other_active)),("hostCap",cap_j),("slotEpoch",base_codec::json_str(self.slots.epoch)),
       ]
@@ -127,8 +144,13 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
     // What the host knows of the account (its check and allowance), routed async to sessions actor (share_status.pion).
-    // (an account pool's target never marks the pool's account for every target: index.ts `answerProfile`)
-    "share.status" => self.serve_status(p,req,jtrue(request,"recheck"),if req.outside { "" } else { jstr(request,"restricted") })
+    // (an account pool's target never marks the pool's account for every target: instead it triggers host self-verification)
+    "share.status" => {
+      let raw_restricted = jstr(request, "restricted")
+      let restricted = if req.outside { "" } else { raw_restricted }
+      let verify_restricted = req.outside && raw_restricted.trim() != "" && (station_drivers::account_restricted(raw_restricted) || station_drivers::quota_blocked_words(raw_restricted))
+      self.serve_status(p, req, jtrue(request, "recheck") || verify_restricted, restricted, verify_restricted=verify_restricted)
+    }
     "share.quotaReset" => match self.handle_quota_reset(w,id,p,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     _ => req.answer(Err("unknown share request " + method))
   }
@@ -182,7 +204,7 @@ fn Sharing::describe_auto(self : Sharing, peer : String, ws : String, counted : 
   self.auto_describing.set(peer,[])
   self.sel.describing(peer)
   let req_gen = self.auto_peers_gen.get(peer).unwrap_or(0L)
-  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", MODEL_POLICY_CAPS)]
+  let fields : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("describe")),("caps", model_policy_caps())]
   if ws != "" { fields.push(("workspace",base_codec::json_str(ws))) }
   self.ask(peer,if ws == "" { None } else { Some(ws) },base_codec::json_obj(fields),AutoDescribe(peer,counted,req_gen))
 }
@@ -270,6 +292,11 @@ fn Sharing::tell_auto(self : Sharing, w : Option[World]) -> Unit {
     self.auto_said = text
     self.auto_told.clear()
   }
+  let auto_now = if accept && !self.rosters.rig { 1 } else { 0 }
+  if self.pool_c.auto_last >= 0 && self.pool_c.auto_last != auto_now {
+    self.pool_list_soon(w)
+  }
+  self.pool_c.auto_last = auto_now
   // (one gone from the workspaces forgotten as told, so that it is told again when it comes back; each station not
   // told yet, a new one too, told)
   for peer in self.auto_told.keys() { if !self.rosters.of.contains(peer) { let _ = self.auto_told.remove(peer) } }
@@ -290,6 +317,13 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
   let gone = jtrue(request,"gone")
   let new_host = jstr(request,"host")
   let heard = base_codec::json_obj([("heard",base_codec::json_bool(true))])
+  let is_skill = jstr(request,"kind") == "skill" && match self.state.borrowed.get(id) {
+    Some(h) => jstr(base_codec::json_obj(h),"kind") == "skill"
+    None => true
+  }
+  if self.pool_console_only() && !gone && !is_skill {
+    return Ok(base_codec::json_obj([("heard",base_codec::json_bool(true)),("refused",base_codec::json_str("console_only"))]))
+  }
   match self.state.borrowed.get(id) {
     Some(h) => if host_word(jstr(base_codec::json_obj(h),"host"),peer,new_host)? { return Ok(heard) }
     None => ()
@@ -332,7 +366,8 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
       if jtrue(request,"allowAuto") { base_codec::json_obj_set(made,"allowAuto",base_codec::json_bool(true)) } else { remove_key(made,"allowAuto") }
       base_codec::json_obj_set(made,"stale",base_codec::json_bool(true))
       self.state.borrowed.set(id,made)
-      self.bump(id)
+      // (its host's new version: a lend asked of it before still stands, as `lent_here` checks its host)
+      self.refresh(id)
     }
   }
   self.state.save(w,self.data)?
@@ -345,9 +380,21 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
 fn reply_json(status : Int, v : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(v)} }
 
 fn refused(status : Int, words : String) -> host_http::Reply { reply_json(status,base_codec::json_obj([("error",base_codec::json_str(words))])) }
-// `refused` with `errorCode` right after `error`; apart from `refused`, which a profile's share (not this domain's) uses too.
-fn refused_coded(status : Int, words : String, key : String) -> host_http::Reply {
-  reply_json(status,station_ops::refusal_json(words,Some(station_ops::notice_code(key))))
+// `refused` with `errorCode` right after `error`; apart from `refused`, which a profile's other refusals use too.
+fn refused_coded(status : Int, words : String, key : String, args~ : Array[(String, base_codec::Json)] = []) -> host_http::Reply {
+  reply_json(status,station_ops::refusal_json(words,Some(station_ops::notice_code(key,args=args))))
+}
+
+// A profile's share refused as its login cannot be shared (the key stands as a literal at each call).
+fn share_refused_reply(p : base_codec::Json) -> Option[host_http::Reply] {
+  match share_why(p) {
+    None => None
+    Some((why, NoKey)) => Some(refused(409,why))
+    Some((why, NotYet(name))) => Some(refused_coded(409,why,"station.refused.share.notYet",args=[("name",base_codec::json_str(name))]))
+    Some((why, ServedStays)) => Some(refused_coded(409,why,"station.refused.share.servedStays"))
+    Some((why, ServiceStays)) => Some(refused_coded(409,why,"station.refused.share.serviceStays"))
+    Some((why, ServiceNamedStays(name))) => Some(refused_coded(409,why,"station.refused.share.serviceNamedStays",args=[("service",base_codec::json_str(station_ops::notice_quote(name)))]))
+  }
 }
 
 fn station_list(j : base_codec::Json) -> Option[Array[String]] {
@@ -362,7 +409,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
   let auto = on && jtrue(input,"allowAuto")
   let p = match profile_by_id_disk(self.data,profile) { Some(p) => p; None => return refused(409,"unknown profile " + profile) }
   if borrowed_profile(p) { return refused(409,"this profile is another station's") }
-  if on { match share_refusal(p) { Some(why) => return refused(409,why); None => () } }
+  if on { match share_refused_reply(p) { Some(r) => return r; None => () } }
   let allow = match station_list(jget(input,"allow")) { Some(a) => station_common::json_str_arr(a); None => base_codec::json_null() }
   let stored = match station_list(jget(input,"among")) {
     _ if auto => match allow { Arr(a) if a.length() > 0 => allow; _ => base_codec::json_null() }
@@ -370,7 +417,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
     Some(among) if on => match self.allow_among(w,p,allow,among) { Ok(a) => a; Err(e) => return refused(409,e) }
     Some(_) => allow
   }
-  let had = jstr(jget(p,"share"),"id")
+  let had = self.share_id_of(p)
   let id = if had != "" { had } else { match new_share_id() { Ok(i) => i; Err(e) => return refused(500,e) } }
   let result = update_profiles(w,self.data,fn(list : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
     for x in list {
@@ -420,7 +467,7 @@ fn Sharing::allow_among(self : Sharing, w : Option[World], p : base_codec::Json,
   let open = match allow { Arr(_) => false; _ => true }
   if before.is_none() && open { return Ok(base_codec::json_null()) }
   if before.is_none() && reached.is_none() {
-    return Err(said_lang(w,self.data,"这台 station 还没收到它所在的各个 workspace 里都有哪些 station，过一会儿再改","This station has not heard yet which stations its workspaces have; change it in a while"))
+    return Err(station_ops::tr_with_product(said_lang(w,self.data), station_ops::stillfail_product(), "station.share.stationsUnknown", []))
   }
   let next : Array[String] = []
   let add = fn(s : String) -> Unit { if !station_common::str_array_contains(next,s) { next.push(s) } }

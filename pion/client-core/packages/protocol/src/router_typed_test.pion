@@ -1,0 +1,87 @@
+// `Slice1Router::set_typed_whole`: a subscription its host hands typed is told every change as its value whole, never
+// a `Delta` (nor a first one against what was kept); one whose last went so is told its next whole too as typed
+// views go off; and the host is told its typed base goes with every value said whole, a reset, a subscription let go
+// of or made again under its id, and a switch of database.
+
+import "base_codec"
+import "sql"
+import "store"
+
+fn rt_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("router typed: " + what)
+  }
+}
+
+fn rt_log(lines : Int) -> base_codec::Json {
+  let items : Array[base_codec::Json] = []
+  for i in 0..<lines {
+    items.push(base_codec::json_obj([("n", base_codec::json_int(i)), ("runs", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("line " + i.to_string() + " of a log long enough"))])]))]))
+  }
+  base_codec::json_obj([("lines", base_codec::json_arr(items)), ("said", base_codec::json_str("now"))])
+}
+
+fn rt_topic() -> Topic {
+  Topic::{ name: "jobLog", params: [("station", base_codec::json_str("ws1/st")), ("job", base_codec::json_str("j")), ("lines", base_codec::json_int(400))] }
+}
+
+fn rt_kind(ev : Option[CoreEvent]) -> String {
+  match ev {
+    Some(CoreEvent::Value(_, _, _)) => "value"
+    Some(CoreEvent::Delta(_, _, _, _)) => "delta"
+    Some(CoreEvent::Same(_)) => "same"
+    Some(_) => "other"
+    None => "none"
+  }
+}
+
+test "router typed: every change goes whole while typed, the next whole as typed goes off, the host told its base goes" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let value = [rt_log(10)]
+  r.set_topic_evaluator(fn(id : Int64, topic : Topic) -> Option[CoreEvent] {
+    if topic.name == "jobLog" { Some(CoreEvent::Value(id, value[0], None)) } else { None }
+  })
+  let typed = [true]
+  let forgot : Array[String] = []
+  r.set_typed_whole(fn(_id : Int64, topic : Topic) -> Bool { typed[0] && topic.name == "jobLog" }, fn(id : Option[Int64]) -> Unit {
+    forgot.push(match id { Some(i) => i.to_string(); None => "all" })
+  })
+  rt_must(rt_kind(r.handle(CoreRequest::Subscribe(1L, rt_topic(), true, None, None, SubGen::none()))) == "value", "first a value")
+  rt_must(forgot.length() >= 1 && forgot[forgot.length() - 1] == "1", "its base told gone as it is made")
+  forgot.clear()
+  // a line more: whole, never a keyed change, and the host's base kept
+  value[0] = rt_log(11)
+  rt_must(rt_kind(r.refresh_sub(1L)) == "value" && forgot.length() == 0, "a change while typed")
+  // nothing new: nothing
+  value[0] = rt_log(11)
+  rt_must(rt_kind(r.refresh_sub(1L)) == "none", "the same said again")
+  // typed off: the next whole once, then changes as ever
+  typed[0] = false
+  value[0] = rt_log(12)
+  rt_must(rt_kind(r.refresh_sub(1L)) == "value", "the first change after typed went off")
+  value[0] = rt_log(13)
+  rt_must(rt_kind(r.refresh_sub(1L)) == "delta", "a change with typed off")
+  typed[0] = true
+  // let go of with keep and asked again with what it kept: `same`; a changed value against it whole, never a change
+  let tok = match r.handle(CoreRequest::Unsubscribe(1L, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, Some(t))) => t
+    _ => { rt_must(false, "kept"); "" }
+  }
+  rt_must(forgot.contains("1"), "a subscription let go of keeps the host's base")
+  rt_must(rt_kind(r.handle(CoreRequest::Subscribe(2L, rt_topic(), true, None, Some(tok), SubGen::none()))) == "same", "the same kept")
+  let tok2 = match r.handle(CoreRequest::Unsubscribe(2L, true, true)) {
+    Some(CoreEvent::Unsubscribed(_, Some(t))) => t
+    _ => { rt_must(false, "kept again"); "" }
+  }
+  value[0] = rt_log(14)
+  rt_must(rt_kind(r.handle(CoreRequest::Subscribe(3L, rt_topic(), true, None, Some(tok2), SubGen::none()))) == "value", "a change against what was kept whole")
+  // reset, switched: the host told
+  forgot.clear()
+  r.invalidate_sub_cache_by_id(3L)
+  rt_must(forgot == ["3"], "a reset: " + forgot.join(","))
+  forgot.clear()
+  r.switch_db(db)
+  rt_must(forgot.contains("all"), "a switch")
+}

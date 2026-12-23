@@ -82,6 +82,31 @@ pub fn codec_to_form(j : base_codec::Json) -> form::Json {
   }
 }
 
+/// `v` made anew all through (each array and object its own, keys in their order, repeated keys kept, each number's
+/// text as it came): what is kept here shares nothing a caller could change in place (`json_obj_set`).
+pub fn clone_codec_json(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    base_codec::Json::Arr(xs) => base_codec::Json::Arr(clone_codec_json_array(xs))
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        out.push((fields[i].0, clone_codec_json(fields[i].1)))
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => v
+  }
+}
+
+/// `clone_codec_json` of each of `xs`, in a new array.
+pub fn clone_codec_json_array(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<xs.length() {
+    out.push(clone_codec_json(xs[i]))
+  }
+  out
+}
+
 /// Convert `form::Json` AST directly into `base_codec::Json` AST for SQLite persistence.
 pub fn form_to_codec(j : form::Json) -> base_codec::Json {
   match j {

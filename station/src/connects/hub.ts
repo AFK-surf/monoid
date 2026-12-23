@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { runtimeKind } from "../agents/runtime.ts";
 import { Refused } from "../api/request.ts";
+import type { FeishuThreadsSnapshot } from "../feishu/threads.ts";
 import { withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes } from "../mesh/files.ts";
 import type { HubClient } from "../mesh/hub-client.ts";
@@ -9,6 +10,7 @@ import { CONNECTOR_FILE_MAX } from "../mesh/hub-connector-streams.ts";
 import { HUB_PEER } from "../mesh/hub-protocol.ts";
 import { mime } from "../read/sessions.ts";
 import type { ThreadRef } from "../sessions/chat.ts";
+import { TIERS, autoBindOf } from "../sessions/config.ts";
 import type { Attachment } from "../store/rows.ts";
 import { isSlackWrite } from "../tools/mcp.ts";
 import type { NameBook } from "./names.ts";
@@ -94,11 +96,30 @@ function normalizeDescribedTeam(described?: Described | null): { id?: string; na
   return { ...(id !== undefined ? { id } : {}), ...(name !== undefined ? { name } : {}) };
 }
 
+function normalizeAutoForHub(raw: unknown): ConnectorConfig | undefined {
+  const parsed = autoBindOf(raw).auto;
+  if (parsed === undefined) return undefined;
+  const tiers: Record<string, ConnectorConfig> = {};
+  for (const tier of TIERS) {
+    const t = parsed.tiers[tier];
+    const model = nonEmptyString(t.model);
+    const effort = nonEmptyString(t.effort);
+    tiers[tier] = {
+      runtime: t.runtime,
+      ...(model !== undefined ? { model } : {}),
+      ...(effort !== undefined ? { effort } : {}),
+    };
+  }
+  return { decisionModel: parsed.decisionModel, tiers };
+}
+
 function normalizeBindForHub(raw: unknown): ConnectorConfig {
   const b = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const runtime = runtimeKind(b.runtime) ?? "claude";
-  const model = nonEmptyString(b.model);
-  const effort = nonEmptyString(b.effort);
+  const auto = normalizeAutoForHub(b.auto);
+  const medium = auto !== undefined ? (auto.tiers as Record<string, ConnectorConfig>).medium! : null;
+  const runtime = medium !== null ? medium.runtime : (runtimeKind(b.runtime) ?? "claude");
+  const model = medium !== null ? nonEmptyString(medium.model) : nonEmptyString(b.model);
+  const effort = medium !== null ? nonEmptyString(medium.effort) : nonEmptyString(b.effort);
   const profile = nonEmptyString(b.profile);
   const profiles = Array.isArray(b.profiles)
     ? [...new Set(b.profiles.map(nonEmptyString).filter((x): x is string => x !== undefined))]
@@ -107,8 +128,9 @@ function normalizeBindForHub(raw: unknown): ConnectorConfig {
     runtime,
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
-    ...(profile !== undefined ? { profile } : {}),
-    ...(profiles.length > 0 ? { profiles } : {}),
+    ...(auto === undefined && profile !== undefined ? { profile } : {}),
+    ...(auto === undefined && profiles.length > 0 ? { profiles } : {}),
+    ...(auto !== undefined ? { auto } : {}),
   };
 }
 
@@ -136,6 +158,7 @@ export function describeFromEntry(entry: ConnectorConfig, workspace: string): De
       runtime: bind.runtime,
       ...(typeof bind.model === "string" ? { model: bind.model } : {}),
       ...(typeof bind.effort === "string" ? { effort: bind.effort } : {}),
+      ...(bind.auto !== undefined ? { auto: bind.auto } : {}),
     },
     botUserId: "",
     botName,
@@ -220,15 +243,19 @@ export function stationConfigFromHub(raw: ConnectorConfig | null, id: string, wo
     };
   if (!hasRequiredCredentials(kind, own)) throw new Refused(400, "The Hub connector export is missing its credentials");
   const mode = raw.mode === "single-session" ? "single-session" : "multi-session";
-  const model = nonEmptyString(raw.bind.model);
-  const effort = nonEmptyString(raw.bind.effort);
+  const auto = normalizeAutoForHub(raw.bind.auto);
+  const medium = auto !== undefined ? (auto.tiers as Record<string, ConnectorConfig>).medium! : null;
+  const runtime = medium !== null ? medium.runtime : raw.bind.runtime;
+  const model = medium !== null ? nonEmptyString(medium.model) : nonEmptyString(raw.bind.model);
+  const effort = medium !== null ? nonEmptyString(medium.effort) : nonEmptyString(raw.bind.effort);
   const allowlist = normalizeAllowlist(raw.allowlist, undefined);
   return {
     id, workspace, kind, enabled: true, [kind]: own,
     bind: {
-      runtime: raw.bind.runtime,
+      runtime,
       ...(model !== undefined ? { model } : {}),
       ...(effort !== undefined ? { effort } : {}),
+      ...(auto !== undefined ? { auto } : {}),
     },
     mode,
     requireMention: mode === "multi-session" ? true : raw.requireMention !== false,
@@ -280,13 +307,13 @@ export class HubConnectSurface extends RemoteSurface {
     this.#link = link;
   }
 
-  protected override async uploadFiles(files: Attachment[], channel: string): Promise<unknown[]> {
+  protected override async uploadFiles(files: Attachment[], channel: string, threadTs?: string): Promise<unknown[]> {
     const refs: unknown[] = [];
     for (const file of files) {
       const { size } = await stat(file.path);
       if (size > CONNECTOR_FILE_MAX) throw new Error("The Hub connector file exceeds 50 MB");
       const { meta } = await this.#link().connectorStreams.open(this.described.workspace, this.known.id, "upload",
-        [{ name: file.name, mime: mime(file.name), size, channel }], fileBytes(file.path, 0, size));
+        [{ name: file.name, mime: mime(file.name), size, channel, ...(this.described.kind === "feishu" && threadTs ? { threadTs } : {}) }], fileBytes(file.path, 0, size));
       if (typeof meta.error === "string") throw new Error(meta.error);
       refs.push(meta);
     }
@@ -322,4 +349,66 @@ export class HubConnectSurface extends RemoteSurface {
       if ((await client.connector({ ...route, read: true })).station !== station) throw error;
     }
   }
+}
+
+export type FeishuThreadsLane = "chats" | "topics" | "seen";
+export type FeishuThreadsCursor = { lane: FeishuThreadsLane; after: string };
+
+const FEISHU_LANES: readonly FeishuThreadsLane[] = ["chats", "topics", "seen"];
+
+const utf8Cmp = (a: string, b: string) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+
+/// Paginate a normalized Feishu threads snapshot by serialized UTF-8 byte budget and entry count.
+export function pageFeishuThreadsSnapshot(
+  snap: FeishuThreadsSnapshot | null,
+  opts: { lane?: string; after?: string; maxBytes?: number; maxEntries?: number } = {},
+): { feishuThreads: FeishuThreadsSnapshot | null; next: FeishuThreadsCursor | null } {
+  const lane = opts.lane ?? "";
+  const after = opts.after ?? "";
+  const startLane = lane === "" || lane === "chats" ? 0 : lane === "topics" ? 1 : lane === "seen" ? 2 : -1;
+  if (startLane < 0) throw new Error("Invalid feishuThreads cursor lane");
+  if (snap === null) return { feishuThreads: null, next: null };
+
+  const rawBytes = typeof opts.maxBytes === "number" && Number.isFinite(opts.maxBytes) ? Math.trunc(opts.maxBytes) : 163_840;
+  const budgetBytes = Math.min(196_608, Math.max(8_192, rawBytes));
+  const rawEntries = typeof opts.maxEntries === "number" && Number.isFinite(opts.maxEntries) ? Math.trunc(opts.maxEntries) : 500;
+  const budgetEntries = Math.min(1_000, Math.max(1, rawEntries));
+
+  const out: FeishuThreadsSnapshot = { chats: {}, topics: {}, seen: {} };
+  const laneCounts = [0, 0, 0];
+  // Base empty JSON object: {"chats":{},"topics":{},"seen":{}} = 34 UTF-8 bytes.
+  let usedBytes = 34;
+  let count = 0;
+  let hasMore = false;
+  let lastLane: FeishuThreadsLane = "chats";
+  let lastKey = "";
+
+  for (let li = startLane; li < FEISHU_LANES.length; li += 1) {
+    const lname = FEISHU_LANES[li]!;
+    const bucket = snap[lname];
+    const keys = Object.keys(bucket).sort(utf8Cmp);
+    for (const k of keys) {
+      if (lane !== "" && li === startLane && utf8Cmp(k, after) <= 0) continue;
+      const v = bucket[k]!;
+      const addBytes = Buffer.byteLength(JSON.stringify(k)) + 1 + Buffer.byteLength(JSON.stringify(v)) + (laneCounts[li]! > 0 ? 1 : 0);
+      if (count >= budgetEntries || (count > 0 && usedBytes + addBytes > budgetBytes)) {
+        hasMore = true;
+        break;
+      }
+      if (lname === "seen") out.seen[k] = v as number;
+      else out[lname][k] = v as string;
+      laneCounts[li]! += 1;
+      usedBytes += addBytes;
+      count += 1;
+      lastLane = lname;
+      lastKey = k;
+    }
+    if (hasMore) break;
+  }
+
+  if (count === 0) return { feishuThreads: null, next: null };
+  return {
+    feishuThreads: out,
+    next: hasMore ? { lane: lastLane, after: lastKey } : null,
+  };
 }

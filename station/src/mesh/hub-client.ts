@@ -20,7 +20,7 @@ import { PrivateFile } from "../ops/files.ts";
 import { HubConnectorStreams } from "./hub-connector-streams.ts";
 import { type Mesh, meshDscpOf } from "./native.ts";
 import {
-  HUB_CONNECTORS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
+  HUB_CONNECTORS, HUB_RECORDS, HUB_MLDSA87_PUBLIC_KEY_BYTES, HUB_MLDSA87_SIGNATURE_BYTES, HUB_PROTOCOL, type AskErrCode, type FanoutAnswer, type FromHub, type InboxMsg, type AskIn, type ConnectorCommand, type ConnectorReply, type ConnectorStatus, type KickReason, type Mode,
   type StateEvent, type StateItem, type StateKind, type ToHub, decodeFromHub, encode, hubHelloSignMessage,
 } from "./hub-protocol.ts";
 
@@ -396,10 +396,14 @@ export class HubClient {
   };
   /// The workspaces said in the last hello (the hub fans out to this station each of them alone).
   #said = "";
+  /// The workspaces the current socket was dialed to say, compared until its hello is sent (`#said` is still the last
+  /// socket's then); null once sent, from when what the hello really said (`#said`) decides.
+  #dialed: string | null = null;
   #inbox: InboxHandler | null = null;
   #ask: AskHandler | null = null;
   #streams = false;
   #connectors = false;
+  #records = false;
   readonly connectorStreams: HubConnectorStreams;
   readonly #binaryListeners = new Set<(frame: Uint8Array) => void>();
   /// Counters (tests, metrics): frames sent and heard, connections opened.
@@ -444,6 +448,14 @@ export class HubClient {
   }
   carriesConnectors(workspace: string): boolean {
     return this.connected() && this.#connectors && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
+  }
+  /// Whether this connection's hub keeps records at all (`records` in its welcome).
+  servesRecords(): boolean {
+    return this.connected() && this.#records;
+  }
+  /// Whether the hub keeps `workspace`'s records (`records` state): its stations bring them level through it.
+  carriesRecords(workspace: string): boolean {
+    return this.connected() && this.#records && this.#said.split("\n").includes(workspace) && this.#opts.workspaces().includes(workspace);
   }
   cursor(): HubCursor {
     return { ...this.#cursor, seen: [...this.#seen] };
@@ -509,6 +521,20 @@ export class HubClient {
 
   // ── the connection ──
 
+  #paused = false;
+
+  setPaused(paused: boolean): void {
+    if (this.#paused === paused) return;
+    this.#paused = paused;
+    if (!paused) {
+      if (!this.#stopped && this.#kickedFor !== "replaced" && this.#kickedFor !== "revoked") this.reconnect();
+      return;
+    }
+    this.#retry?.();
+    this.#retry = null;
+    this.#drop("station_sleeping");
+  }
+
   start(): void {
     if (!this.#stopped) return;
     this.#stopped = false;
@@ -538,7 +564,7 @@ export class HubClient {
   /// said, the hub is told by connecting again as a later epoch (a hello is the only frame that says them).
   /// Returns true when the carried workspace set actually changed.
   workspacesChanged(): boolean {
-    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return false;
+    if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === (this.#dialed ?? this.#said)) return false;
     log.info("hub", "this station's workspaces changed; connecting again to say them", {});
     this.#cachedToken = null;
     this.nextEpoch();
@@ -554,8 +580,9 @@ export class HubClient {
   }
 
   #open(): void {
-    if (this.#stopped || this.#socket !== null) return;
+    if (this.#paused || this.#stopped || this.#socket !== null) return;
     this.counts.dials++;
+    this.#dialed = wordOf(this.#opts.workspaces());
     let me: HubSocket | null = null;
     const ws = this.#dial(this.url, {
       open: () => {
@@ -585,10 +612,11 @@ export class HubClient {
       const latest = this.#opts.workspaces();
       const sendWs = tokenWorkspaces ? latest.filter((w) => tokenWorkspaces.has(w)) : latest;
       this.#said = wordOf(sendWs);
+      this.#dialed = null;
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
       this.#write({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
-        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS],
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS, HUB_RECORDS],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
@@ -639,6 +667,7 @@ export class HubClient {
     this.#welcomed = false;
     this.#streams = false;
     this.#connectors = false;
+    this.#records = false;
     this.#ping?.();
     this.#ping = null;
     for (const [id, p] of this.#pending) {
@@ -650,7 +679,7 @@ export class HubClient {
     this.#inboxGoing.clear();
     this.#inboxDone.clear();
     if (was) this.#tell("disconnected");
-    if (this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
+    if (this.#paused || this.#stopped || this.#kickedFor === "replaced" || this.#kickedFor === "revoked") return;
     this.#retryWait = this.#retryWait === 0 ? RECONNECT_MS : Math.min(this.#retryWait * 2, RECONNECT_MOST_MS);
     log.info("hub", "the hub connection closed; opening it again", { why, waitMs: this.#retryWait });
     this.#retry?.();
@@ -716,6 +745,7 @@ export class HubClient {
         this.#welcomed = true;
         this.#streams = Array.isArray(f.caps) && f.caps.includes(STREAMS_V1);
         this.#connectors = Array.isArray(f.caps) && f.caps.includes(HUB_CONNECTORS);
+        this.#records = Array.isArray(f.caps) && f.caps.includes(HUB_RECORDS);
         this.#hubId = f.hubId;
         this.#retryWait = 0;
         this.#keepAlive();

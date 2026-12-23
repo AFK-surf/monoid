@@ -130,11 +130,38 @@ struct PhRoom {
   total_short : Option[String]
 }
 
-/// `host`'s `meter`: how much is left, its fill, and that in words.
-fn ph_meter(label : String, short : String, percent : Double, value : String, note : Option[String], room : PhRoom) -> base_codec::Json {
+fn ph_clamped_percent(percent : Double) -> Double {
   let lo = if percent < 0.0 { 0.0 } else { percent }
-  let p = js_round(if lo > 100.0 { 100.0 } else { lo })
-  let level = if p >= 90.0 { "red" } else if p >= 75.0 { "amber" } else { "ok" }
+  js_round(if lo > 100.0 { 100.0 } else { lo })
+}
+
+/// Level for a memory or disk meter: percentage thresholds only warn when the absolute room left is also low,
+/// so multi-terabyte disks or high-RAM machines with plenty of gigabytes free are not flagged as low on room.
+fn ph_room_level(p : Double, free_bytes : Double, amber_below : Double, red_below : Double) -> String {
+  if p >= 90.0 && free_bytes < red_below {
+    "red"
+  } else if p >= 75.0 && free_bytes < amber_below {
+    "amber"
+  } else {
+    "ok"
+  }
+}
+
+/// `host`'s `meter`: how much is left, its fill, and that in words.
+fn ph_meter(
+  label : String,
+  short : String,
+  percent : Double,
+  value : String,
+  note : Option[String],
+  room : PhRoom,
+  level : Option[String] = None,
+) -> base_codec::Json {
+  let p = ph_clamped_percent(percent)
+  let level = match level {
+    Some(l) => l
+    None => if p >= 90.0 { "red" } else if p >= 75.0 { "amber" } else { "ok" }
+  }
   let out : Array[(String, base_codec::Json)] = [
     ("label", base_codec::json_str(label)),
     ("short", base_codec::json_str(short)),
@@ -344,10 +371,12 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
   let remaining = fn(bytes : Double) -> String {
     i18n::tr(lang, "core-views.present.host.remaining", args=[("size", js_fixed1((if bytes < 0.0 { 0.0 } else { bytes }) / GIB))])
   }
+  let mem_free = if mem_total > mem_used { mem_total - mem_used } else { 0.0 }
+  let mem_percent = if mem_total > 0.0 { mem_used / mem_total * 100.0 } else { 0.0 }
   let memory = ph_meter(
     i18n::tr(lang, "core-views.present.host.memory"),
     i18n::tr(lang, "core-views.present.host.memory_short"),
-    if mem_total > 0.0 { mem_used / mem_total * 100.0 } else { 0.0 },
+    mem_percent,
     js_gb1(mem_used) + " / " + js_gb1(mem_total),
     if swap > 0.0 { Some("swap " + js_gb1(swap)) } else { None },
     PhRoom::{
@@ -359,11 +388,13 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
       total: i18n::tr(lang, "core-views.present.host.memory_total", args=[("size", js_gb(mem_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(mem_total))])),
     },
+    level=Some(ph_room_level(ph_clamped_percent(mem_percent), mem_free, 16.0 * GIB, 8.0 * GIB)),
   )
+  let disk_percent = if disk_total > 0.0 { (disk_total - disk_free) / disk_total * 100.0 } else { 0.0 }
   let disk = ph_meter(
     i18n::tr(lang, "core-views.present.host.disk"),
     i18n::tr(lang, "core-views.present.host.disk_short"),
-    if disk_total > 0.0 { (disk_total - disk_free) / disk_total * 100.0 } else { 0.0 },
+    disk_percent,
     i18n::tr(lang, "core-views.present.host.disk_value", args=[("free", js_gb1(disk_free)), ("total", js_gb1(disk_total))]),
     None,
     PhRoom::{
@@ -375,6 +406,7 @@ pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_
       total: i18n::tr(lang, "core-views.present.host.disk_total", args=[("size", js_gb(disk_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(disk_total))])),
     },
+    level=Some(ph_room_level(ph_clamped_percent(disk_percent), disk_free, 50.0 * GIB, 20.0 * GIB)),
   )
   o = cj_with(o, "gpus", ph_gpus(src, lang))
   let identity : Array[String] = []
@@ -440,6 +472,61 @@ pub fn host_row(shaped : base_codec::Json) -> base_codec::Json {
     (k, match cj_get(shaped, k) { Some(x) => x; None => base_codec::Json::Null })
   }
   as_shaped("HostRow", base_codec::json_obj([pick("identity"), pick("os"), pick("meters"), ("egressText", match cj_get(shaped, "egressText") { Some(x) => x; None => base_codec::json_str("") })]))
+}
+
+/// `present.ts` `rigHostRow`: a rig's machine as its card shows it (`RigRow.host`, a `HostRow` as a station's row's), of
+/// what the rig last said of how busy it is (`Load`: its CPUs busy as `{ share }`, its run queue as `loadAvg`, its memory
+/// as `availableBytes`) or a host reading: none where it says nothing of the machine.
+pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> base_codec::Json {
+  if !cj_is_obj(load) {
+    return base_codec::Json::Null
+  }
+  let mem = cj_at(load, "memory")
+  let disk = cj_at(load, "disk")
+  let cpus = cj_num(load, "cpus")
+  let mem_total = cj_num(mem, "totalBytes")
+  let disk_total = cj_num(disk, "totalBytes")
+  let os = match cj_string(load, "os") { Some(s) => s; None => "" }
+  let cpu_model = match cj_string(load, "cpuModel") { Some(s) => s; None => "" }
+  let known = fn(n : Option[Double]) -> Bool { match n { Some(d) => d > 0.0; None => false } }
+  if os.length() == 0 && cpu_model.length() == 0 && !known(cpus) && !known(mem_total) && !known(disk_total) {
+    return base_codec::Json::Null
+  }
+  let busy = match cj_num(load, "cpuBusy") { Some(b) => Some(b); None => cj_num(cj_at(load, "cpuBusy"), "share") }
+  let avg = match cj_get(load, "loadAvg") {
+    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => match xs[0] { base_codec::Json::Num(n, _) => Some(n); _ => None }
+    _ => None
+  }
+  let per_core = match cj_num(load, "load") {
+    Some(n) => Some(n)
+    None => match (avg, cpus) {
+      (Some(a), Some(c)) if c > 0.0 => Some(a / c)
+      _ => None
+    }
+  }
+  let mem_used = match cj_num(mem, "usedBytes") {
+    Some(u) => Some(u)
+    None => match (mem_total, cj_num(mem, "availableBytes")) {
+      (Some(t), Some(a)) => Some(t - a)
+      _ => None
+    }
+  }
+  let or0 = fn(n : Option[Double]) -> base_codec::Json { base_codec::json_num(match n { Some(d) => d; None => 0.0 }) }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("os", base_codec::json_str(os)),
+    ("arch", base_codec::json_str(match cj_string(load, "arch") { Some(s) => s; None => "" })),
+    ("cpus", or0(cpus)),
+    ("cpuModel", base_codec::json_str(cpu_model)),
+  ]
+  match busy {
+    Some(b) => fields.push(("cpuBusy", base_codec::json_num(b)))
+    None => ()
+  }
+  fields.push(("load", or0(per_core)))
+  fields.push(("memory", base_codec::json_obj([("totalBytes", or0(mem_total)), ("usedBytes", or0(mem_used))])))
+  fields.push(("disk", base_codec::json_obj([("totalBytes", or0(disk_total)), ("freeBytes", or0(cj_num(disk, "freeBytes")))])))
+  let h = present_host(base_codec::json_obj(fields), lang, name)
+  host_row(h)
 }
 
 /// `looks.ts` `stationLine`: a station's line, its chip where its machine says one.
@@ -517,15 +604,21 @@ pub fn os_icon(kind : String) -> Option[String] {
 
 /// The ASCII letters of `s` in lower case (enough for the prefixes `os_kind_of` asks of).
 fn js_lower_ascii(s : String) -> String {
-  let bytes = s.to_bytes()
+  // (what is changed begins at the first upper case letter: `s` itself where none is there)
+  let n = s.length()
+  let mut i = 0
+  while i < n && !(s.code_unit_at(i) >= 65 && s.code_unit_at(i) <= 90) {
+    i += 1
+  }
+  if i == n {
+    return s
+  }
   let sb = StringBuilder::new()
-  for i in 0..<bytes.length() {
-    let b = bytes[i].to_int()
-    if b >= 65 && b <= 90 {
-      sb.write_byte((b + 32) as Byte)
-    } else {
-      sb.write_byte(bytes[i])
-    }
+  sb.write_substring(s, 0, i)
+  while i < n {
+    let b = s.code_unit_at(i)
+    sb.write_byte((if b >= 65 && b <= 90 { b + 32 } else { b }) as Byte)
+    i += 1
   }
   sb.to_string()
 }

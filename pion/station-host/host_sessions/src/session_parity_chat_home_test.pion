@@ -8,6 +8,7 @@ import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 
 fn sch_open_store() -> station_store::Store {
   let st = match station_store::Store::open(":memory:") {
@@ -153,7 +154,8 @@ test "parity(session-home-bounded): SESSION_HOME_THREAD_SQL index plan, bounded 
   db.close()
 }
 
-test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel" {
+test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded plans, wide rowids, pre-prep, and timer retry/cancel" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let d_bind = scratch("sch-bind-use")
@@ -176,7 +178,7 @@ test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded 
     }
     Ok(())
   })
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit { () })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit { () })
   debug_assert(db.first("SELECT archived_at FROM sessions WHERE key='mine' AND archived_at IS NULL", []).unwrap_or(None).is_some(), "bound session stays unarchived")
 
   // 2. deleteSession removes indexed bindings including wide 64-bit rowids & NULL connect, preserving 400 unrelated
@@ -197,7 +199,7 @@ test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded 
   debug_assert(sch_count(db, "SELECT COUNT(*) AS n FROM bindings WHERE session_key='pre-gone'", []) == 0, "unseen old bindings deleted")
 
   let mut requested = 0
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit { requested += 1 })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit { requested += 1 })
   debug_assert(requested == 1, "requested binding prep once")
   debug_assert(db.first("SELECT 1 FROM sessions WHERE key='free' AND archived_at IS NULL", []).unwrap_or(None).is_some(), "free not archived while unready")
 
@@ -226,7 +228,8 @@ test "parity(session-bindings-use-bounded): autoArchive & deleteSession bounded 
   db.close()
 }
 
-test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats" {
+test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently-shown, or home own chats" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let dir = scratch("sch-own-chat-safe")
@@ -248,7 +251,7 @@ test "regression(P1-1): autoarchive_pass_with_hooks never hides active, recently
   let chat_c = sch_open_thread(db, "ember", "chat", "chat-c", Some("Home chat"), Some("some-session"))
   debug_assert(db.run("UPDATE threads SET created_at=?1 WHERE id=?2", [base_codec::json_int64(day), sql_db::int64_to_json(chat_c)]).is_ok(), "set chat_c created_at")
 
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, now, fn() -> Unit { () })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, now, fn() -> Unit { () })
   debug_assert(db.first("SELECT 1 FROM threads WHERE id=?1 AND hidden_at IS NULL", [sql_db::int64_to_json(chat_a)]).unwrap_or(None).is_some(), "Case A: recently active chat must remain visible")
   debug_assert(db.first("SELECT 1 FROM threads WHERE id=?1 AND hidden_at IS NULL", [sql_db::int64_to_json(chat_b)]).unwrap_or(None).is_some(), "Case B: recently shown chat must remain visible")
   debug_assert(db.first("SELECT 1 FROM threads WHERE id=?1 AND hidden_at IS NULL", [sql_db::int64_to_json(chat_c)]).unwrap_or(None).is_some(), "Case C: home chat must remain visible")
@@ -378,66 +381,8 @@ test "parity(session-chat-bounded & session-chat-index): zero-prep fast path, EX
   db.close()
 }
 
-test "parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session" {
-  let st = sch_open_store()
-  let db = st.db
-  let sight_mine = Some(OverviewScope::{ ws: "mine", home: false })
-  let sight_home = Some(OverviewScope::{ ws: "mine", home: true })
-
-  // 1. Single chat needs zero preparation
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-only','ember','thread','claude','cc','/w','s-only',1,1,'mine')", []).is_ok(), "insert s-only")
-  let only_t = sch_open_thread(db, "ember", "CHAT", "s-only", Some("Only chat"), None)
-  sch_join(db, only_t, "s-only", "ember")
-  let mut calls = 0
-  let (vis1, titles1) = dec_prepare_and_resolve_titles(db, sight_mine, ["s-only"], fn(_ks : Array[String]) -> Unit { calls += 1 })
-  debug_assert(calls == 0, "single chat must not trigger preparation")
-  debug_assert(vis1.contains("s-only") && titles1.get("s-only") == Some("Only chat"), "single chat title resolved")
-
-  // 2. Multi-chat sessions batched together once, deduplicated, excluding unrelated workspace
-  for pair in [("s1", "First", "mine"), ("s2", "Second", "mine"), ("elsewhere", "Other", "other")] {
-    let (k, title, ws) = pair
-    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc','/w',?1,1,1,?2)", [base_codec::json_str(k), base_codec::json_str(ws)]).is_ok(), "insert " + k)
-    let old_t = sch_open_thread(db, "slack", "C", k + "-old", None, None)
-    sch_join(db, old_t, k, "slack")
-    let main_t = sch_open_thread(db, "ember", "EMBER", k, Some(title), None)
-    sch_join(db, main_t, k, "ember")
-  }
-  let batches : Array[Array[String]] = []
-  let (vis2, titles2) = dec_prepare_and_resolve_titles(db, sight_mine, ["s1", "s2", "s1", "elsewhere"], fn(ks : Array[String]) -> Unit {
-    batches.push(ks)
-    prepare_session_chat_names_on_db(db, ks)
-  })
-  debug_assert(batches.length() == 1 && batches[0].length() == 2 && batches[0][0] == "s1" && batches[0][1] == "s2", "batched once without unrelated")
-  debug_assert(titles2.get("s1") == Some("First") && titles2.get("s2") == Some("Second") && !vis2.contains("elsewhere"), "resolved titles")
-
-  // 3. Session moved to another workspace during preparation is excluded
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('moved','ember','thread','claude','cc','/w','moved',1,1,'mine')", []).is_ok(), "insert moved")
-  let m1 = sch_open_thread(db, "slack", "C", "m-old", None, None)
-  let m2 = sch_open_thread(db, "ember", "EMBER", "m-main", Some("Private title"), None)
-  sch_join(db, m1, "moved", "slack")
-  sch_join(db, m2, "moved", "ember")
-  let (vis3, _) = dec_prepare_and_resolve_titles(db, sight_mine, ["moved"], fn(ks : Array[String]) -> Unit {
-    prepare_session_chat_names_on_db(db, ks)
-    let _ = db.run("UPDATE sessions SET ws='elsewhere' WHERE key='moved'", [])
-  })
-  debug_assert(!vis3.contains("moved"), "moved session must not be shown")
-
-  // 4. Home-workspace session deleted during preparation falls back to key without retrying
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home-del','ember','thread','claude','cc','/w','home-del',1,1,NULL)", []).is_ok(), "insert home-del")
-  let h1 = sch_open_thread(db, "slack", "C", "h-old", None, None)
-  let h2 = sch_open_thread(db, "ember", "CHAT", "h-main", Some("Old title"), None)
-  sch_join(db, h1, "home-del", "slack")
-  sch_join(db, h2, "home-del", "ember")
-  let mut del_reqs = 0
-  let (vis4, titles4) = dec_prepare_and_resolve_titles(db, sight_home, ["home-del"], fn(_ks : Array[String]) -> Unit {
-    del_reqs += 1
-    let _ = st.delete_session("home-del")
-  })
-  debug_assert(del_reqs == 1 && vis4.contains("home-del") && titles4.get("home-del") == Some("home-del"), "deleted home session falls back to key")
-  db.close()
-}
-
-test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_ready_gen and stop prunes pending prep" {
+test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_ready_gen and stop prunes pending prep" (w : World) {
+  station_sys::set_world(w)
   let st = sch_open_store()
   let db = st.db
   let dir = scratch("autoarchive-wire-" + host_shim::wall_ms().to_string())
@@ -492,4 +437,59 @@ test "production wiring: AutoArchiveTimer wakes via ReadIndexBuilder bindings_re
   debug_assert(station_store::session_bindings_ready(db) is Ok(false), "bindings stayed unready after cancel")
   b.stop()
   db.close()
+}
+
+fn sch_notice_steps(db : sql_db::Db, key : String, expected : Option[Int64]) -> Int {
+  let mut steps = 0
+  let mut lookup = ""
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm : Int) -> Unit {
+    if sql.starts_with("SELECT thread FROM turns") {
+      lookup = sql
+      steps += vm
+    }
+  }))
+  let thread = match session_notice_thread(db, key) { Ok(t) => t; Err(e) => panic(e.message) }
+  db.set_query_observer(None)
+  debug_assert(thread == expected, "notice destination for " + key)
+  debug_assert(steps > 0, "missing turn lookup for " + key)
+  let plan = sch_plan(db, lookup, [base_codec::json_str(key)])
+  debug_assert(plan.contains("SEARCH turns USING INDEX turns_by_session_thread (session_key=?)"), plan)
+  debug_assert(!plan.contains("SCAN") && !plan.contains("TEMP B-TREE"), plan)
+  steps
+}
+
+fn sch_null_turns(db : sql_db::Db, first : Int, last : Int) -> Unit {
+  let sql = "WITH RECURSIVE seq(n) AS (VALUES(" + first.to_string() +
+  ") UNION ALL SELECT n+1 FROM seq WHERE n<" + last.to_string() + ") " +
+  "INSERT INTO turns(id,session_key,kind,started_at) " +
+  "SELECT 'hit-'||n,'hit','run',n FROM seq UNION ALL SELECT 'miss-'||n,'miss','run',n FROM seq"
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+test "session notice skips turns without threads after upgrade and breaks ties by rowid" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/notice-" + clock_monotonic_us().to_string() + ".db"
+  let fresh = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  debug_assert(fresh.db.exec("DROP INDEX turns_by_session_thread").is_ok(), "new store has the index")
+  debug_assert(fresh.db.exec("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('first','hit','run',0,42)").is_ok(), "first turn")
+  sch_null_turns(fresh.db, 1, 1000)
+  fresh.close()
+
+  let store = match station_store::Store::open(path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let hit = sch_notice_steps(db, "hit", Some(42L))
+  let miss = sch_notice_steps(db, "miss", None)
+  let mut first = 1001
+  for last in [3000, 10000] {
+    sch_null_turns(db, first, last)
+    debug_assert(sch_notice_steps(db, "hit", Some(42L)) == hit, "hit cost at " + last.to_string())
+    debug_assert(sch_notice_steps(db, "miss", None) == miss, "miss cost at " + last.to_string())
+    first = last + 1
+  }
+  debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('tie','hit','run',0,7)").is_ok(), "tie")
+  let _ = sch_notice_steps(db, "hit", Some(7L))
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(8,'still','CHAT','1.0',1,'miss')").is_ok(), "home")
+  let _ = sch_notice_steps(db, "miss", Some(8L))
+  store.close()
+  let _ = station_sys::unlink(path)
 }

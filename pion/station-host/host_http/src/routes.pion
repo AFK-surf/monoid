@@ -4,7 +4,7 @@ import "host_runtime"
 
 pub enum HijackDecision {
   Reject(Reply)
-  Accept((World, Int, Bytes, host_runtime::CancelToken) -> Unit)
+  Accept((Scope, HijackConn) -> Unit)
 }
 
 pub enum Route {

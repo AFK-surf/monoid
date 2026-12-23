@@ -1,0 +1,43 @@
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+test "cancelled relief releases the room lane when the scan returns" {
+  let host = sessions_core::SessionHost::for_test(sessions_core::MemHostTransport::new())
+  let hub = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  let c = RemoteCtx::new(host, hub, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let gen = state.relief_gen
+  let mut cancelled = false
+  c.in_lane_k("room", fn(lk : (effect::Exit[Unit]) -> Unit) {
+    c.remote_called_k("cancelRelief", [], fn(_) {
+      c.relief_step(gen, effect::Exit::Succeeded(()), lk, fn(_) { panic("obsolete work resumed") })
+    })
+  }, fn(ex) { cancelled = ex is Interrupted })
+  debug_assert(cancelled && state.lanes.get("room").is_none(), "obsolete callback releases lock")
+}
+
+test "concurrent relief passes can both finish without explicit cancellation" {
+  let m = sessions_core::MemHostTransport::new()
+  let h = sessions_core::SessionHost::for_test(m)
+  let g = sessions_core::HubGen::new(h, 1)
+  let s = RemoteState::new_with_fmt(test_fmt_num)
+  s.root = "/data/remote"
+  let c = RemoteCtx::new(h, g, "/", s, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let results : Array[Bool] = []
+  for rooms in [false, true] {
+    fork_test(h, fn(tk) {
+      c.relieve_with_k(1000000.0, 120000.0, rooms, fn(ex) {
+        results.push(ex is Succeeded(_))
+        tk(effect::Exit::Succeeded(()))
+      })
+    })
+  }
+  pump_all(h, g, m, MemFs::new("/"), PumpCursor::new(), fn(f, _) {
+    debug_assert(f == "node.diskLow", "unexpected RPC")
+    sessions_core::jbool(false)
+  })
+  debug_assert(results == [true, true], "both relief passes completed")
+  assert_holding_zero(h)
+}

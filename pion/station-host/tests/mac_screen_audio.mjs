@@ -27,8 +27,10 @@ async function memberPermissions(connection) {
       if (end < 0) break;
       const event = text.slice(0, end);
       text = text.slice(end + 2);
-      const data = /(?:^|\n)event: overview\ndata: (.*)/.exec(event)?.[1];
-      if (data && JSON.parse(data).permissions) return JSON.parse(data).permissions;
+      const data = /(?:^|\n)event: overview(?:-patch)?\ndata: (.*)/.exec(event)?.[1];
+      const said = data ? JSON.parse(data) : null;
+      const permissions = said?.permissions ?? said?.set?.permissions;
+      if (permissions) return permissions;
     }
   }
 }

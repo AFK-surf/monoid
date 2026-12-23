@@ -14,6 +14,8 @@ for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete proce
 const SCRIPT = resolve(import.meta.dirname, "..", "scripts", "front-generation.ts");
 const REPO = resolve(import.meta.dirname, "..");
 
+const RENEW = "pion/launcher/launcher/src/renew.pion";
+const frontPion = (n: number) => `let front_generation : Int = ${n}\n`;
 const FRONT_RS = (n: number) => `/// The front program's own generation.\npub const GENERATION: u64 = ${n};\n`;
 
 /// A checkout with the closure's shape: front -> builders_core -> host_shim -> base_codec (outside the workspace) ->
@@ -21,6 +23,7 @@ const FRONT_RS = (n: number) => `/// The front program's own generation.\npub co
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "front-generation-"));
   const files: { [path: string]: string } = {
+    [RENEW]: frontPion(1),
     "station/native/launcher/src/front.rs": FRONT_RS(1),
     "pion/station/TOOLCHAIN": "abc\n",
     "pion/station/pion.toml": [
@@ -63,7 +66,7 @@ function fixture(): string {
     "pion/station/packages/sessions/src/actors.pion": "fn actors() {}\n",
     "client/shell/Cargo.toml": "[package]\nname = \"stillfail-shell\"\n",
     "client/shell/src/iroh_ops.rs": "fn bind() {}\n",
-    "client/shell/src/sql.rs": "fn sql() {}\n",
+    "client/shell/src/adb.rs": "fn adb() {}\n",
     "client/Cargo.lock": [
       "version = 4",
       "",
@@ -145,7 +148,7 @@ test("closure leaves out tests, docs, unreached packages, unused shell modules a
     assert.ok(keys.includes("client/shell/src/iroh_ops.rs"));
     assert.ok(keys.includes("pion/station/pion.lock#base64"));
     assert.ok(keys.includes("client/Cargo.lock#iroh,noq"));
-    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|sql\.rs/);
+    for (const k of keys) assert.doesNotMatch(k, /front_test|AGENTS\.md|packages\/sessions|adb\.rs/);
     const before = closure(root);
     edit(root, "client/Cargo.lock", (s) => s.replace('"1.0.0"', '"1.0.1"'));
     edit(root, "pion/station/pion.lock", (s) => s.replace("2222", "3333"));
@@ -182,6 +185,9 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
 
     // Raised, but the record not refreshed.
     writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    assert.match(run(root, "--check").out, /front_generation/);
+    assert.match(run(root, "--update").out, /front_generation/);
+    writeFileSync(join(root, RENEW), frontPion(2));
     r = run(root, "--check");
     assert.equal(r.status, 1);
     assert.match(r.out, /raised to 2/);
@@ -213,17 +219,20 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
     // Going back is refused, even by --update.
     edit(root, "pion/station/packages/front/pion.toml", (s) => s.replace("sessions = { workspace = true }\n", ""));
     writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(1));
+    writeFileSync(join(root, RENEW), frontPion(1));
     assert.match(run(root, "--check").out, /never goes back/);
     assert.equal(run(root, "--update").status, 1);
 
     // A record checked out with CRLF (core.autocrlf on Windows) is still the record.
     writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    writeFileSync(join(root, RENEW), frontPion(2));
     assert.equal(run(root, "--check").status, 0);
     edit(root, "scripts/front-generation.json", (s) => s.replace(/\n/g, "\r\n"));
     assert.equal(run(root, "--check").status, 0, run(root, "--check").out);
 
     // A record edited by hand out of --update's form.
     writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
+    writeFileSync(join(root, RENEW), frontPion(2));
     edit(root, "scripts/front-generation.json", (s) => JSON.stringify(JSON.parse(s)));
     assert.match(run(root, "--check").out, /not as --update writes it/);
   } finally { rmSync(root, { recursive: true, force: true }); }

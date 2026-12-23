@@ -1,0 +1,91 @@
+import "base_codec"
+import "protocol"
+
+///|
+fn garden_op_is(op : String, method : String, path : String, body : Option[base_codec::Json]) -> Unit {
+  let params = base_codec::json_obj([("account", base_codec::json_str("owner")), ("workspace", base_codec::json_str("workspace"))])
+  match ops_request(op, params) {
+    OpResult::Ok(req) => {
+      if req.method != method || req.path != path { panic(op + ": route") }
+      if !(req.target is OpTarget::Cloud("owner")) { panic(op + ": account") }
+      match (req.body, body) {
+        (Some(got), Some(want)) => if !protocol::json_equal(got, want) { panic(op + ": body") }
+        (None, None) => ()
+        _ => panic(op + ": body presence")
+      }
+    }
+    _ => panic(op + ": missing operation")
+  }
+}
+
+test "Garden workspace operations go to the connect, finish and delete routes" {
+  garden_op_is("workspace.connectGarden", "POST", "/v1/workspaces/workspace/garden/connect", Some(base_codec::json_obj([])))
+  garden_op_is("workspace.finishGarden", "POST", "/v1/workspaces/workspace/garden/finish", Some(base_codec::json_obj([])))
+  garden_op_is("workspace.deleteGarden", "DELETE", "/v1/workspaces/workspace/garden", None)
+}
+
+test "Garden HTTP 202 pending reply passes through as Ok JSON and Garden error codes map to i18n keys" {
+  let reply = cloud_reply_of(202, "{\"status\":\"pending\"}".to_bytes())
+  match cloud_answer_of(reply, "zh", "https://app.still.fail") {
+    Ok(v) => if j_str(v, "status") != "pending" { panic("202 pending body lost") }
+    Err(e) => panic("202 must be Ok, got: " + e.code)
+  }
+  for code in ["garden_unavailable", "garden_expired", "garden_denied", "garden_not_started"] {
+    let err = cloud_error("zh", "https://app.still.fail", code)
+    if err.code != code || err.message == code || err.message.length() == 0 {
+      panic("missing localized message for " + code)
+    }
+  }
+}
+
+test "Garden workspace field is preserved for non-managers and cleared when omitted on disconnect" {
+  let g = base_codec::json_obj([
+    ("origin", base_codec::json_str("https://monoid.garden")),
+    ("tenant_slug", base_codec::json_str("acme")),
+    ("handle", base_codec::json_str("monoid-bot")),
+    ("updated_at", base_codec::json_int(1796544000)),
+  ])
+  let detail = base_codec::json_obj([
+    ("id", base_codec::json_str("ws1")),
+    ("name", base_codec::json_str("Acme")),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([])),
+    ("l4es", base_codec::json_obj([("org_name", base_codec::json_str("Lab"))])),
+    ("garden", g),
+  ])
+  // Demoted to non-manager while Garden is connected: l4es is scrubbed, garden from /v1/me is kept read-only.
+  let demoted_with_garden = base_codec::json_obj([("id", base_codec::json_str("ws1")), ("role", base_codec::json_str("member")), ("garden", g)])
+  let merged = merge_me_summary_into_workspace_row(Some(detail), demoted_with_garden)
+  if base_codec::json_get(merged, "l4es").is_some() { panic("l4es should be scrubbed for non-manager") }
+  match base_codec::json_get(merged, "garden") {
+    Some(got) => if j_str(got, "tenant_slug") != "acme" || j_str(got, "handle") != "monoid-bot" { panic("garden lost on demotion") }
+    None => panic("garden must be preserved for non-manager")
+  }
+  // Disconnected in /v1/me (omitted garden field): cached garden must be removed, not kept stale.
+  let me_omitted = base_codec::json_obj([("id", base_codec::json_str("ws1")), ("role", base_codec::json_str("owner"))])
+  let cleared_omitted = merge_me_summary_into_workspace_row(Some(detail), me_omitted)
+  if base_codec::json_get(cleared_omitted, "garden").is_some() { panic("omitted garden in /v1/me must clear cached garden") }
+  // Explicit null in /v1/me also clears garden.
+  let me_null = base_codec::json_obj([("id", base_codec::json_str("ws1")), ("role", base_codec::json_str("owner")), ("garden", base_codec::json_null())])
+  let cleared_null = merge_me_summary_into_workspace_row(Some(detail), me_null)
+  if base_codec::json_get(cleared_null, "garden").is_some() { panic("null garden in /v1/me must clear cached garden") }
+  // Disconnected in workspace detail (omitted garden field with has_detail=true): clears garden in summary.
+  let detail_omitted = base_codec::json_obj([("id", base_codec::json_str("ws1")), ("name", base_codec::json_str("Acme")), ("role", base_codec::json_str("owner"))])
+  let merged_detail_cleared = merge_workspace_summary_with_detail(demoted_with_garden, detail_omitted, None)
+  if base_codec::json_get(merged_detail_cleared, "garden").is_some() { panic("omitted garden in detail must clear summary garden") }
+  // Without detail (!has_detail), summary garden is kept.
+  let merged_no_detail = merge_workspace_summary_with_detail(demoted_with_garden, base_codec::json_null(), None)
+  if base_codec::json_get(merged_no_detail, "garden").is_none() { panic("garden must survive when no detail is present") }
+  // Connected detail propagates garden into summary and synthesized summary.
+  let from_detail = merge_workspace_summary_with_detail(me_omitted, detail, None)
+  match base_codec::json_get(from_detail, "garden") {
+    Some(got) => if j_str(got, "tenant_slug") != "acme" { panic("garden not propagated from detail") }
+    None => panic("garden missing in merged summary")
+  }
+  let synth = synthesize_workspace_summary_from_detail("ws1", detail, None)
+  match base_codec::json_get(synth, "garden") {
+    Some(got) => if j_str(got, "tenant_slug") != "acme" { panic("garden not synthesized from detail") }
+    None => panic("garden missing in synthesized summary")
+  }
+}

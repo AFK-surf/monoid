@@ -1,0 +1,331 @@
+// Allowlisted organization RPC dispatcher for agent-station account & subscription management.
+// Mirrors `station/src/accounts/org-rpc.ts`, dispatching typed `accounts.*` calls through the
+// existing `PlaneMessage::ToolMemberAsk` queue off the Plane actor thread.
+import "base_codec"
+import "station_cloud"
+import "station_common"
+
+let ORG_RPC_PROFILE_VIEW_KEYS : ImmArray[String] = [
+  "id",
+  "name",
+  "runtime",
+  "runtimes",
+  "service",
+  "email",
+  "access",
+  "model",
+  "models",
+  "modelPolicy",
+  "disabledModels",
+  "machine",
+  "enabled",
+  "backgroundOnMessage",
+  "claudeArtifacts",
+  "directQuota",
+  "maxConcurrentSessions",
+  "newAccountProtection",
+  "priority",
+  "contextDefault",
+  "fast",
+  "check",
+  "serving",
+  "quota",
+  "share",
+  "shareable",
+]
+
+let ORG_RPC_UPDATE_KEYS : ImmArray[String] = [
+  "name",
+  "enabled",
+  "priority",
+  "maxConcurrentSessions",
+  "newAccountProtection",
+  "disabledModels",
+  "enableModels",
+  "disableModels",
+  "modelPolicy",
+  "allowedModels",
+  "claudeArtifacts",
+  "fast",
+  "backgroundOnMessage",
+  "contextDefault",
+  "directQuota",
+]
+
+enum OrgRpcPlan {
+  // (http_method, path, body_json, project_overview_kind) — project kind: "" raw, "list", "with_id", "with_input_id"
+  Call(String, String, base_codec::Json, String)
+  Refuse(Int, String)
+}
+
+fn org_rpc_safe_id(raw : Option[base_codec::Json]) -> Option[String] {
+  match raw {
+    Some(base_codec::Json::Str(s)) => {
+      if s.length() == 0 || s.length() > 128 { return None }
+      let b = s.to_bytes()
+      for i in 0..<b.length() {
+        let c = b[i].to_int()
+        let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+        if !ok { return None }
+      }
+      Some(s)
+    }
+    _ => None
+  }
+}
+
+fn org_rpc_obj_or_empty(raw : Option[base_codec::Json]) -> base_codec::Json {
+  match raw {
+    Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+    _ => base_codec::json_obj([])
+  }
+}
+
+fn org_rpc_pick_patch(raw : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match raw {
+    Some(base_codec::Json::Obj(fs)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if base_codec::string_in(ORG_RPC_UPDATE_KEYS, kv.0) {
+          out.push(kv)
+        }
+      }
+      if out.length() == 0 { None } else { Some(base_codec::json_obj(out)) }
+    }
+    _ => None
+  }
+}
+
+fn org_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> OrgRpcPlan {
+  let params = org_rpc_obj_or_empty(params_raw)
+  match method {
+    "accounts.list" => OrgRpcPlan::Call("GET", "/overview", base_codec::json_null(), "list")
+    "accounts.create" => {
+      let body = org_rpc_obj_or_empty(base_codec::json_get(params, "body"))
+      match base_codec::json_get(body, "access") {
+        Some(base_codec::Json::Obj(fs)) => {
+          let acc = base_codec::json_obj(fs)
+          match station_common::json_str_field(acc, "kind") {
+            Some(k) if k.trim().length() > 0 =>
+            OrgRpcPlan::Call("POST", "/profiles", body, "with_id")
+            _ => OrgRpcPlan::Refuse(400, "access_required")
+          }
+        }
+        _ => OrgRpcPlan::Refuse(400, "access_required")
+      }
+    }
+    "accounts.claude_token" => OrgRpcPlan::Call("POST", "/profiles/claude-token", org_rpc_obj_or_empty(base_codec::json_get(params, "body")), "with_id")
+    "accounts.update" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => match org_rpc_pick_patch(base_codec::json_get(params, "body")) {
+        None => OrgRpcPlan::Refuse(400, "invalid_request")
+        Some(patch) => OrgRpcPlan::Call("PUT", "/profiles/" + pt_url_encode_segment(id), patch, "put:" + id)
+      }
+    }
+    "accounts.delete" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("DELETE", "/profiles/" + pt_url_encode_segment(id), base_codec::json_null(), "list")
+    }
+    "accounts.check" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => {
+        let recheck = station_common::json_bool_field(params, "recheck").unwrap_or(false)
+        let body = base_codec::json_obj([("byPerson", base_codec::json_bool(true)), ("recheck", base_codec::json_bool(recheck))])
+        OrgRpcPlan::Call("POST", "/profiles/" + pt_url_encode_segment(id) + "/check", body, "")
+      }
+    }
+    "accounts.quota" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("POST", "/profiles/" + pt_url_encode_segment(id) + "/quota", base_codec::json_obj([]), "")
+    }
+    "accounts.login_token" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("POST", "/profiles/" + pt_url_encode_segment(id) + "/login-token", org_rpc_obj_or_empty(base_codec::json_get(params, "body")), "put:" + id)
+    }
+    "accounts.login.status" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("GET", "/profiles/" + pt_url_encode_segment(id) + "/login", base_codec::json_null(), "")
+    }
+    "accounts.login.start" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("POST", "/profiles/" + pt_url_encode_segment(id) + "/login", base_codec::json_obj([]), "")
+    }
+    "accounts.login.code" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("POST", "/profiles/" + pt_url_encode_segment(id) + "/login-code", org_rpc_obj_or_empty(base_codec::json_get(params, "body")), "")
+    }
+    "accounts.login.cancel" => match org_rpc_safe_id(base_codec::json_get(params, "profile")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_profile_id")
+      Some(id) => OrgRpcPlan::Call("DELETE", "/profiles/" + pt_url_encode_segment(id) + "/login", base_codec::json_null(), "")
+    }
+    "accounts.login.new" => OrgRpcPlan::Call("POST", "/logins", org_rpc_obj_or_empty(base_codec::json_get(params, "body")), "")
+    "accounts.login.new_code" => match org_rpc_safe_id(base_codec::json_get(params, "login")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_login_id")
+      Some(id) => OrgRpcPlan::Call("POST", "/logins/" + pt_url_encode_segment(id) + "/code", org_rpc_obj_or_empty(base_codec::json_get(params, "body")), "")
+    }
+    "accounts.login.new_cancel" => match org_rpc_safe_id(base_codec::json_get(params, "login")) {
+      None => OrgRpcPlan::Refuse(400, "invalid_login_id")
+      Some(id) => OrgRpcPlan::Call("DELETE", "/logins/" + pt_url_encode_segment(id), base_codec::json_null(), "")
+    }
+    _ => OrgRpcPlan::Refuse(400, "unknown_rpc_method")
+  }
+}
+
+fn org_rpc_project_profile(raw : base_codec::Json) -> base_codec::Json {
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if base_codec::string_in(ORG_RPC_PROFILE_VIEW_KEYS, kv.0) {
+          out.push(kv)
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => raw
+  }
+}
+
+fn org_rpc_project_overview(
+  raw : base_codec::Json,
+  kind : String,
+  read_only~ : Bool = false,
+) -> base_codec::Json {
+  let (ov, id_opt) = if kind == "with_id" {
+    let nested = match base_codec::json_get(raw, "overview") { Some(v) => v; None => raw }
+    (nested, station_common::json_str_field(raw, "id"))
+  } else if kind.starts_with("put:") {
+    let id_s = kind.slice(4, kind.length())
+    let nested = match base_codec::json_get(raw, "overview") { Some(v) => v; None => raw }
+    (nested, if id_s.length() > 0 { Some(id_s) } else { None })
+  } else {
+    (raw, None)
+  }
+  let profiles = match base_codec::json_get(ov, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let projected : Array[base_codec::Json] = []
+      for item in xs { projected.push(org_rpc_project_profile(item)) }
+      base_codec::json_arr(projected)
+    }
+    _ => base_codec::json_arr([])
+  }
+  let logins = if read_only {
+    base_codec::json_arr([])
+  } else {
+    match base_codec::json_get(ov, "logins") {
+      Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)
+      _ => base_codec::json_arr([])
+    }
+  }
+  let console_only = station_common::json_str_field(ov, "profileMode") == Some("console_only") ||
+  station_common::json_bool_field(ov, "consoleOnly").unwrap_or(false)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("profiles", profiles),
+    ("logins", logins),
+    ("consoleOnly", base_codec::json_bool(console_only)),
+  ]
+  match base_codec::json_get(ov, "machineLogins") {
+    Some(base_codec::Json::Arr(xs)) => fields.push(("machineLogins", base_codec::json_arr(xs)))
+    _ => ()
+  }
+  match id_opt {
+    Some(id) if id.length() > 0 => fields.push(("id", base_codec::json_str(id)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+fn org_rpc_err(err : String) -> base_codec::Json {
+  base_codec::json_obj([("error", base_codec::json_str(err))])
+}
+
+fn org_rpc_viewer(actor_raw : Option[base_codec::Json], workspace : String) -> Viewer {
+  let actor = org_rpc_obj_or_empty(actor_raw)
+  let email = station_common::json_str_field(actor, "email").unwrap_or("")
+  let sub = station_common::json_str_field(actor, "sub").unwrap_or("")
+  let read_only = station_common::json_bool_field(actor, "readOnly").unwrap_or(false)
+  let email_cap = if email.length() > 200 { email.slice(0, 200) } else { email }
+  let sub_cap = if sub.length() > 200 { sub.slice(0, 200) } else { sub }
+  Viewer::{
+    managed_by_org: true,
+    org_mode: "agent",
+    sub: sub_cap,
+    email: email_cap,
+    name: "",
+    role: if read_only { "viewer" } else { "owner" },
+    workspace: workspace,
+    device: "org-console",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_codec::Json) -> Option[(Int, base_codec::Json)] {
+  let store = self.client.store
+  if !station_cloud::provider_eq(store.provider(), station_cloud::Provider::Stillfail) || store.removed() || !store.managed_by_org() || store.org_mode() != "agent" {
+    return Some((403, org_rpc_err("org_managed_agent_only")))
+  }
+  if self.members.sink.is_none() {
+    return Some((503, org_rpc_err("station_starting")))
+  }
+  let home_ws = match store.state {
+    Some(st) if st.workspace.length() > 0 => st.workspace
+    _ => return Some((503, org_rpc_err("station_not_bound")))
+  }
+  let method = match station_common::json_str_field(frame_j, "method") {
+    Some(m) => m
+    None => return Some((400, org_rpc_err("invalid_rpc_method")))
+  }
+  let viewer = org_rpc_viewer(base_codec::json_get(frame_j, "actor"), home_ws)
+  let read_only = viewer.read_only()
+  if read_only && method != "accounts.list" {
+    return Some((403, org_rpc_err("forbidden")))
+  }
+  let (http_method, path, body_j, project_kind) = match org_rpc_plan(method, base_codec::json_get(frame_j, "params")) {
+    Refuse(status, err) => return Some((status, org_rpc_err(err)))
+    Call(hm, p, b, k) => (hm, p, b, k)
+  }
+  let sc = match self.tools.proc_scope {
+    Some(v) => v
+    None => return Some((503, org_rpc_err("station_starting")))
+  }
+  if self.tools.inflight.fetch_add(1) >= PRESENCE_MAX_INFLIGHT_TOOLS {
+    let _ = self.tools.inflight.fetch_add(-1)
+    return Some((429, org_rpc_err("station_busy")))
+  }
+  let ws_gen = self.tools.ws_gen
+  let inbox = self.inbox
+  let inflight = self.tools.inflight
+  let body_s = match body_j {
+    base_codec::Json::Null => ""
+    _ => base_codec::json_stringify(body_j)
+  }
+  spawn(sc, fn() -> Unit {
+    let reply : Channel[(Int, String)] = Channel::new(1)
+    let msg = PlaneMessage::ToolMemberAsk(viewer, http_method, path, body_s, reply)
+    let (status, resp_json) = if !inbox.input.send(move msg) {
+      (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
+    } else {
+      match reply.recv_timeout(25000L) {
+        Ok(Some((st, raw))) => {
+          if st == 0 {
+            (503, base_codec::json_stringify(org_rpc_err("station_starting")))
+          } else if st >= 300 || project_kind == "" {
+            let trimmed = if raw.length() == 0 { "{}" } else { raw }
+            (st, trimmed)
+          } else {
+            let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+            (st, base_codec::json_stringify(org_rpc_project_overview(parsed, project_kind, read_only=read_only)))
+          }
+        }
+        Ok(None) => (503, base_codec::json_stringify(org_rpc_err("station_stopping")))
+        Err(_) => (504, base_codec::json_stringify(org_rpc_err("outcome_unknown")))
+      }
+    }
+    let _ = inflight.fetch_add(-1)
+    let done = PlaneMessage::OrgRpcResult(call_id, ws_gen, status, resp_json)
+    let _ = inbox.input.send(move done)
+  })
+  None
+}

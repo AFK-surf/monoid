@@ -5,6 +5,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // 账号, one page in every frame, the same
@@ -130,16 +131,15 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       // of by itself, another added
       "accounts" =>
       sf::group_node(b, fn(g) {
-        sf::link_row_node(g, name, fn() { }, note=fn() { here().email + " · " + how() }, strong=true, goes=false, lead=.LeadMade(fn(l) {
-          own_face_node(l, core, fn() { here().sub }, fn() { here().email }, name, fn() { here().picture }, stint)
-        }), control=fn(e) {
-          // (in the card's top end corner, concentric with it: its lines under it the row's whole width)
-          sf::row_corner_button_node(e, fn() { sf::t(if others().length() > 0 { "android-settings.me.signOut" } else { "android-settings.me.signOutOnly" }) }, fn() {
+        sf::identity_head_node(g, fn(m) {
+          own_face_node(m, core, fn() { here().sub }, fn() { here().email }, name, fn() { here().picture }, stint, side=sf::identity_head_mark)
+        }, name, fn() { here().email + "\n" + how() }, ends=fn(e) {
+          sf::button_node(e, fn() { sf::t(if others().length() > 0 { "android-settings.me.signOut" } else { "android-settings.me.signOutOnly" }) }, fn() {
             let h = signals::untracked(here)
             sign_out(h.sub, h.email)
           }, loc="src/sfpages/account.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/account.pion@stillfail")
+        })
         // (the others kept by who they are: a row reads its own, told only as that one changes: View::keyed_by)
         let others_by = g.keyed_by(others, fn(a) { settings::text(Some(a), "sub") })
         g.each(fn() { others_by.keys() }, fn(k) { k }, fn(row, sub) {
@@ -175,7 +175,7 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
               if !show && signals::untracked(current) { return }
               let entries = ({ let pairs = [(id, if show { codec::Json::Null } else { codec::Json::True })]; collections::ordered_map_from_array(pairs) })
               settings::act(core, sf::t("android-misc.workspace.show"), "prefs.set", codec::Json::Object(collections::ordered_map_from_array([("hiddenWorkspaces", codec::Json::Object(entries))])))
-            }, disabled=current, loc="src/sfpages/account.pion@stillfail")
+            }, disabled=current, lead=fn(l) { space_mark_node(l, sf::settings_lead_mark, fn() { workspace.get().emoji }, fn() { workspace.get().icon }, name, stint) }, loc="src/sfpages/account.pion@stillfail")
           }, loc="src/sfpages/account.pion@stillfail")
         }
         if b.lent(sf::pane_lent).unwrap_or(false) {
@@ -195,7 +195,7 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       _ => {
         sf::section_heading_node(b, fn() { sf::t("android-settings.me.danger") }, loc="src/sfpages/account.pion@stillfail")
         sf::group_node(b, fn(g) {
-          sf::link_row_node(g, fn() { sf::t("android-settings.me.delete") }, delete, danger=true, chevron=false, loc="src/sfpages/account.pion@stillfail")
+          sf::link_row_node(g, fn() { sf::t("android-settings.me.delete") }, delete, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["auth.deleteAccount"], [("account", here().sub)]) }, loc="src/sfpages/account.pion@stillfail")
         }, loc="src/sfpages/account.pion@stillfail")
       }
     }
@@ -207,7 +207,7 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
 /// pressed to change it: a camera in its corner says so, spinning while a change of it goes (each change once at a
 /// time, of any account). Pressed, the system's photos at once; once it has a picture of its own, a menu beside it to
 /// pick another or to take its sign-in's again. Its picture asked for on `stint`.
-fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String, email : () -> String, name : () -> String, picture : () -> String, stint : () -> Int) -> Unit {
+fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String, email : () -> String, name : () -> String, picture : () -> String, stint : () -> Int, side~ : Double = acc_picture) -> Unit {
   let picking = fn() { own_picture.asking.get() || own_picture.reading.get() != "" }
   let busy = fn() {
     (picking() && own_picture.sub.get() == sub()) ||
@@ -227,21 +227,9 @@ fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String,
     sf::avatar_node(f, email, name, fn() {
       let p = picture()
       if p == "" { "" } else { (core.picture)(p, stint()) }
-    }, acc_picture, loc="src/sfpages/account.pion@stillfail")
+    }, side, loc="src/sfpages/account.pion@stillfail")
     // the camera in its corner (or what turns while a change of it goes), standing off the face
-    f.box(fn(badge) {
-      sf::style_node(badge, fn() { own_face_badge() }, loc="src/sfpages/account.pion@stillfail")
-      badge.over(.Is(true), loc="src/sfpages/account.pion@stillfail") |> ignore
-      badge.offset(.By(fn() { (acc_picture - own_face_badge_side - own_face_badge_out, acc_picture - own_face_badge_side - own_face_badge_out) }), loc="src/sfpages/account.pion@stillfail") |> ignore
-      badge.pick(busy, fn(m, turning) {
-        if turning {
-          sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/account.pion@stillfail") |> ignore
-        } else {
-          sf::icon_node(m, "camera", own_face_mark, .By(fn() { sf::theme().p.text }), loc="src/sfpages/account.pion@stillfail") |> ignore
-        }
-      }, loc="src/sfpages/account.pion@stillfail")
-    }, loc="src/sfpages/account.pion@stillfail")
-    |> ignore
+    identity_badge_node(f, side, "camera", busy=busy, turning=fn(m) { sf::spinner_node(m, size=own_face_mark, loc="src/sfpages/account.pion@stillfail") |> ignore })
   }, loc="src/sfpages/account.pion@stillfail")
   |> ignore
 }
@@ -428,7 +416,7 @@ fn devices_list_node(parent : view::View, core : settings::Core, here : () -> se
         sf::t("web-pages.settings.account.sessionTimes", args=[("time", settings::stamp(d, "created_at", "ago")), ("until", settings::stamp(d, "expires_at", "until"))])
       }
       row.pick(current, fn(r, here_now) {
-        sf::link_row_node(r, name, fn() { }, note=times, goes=false, title_after?=if here_now { Some(fn(a) { ws_you_node(a, fn() { sf::t("web-pages.settings.account.here") }) }) } else { Option::None }, control?=if here_now {
+        sf::link_row_node(r, name, fn() { }, note=times, goes=false, lead=.LeadIcon(session_icon(signals::untracked(name))), title_after?=if here_now { Some(fn(a) { ws_you_node(a, fn() { sf::t("web-pages.settings.account.here") }) }) } else { Option::None }, control?=if here_now {
           Option::None
         } else {
           Some(fn(e) {
@@ -441,6 +429,21 @@ fn devices_list_node(parent : view::View, core : settings::Core, here : () -> se
       }, loc="src/sfpages/account.pion@stillfail")
     }, loc="src/sfpages/account.pion@stillfail")
   }, loc="src/sfpages/account.pion@stillfail")
+}
+
+///|
+/// What a signed-in device is by, told from its name (the cloud keeps no kind of it): a browser's, a phone's, else a
+/// computer's.
+fn session_icon(name : String) -> String {
+  let n = utf16::to_lower(name)
+  let has = fn(words : Array[String]) { collections::arr_iter(words).any(fn(w) { n.contains(w) }) }
+  if has(["chrome", "safari", "firefox", "edge", "browser"]) {
+    "web"
+  } else if has(["iphone", "ipad", "android", "pixel", "galaxy", "phone"]) {
+    "phone"
+  } else {
+    "monitor"
+  }
 }
 
 ///|

@@ -1,0 +1,391 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+
+// Telling the other stations of each workspace that chats here moved or this station spent (peer.ts
+// `peerChangeNotifier`): the keeper (comma_indexes.pion) puts what each workspace's stations are to be told in the
+// `NotifyMailbox` and wakes the one `notices` worker, which tells them all at once and keeps, for each station that did
+// not take it, what it is still owed (`PeerNotifyTracker`): told with its next telling, any chat once its tries were
+// spent (its spending alone when that was all it said). Another station failing never widens what one that took its
+// telling is told next, so one station down cannot make every other read this one whole on every change.
+
+// What a station is still to be told of a workspace (peer.ts `PeerPending`): what moved (`whole`: any chat) and this
+// station's spending.
+struct PeerNotifyPending {
+  moved : ChatsMoved
+  mut usage : Bool
+}
+
+fn PeerNotifyPending::new() -> PeerNotifyPending { PeerNotifyPending::{ moved: ChatsMoved::new(), usage: false } }
+
+fn PeerNotifyPending::copy(self : PeerNotifyPending) -> PeerNotifyPending {
+  let c = PeerNotifyPending::new()
+  c.merge(self)
+  c
+}
+
+// `src` told with this: any chat past MOVED_MOST (`ChatsMoved::merge`).
+fn PeerNotifyPending::merge(self : PeerNotifyPending, src : PeerNotifyPending) -> Unit {
+  if src.usage { self.usage = true }
+  self.moved.merge(src.moved)
+}
+
+fn PeerNotifyPending::has_chats(self : PeerNotifyPending) -> Bool {
+  self.moved.whole || self.moved.threads.length() + self.moved.sessions.length() > 0
+}
+
+fn PeerNotifyPending::empty(self : PeerNotifyPending) -> Bool { !self.has_chats() && !self.usage }
+
+// Its tries spent: any chat when it said chats (the station that did not take it reads this one whole), its spending
+// alone when that was all.
+fn PeerNotifyPending::spent(self : PeerNotifyPending) -> PeerNotifyPending {
+  let c = self.copy()
+  if c.has_chats() { c.moved.take_whole() }
+  c
+}
+
+// What a workspace's stations are to be told, as the keeper put it: what moved of the workspace (`comma_told_keys`'s),
+// whether this station spent, and its reads there (`Active`, the last said).
+struct WsNotifyDelta {
+  told : PeerNotifyPending
+  mut active : Option[String]
+}
+
+// Between the keeper and the `notices` worker: what each workspace's stations are to be told, merged as the keeper
+// puts it and taken whole by the worker, so a telling the pool's one keyed slot coalesced into a newer loses nothing.
+struct NotifyMailbox {
+  mut here : String
+  mut wss : Array[String]
+  mut pending : Map[String, WsNotifyDelta]
+}
+
+fn NotifyMailbox::new() -> NotifyMailbox { NotifyMailbox::{ here: "", wss: [], pending: Map::new() } }
+
+// What the keeper tells: this station's id, the workspaces it is a full station of now, and each one's delta, put
+// with the newer telling's generation under one lock, so no older telling takes half of it.
+fn notify_mailbox_put_all(mailbox : Mutex[NotifyMailbox], current : AtomicInt, here : String, wss : Array[String], batch : Array[(String, PeerNotifyPending, Option[String])]) -> Int {
+  let gen = mailbox.with_lock(fn(m) {
+    m.here = here
+    m.wss = wss
+    for b in batch {
+      let (ws, told, active) = b
+      match m.pending.get(ws) {
+        Some(d) => { d.told.merge(told); d.active = active }
+        None => m.pending.set(ws, WsNotifyDelta::{ told: told.copy(), active })
+      }
+    }
+    let gen = current.fetch_add(1) + 1
+    gen
+  })
+  gen
+}
+
+// What the worker of telling `gen` takes: all of it, left empty; None (left as it is) once a newer telling was put.
+fn notify_mailbox_take(mailbox : Mutex[NotifyMailbox], current : AtomicInt, gen : Int) -> Option[(String, Array[String], Map[String, WsNotifyDelta])] {
+  let mut taken : Option[(String, Array[String], Map[String, WsNotifyDelta])] = None
+  mailbox.with_lock(fn(m) {
+    if current.load() == gen {
+      let pending : Map[String, WsNotifyDelta] = Map::new()
+      for key in m.pending.keys() { pending.set(key, m.pending[key]) }
+      m.pending.clear()
+      taken = Some((m.here, m.wss.copy(), pending))
+    }
+  })
+  taken
+}
+
+// The `notices` worker's own (one worker: no lock): what each station of each workspace is still owed, and what a
+// workspace whose roster could not be read is.
+struct PeerNotifyTracker {
+  owed_by_ws : Map[String, Map[String, PeerNotifyPending]]
+  roster_owed : Map[String, PeerNotifyPending]
+}
+
+fn PeerNotifyTracker::new() -> PeerNotifyTracker { PeerNotifyTracker::{ owed_by_ws: Map::new(), roster_owed: Map::new() } }
+
+fn PeerNotifyTracker::owe(self : PeerNotifyTracker, ws : String, peer : String, told : PeerNotifyPending) -> Unit {
+  if told.empty() { return }
+  let of = match self.owed_by_ws.get(ws) { Some(m) => m; None => { let m : Map[String, PeerNotifyPending] = Map::new(); self.owed_by_ws.set(ws, m); m } }
+  match of.get(peer) { Some(had) => had.merge(told); None => of.set(peer, told.copy()) }
+}
+
+fn PeerNotifyTracker::owe_roster(self : PeerNotifyTracker, ws : String, told : PeerNotifyPending) -> Unit {
+  if told.empty() { return }
+  match self.roster_owed.get(ws) { Some(had) => had.merge(told); None => self.roster_owed.set(ws, told.copy()) }
+}
+
+fn PeerNotifyTracker::owed(self : PeerNotifyTracker, ws : String, peer : String) -> Option[PeerNotifyPending] {
+  match self.owed_by_ws.get(ws) { Some(of) => of.get(peer); None => None }
+}
+
+// One `comma.changed` to one station: its workspace, what it says (`told`) and the message.
+struct NotifyTarget {
+  ws : String
+  peer : String
+  told : PeerNotifyPending
+  msg : String
+}
+
+// One telling (`gen`) of what the keeper put (`wss`, `deltas`) to every workspace's stations, all at once: rosters read
+// (`lookup_roster`, None: not read), messages made (`build_msg`, None: nothing for that station), every station told at
+// once (`send_all`: which took it), those that did not told again after `retry_ms`, until a newer telling (`current`)
+// or the stop (`sleep_delay` false) takes over. What a station has not taken is kept for it alone in `tracker`.
+fn notify_round(
+  tracker : PeerNotifyTracker,
+  wss : Array[String],
+  deltas : Map[String, WsNotifyDelta],
+  current : AtomicInt,
+  gen : Int,
+  retry_ms : ImmArray[Int64],
+  lookup_roster : (String) -> Option[Array[String]],
+  build_msg : (String, PeerNotifyPending, Option[String]) -> Option[String],
+  send_all : (Array[NotifyTarget]) -> Array[Bool],
+  sleep_delay : (Int64) -> Bool,
+) -> Unit {
+  // (a workspace left is owed nothing any more)
+  for ws in tracker.owed_by_ws.keys() { if !wss.contains(ws) { let _ = tracker.owed_by_ws.remove(ws) } }
+  for ws in tracker.roster_owed.keys() { if !wss.contains(ws) { let _ = tracker.roster_owed.remove(ws) } }
+  // Each workspace's delta, with what its roster not read owed; those with nothing to tell and nothing owed, not asked.
+  let rosters : Map[String, PeerNotifyPending] = Map::new()
+  let actives : Map[String, Option[String]] = Map::new()
+  for ws in wss {
+    if rosters.get(ws) is Some(_) { continue }
+    let delta = PeerNotifyPending::new()
+    let mut active : Option[String] = None
+    match deltas.get(ws) { Some(d) => { delta.merge(d.told); active = d.active }; None => () }
+    match tracker.roster_owed.get(ws) { Some(had) => { delta.merge(had); let _ = tracker.roster_owed.remove(ws) }; None => () }
+    if delta.empty() && active is None && tracker.owed_by_ws.get(ws) is None { continue }
+    rosters.set(ws, delta)
+    actives.set(ws, active)
+  }
+  let mut remaining : Array[NotifyTarget] = []
+  let mut attempt = 0
+  while true {
+    if current.load() != gen { break }
+    // Rosters not read yet: read, and each of their stations given its message.
+    for ws in rosters.keys() {
+      let ids = match lookup_roster(ws) { Some(ids) => ids; None => continue }
+      let delta = rosters[ws]
+      let _ = rosters.remove(ws)
+      let active = actives.get(ws).unwrap_or(None)
+      // (a station gone from the workspace is owed nothing any more)
+      match tracker.owed_by_ws.get(ws) {
+        Some(of) => {
+          for peer in of.keys() { if !ids.contains(peer) { let _ = of.remove(peer) } }
+          if of.length() == 0 { let _ = tracker.owed_by_ws.remove(ws) }
+        }
+        None => ()
+      }
+      // (one message for every station owed nothing: made once, not once a station)
+      let mut base : Option[Option[String]] = None
+      let seen : Array[String] = []
+      for peer in ids {
+        if seen.contains(peer) { continue }
+        seen.push(peer)
+        let (told, msg) = match tracker.owed(ws, peer) {
+          Some(had) => {
+            let _ = tracker.owed_by_ws[ws].remove(peer)
+            let c = had.copy()
+            c.merge(delta)
+            (c, build_msg(ws, c, active))
+          }
+          None => {
+            if base is None { base = Some(build_msg(ws, delta, active)) }
+            (delta, base.unwrap_or(None))
+          }
+        }
+        // (nothing for this station: none of what moved is this workspace's, nothing spent, and no read to tell)
+        match msg { Some(m) => remaining.push(NotifyTarget::{ ws, peer, told, msg: m }); None => () }
+      }
+      match tracker.owed_by_ws.get(ws) { Some(of) => if of.length() == 0 { let _ = tracker.owed_by_ws.remove(ws) }; None => () }
+    }
+    if remaining.length() > 0 && current.load() == gen {
+      let took = send_all(remaining)
+      let left : Array[NotifyTarget] = []
+      for i in 0..<remaining.length() { if !(i < took.length() && took[i]) { left.push(remaining[i]) } }
+      remaining = left
+    }
+    if remaining.length() == 0 && rosters.length() == 0 { return }
+    if current.load() != gen { break }
+    if attempt >= retry_ms.length() {
+      // Tries spent: each station that did not take it owed it alone, any chat when it said chats.
+      for t in remaining { tracker.owe(t.ws, t.peer, t.told.spent()) }
+      for ws in rosters.keys() { tracker.owe_roster(ws, rosters[ws].spent()) }
+      return
+    }
+    if !sleep_delay(retry_ms[attempt]) { break }
+    attempt = attempt + 1
+  }
+  // A newer telling (or the stop) took over: what was not taken yet is told with the next, to those stations alone.
+  for t in remaining { tracker.owe(t.ws, t.peer, t.told) }
+  for ws in rosters.keys() { tracker.owe_roster(ws, rosters[ws]) }
+}
+
+// Whether a `comma.changed` of these keys (`comma_told_keys`'s) is told at all: something of the workspace moved, or
+// there are reads to tell (module.ts `changedFor`).
+fn comma_tells(keys : base_codec::Json, active : Bool) -> Bool {
+  let n = match (prop(keys, "threads"), prop(keys, "sessions")) { (Arr(a), Arr(b)) => a.length() + b.length(); _ => 1 }
+  n > 0 || active
+}
+
+// What a `comma.changed` to `ws`'s stations says moved here (peer.ts `peerChangeNotifier`, module.ts `keysOf`): the
+// chats and sessions of that workspace alone (one gone is said wherever it was); None: any chat (`whole`, or more
+// than MOVED_MOST).
+fn comma_told_keys(db : Option[sql_db::Db], ws : String, home : String, keys : ChatsMoved) -> Option[base_codec::Json] {
+  if keys.whole || keys.threads.length() + keys.sessions.length() > MOVED_MOST { return None }
+  let threads : Array[base_codec::Json] = []
+  for k in keys.threads.keys() { threads.push(base_codec::json_str(k)) }
+  let sessions : Array[base_codec::Json] = []
+  for k in keys.sessions.keys() { sessions.push(base_codec::json_str(k)) }
+  let d = match db { Some(d) => d; None => return None }
+  let t_out : Array[base_codec::Json] = []
+  let s_out : Array[base_codec::Json] = []
+  let t_ok = d.each_row(
+    "SELECT CAST(value AS INTEGER) FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = CAST(value AS INTEGER)) OR EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = CAST(value AS INTEGER) AND COALESCE(s.ws, ?2) = ?3) ORDER BY 1",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads))), base_codec::json_str(home), base_codec::json_str(ws)],
+    fn(cur : sql_db::RowCursor) -> Unit { t_out.push(cur.json(0)) },
+  )
+  let s_ok = d.each_row(
+    "SELECT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key = value) OR EXISTS (SELECT 1 FROM sessions s WHERE s.key = value AND COALESCE(s.ws, ?2) = ?3) ORDER BY 1",
+    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(sessions))), base_codec::json_str(home), base_codec::json_str(ws)],
+    fn(cur : sql_db::RowCursor) -> Unit { s_out.push(cur.json(0)) },
+  )
+  if t_ok is Err(_) || s_ok is Err(_) { return None }
+  Some(base_codec::json_obj([("threads", base_codec::json_arr(t_out)), ("sessions", base_codec::json_arr(s_out))]))
+}
+
+// A `comma.changed` to `ws`'s stations of what `told` says (module.ts `changedFor`): its chats and sessions sorted (none
+// said: any chat), this station's reads there (`active`) and its spending; None when it says nothing.
+fn notify_message(ws : String, told : PeerNotifyPending, active : Option[String]) -> Option[String] {
+  let fields = [("method", base_codec::json_str("comma.changed")), ("workspace", base_codec::json_str(ws))]
+  let mut active_said = false
+  match active { Some(a) => match base_codec::json_parse(a) { Ok(j) => { fields.push(("active", j)); active_said = true }; Err(_) => () }; None => () }
+  if !told.moved.whole {
+    let nums : Array[Int64] = []
+    for k in told.moved.threads.keys() { nums.push(told.moved.threads[k].0.to_int64()) }
+    nums.sort()
+    let threads : Array[base_codec::Json] = []
+    for t in nums { threads.push(base_codec::json_int64(t)) }
+    let keys : Array[String] = []
+    for k in told.moved.sessions.keys() { keys.push(k) }
+    keys.sort()
+    let sessions : Array[base_codec::Json] = []
+    for k in keys { sessions.push(base_codec::json_str(k)) }
+    let said = base_codec::json_obj([("threads", base_codec::json_arr(threads)), ("sessions", base_codec::json_arr(sessions))])
+    // (none of what moved is this workspace's, nothing spent and no read to tell: nothing)
+    if !comma_tells(said, told.usage || active_said) { return None }
+    fields.push(("threads", base_codec::json_arr(threads)))
+    fields.push(("sessions", base_codec::json_arr(sessions)))
+  }
+  // (spending said beside keys, empty when none of its chats moved: a station from before `usage` reads nothing)
+  if told.usage { fields.push(("usage", base_codec::json_bool(true))) }
+  Some(base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+// What moved here, as `comma_told_keys` says it of one workspace (None: any chat).
+fn notify_moved_of(keys : Option[base_codec::Json]) -> ChatsMoved {
+  let m = ChatsMoved::new()
+  match keys {
+    Some(k) => {
+      match prop(k, "threads") { Arr(ts) => { for t in ts { if t is Num(n, raw) { m.threads.set(base_codec::json_stringify(t), (n, raw)) } } }; _ => () }
+      match prop(k, "sessions") { Arr(ks) => { for s in ks { match s { Str(key) => m.sessions.set(key, true); _ => () } } }; _ => () }
+    }
+    None => m.take_whole()
+  }
+  m
+}
+
+// A second after a chat here moved or was read (or a minute after the agents spent here): what each workspace's other
+// stations are to be told put in the mailbox, the `notices` worker woken (a newer telling stops an older one there).
+fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
+  if self.plane is None { return }
+  let keys = self.notify_moved
+  let usage = self.notify_usage
+  self.notify_moved = ChatsMoved::new()
+  self.notify_usage = false
+  let cloud = cloud_of(self.data)
+  let home = field(cloud, "workspace")
+  let wss : Array[String] = []
+  match home { "" => (); h => wss.push(h) }
+  for ws in joined_workspaces(self.data) { if !wss.contains(ws) { wss.push(ws) } }
+  let full : Array[String] = []
+  for ws in wss { if full_member(cloud, Some(ws)) { full.push(ws) } }
+  let here = field(cloud, "station")
+  if self.reads is None { self.reads = match sql_db::Db::attach(self.data + "/stillfail.db", wait_ms=5000) { Ok(d) => Some(d); Err(_) => None } }
+  // (no workspace to tell is said too: the worker lets go of what the workspaces left were owed)
+  let batch : Array[(String, PeerNotifyPending, Option[String])] = []
+  for ws in full {
+    batch.push((ws, PeerNotifyPending::{ moved: notify_moved_of(comma_told_keys(self.reads, ws, home, keys)), usage }, self.active.get(ws)))
+  }
+  let gen = notify_mailbox_put_all(self.mailbox, self.notify_gen, here, full, batch)
+  match self.notices {
+    Some(pool) => { let _ = pool.submit(IndexNotice::{ gen }, key=Some("notice")) }
+    None => ()
+  }
+}
+
+// The longest one telling waits on its stations' answers (the transport answers every ask within 30 s).
+let NOTIFY_ROUND_MS : Int64 = 35000L
+
+fn index_notice(w : World, p : host_mesh::PlaneInbox, notice : IndexNotice, current : AtomicInt, mailbox : Mutex[NotifyMailbox], tracker : PeerNotifyTracker, stop : host_runtime::CancelToken) -> Unit {
+  let gen = notice.gen
+  // (a newer telling's job takes what is in the mailbox)
+  if current.load() != gen || host_runtime::cancelled(stop) { return }
+  let (here, wss, deltas) = match notify_mailbox_take(mailbox, current, gen) { Some(got) => got; None => return }
+  let preempted = fn() -> Bool { current.load() != gen || host_runtime::cancelled(stop) }
+  notify_round(
+    tracker,
+    wss,
+    deltas,
+    current,
+    gen,
+    PEER_CHANGE_RETRY_MS,
+    fn(ws : String) -> Option[Array[String]] {
+      let queue = host_mesh::ReplyQueue::new(1)
+      let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: queue, token: 0L, wake: 0L })
+      match queue.recv_timeout(5000L) {
+        Ok(Some(r)) => match r.result {
+          Ok(a) => { let ids : Array[String] = []; match prop(a.json(), "stations") { Arr(sts) => { for st in sts { let id = field(st, "id"); if id != "" && id != here { ids.push(id) } } }; _ => () }; Some(ids) }
+          Err(_) => None
+        }
+        _ => None
+      }
+    },
+    notify_message,
+    fn(targets : Array[NotifyTarget]) -> Array[Bool] {
+      // Every station asked at once; each one's answer taken as it comes, until all answered, a newer telling or the
+      // stop takes over, or the transport's deadline passed.
+      let took : Array[Bool] = []
+      let queue = host_mesh::ReplyQueue::new(targets.length())
+      let mut left = 0
+      for i in 0..<targets.length() {
+        took.push(false)
+        let t = targets[i]
+        match base_codec::json_parse(t.msg) {
+          // (one answer each, a refusal at once included)
+          Ok(j) => { let _ = p.ask_to(Some(t.ws), t.peer, j, None, host_mesh::Reply::{ queue: queue, token: i.to_int64(), wake: 0L }); left = left + 1 }
+          Err(_) => ()
+        }
+      }
+      let until = clock_now_ms(w) + NOTIFY_ROUND_MS // timer: deadline of one telling's answers
+      while left > 0 && !preempted() && clock_now_ms(w) < until {
+        match queue.recv_timeout(100L) {
+          Ok(Some(r)) => {
+            left = left - 1
+            let i = r.token.to_int()
+            if i >= 0 && i < took.length() && r.result is Ok(_) { took[i] = true }
+          }
+          Ok(None) => break
+          Err(_) => ()
+        }
+      }
+      took
+    },
+    fn(delay : Int64) -> Bool {
+      let until = clock_now_ms(w) + delay // timer: retry failed peer comma change with backoff
+      while !preempted() && clock_now_ms(w) < until { sleep_ms(w, 100) }
+      !preempted()
+    },
+  )
+}

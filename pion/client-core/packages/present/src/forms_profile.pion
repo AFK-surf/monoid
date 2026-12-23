@@ -15,7 +15,7 @@ pub struct FormProfile {
 }
 
 /// The runtimes a station runs only where its overview's `updates` lists them (`LISTED`).
-let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "acp"]
+let FM_LISTED : Array[String] = ["dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
 /// The runtimes whose account is their plan, and the only way they run (`PLAN_ALONE`).
 let FM_PLAN_ALONE : Array[String] = ["cursor", "devin", "copilot", "kiro"]
@@ -37,8 +37,19 @@ fn fm_station_runtimes(overview : base_codec::Json) -> Array[String] {
       }
     }
   }
+  // Older stations accept Qoder only as a custom command from a home manager.
+  if cj_true(overview, "qoderProfiles") || fm_can_manage_acp_of(overview) {
+    for item in updates {
+      let id = fm_str(item, "id")
+      if fm_is_qoder(id) && !ch_has(out, id) { out.push(id) }
+    }
+  }
   out
 }
+
+fn fm_is_qoder(edition : String) -> Bool { edition == "qoder" || edition == "qodercn" }
+
+fn fm_qoder_cli(edition : String) -> String { if edition == "qodercn" { "qoderclicn" } else { "qodercli" } }
 
 /// `usesOf`: what a source runs at its endpoints (an endpoint of one's own: as typed, else its example), of those the
 /// station runs (and decisions).
@@ -94,11 +105,20 @@ fn fm_tile_of(source : FmSource, has_key : Bool, has_plan : Bool, runtimes : Arr
     Some("grok")
   } else if source.id == "google" && has_plan {
     Some("agy")
+  } else if source.id == "mistral" && has_plan {
+    Some("vibe")
   } else {
     None
   }
-  // (Kimi's plan (Kimi Code signed in to) runs Claude Code, besides what its open platform's key does)
-  let planned : Array[String] = if source.id == "moonshotai" && has_plan && ch_has(runtimes, "claude") { ["claude"] } else { [] }
+  // (Kimi's plan (Kimi Code signed in to) runs Claude Code, Codex and MAR, besides what its open platform's key does)
+  let planned : Array[String] = []
+  if source.id == "moonshotai" && has_plan {
+    for r in ["claude", "codex", "mar"] {
+      if ch_has(runtimes, r) {
+        planned.push(r)
+      }
+    }
+  }
   let uses : Array[String] = []
   for i in 0..<planned.length() {
     uses.push(planned[i])
@@ -186,12 +206,12 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
     let tiles : Array[base_codec::Json] = []
     for i in 0..<sources.length() {
       let s = sources[i]
-      if s.group != group || fm_is_china_variant(s.id) || s.id == "kimi-code" || s.id == "google-vertex" {
+      if s.group != group || fm_is_china_variant(s.id) || s.id == "kimi-code" || s.id == "kimi-code-global" || s.id == "google-vertex" {
         continue
       }
       let has_key = s.legacy.is_some() || listed(s.id)
-      let has_plan = s.id == "openai" || s.id == "anthropic" || (s.id == "opencode-go" && console) || (s.id == "moonshotai" && listed("kimi-code")) ||
-      (s.id == "xai" && ch_has(runtimes, "grok")) || (s.id == "google" && ch_has(runtimes, "agy"))
+      let has_plan = s.id == "openai" || s.id == "anthropic" || (s.id == "opencode-go" && console) || (s.id == "moonshotai" && (listed("kimi-code") || listed("kimi-code-global"))) ||
+      (s.id == "xai" && ch_has(runtimes, "grok")) || (s.id == "google" && ch_has(runtimes, "agy")) || (s.id == "mistral" && ch_has(runtimes, "vibe"))
       let has_colab = s.id == "google" && ch_has(services, "colab")
       let has_vertex = s.id == "google" && listed("google-vertex") && ch_has(runtimes, "agy")
       if has_key || has_plan || has_colab || has_vertex {
@@ -208,11 +228,14 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
     if group == "local" {
       for i in 0..<runtimes.length() {
         let runtime = runtimes[i]
-        if runtime == "acp" {
-          if can_manage_acp {
+        if runtime == "mar" { continue }
+        let qoder = fm_is_qoder(runtime)
+        if runtime == "qodercn" && ch_has(runtimes, "qoder") { continue }
+        if runtime == "acp" || qoder {
+          if (qoder || can_manage_acp) && ch_has(runtimes, "acp") {
             tiles.push(base_codec::json_obj([
-              ("id", base_codec::json_str("acp-custom")),
-              ("name", base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))),
+              ("id", base_codec::json_str(if qoder { "qoder" } else { "acp-custom" })),
+              ("name", base_codec::json_str(if qoder { runtime_label("qoder") } else { i18n::tr(lang, "core-views.flow.acp") })),
               ("group", base_codec::json_str("local")),
               ("mark", base_codec::json_str("acp")),
               ("kind", base_codec::json_str("env")),
@@ -223,7 +246,7 @@ fn fm_groups(supported : Option[Array[String]], runtimes : Array[String], consol
               ("protocols", base_codec::json_arr([])),
               ("keyOptional", base_codec::json_bool(true)),
               ("uses", ch_str_arr(["acp"])),
-              ("usesText", base_codec::json_str(fm_uses_text(["acp"], lang))),
+              ("usesText", base_codec::json_str(runtime_label(if qoder { "qoder" } else { runtime }))),
             ]))
           }
           continue
@@ -582,6 +605,7 @@ fn fm_plan_hint(hint : String, lang : String) -> String {
     "agy" => i18n::tr(lang, "core-views.flow.plan_hint.agy")
     "copilot" => i18n::tr(lang, "core-views.flow.plan_hint.copilot")
     "kiro" => i18n::tr(lang, "core-views.flow.plan_hint.kiro")
+    "vibe" => i18n::tr(lang, "core-views.flow.plan_hint.vibe")
     other => "core-views.flow.plan_hint" + "." + other
   }
 }
@@ -605,6 +629,7 @@ fn fm_plan_of(runtime : String) -> String {
     "devin" => "Devin"
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
+    "vibe" => "Mistral"
     "agy" => "Google AI"
     r if ch_has(views::ULTRA_RUNTIMES, r) => "Google AI Ultra"
     _ => "Claude"
@@ -728,12 +753,13 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     None => "api-provider"
   }
   let draft_pending = cj_true(draft, "pending")
+  let allow_submit = !draft_pending && cj_string(overview, "profileMode") != Some("console_only")
   let updates = cj_arr(overview, "updates")
   if method == "vertex" && fm_vertex_plan(tile) {
     set("showKey", base_codec::json_bool(true))
     set("keyLabel", s(i18n::tr(lang, "core-views.flow.vertex_key")))
     set("keyHint", s(i18n::tr(lang, "core-views.flow.vertex_key_hint")))
-    set("canSubmit", base_codec::json_bool(!draft_pending && fm_trim(fm_str(draft, "key")).length() > 0))
+    set("canSubmit", base_codec::json_bool(allow_submit && fm_trim(fm_str(draft, "key")).length() > 0))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("agy"))])))
     return base_codec::json_obj(fields)
@@ -799,13 +825,74 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
       set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(no_decision, lang))])))
       return base_codec::json_obj(fields)
     }
+    let plan_uses = fn(id : String) {
+      if id == "codex" && ch_has(runtimes, "mar") { fm_uses_text([id, "mar"], lang) } else { runtime_label(id) }
+    }
     if kimi {
-      set("signIn", fm_sign_in_for(Some("claude"), access=Some("kimi-code")))
-      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("claude"))])))
+      let sup = fm_supported_of(overview)
+      let has_cn = match sup { Some(xs) => ch_has(xs, "kimi-code"); None => false }
+      let has_global = match sup { Some(xs) => ch_has(xs, "kimi-code-global"); None => false }
+      let kimi_regions : Array[base_codec::Json] = if has_cn && has_global {
+        [
+          base_codec::json_obj([("id", s("kimi-code-global")), ("label", s(i18n::tr(lang, "core-views.flow.region.global")))]),
+          base_codec::json_obj([("id", s("kimi-code")), ("label", s(i18n::tr(lang, "core-views.flow.region.china")))]),
+        ]
+      } else {
+        []
+      }
+      let draft_region = fm_str(draft, "region")
+      let kimi_region = if kimi_regions.length() > 0 {
+        if draft_region == "kimi-code" || draft_region == "kimi-code-global" { draft_region } else { "kimi-code-global" }
+      } else if has_global && !has_cn {
+        "kimi-code-global"
+      } else {
+        "kimi-code"
+      }
+      if kimi_regions.length() > 0 {
+        set("regions", base_codec::json_arr(kimi_regions))
+        set("region", s(kimi_region))
+      }
+      set("signIn", fm_sign_in_for(Some("claude"), access=Some(kimi_region)))
+      let kimi_uses : Array[String] = []
+      for r in ["claude", "codex", "mar"] {
+        if ch_has(runtimes, r) { kimi_uses.push(r) }
+      }
+      if kimi_uses.is_empty() { kimi_uses.push("claude") }
+      set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(kimi_uses, lang))])))
       return base_codec::json_obj(fields)
     }
-    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label(runtime))])))
+    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", plan_uses(runtime))])))
     install_or_sign_in(None)
+    return base_codec::json_obj(fields)
+  }
+  if tile_id == "qoder" {
+    let regions : Array[base_codec::Json] = []
+    for id in ["qoder", "qodercn"] {
+      if ch_has(runtimes, id) { regions.push(fm_region(id, if id == "qoder" { "global" } else { "china" }, lang)) }
+    }
+    let requested = fm_str(draft, "region")
+    let mut edition = fm_str(regions[0], "id")
+    if fm_is_qoder(requested) && ch_has(runtimes, requested) {
+      edition = requested
+    } else {
+      for item in updates {
+        let id = fm_str(item, "id")
+        if fm_is_qoder(id) && cj_true(item, "installed") { edition = id; break }
+      }
+    }
+    let name = runtime_label(edition)
+    let command = fm_qoder_cli(edition)
+    set("regions", base_codec::json_arr(regions))
+    set("region", s(edition))
+    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", name)])))
+    match fm_install_view(edition, updates, manages, lang) {
+      Some(install) if cj_string(install, "state") != Some("installed") => set("install", install)
+      _ => {
+        set("hint", s(i18n::tr(lang, "core-views.flow.qoder_login", [("name", name), ("command", command + " login")])))
+        set("canSubmit", base_codec::json_bool(allow_submit))
+        set("submitLabel", s(i18n::tr(lang, "core-views.flow.verify_add")))
+      }
+    }
     return base_codec::json_obj(fields)
   }
   if tile_id == "acp-custom" {
@@ -819,7 +906,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     set("acpEnv", s(env_raw))
     set("acpHint", s(i18n::tr(lang, "core-views.flow.acp_hint")))
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label("acp"))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending && fm_acp_cmd_valid(cmd) && env_err.is_none()))
+    set("canSubmit", base_codec::json_bool(allow_submit && fm_acp_cmd_valid(cmd) && env_err.is_none()))
     if cj_string(draft, "error").is_none() {
       match env_err {
         Some(msg) => set("error", s(msg))
@@ -831,7 +918,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   }
   if kind == "env" {
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses", [("uses", runtime_label(runtime))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending))
+    set("canSubmit", base_codec::json_bool(allow_submit))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     return base_codec::json_obj(fields)
   }
@@ -842,7 +929,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   }
   if served {
     set("usesLine", s(i18n::tr(lang, "core-views.flow.uses_served", [("uses", fm_uses_text(ch_strings(cj_arr(tile, "uses")), lang))])))
-    set("canSubmit", base_codec::json_bool(!draft_pending))
+    set("canSubmit", base_codec::json_bool(allow_submit))
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     return base_codec::json_obj(fields)
   }
@@ -902,17 +989,25 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
   set("keyHint", s(i18n::tr(lang, "core-views.flow.key_notice")))
   let key_ok = key_optional || fm_trim(fm_str(draft, "key")).length() > 0
   let endpoint_ok = !own || fm_clean_endpoint(endpoint).is_some()
-  set("canSubmit", base_codec::json_bool(!draft_pending && key_ok && endpoint_ok))
+  set("canSubmit", base_codec::json_bool(allow_submit && key_ok && endpoint_ok))
   let source = fm_find(source_id)
   let untried = match source {
     Some(src) => src.decision.is_some() && src.chat.is_none() && src.responses.is_none() && src.anthropic.is_none()
     None => false
   }
   set("submitLabel", s(if untried { i18n::tr(lang, "core-views.flow.add") } else { i18n::tr(lang, "core-views.flow.verify_add") }))
-  let uses = match source {
-    Some(src) => fm_uses_of(src, if endpoint.length() > 0 { Some(endpoint) } else { None }, protocol, runtimes)
-    None => []
+  // (those the station can run now, its own MAR among them; with none, what would run it once installed)
+  let uses_on = fn(rts : Array[String]) -> Array[String] {
+    match source {
+      Some(src) => fm_uses_of(src, if endpoint.length() > 0 { Some(endpoint) } else { None }, protocol, rts)
+      None => []
+    }
   }
+  let missing = runtimes_missing(overview, runtimes)
+  let here : Array[String] = []
+  for r in runtimes { if !ch_has(missing, r) { here.push(r) } }
+  let now = uses_on(here)
+  let uses = if now.length() == 0 || (now.length() == 1 && now[0] == "decision") { uses_on(runtimes) } else { now }
   set("usesLine", s(if uses.length() == 0 { i18n::tr(lang, "core-views.flow.uses_none") } else { i18n::tr(lang, "core-views.flow.uses", [("uses", fm_uses_text(uses, lang))]) }))
   base_codec::json_obj(fields)
 }
@@ -1030,6 +1125,19 @@ pub fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec
       ("provider", base_codec::json_str("google-vertex")),
       ("key", base_codec::json_str(fm_trim(fm_str(d.value, "key")))),
     ]))])
+  } else if fm_str(tile, "id") == "qoder" {
+    let edition = fm_str(shown, "region")
+    let spec = if cj_true(overview, "qoderProfiles") {
+      base_codec::json_obj([("builtin", base_codec::json_str(edition))])
+    } else {
+      base_codec::json_obj([("command", base_codec::json_str(fm_qoder_cli(edition))), ("args", ch_str_arr(["--acp"]))])
+    }
+    base_codec::json_obj([
+      ("runtime", base_codec::json_str("acp")),
+      ("name", base_codec::json_str(runtime_label(edition))),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("env"))])),
+      ("acp", spec),
+    ])
   } else if cj_string(tile, "id") == Some("acp-custom") {
     let name = fm_trim(fm_str(d.value, "acpName"))
     let command = fm_trim(fm_str(d.value, "acpCommand"))

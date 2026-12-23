@@ -1,0 +1,13 @@
+import "base_codec"
+
+test "an account's return resumes each chat once, by its key" {
+  let got = resumed_named(["chat:a"], ["chat:b", "chat:a", "chat:c", "chat:b"])
+  let want = ["chats chat:a", "chats chat:b", "chats chat:c"]
+  if got.length() != want.length() { panic("resumed " + got.length().to_string() + " chats, want " + want.length().to_string()) }
+  for i in 0..<want.length() {
+    match got[i] {
+      base_codec::Json::Str(s) if s == want[i] => ()
+      _ => panic("resumed[" + i.to_string() + "] is not " + want[i])
+    }
+  }
+}

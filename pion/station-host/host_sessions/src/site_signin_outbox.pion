@@ -37,10 +37,9 @@ fn queue_signin_card_in_tx(tx : sql_db::Db, now : Int64, body : base_codec::Json
   if thread <= 0L || stamp == "" || agent == "" { return Ok(()) }
   station_store::install_card_outbox(tx)?
   if close {
-    let _ = tx.run(
+    let _ = tx.run_thread_entry(
       "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,'',?1 FROM entries WHERE thread=?2 AND ts=?3 AND kind='message' AND author_kind='agent' AND author=?4 AND card IS NOT NULL",
-      [base_codec::json_int64(now),base_codec::json_int64(thread),base_codec::json_str(stamp),base_codec::json_str(agent)],
-    )?
+      [base_codec::json_int64(now),base_codec::json_int64(thread),base_codec::json_str(stamp),base_codec::json_str(agent)], thread)?
   }
   let _ = station_store::enqueue_card_outcome(tx,thread,stamp,agent,"signin",close,base_codec::json_stringify(signin_card_outcome(body)))?
   Ok(())

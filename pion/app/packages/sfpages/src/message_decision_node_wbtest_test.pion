@@ -139,10 +139,11 @@ fn dec_new(w : Double, view : () -> sfbase::ChatView, draw : (view::View, Messag
 
 ///|
 /// An agent's post as the nodes draw it in its row (message_others_node, message_decision_node under them), `m` as it changes.
-fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int) -> ui::Tester {
+fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, platform? : Int, comma? : Bool) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 0 }
 
   dec_new(w, fn() { dec_view() }, platform=platform, fn(f, here) {
+    sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
       message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { m().by.maker }, fn() { m().by.runtime }) |> ignore }, fn(h) {
         message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
@@ -239,7 +240,7 @@ test "the library's card of options as nodes: across where it is, one picked che
   for k in cases {
     let (name, enabled, busy, chosen, wide, history) = k
     let t = dec_new(390.0, fn() { dec_view() }, fn(f, _) {
-      sf::options_card_node(f, fn() { opts }, fn() { enabled }, fn() { busy }, chosen=fn() { chosen }, wide=wide, history=history, on_pick=fn(_) { }, loc="src/sfpages/message_decision_node_wbtest.mbt:299:7-299:140@stillfail")
+      sf::options_card_node(f, fn() { opts }, fn() { enabled }, fn() { busy }, chosen=fn() { match chosen { Some(i) => [i]; None => [] } }, wide=wide, history=history, on_pick=fn(_) { }, loc="src/sfpages/message_decision_node_wbtest.mbt:299:7-299:140@stillfail")
       |> ignore
     })
     t.run_for(ui::move_most_ms)
@@ -511,4 +512,661 @@ test "a text card commits an Android underlined composing word when 回复 is ta
   if !(replies().length() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:551") }
   if !(settings::text(Some(replies()[0].1), "text") == "stillfail") { panic("assert_eq failed at message_decision_node_wbtest.mbt:552") }
   if !(t.ime_let_go() == 1) { panic("assert_eq failed at message_decision_node_wbtest.mbt:553") }
+}
+
+///|
+test "approval slot changes message without replaying a resolution or answering an old request" {
+  sf::presenters_reset()
+  rows_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(signals::signal(Option::None), calls)
+  let key = signals::signal("m:ts8")
+  let slice = signals::signal(0)
+  let ids : Array[() -> (String, Int)] = []
+  let first = dec_msg("asked")
+  let second = sfbase::Message::{ ..dec_msg("answered"), seq: 9.0, ts: "ts9" }
+  let third = sfbase::Message::{ ..first, seq: 10.0, ts: "ts10" }
+  let t = dec_new(760.0, fn() { dec_view() }, fn(f, here) {
+    let message = fn(k : String) {
+      match k {
+        "m:ts8" => first
+        "m:ts9" => second
+        _ => third
+      }
+    }
+    chat_bound_slice(f, fn() { key.get() }, fn() { slice.get() }, fn(k) {
+      Some(ChatBodyRow::new(.Said(message(k)), .Apart))
+    }, fn(slot, which, part, _) {
+      ids.push(fn() { (which(), part()) })
+      message_decision_node(slot, src, here, fn() { message(which()) })
+    })
+  })
+  t.run_for(ui::move_most_ms)
+  let before = t.get(.Button, label="一起换").rect
+  let felt = t.haptics().length()
+  key.set("m:ts9")
+  t.frame()
+  if t.find("先不换") is Some(_) || t.find("你 选择了「一起换」") is None { panic("the resolved card must replace the options at once") }
+  key.set("m:ts10")
+  t.frame()
+  if t.find("你 选择了「一起换」") is Some(_) || t.get(.Button, label="一起换").rect != before { panic("the new options must appear in place at once") }
+  if t.haptics().length() != felt || !calls.is_empty() { panic("taking a slot triggered an action") }
+  t.click(.Button, label="一起换")
+  t.run_for(ui::move_most_ms)
+  let answers = collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" })
+  if answers.length() != 1 || settings::number(Some(answers[0].1), "seq") != 10.0 { panic("wrong request answered") }
+  slice.set(1)
+  t.frame()
+  if ids.length() != 4 || (ids[0])() != ("m:ts8", 0) || (ids[2])() != ("m:ts10", 0) || (ids[3])() != ("m:ts10", 1) { panic("old callbacks followed a reused slot") }
+  t.dispose()
+}
+
+///|
+/// Like `dec_audit`, filtering only Invar `gaps.pion` rule 8's false positive on the concentric `ask_tray_node`
+/// primary button (which sits 10pt in by `card_foot_in(32)` to stay concentric with the 26pt glass card corner,
+/// while its text aligns to the 24pt left rail via `card_words=true`).
+fn dec_multi_audit(t : ui::Tester, at : String) -> Result[Unit, MbtFailure] {
+  let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) {
+    !(f.starts_with("rule 8: 「回复") && f.contains("stands 10 in from"))
+  })
+  if !(faults.is_empty()) { return Err(Failure("assertion failed at message_decision_node_wbtest.mbt:multi: " + at + ": " + faults.join(" | "))) }
+  Ok(())
+}
+
+///|
+fn dec_multi_options() -> codec::Json {
+  codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("跑全量单测")), ("detail", codec::Json::String("包含 sfpages 与 sfapp 白盒测试")), ("recommended", codec::Json::True)])),
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("构建发布包")), ("detail", codec::Json::String("跳过签名与公证步骤"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("同步更新文档")), ("detail", codec::Json::String("补齐五语言词表与说明")), ("recommended", codec::Json::True)])),
+  ])
+}
+
+///|
+fn dec_multi_msg(state : String, asked? : Bool, assignee? : String, multiple? : Bool) -> sfbase::Message {
+  let asked = asked.unwrap_or(state == "asked")
+  let assignee = assignee.unwrap_or("")
+  let multiple = multiple.unwrap_or(true)
+  let card_pairs : Array[(String, codec::Json)] = [
+    ("type", codec::Json::String("options")),
+    ("assigneeText", codec::Json::String("等 林 决定")),
+    ("options", dec_multi_options()),
+  ]
+  if multiple {
+    card_pairs.push(("multiple", codec::Json::True))
+  }
+  if assignee != "" {
+    card_pairs.push(("assignee", codec::Json::String(assignee)))
+  }
+  let card = codec::Json::Object(collections::ordered_map_from_array(card_pairs))
+  let decision : codec::Json = match state {
+    "answered" => codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("chosenOptions", codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("同步更新文档")])),
+      ("text", codec::Json::String("你 选择了「跑全量单测」及其他 1 项")),
+    ]))
+    _ => codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+  }
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(8.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts8")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("这一轮需要同时执行哪些检查？")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(8.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude")), ("agent", codec::Json::String("s-c1")), ("maker", codec::Json::String("anthropic")), ("runtime", codec::Json::String("claude"))]))),
+    ("card", card),
+    ("decision", decision),
+    ("asked", if asked { codec::Json::True } else { codec::Json::False }),
+    ("time", sffixture::ago("10 分钟前", "2026-12-13 10:00")),
+  ])))
+}
+
+///|
+fn dec_doing_multi() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("decision.answer")), ("stage", codec::Json::String("sent")), ("params", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::String("7")), ("seq", codec::Json::String("8")), ("options", codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("同步更新文档")]))])))]))]))]))
+}
+
+///|
+test "multi-select options card: 0 picked disabled, multi recommended not pre-checked, toggle, submit card-order options, doing lock, settled + history multi-check" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let m = signals::signal(dec_multi_msg("asked"))
+  let t = dec_new_row(760.0, dec_src(doing, calls), fn() { m.get() })
+  t.run_for(ui::move_most_ms)
+  let answers = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }) }
+  // 0 picked: button shows "回复" and is disabled; multiple recommended options are NOT pre-checked
+  if !(t.get(.Button, label="回复").disabled) { panic("0 picked: reply button must be disabled") }
+  let c0 = t.get(.Checkbox, label="跑全量单测, 包含 sfpages 与 sfapp 白盒测试, 推荐")
+  let c2 = t.get(.Checkbox, label="同步更新文档, 补齐五语言词表与说明, 推荐")
+  if c0.check != Some(.Off) || c2.check != Some(.Off) { panic("recommended options must not be pre-checked") }
+  (match dec_multi_audit(t, "multi 0 picked") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // Toggle option 2 then option 0 -> button shows "回复 2 项", enabled; toggle option 1 on & off
+  t.click(.Checkbox, label="同步更新文档, 补齐五语言词表与说明, 推荐")
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="回复 1 项").disabled { panic("1 picked: reply button must be enabled") }
+  t.click(.Checkbox, label="构建发布包, 跳过签名与公证步骤")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="回复 2 项") is Option::None { panic("2 picked: expected 回复 2 项") }
+  t.click(.Checkbox, label="构建发布包, 跳过签名与公证步骤")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="回复 1 项") is Option::None { panic("untoggled: expected 回复 1 项") }
+  t.click(.Checkbox, label="跑全量单测, 包含 sfpages 与 sfapp 白盒测试, 推荐")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="回复 2 项") is Option::None { panic("2 picked final: expected 回复 2 项") }
+  (match dec_multi_audit(t, "multi 2 picked") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // Submit -> sends options in card order ["跑全量单测", "同步更新文档"] with Confirm haptic
+  let felt = t.haptics().length()
+  t.click(.Button, label="回复 2 项")
+  t.run_for(ui::move_most_ms)
+  if answers().length() != 1 { panic("expected 1 decision.answer call") }
+  let sent_opts = settings::strings(Some(answers()[0].1), "options")
+  if sent_opts != ["跑全量单测", "同步更新文档"] { panic("options must be in card order") }
+  if ({ let xs = t.haptics(); collections::array_slice_clamp(xs, felt, xs.length()) }) != [ui::Confirm] { panic("expected Confirm haptic") }
+  // Doing state locks all checkboxes and button
+  doing.set(Some(dec_doing_multi()))
+  t.run_for(ui::move_most_ms)
+  if !(t.get(.Button, label="回复 2 项").disabled) { panic("doing: button must be disabled") }
+  if !(t.get(.Checkbox, label="构建发布包, 跳过签名与公证步骤").disabled) { panic("doing: checkboxes must be disabled") }
+  t.click(.Checkbox, label="构建发布包, 跳过签名与公证步骤")
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="回复 3 项") is Some(_) { panic("doing: clicking checkbox must not toggle") }
+  (match dec_multi_audit(t, "multi doing") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // Settled -> open card fades out, draft clears after leave, history popover shows both chosen options
+  signals::start_batch()
+  m.set(dec_multi_msg("answered"))
+  doing.set(Option::None)
+  signals::end_batch()
+  t.run_for(msg_part_leave_ms + ui::move_most_ms)
+  if t.find("你 选择了「跑全量单测」及其他 1 项") is Option::None { panic("settled line missing") }
+  if !(option_picks.is_empty()) { panic("option_picks draft must clear after leave completes") }
+  t.click(.Button, label="你 选择了「跑全量单测」及其他 1 项 · " + sf::t("web-main.history.details"))
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() { panic("history panel must open") }
+  if t.find("包含 sfpages 与 sfapp 白盒测试") is Option::None || t.find("补齐五语言词表与说明") is Option::None { panic("history options missing") }
+  (match dec_multi_audit(t, "multi history") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  decision_reply_reset()
+}
+
+///|
+test "multi-select options card: failure preserves picks, scroll-out/remount preserves draft, Cmd+Enter submits, decision_for_other confirms only on submit, offline read-only" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let fails = signals::signal(true)
+  let mounted = signals::signal(true)
+  let view = signals::signal(dec_view())
+  let m = signals::signal(dec_multi_msg("asked", asked=false, assignee="lin@example.com"))
+  let t = dec_new(760.0, fn() { view.get() }, fn(v, here) {
+    v.show(fn() { mounted.get() }, at_once=true, fn(host) {
+      message_decision_node(host, dec_src(doing, calls, fails=fails), here, fn() { m.get() })
+    }, loc="src/sfpages/message_decision_node_wbtest.mbt:multi@stillfail")
+  })
+  t.run_for(ui::move_most_ms)
+  // Toggle does NOT trigger decision_for_other confirm dialog
+  t.click(.Checkbox, label="跑全量单测, 包含 sfpages 与 sfapp 白盒测试, 推荐")
+  t.run_for(ui::move_most_ms)
+  if sf::presenting() { panic("toggle must not open decision_for_other dialog") }
+  // Scroll-out & remount preserves checked draft instantaneously
+  mounted.set(false)
+  t.draw()
+  mounted.set(true)
+  t.draw()
+  if t.get(.Checkbox, label="跑全量单测, 包含 sfpages 与 sfapp 白盒测试, 推荐").check != Some(view::Check::On) { panic("remount must preserve checked pick") }
+  if t.query(.Button, label="回复 1 项") is Option::None { panic("remount must preserve count label") }
+  // Offline disables rows & button
+  view.set(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(7.0, Option::None))]))), ("offline", codec::Json::True)]))))
+  t.run_for(ui::move_most_ms)
+  if !(t.get(.Button, label="回复 1 项").disabled) { panic("offline: button must be disabled") }
+  if !(t.get(.Checkbox, label="构建发布包, 跳过签名与公证步骤").disabled) { panic("offline: checkboxes must be disabled") }
+  view.set(dec_view())
+  t.run_for(ui::move_most_ms)
+  // Submit for another member opens confirm dialog; confirming sends & fails -> picks preserved & unlocked
+  t.click(.Button, label="回复 1 项")
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() { panic("submit for other assignee must open confirm dialog") }
+  t.click(.Button, label=sf::t("web-main.decisions.otherGo"))
+  t.run_for(ui::move_most_ms)
+  if collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }).length() != 1 { panic("confirm must send decision.answer") }
+  // Failure preserves picks and unlocks button
+  if t.get(.Button, label="回复 1 项").disabled { panic("after failure, button must unlock") }
+  if t.get(.Checkbox, label="跑全量单测, 包含 sfpages 与 sfapp 白盒测试, 推荐").check != Some(view::Check::On) { panic("after failure, pick must stay checked") }
+  // Cmd+Enter submits when own ask
+  fails.set(false)
+  m.set(dec_multi_msg("asked", asked=true, assignee=""))
+  t.run_for(ui::move_most_ms)
+  t.tab()
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }).length() != 2 { panic("Cmd+Enter must submit decision.answer") }
+  decision_reply_reset()
+}
+
+///|
+test "multi-select options card at 320w and 390w with 1.3x font scale: zero truncation, first-line alignment, audit clean" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  for at in [(320.0, 1.3, 2), (390.0, 1.3, 2), (760.0, 1.0, 0)] {
+    let (w, scale, platform) = at
+    let name = "multi \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}"
+    let t = dec_new_row(w, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked") }, platform=platform)
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    let cut = collections::arr_filter(t.words(), fn(x) { x.0.ends_with("…") })
+    if !(cut.is_empty()) { panic(name + ": unexpected ellipsis truncation") }
+    (match dec_multi_audit(t, name) { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  }
+  // Measure live node delta: multi-select vs identical 3-option single-select card (must be <= 8).
+  let t_single = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked", multiple=false) })
+  t_single.run_for(ui::move_most_ms)
+  let n_single = collections::opt_unwrap(ui::view_tree()).alive()
+  let t_multi = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked", multiple=true) })
+  t_multi.run_for(ui::move_most_ms)
+  let n_multi = collections::opt_unwrap(ui::view_tree()).alive()
+  let delta = n_multi - n_single
+  ui::log("MULTI_VS_SINGLE_NODES single=\{n_single} multi=\{n_multi} delta=\{delta}")
+  if delta > 8 { panic("multi-select node delta \{delta} exceeded 8 (single=\{n_single}, multi=\{n_multi})") }
+  decision_reply_reset()
+}
+
+///|
+test "Comma reply buttons sit eight points from the end and foot of text and multiple-choice cards" {
+  for post in [dec_msg("text"), dec_multi_msg("asked")] {
+    rows_reset()
+    decision_reply_reset()
+    let t = dec_new_row(760.0, dec_src(signals::signal(Option::None), []), fn() { post }, comma=true)
+    t.run_for(ui::move_most_ms)
+    let (x, y, w, h) = t.get(.Button, label="回复").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius == 16.0 && (b.x + b.w - x - w - 8.0).abs() < 0.5 && (b.y + b.h - y - h - 8.0).abs() < 0.5
+    })
+    let faults = t.corner_faults()
+    sf::set_comma_look(false)
+    if shells.is_empty() || w < 72.0 || h != 32.0 || !faults.is_empty() {
+      panic("reply button failed its card geometry: " + faults.join(", "))
+    }
+  }
+}
+
+///|
+fn dec_plugin_msg(status : String, asked : Bool, dismissed : Bool) -> sfbase::Message {
+  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("request", codec::Json::String("pa_test")),
+    ("ws", codec::Json::String("ws1")),
+    ("kind", codec::Json::String("install")),
+    ("pluginId", codec::Json::String("com.example.sync")),
+    ("version", codec::Json::String("0.1.0")),
+    ("name", codec::Json::String("Issue 同步")),
+    ("wasmSize", codec::Json::Number(1024.0, Option::None)),
+  ])
+  if status != "" {
+    ask.set("status", codec::Json::String(status))
+  }
+  let card = collections::ordered_map_from_array([
+    ("type", codec::Json::String("plugin")),
+    ("assignee", codec::Json::String("lin@example.com")),
+    ("assigneeText", codec::Json::String("待你决策")),
+    ("pluginAsk", codec::Json::Object(ask)),
+  ])
+  let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(8.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts8")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Plugin install request")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(8.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(card)),
+    ("asked", if asked { codec::Json::True } else { codec::Json::False }),
+  ])
+  if dismissed {
+    raw.set("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False), ("dismissed", codec::Json::True), ("text", codec::Json::String("已忽略"))])))
+  }
+  sfbase::message_of(codec::Json::Object(raw))
+}
+
+///|
+test "plugin ask with plugins_feature off: pending shows guidance card plus 忽略 (never 待你决策); dismissed or settled shows nothing" {
+  rows_reset()
+  let prev = sfbase::plugins_feature.get()
+  sfbase::plugins_feature.set(false)
+  let pending_asked = dec_plugin_msg("", true, false)
+  let dismissed = dec_plugin_msg("", false, true)
+  let ended = dec_plugin_msg("approved", false, false)
+  if decision_asks(pending_asked) != .PluginOff { panic("pending plugin ask with feature off must return PluginOff") }
+  if decision_asks(dismissed) != .Nothing { panic("dismissed plugin ask with feature off must return Nothing") }
+  if decision_asks(ended) != .Nothing { panic("settled plugin ask with feature off must return Nothing") }
+  let msg_sig = signals::signal(pending_asked)
+  let t = dec_new_row(390.0, dec_src(signals::signal(Option::None), []), fn() { msg_sig.get() }, platform=2)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.plugins.ask.featureOffTitle")) is Option::None { panic("missing off-switch title") }
+  if t.find(sf::t("web-pages.plugins.ask.featureOffNote")) is Option::None { panic("missing off-switch note") }
+  if t.find("忽略") is Option::None { panic("missing 忽略 while asked") }
+  if t.find("待你决策") is Some(_) { panic("must not fall through to empty options room with 待你决策") }
+  (match dec_audit(t, "plugin off") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  msg_sig.set(dismissed)
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.plugins.ask.featureOffTitle")) is Some(_) { panic("dismissed plugin ask must hide off-switch card") }
+  if t.find("忽略") is Some(_) { panic("dismissed plugin ask must hide 忽略") }
+  sfbase::plugins_feature.set(true)
+  if decision_asks(pending_asked) != .Alone { panic("pending plugin ask with feature on and asked must return Alone") }
+  if decision_asks(dec_plugin_msg("", false, false)) != .Nothing { panic("pending plugin ask with feature on and not asked must return Nothing") }
+  sfbase::plugins_feature.set(prev)
+  rows_reset()
+}
+
+///|
+test "Comma reply card's choices at 320w and 390w at 1.3 and at 760: whole, no corner fault, each row's checkbox space-lg (12) in from its start, its words as far from its top and foot, the checkbox on their first line's middle" {
+  let faults : Array[String] = []
+  for at in [(320.0, 1.3, 2), (390.0, 1.3, 2), (760.0, 1.0, 0)] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let (w, scale, platform) = at
+    let name = "comma multi \{dmath::format_double_shortest(w)} at \{dmath::format_double_shortest(scale)}"
+    let t = dec_new_row(w, dec_src(signals::signal(Option::None), []), fn() { dec_multi_msg("asked") }, platform=platform, comma=true)
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(t.words()).any(fn(x) { x.0.ends_with("…") }) {
+      faults.push(name + ": cut")
+    }
+    let corners = t.corner_faults()
+    if !corners.is_empty() {
+      faults.push(name + ": " + corners.join(" | "))
+    }
+    for o in [("跑全量单测", "包含 sfpages 与 sfapp 白盒测试"), ("构建发布包", "跳过签名与公证步骤"), ("同步更新文档", "补齐五语言词表与说明")] {
+      let (lx, ly, _, lh) = collections::opt_unwrap(t.rect_of(o.0))
+      let (_, dy, _, dh) = collections::opt_unwrap(t.rect_of(o.1))
+      // (its row: the least 8pt-cornered box round its label; its checkbox: the square box at its start)
+      let mut row = (0.0, 0.0, 0.0, 0.0)
+      for b in t.boxes_held() {
+        if b.radius == 8.0 && b.w > 100.0 && lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h && (row.2 == 0.0 || b.w * b.h < row.2 * row.3) {
+          row = (b.x, b.y, b.w, b.h)
+        }
+      }
+      let mut disc = (0.0, 0.0, 0.0, 0.0)
+      for b in t.boxes_held() {
+        if b.w == b.h && b.w >= 16.0 && b.w <= 28.0 && b.x >= row.0 && b.x + b.w < lx && b.y >= row.1 && b.y + b.h <= row.1 + row.3 {
+          disc = (b.x, b.y, b.w, b.h)
+        }
+      }
+      let start = disc.0 - row.0
+      let top = ly - row.1
+      let foot = row.1 + row.3 - (dy + dh)
+      let off_line = disc.1 + disc.3 / 2.0 - (ly + lh / 2.0)
+      if row.2 == 0.0 || disc.2 == 0.0 || (start - 12.0).abs() > 0.5 || (top - 12.0).abs() > 0.5 || (foot - 12.0).abs() > 0.5 || off_line.abs() > 0.5 {
+        faults.push("\{name} \{o.0}: row \{row.2}x\{row.3}, checkbox \{disc.2} at start \{start} \{off_line} off its line, words top \{top} foot \{foot}")
+      }
+    }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+  decision_reply_reset()
+  if !faults.is_empty() {
+    panic(faults.join(", "))
+  }
+}
+
+///|
+fn dec_src_with_send_key(doing : signals::Signal[Option[codec::Json]], calls : Array[(String, codec::Json)], send_key : signals::Signal[String], hold? : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]]) -> sfbase::Source {
+  let base = dec_src(doing, calls)
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "prefs" {
+      let by = if send_key.get() == "mod" { "mod" } else { "enter" }
+      let send = codec::Json::Object(collections::ordered_map_from_array([("by", codec::Json::String(by))]))
+      let keymap = codec::Json::Object(collections::ordered_map_from_array([("send", send)]))
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("keymap", keymap)]))), error: Option::None, version: 1 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    match hold {
+      Some(slot) if name == "decision.reply" => {
+        calls.push((name, params))
+        slot.v = Some(done)
+      }
+      _ => (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+fn dec_reply_field_value(t : ui::Tester) -> String {
+  t.get(.TextField, label="比如：对话页更顺滑了").value
+}
+
+///|
+fn dec_offline_view() -> sfbase::ChatView {
+  sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([
+    ("title", codec::Json::String("发布")),
+    ("messages", codec::Json::Array([])),
+    ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))),
+    ("offline", codec::Json::True),
+  ])))
+}
+
+///|
+fn dec_new_text_card(src : sfbase::Source, view : () -> sfbase::ChatView, platform? : Int) -> ui::Tester {
+  let platform = match platform { Some(v) => v, None => 0 }
+  dec_new(760.0, view, platform=platform, fn(f, here) {
+    sf::set_comma_look(false)
+    message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(760.0) }, fn() { 0.0 }, fn(r) {
+      message_others_node(r, here, fn() { dec_msg("text").time }, fn(av) { agent_avatar_node(av, fn() { "anthropic" }, fn() { "claude" }) |> ignore }, fn(h) {
+        message_name_node(h, src, here, fn() { "Claude" }, fn() { message_agent_of(here, "s-c1") }, fn() { "" })
+      }, Option::None, fn(b) {
+        sf::words_node(b, fn() { "请回复" }, fn() { dec_words }, loc="src/sfpages/message_decision_node_wbtest.mbt:reply_shortcut@stillfail") |> ignore
+        message_decision_node(b, src, here, fn() { dec_msg("text") })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+}
+
+///|
+test "text reply card submit shortcuts: enter mode submits on Enter/Cmd+Enter/Ctrl+Enter, Shift+Enter inserts newline, blank ignored" {
+  // Default enter mode: Enter, Cmd+Enter, and Ctrl+Enter each submit; Shift+Enter inserts newline.
+  for case_mods in [(0, "Enter"), (ui::mod_cmd, "Cmd+Enter"), (ui::mod_ctrl, "Ctrl+Enter")] {
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+    t.run_for(ui::move_most_ms)
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("  第一行")
+    t.key(ui::key_code_enter, mods=ui::mod_shift_key)
+    t.type_text("第二行  ")
+    t.draw()
+    if replies().length() != 0 {
+      panic(case_mods.1 + ": Shift+Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "  第一行\n第二行  " {
+      panic(case_mods.1 + ": Shift+Enter must insert newline")
+    }
+    let felt = t.haptics().length()
+    t.key(ui::key_code_enter, mods=case_mods.0)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 {
+      panic(case_mods.1 + ": expected 1 decision.reply, got \{replies().length()}")
+    }
+    if settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(case_mods.1 + ": unexpected submitted text: " + settings::text(Some(replies()[0].1), "text"))
+    }
+    if ({ let xs = t.haptics(); collections::array_slice_clamp(xs, felt, xs.length()) }) != [ui::Confirm] {
+      panic(case_mods.1 + ": expected Confirm haptic")
+    }
+    t.dispose()
+  }
+
+  // Empty and whitespace-only content never submits and never inserts a newline.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.type_text("  \t  ")
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.draw()
+  if replies().length() != 0 {
+    panic("blank input must not submit")
+  }
+  if dec_reply_field_value(t) != "  \t  " {
+    panic("blank input Enter/Cmd+Enter must not insert newline, got: " + dec_reply_field_value(t))
+  }
+  t.dispose()
+  decision_reply_reset()
+}
+
+///|
+test "text reply card submit shortcuts: command mode, soft keyboard, IME composing, shut, and busy guards" {
+  // Command mode (sendKey = "mod") on macOS (Cmd+Enter) and Windows (Ctrl+Enter), plus reactive switch.
+  for one in [(0, ui::mod_cmd, "macOS"), (3, ui::mod_ctrl, "Windows")] {
+    let (platform, command_mod, label) = one
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=platform)
+    t.run_for(ui::move_most_ms)
+    send_key.set("mod")
+    t.draw()
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    t.tap_text("比如：对话页更顺滑了")
+    t.type_text("第一行")
+    t.key(ui::key_code_enter)
+    t.type_text("第二行")
+    t.draw()
+    if replies().length() != 0 {
+      panic(label + " command mode: Enter must not submit")
+    }
+    if dec_reply_field_value(t) != "第一行\n第二行" {
+      panic(label + " command mode: Enter must insert newline")
+    }
+    t.key(ui::key_code_enter, mods=command_mod)
+    t.run_for(ui::move_most_ms)
+    if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "第一行\n第二行" {
+      panic(label + " command mode: command+Enter must submit")
+    }
+    t.dispose()
+  }
+
+  // Soft keyboard (platform=2, !sf::keys_at_hand()): Enter inserts newline and does not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=2)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("手机")
+  t.key(ui::key_code_enter)
+  t.type_text("换行")
+  t.draw()
+  if replies().length() != 0 || dec_reply_field_value(t) != "手机\n换行" {
+    panic("soft keyboard: Enter must insert newline without submitting")
+  }
+  t.dispose()
+
+  // IME composing: Enter commits composition without submitting; a second Enter submits.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.ime_state("stillfail", 9, 9, ca=0, cb=9)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("IME composing: Enter must commit composition without submitting")
+  }
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 || settings::text(Some(replies()[0].1), "text") != "stillfail" {
+    panic("IME composing: Enter after commit must submit stillfail")
+  }
+  t.dispose()
+
+  // shut() guard: once offline, shortcuts do not submit.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let view = signals::signal(dec_view())
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key), fn() { view.get() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("离线草稿")
+  view.set(dec_offline_view())
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.key(ui::key_code_enter, mods=ui::mod_ctrl)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 0 {
+    panic("shut state: shortcuts must not submit while offline")
+  }
+  t.dispose()
+
+  // busy() guard: while a reply is in flight, repeated shortcuts do not submit again.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let send_key = signals::signal("enter")
+  let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let t = dec_new_text_card(dec_src_with_send_key(signals::signal(Option::None), calls, send_key, hold=pending), fn() { dec_view() }, platform=0)
+  t.run_for(ui::move_most_ms)
+  let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+  t.tap_text("比如：对话页更顺滑了")
+  t.type_text("只发一次")
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if replies().length() != 1 {
+    panic("busy state: expected 1 decision.reply, got \{replies().length()}")
+  }
+  match pending.v {
+    Some(done) => done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    Option::None => ()
+  }
+  t.dispose()
+  decision_reply_reset()
 }

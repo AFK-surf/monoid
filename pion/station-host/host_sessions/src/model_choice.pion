@@ -9,9 +9,9 @@ import "station_sessions"
 let MODEL_CHOICE_USED_WITHIN_MS : Int64 = 2592000000L
 let MODEL_CHOICE_FEW_MOST : Int = 12
 
-struct ModelCandidate {
-  runtime : String
-  model : Option[String]
+pub struct ModelCandidate {
+  pub runtime : String
+  pub model : Option[String]
 }
 
 struct ModelUsed {
@@ -431,4 +431,21 @@ fn connect_models_first(
   }
   let named = model_named_candidates(cfg, connect_ws, home, statuses)
   few_models(all, used, named)
+}
+
+// Keep the bind, history and local order. The Slack shortlist has a fixed cap.
+fn merge_models(local : Array[ModelCandidate], peers : Array[ModelCandidate], first : Bool, allow_local_acp~ : Bool = true) -> Array[ModelCandidate] {
+  let out : Array[ModelCandidate] = []
+  let seen : Map[String,Bool] = Map::new()
+  for i, group in [local,peers] {
+    let allow_acp = i == 0 && allow_local_acp
+    for c in group {
+      if first && out.length() >= MODEL_CHOICE_FEW_MOST { return out }
+      let k = candidate_key(c.runtime,c.model)
+      if (!allow_acp && c.runtime == "acp") || seen.contains(k) { continue }
+      seen.set(k,true)
+      out.push(c)
+    }
+  }
+  out
 }

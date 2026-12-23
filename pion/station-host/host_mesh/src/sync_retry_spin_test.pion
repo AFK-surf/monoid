@@ -1,0 +1,302 @@
+import "station_sys"
+// A peer's backoff in the records' and the marks' sync wakes a step only while it is due and the peer not asked
+// already, and is let go of once the peer is no longer looked at: one asked (its answer 10–30 s away), gone from the
+// roster, its workspace now the hub's, or level once kept waking every plane tick, each reading the workspace's rev
+// (`SELECT MAX(rev)`) or making the marks' fingerprint again. Backoffs of peers still there run as before.
+import "base_codec"
+import "sql_db"
+
+let SRS_SECS : Int64 = 1000L
+
+struct SrsRig {
+  plane : Plane
+  fs : MemFs
+  root : String
+  me : String
+  peer : String
+}
+
+fn srs_must(ok : Bool, what : String) -> Unit { if !ok { panic("sync retry spin: " + what) } }
+
+fn srs_cloud(me : String, peers : Array[String]) -> String {
+  let listed : Array[String] = []
+  for id in peers { listed.push("{\"id\":\"" + id + "\",\"name\":\"" + id.slice(0, 1) + "\"}") }
+  "{\"origin\":\"https://still.fail\",\"station\":\"" + me + "\",\"workspace\":\"" + WSR_WS +
+  "\",\"workspaceName\":\"Team\",\"name\":\"" + me.slice(0, 1) + "\",\"token\":\"tok\",\"relayUrls\":[],\"peers\":[" +
+  listed.join(",") + "],\"joined\":[]}"
+}
+
+// A plane of one workspace with one other full station, the hub carrying nothing.
+fn srs_rig(fill : Int, peer_fill : Int, tag : String) -> SrsRig {
+  let me = md_id(md_seed(fill))
+  let peer = md_id(md_seed(peer_fill))
+  let fs = MemFs::{ files: Map::new() }
+  let root = "/srs-" + tag
+  let peers = "[{\"id\":\"" + me + "\",\"name\":\"a\"},{\"id\":\"" + peer + "\",\"name\":\"b\"}]"
+  let p = hp_make_plane(me, WSR_WS, peers, fs, root, "resident", true, true)
+  p.hub.records.store = WsRecordsStore::new(wsr_dir(tag))
+  p.hub.machine.welcomed = false
+  SrsRig::{ plane: p, fs, root, me, peer }
+}
+
+fn SrsRig::roster(self : SrsRig, peers : Array[String]) -> Unit {
+  self.fs.files.set(self.root + "/mesh/cloud.json", srs_cloud(self.me, peers))
+  srs_must(self.plane.client.store.reload(), "roster reloaded")
+}
+
+// Every `SELECT MAX(rev)` the records' file is asked.
+fn srs_count_revs(p : Plane) -> Array[Int] {
+  let n : Array[Int] = [0]
+  let db = match p.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("SELECT MAX(rev)") { n[0] = n[0] + 1 }
+  }))
+  n
+}
+
+struct SrsAsks {
+  methods : Array[String]
+  tokens : Array[Int64]
+  // What the next asks are answered with at once: Ok (sent, answered later) or Err (unreached).
+  mut fail : Bool
+}
+
+fn SrsAsks::new(fail : Bool) -> SrsAsks { SrsAsks::{ methods: [], tokens: [], fail } }
+
+fn SrsAsks::dispatch(self : SrsAsks) -> (String, String, base_codec::Json, Int64) -> Result[Unit, String] {
+  fn(_ws : String, _peer : String, req : base_codec::Json, token : Int64) -> Result[Unit, String] {
+    self.methods.push(hub_text(req, "method"))
+    self.tokens.push(token)
+    if self.fail { Err("unreached") } else { Ok(()) }
+  }
+}
+
+// `count` steps of the records' sync from `now` on, `gap` ms apart: how many would have looked at the roster.
+fn srs_records_steps(p : Plane, now : Int64, count : Int, gap : Int64, asks : SrsAsks) -> Int {
+  let mut woke = 0
+  for i in 0..<count {
+    let at = now + i.to_int64() * gap
+    if p.hub.records.wakes(at) { woke += 1 }
+    p.records_step_with(at, SRS_SECS, asks.dispatch())
+  }
+  woke
+}
+
+fn srs_marks_steps(p : Plane, now : Int64, count : Int, gap : Int64, asks : SrsAsks) -> Int {
+  let mut woke = 0
+  for i in 0..<count {
+    let at = now + i.to_int64() * gap
+    if p.hub.marks_sync.wakes(at) { woke += 1 }
+    p.marks_sync_step_with(at, SRS_SECS, asks.dispatch())
+  }
+  woke
+}
+
+fn srs_row(p : Plane) -> Unit {
+  let (status, said) = p.ws_records_route(wsr_viewer("member", "ana@x"), "POST", "/ws-records/batch", "{\"ops\":[" + wsr_folder("t1", "Team", "team") + "]}")
+  srs_must(status == 200, "row kept: " + said)
+}
+
+// ── the records ──
+
+test "records: a peer asked again after its backoff wakes no step while its answer is awaited" (w : World) {
+  station_sys::set_world(w)
+  let r = srs_rig(71, 72, "rec-inflight")
+  let p = r.plane
+  srs_row(p)
+  let revs = srs_count_revs(p)
+  let k = records_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  p.records_step_with(1000L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == 1 && p.hub.records.retries.get(k) == Some((5000L, 6000L)), "failed once: tried again in 5 s")
+  asks.fail = false
+  p.records_step_with(6000L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == 2 && p.hub.records.inflight.contains(k), "asked again once due, its answer awaited")
+  let before = revs[0]
+  let woke = srs_records_steps(p, 6000L, 50, 100L, asks)
+  srs_must(woke == 0, "no step woke while asked: " + woke.to_string())
+  srs_must(revs[0] - before == 0, "rev read " + (revs[0] - before).to_string() + " times in 50 steps")
+  srs_must(asks.methods.length() == 2, "nothing asked twice")
+  // Its answer failing, the backoff doubles and runs as before.
+  p.records_reply(asks.tokens[1], Err("unreached"), 7000L, asks.dispatch())
+  srs_must(p.hub.records.retries.get(k) == Some((10000L, 17000L)) && !p.hub.records.inflight.contains(k), "backoff doubled after the answer")
+  p.hub.records.store.close()
+}
+
+test "records: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" (w : World) {
+  station_sys::set_world(w)
+  // (a) gone from the roster
+  let r = srs_rig(73, 74, "rec-gone")
+  let p = r.plane
+  srs_row(p)
+  let revs = srs_count_revs(p)
+  let k = records_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  p.records_step_with(1000L, SRS_SECS, asks.dispatch())
+  srs_must(p.hub.records.retries.contains(k), "failed: a backoff")
+  r.roster([r.me])
+  p.records_step_with(6000L, SRS_SECS, asks.dispatch())
+  srs_must(p.hub.records.retries.length() == 0, "gone: its backoff let go of")
+  let before = revs[0]
+  srs_must(srs_records_steps(p, 6001L, 50, 1000L, asks) == 0 && revs[0] == before, "gone: no step woke, rev never read")
+  // Back on the roster (the roster current again): asked at once.
+  r.roster([r.me, r.peer])
+  p.client.store.peers_current = false
+  p.records_step_with(60000L, SRS_SECS, asks.dispatch())
+  p.client.store.peers_current = true
+  let asked = asks.methods.length()
+  p.records_step_with(60001L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == asked + 1 && asks.methods[asked] == "wsRecords.digest", "back: asked at once")
+  p.hub.records.store.close()
+
+  // (b) the workspace now the hub's
+  let h = srs_rig(75, 76, "rec-hub")
+  let q = h.plane
+  srs_row(q)
+  let hrevs = srs_count_revs(q)
+  let hk = records_key(WSR_WS, h.peer)
+  let hasks = SrsAsks::new(true)
+  q.records_step_with(1000L, SRS_SECS, hasks.dispatch())
+  srs_must(q.hub.records.retries.contains(hk), "failed: a backoff")
+  q.hub.machine.records = true
+  q.hub.machine.welcomed = true
+  srs_must(q.hub_records(WSR_WS, SRS_SECS), "the hub keeps the records")
+  q.records_step_with(6000L, SRS_SECS, hasks.dispatch())
+  srs_must(q.hub.records.retries.length() == 0, "the hub's: its backoff let go of")
+  let hbefore = hrevs[0]
+  srs_must(srs_records_steps(q, 6001L, 50, 1000L, hasks) == 0 && hrevs[0] == hbefore, "the hub's: no step woke, rev never read")
+  srs_must(hasks.methods.length() == 1, "the hub's: nothing asked of the peer")
+  q.hub.records.store.close()
+
+  // (c) level with this station's rows
+  let l = srs_rig(77, 78, "rec-level")
+  let s = l.plane
+  srs_row(s)
+  let lrevs = srs_count_revs(s)
+  let lk = records_key(WSR_WS, l.peer)
+  s.hub.records.dirty = false
+  s.hub.records.level.set(lk, s.hub.records.store.rev(WSR_WS))
+  s.hub.records.retries.set(lk, (5000L, 6000L))
+  let lasks = SrsAsks::new(true)
+  s.records_step_with(6000L, SRS_SECS, lasks.dispatch())
+  srs_must(s.hub.records.retries.length() == 0 && lasks.methods.length() == 0, "level: its backoff let go of, nothing asked")
+  let lbefore = lrevs[0]
+  srs_must(srs_records_steps(s, 6001L, 50, 1000L, lasks) == 0 && lrevs[0] == lbefore, "level: no step woke, rev never read")
+  s.hub.records.store.close()
+}
+
+test "records: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" (w : World) {
+  station_sys::set_world(w)
+  let r = srs_rig(79, 80, "rec-backoff")
+  let p = r.plane
+  srs_row(p)
+  let revs = srs_count_revs(p)
+  let k = records_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  let at : Array[Int64] = []
+  let mut now = 1000L
+  p.records_step_with(now, SRS_SECS, asks.dispatch())
+  at.push(now)
+  for wait in [5000L, 10000L, 20000L] {
+    srs_must(p.hub.records.retries.get(k) == Some((wait, now + wait)), "backoff " + wait.to_string())
+    let before = revs[0]
+    // (50 steps before it is due)
+    srs_must(srs_records_steps(p, now + 1L, 50, (wait - 2L) / 50L, asks) == 0, "no step woke before due")
+    srs_must(revs[0] == before && asks.methods.length() == at.length(), "nothing read or asked before due")
+    now = now + wait
+    p.records_step_with(now, SRS_SECS, asks.dispatch())
+    at.push(now)
+    srs_must(asks.methods.length() == at.length(), "asked again once due at " + now.to_string())
+  }
+  srs_must(p.hub.records.retries.get(k) == Some((40000L, now + 40000L)), "backoff 40 s next")
+  p.hub.records.store.close()
+}
+
+// ── the marks ──
+
+test "marks: a peer asked again after its backoff wakes no step while its answer is awaited" (w : World) {
+  station_sys::set_world(w)
+  let r = srs_rig(81, 82, "marks-inflight")
+  let p = r.plane
+  let k = marks_sync_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  p.marks_sync_step_with(1000L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == 1 && p.hub.marks_sync.retries.get(k) == Some((5000L, 6000L)), "failed once: tried again in 5 s")
+  asks.fail = false
+  p.marks_sync_step_with(6000L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == 2 && p.hub.marks_sync.inflight.contains(k), "asked again once due, its answer awaited")
+  let woke = srs_marks_steps(p, 6000L, 50, 100L, asks)
+  srs_must(woke == 0, "no step woke while asked: " + woke.to_string())
+  srs_must(asks.methods.length() == 2, "nothing asked twice")
+  p.marks_sync_handle_reply(asks.tokens[1], Err("unreached"), 7000L, SRS_SECS)
+  srs_must(p.hub.marks_sync.retries.get(k) == Some((10000L, 17000L)) && !p.hub.marks_sync.inflight.contains(k), "backoff doubled after the answer")
+}
+
+test "marks: a backoff of a peer gone from the roster, of a workspace now the hub's, or of one level is let go of" (w : World) {
+  station_sys::set_world(w)
+  // (a) gone from the roster
+  let r = srs_rig(83, 84, "marks-gone")
+  let p = r.plane
+  let k = marks_sync_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  p.marks_sync_step_with(1000L, SRS_SECS, asks.dispatch())
+  srs_must(p.hub.marks_sync.retries.contains(k), "failed: a backoff")
+  r.roster([r.me])
+  p.marks_sync_step_with(6000L, SRS_SECS, asks.dispatch())
+  srs_must(p.hub.marks_sync.retries.length() == 0, "gone: its backoff let go of")
+  srs_must(srs_marks_steps(p, 6001L, 50, 1000L, asks) == 0, "gone: no step woke")
+  r.roster([r.me, r.peer])
+  p.client.store.peers_current = false
+  p.marks_sync_step_with(60000L, SRS_SECS, asks.dispatch())
+  p.client.store.peers_current = true
+  let asked = asks.methods.length()
+  p.marks_sync_step_with(60001L, SRS_SECS, asks.dispatch())
+  srs_must(asks.methods.length() == asked + 1 && asks.methods[asked] == "stationMarks.get", "back: asked at once")
+
+  // (b) the workspace now the hub's
+  let h = srs_rig(85, 86, "marks-hub")
+  let q = h.plane
+  let hk = marks_sync_key(WSR_WS, h.peer)
+  let hasks = SrsAsks::new(true)
+  q.marks_sync_step_with(1000L, SRS_SECS, hasks.dispatch())
+  srs_must(q.hub.marks_sync.retries.contains(hk), "failed: a backoff")
+  q.hub.machine.welcomed = true
+  srs_must(q.hub_carries(WSR_WS, SRS_SECS), "the hub carries the workspace")
+  q.marks_sync_step_with(6000L, SRS_SECS, hasks.dispatch())
+  srs_must(q.hub.marks_sync.retries.length() == 0, "the hub's: its backoff let go of")
+  srs_must(srs_marks_steps(q, 6001L, 50, 1000L, hasks) == 0 && hasks.methods.length() == 1, "the hub's: no step woke, nothing asked")
+
+  // (c) level with this station's marks
+  let l = srs_rig(87, 88, "marks-level")
+  let s = l.plane
+  let lk = marks_sync_key(WSR_WS, l.peer)
+  s.hub.marks_sync.dirty = false
+  s.hub.marks_sync.was_peers_current = true
+  s.hub.marks_sync.pulled.set(lk, true)
+  s.hub.marks_sync.level.set(lk, s.marks_fingerprint(WSR_WS, SRS_SECS))
+  s.hub.marks_sync.retries.set(lk, (5000L, 6000L))
+  let lasks = SrsAsks::new(true)
+  s.marks_sync_step_with(6000L, SRS_SECS, lasks.dispatch())
+  srs_must(s.hub.marks_sync.retries.length() == 0 && lasks.methods.length() == 0, "level: its backoff let go of, nothing asked")
+  srs_must(srs_marks_steps(s, 6001L, 50, 1000L, lasks) == 0, "level: no step woke")
+}
+
+test "marks: a peer that keeps failing is asked again after 5 s, 10 s, 20 s, and no step wakes between" (w : World) {
+  station_sys::set_world(w)
+  let r = srs_rig(89, 90, "marks-backoff")
+  let p = r.plane
+  let k = marks_sync_key(WSR_WS, r.peer)
+  let asks = SrsAsks::new(true)
+  let mut now = 1000L
+  p.marks_sync_step_with(now, SRS_SECS, asks.dispatch())
+  let mut asked = 1
+  for wait in [5000L, 10000L, 20000L] {
+    srs_must(p.hub.marks_sync.retries.get(k) == Some((wait, now + wait)), "backoff " + wait.to_string())
+    srs_must(srs_marks_steps(p, now + 1L, 50, (wait - 2L) / 50L, asks) == 0 && asks.methods.length() == asked, "no step woke before due")
+    now = now + wait
+    p.marks_sync_step_with(now, SRS_SECS, asks.dispatch())
+    asked += 1
+    srs_must(asks.methods.length() == asked, "asked again once due at " + now.to_string())
+  }
+  srs_must(p.hub.marks_sync.retries.get(k) == Some((40000L, now + 40000L)), "backoff 40 s next")
+}

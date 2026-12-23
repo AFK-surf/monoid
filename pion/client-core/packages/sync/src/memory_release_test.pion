@@ -1,0 +1,28 @@
+import "base_codec"
+import "effect"
+import "sqlite_shell"
+import "wire"
+
+// `ClientCore::release_memory_caches` (`client.memoryWarning`): every station's `opened` texts let go of as an eviction
+// lets one go, and the stream's next shared row written as it would have been.
+
+fn mr_text() -> OpenedText {
+  OpenedText::{ wire: "", slice: base_codec::Json::Null, canonical: None, canonical_items: None, prior: None, base: None, active: Map::new(), written: None }
+}
+
+test "memory release: a station's opened texts let go of, the next shared row written all the same" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "memory-release")
+  let ev = core.events
+  ev.rd.hot_chats.texts.put("a", mr_text())
+  ev.rd.hot_chats.texts.put("b", mr_text())
+  ses_must(core.release_memory_caches() == 1, "one station let its texts go")
+  ses_must(ev.rd.hot_chats.texts.order.length() == 0 && ev.rd.hot_chats.texts.by_id.length() == 0, "none held")
+  ses_must(core.release_memory_caches() == 0, "nothing more to let go of")
+  ev.shared_viewer = Some(SharedViewer::{ me: "alice@example.com", selves: ["alice@example.com"], hidden_known: true, muted_known: true })
+  let _ = pcb_ok(ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(3, rev=2)) }]))
+  let rows = mt_rows(ev.db, "SELECT digest FROM shared_sidecar WHERE id = 'sh-3'")
+  ses_must(rows.length() == 1, "the row written after it")
+  sh.dispose()
+}

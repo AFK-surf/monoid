@@ -5,6 +5,8 @@ import "host_upkeep"
 import "station_sys"
 
 pub fn ConnectsHandle::desktop_screens(self : ConnectsHandle, drop_folder : String = "") -> base_codec::Json {
+  // (read for a person, at once: the first devices of a tracking that begins now come with the list's change)
+  if let Some(android) = self.android_screens { android.asked() }
   self.screen_listing([], drop_folder=drop_folder)
 }
 
@@ -132,26 +134,51 @@ pub fn is_android_screen_close(method : String, path : String) -> Bool {
 
 fn ConnectsHandle::android_screen(self : ConnectsHandle, raw : String) -> Option[AndroidScreen] {
   match (self.android_screens,android_screen_id(raw)) {
-    (Some(screens),Some(id)) => screens.find(id)
+    (Some(screens),Some(id)) => {
+      // (no waiting here: a route is asked of the actor's own thread)
+      screens.asked()
+      screens.lookup(id)
+    }
     _ => None
   }
 }
 
 pub fn ConnectsHandle::close_android_screen(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken, words : host_upkeep::Words, path : String) -> host_http::Reply {
-  match self.android_screen(path.split("/")[2]) {
-    None => screen_admin_error(404,words.tr("station.screen.notFound",[]))
-    Some(screen) if screen.since == 0L => screen_admin_error(405,words.tr("station.screen.notClosed",[]))
-    Some(screen) => match android_adb_output(w,stop,screen.adb,screen.serial,["emu","kill"]) {
-      Ok(_) => host_http::Reply::{status:200,body:"{}"}
-      Err(e) => screen_admin_error(502,words.tr("station.screen.failed",[("said",e)]))
-    }
+  let gone = screen_admin_error(404,words.tr("station.screen.notFound",[]))
+  let android = match self.android_screens { Some(android) => android; None => return gone }
+  let screen = match self.android_screen(path.split("/")[2]) { Some(screen) => screen; None => return gone }
+  if screen.since == 0L { return screen_admin_error(405,words.tr("station.screen.notClosed",[])) }
+  // (gone from the list, and told gone to its views, before the emulator dies: they never see a capture's end instead. Not
+  // when adb says so.)
+  let serial = match android.forget(screen.id) { Some(serial) => serial; None => return gone }
+  let killed = android_adb_output(w,stop,screen.adb,serial,["emu","kill"])
+  android.closed(serial,killed.is_ok())
+  match killed {
+    Ok(_) => host_http::Reply::{status:200,body:"{}"}
+    Err(e) => screen_admin_error(502,words.tr("station.screen.failed",[("said",e)]))
   }
 }
 
+// Before a list is read for a person or an agent (GET /screens, the screen tool): with adb, the first list of this run of
+// its tracking is waited for, at most ANDROID_FIRST_LOOK_MS (none where there is no adb), so a device is not missing from
+// the first list read after a cold start. It asks for the screens (they are followed for a while more), so it is never for
+// an event, which has `android_going_look`. Never on an actor's own thread.
+pub fn ConnectsHandle::android_look(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if let Some(android) = self.android_screens { android.first_look(w,stop) }
+}
+
+// Before the screens are told in an event: a tracking is begun where none goes on (who is told the list reads it no more, so
+// nothing else would begin one), and its first look is waited for, at most what is left of ANDROID_FIRST_LOOK_MS since it
+// began. An event keeps none going, or the events a device's own changes make would keep a machine followed that nobody
+// looks at.
+pub fn ConnectsHandle::android_going_look(self : ConnectsHandle, w : World, stop : host_runtime::CancelToken) -> Unit {
+  if let Some(android) = self.android_screens { android.going_look(w,stop) }
+}
+
+// (asks for nothing: who reads it for a person or an agent has asked by `android_look`)
 pub fn ConnectsHandle::android_listing(self : ConnectsHandle) -> Array[base_codec::Json] {
   let screens : Array[base_codec::Json] = []
   if let Some(android) = self.android_screens {
-    android.asked()
     for screen in android.shown() { screens.push(screen.shape(self.screen_views)) }
   }
   screens

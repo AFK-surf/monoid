@@ -1,0 +1,772 @@
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+import "words"
+
+// Full-window Christmas Easter egg overlay (`/noel`) and reduced-motion static star.
+// Owns the timeline state machine, pointer orbit/hang gestures, HUD captions and return button,
+// modal input blocking, Escape dismissal with composer focus restoration, reduced-motion & no-GPU
+// fallbacks, and per-window isolation/cleanup on window switch, backgrounding, or close.
+// GPU rendering lives in `NoelScene` (same package); this file owns `FrameSnapshot::release` and
+// `NoelScene::dispose` via an idempotent wrapper.
+
+let noel_t_sub0 : Double = 18.8
+
+let noel_t_play : Double = 21.2
+
+let noel_t_hold : Double = 23.0
+
+let noel_t_release : Double = 27.0
+
+let noel_t_msg0 : Double = 31.0
+
+let noel_t_msg1 : Double = 31.8
+
+let noel_t_end : Double = 34.0
+
+let noel_max_ornaments : Int = 120
+
+let noel_caption_formula : String = "fold(∘, e, 2026)"
+
+let noel_caption_eq : String = "  =  ★"
+
+let noel_bg_ink : Int64 = 0x0B0C10FFL
+
+let noel_caption_ink : Int64 = 0xFFE8DAFFL
+
+let noel_caption_halo : Int64 = 0xFF96648CL
+
+let noel_sub_ink : Int64 = 0xFFFFFF9EL
+
+let noel_hint_ink : Int64 = 0xFFFFFFC7L
+
+let noel_pill_bg : Int64 = 0xFFFFFF24L
+
+let noel_pill_bg_lit : Int64 = 0xFFFFFF4CL
+
+let noel_pill_border : Int64 = 0xFFFFFF52L
+
+let noel_pill_ink : Int64 = 0xFFFFFFFFL
+
+let noel_msg_card_bg : Int64 = 0x1C1D20D9L
+
+let noel_msg_card_border : Int64 = 0xFFFFFF29L
+
+let noel_msg_meta_ink : Int64 = 0xB8B6B2FFL
+
+let noel_star_ink : Int64 = 0xFFB84DFFL
+
+///|
+struct NoelInstance {
+  draw : (Double, Double, Double, Double) -> Option[ui::ShaderTarget]
+  hang : (Double, Double, Double, Double, Double) -> Unit
+  dispose : () -> Unit
+}
+
+///|
+struct NoelBackend {
+  create : (Double, Double) -> Option[NoelInstance]
+}
+
+///|
+struct NoelSession {
+  id : Int
+  stack : Int
+  inst : NoelInstance
+  t : signals::Signal[Double]
+  now : signals::Signal[Double]
+  released : signals::Signal[Bool]
+  dragging : signals::Signal[Bool]
+  target : ui::ShaderTarget
+  mut yaw : Double
+  mut pitch : Double
+  mut orn_count : Int
+  mut last_ms : Double
+  restore_focus : () -> Unit
+  mut disposed : Bool
+}
+
+///|
+let noel_session : ui::WindowSlot[Option[NoelSession]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+let noel_star_key : ui::WindowSlot[String] = ui::WindowSlot::new(fn() { "" }, same=fn(a, b) { a == b })
+
+///|
+let noel_seq : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 }, same=fn(a, b) { a == b })
+
+///|
+let noel_backend_override : ui::WindowSlot[Option[NoelBackend]] = ui::WindowSlot::new(fn() { Option::None })
+
+///|
+fn noel_clamp01(v : Double) -> Double {
+  if v != v {
+    0.0
+  } else {
+    noel_clamp(v, 0.0, 1.0)
+  }
+}
+
+///|
+/// Recognizes a standalone `/noel` command (case-insensitive, surrounding JS/Unicode whitespace allowed).
+/// Returns `false` when any extra arguments, text, or suffix follow (e.g. `/noel hi`, `/noelx`).
+pub fn parse_noel_command(raw : String) -> Bool {
+  let trimmed = words::js_space_trim(raw)
+  if utf16::len(trimmed) != 5 {
+    return false
+  }
+  let c0 = utf16::code_unit_at(trimmed, 0).to_int()
+  let c1 = utf16::code_unit_at(trimmed, 1).to_int()
+  let c2 = utf16::code_unit_at(trimmed, 2).to_int()
+  let c3 = utf16::code_unit_at(trimmed, 3).to_int()
+  let c4 = utf16::code_unit_at(trimmed, 4).to_int()
+  c0 == 47 &&
+  (c1 == 110 || c1 == 78) &&
+  (c2 == 111 || c2 == 79) &&
+  (c3 == 101 || c3 == 69) &&
+  (c4 == 108 || c4 == 76)
+}
+
+///|
+/// Whether the full-window Christmas Easter egg overlay is open in the current window.
+pub fn noel_open() -> Bool {
+  noel_session.get() is Some(_)
+}
+
+///|
+/// Whether the reduced-motion / fallback static Christmas star is lit for `chat_key` in the current window.
+pub fn noel_star_shown(chat_key : String) -> Bool {
+  let cur = noel_star_key.get()
+  cur != "" && cur == chat_key
+}
+
+///|
+fn noel_create_real(ox : Double, oy : Double) -> Option[NoelInstance] {
+  match ui::capture_frame_snapshot() {
+    Option::None => Option::None
+    Some(snap) =>
+    match NoelScene::new(snap, ox, oy) {
+      Option::None => {
+        snap.release()
+        Option::None
+      }
+      Some(scene) => {
+        let gone = signals::ref_new(false)
+        Some(NoelInstance::{
+          draw: fn(t, yaw, pitch, now) {
+            if gone.v {
+              Option::None
+            } else {
+              scene.draw(t, yaw, pitch, now)
+            }
+          },
+          hang: fn(x, y, yaw, pitch, now) {
+            if !gone.v {
+              scene.hang(x, y, yaw, pitch, now)
+            }
+          },
+          dispose: fn() {
+            if !gone.v {
+              gone.v = true
+              scene.dispose()
+              snap.release()
+            }
+          },
+        })
+      }
+    }
+  }
+}
+
+///|
+fn noel_create(ox : Double, oy : Double) -> Option[NoelInstance] {
+  match noel_backend_override.untracked() {
+    Some(b) => (b.create)(ox, oy)
+    Option::None => noel_create_real(ox, oy)
+  }
+}
+
+///|
+fn noel_dispose_session(sess : NoelSession) -> Unit {
+  if !sess.disposed {
+    sess.disposed = true
+    (sess.inst.dispose)()
+  }
+}
+
+///|
+fn noel_fallback_star(chat_key : String) -> Unit {
+  noel_star_key.set(chat_key)
+  sfbase::toast_later(sf::t("web-main.noel.blessingFull"))
+}
+
+///|
+/// Triggers the Christmas Easter egg in the current window from normalized trigger origin `(ox, oy)`
+/// (top-left origin, `0..1`). Respects `ui::reduced_motion()` and falls back cleanly when GPU capture
+/// or shader compilation is unavailable.
+pub fn noel_trigger(chat_key : String, field : ui::Field, ox : Double, oy : Double) -> Unit {
+  if noel_session.untracked() is Some(_) {
+    return
+  }
+  if ui::reduced_motion() {
+    noel_fallback_star(chat_key)
+    return
+  }
+  let nx = noel_clamp01(ox)
+  let ny = noel_clamp01(oy)
+  let inst = match noel_create(nx, ny) {
+    Some(i) => i
+    Option::None => {
+      noel_fallback_star(chat_key)
+      return
+    }
+  }
+  let first_target = match (inst.draw)(noel_t_enter, 0.0, 0.0, 0.0) {
+    Some(tgt) => tgt
+    Option::None => {
+      (inst.dispose)()
+      noel_fallback_star(chat_key)
+      return
+    }
+  }
+  if noel_star_key.untracked() != "" {
+    noel_star_key.set("")
+  }
+  field.let_go()
+  let id = noel_seq.untracked() + 1
+  noel_seq.set(id)
+  let stack = sf::claim_layer_stack()
+  let sess = NoelSession::{
+    id: id,
+    stack: stack,
+    inst: inst,
+    t: signals::signal(noel_t_enter, same=fn(a, b) { a == b }),
+    now: signals::signal(0.0, same=fn(a, b) { a == b }),
+    released: signals::signal(false, same=fn(a, b) { a == b }),
+    dragging: signals::signal(false, same=fn(a, b) { a == b }),
+    target: first_target,
+    yaw: 0.0,
+    pitch: 0.0,
+    orn_count: 0,
+    last_ms: -1.0,
+    restore_focus: fn() { field.focus() },
+    disposed: false,
+  }
+  noel_session.set(Some(sess))
+}
+
+///|
+/// Starts the closing return sequence (`t` jumps to 27s and plays to 34s) when in interactive mode.
+pub fn noel_release() -> Unit {
+  match noel_session.untracked() {
+    Some(sess) if !sess.released.untracked() => {
+      sess.released.set(true)
+      sess.last_ms = -1.0
+      if sess.t.untracked() < noel_t_release {
+        sess.t.set(noel_t_release)
+      }
+    }
+    _ => ()
+  }
+}
+
+///|
+/// Immediately closes the Easter egg overlay in the current window, releasing all GPU resources.
+/// When `restore_focus` is true (default), returns keyboard focus to the composer field.
+pub fn noel_close(restore_focus? : Bool) -> Unit {
+  let restore = restore_focus.unwrap_or(true)
+  match noel_session.untracked() {
+    Some(sess) => {
+      let wid = ui::current_window_id()
+      noel_session.set(Option::None)
+      noel_dispose_session(sess)
+      if restore {
+        ui::after_frame(fn() {
+          if ui::current_window_id() == wid && noel_session.untracked() is Option::None && noel_seq.untracked() == sess.id {
+            (sess.restore_focus)()
+          }
+        })
+      }
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// Resets all Noel state for the current window (used by tests and teardown).
+pub fn noel_reset() -> Unit {
+  noel_close(restore_focus=false)
+  noel_star_key.set("")
+  noel_backend_override.set(Option::None)
+}
+
+///|
+fn noel_step(sess : NoelSession, dt_raw : Double) -> Unit {
+  if sess.disposed {
+    return
+  }
+  let dt = if dt_raw != dt_raw { 0.0 } else { noel_clamp(dt_raw, 0.0, 0.25) }
+  let next_now = sess.now.untracked() + dt
+  sess.now.set(next_now)
+  let cur_t = sess.t.untracked()
+  let rel = sess.released.untracked()
+  let next_t = if !rel {
+    if cur_t >= noel_t_hold {
+      noel_t_hold
+    } else {
+      sf::dmin(noel_t_hold, cur_t + dt)
+    }
+  } else {
+    cur_t + dt
+  }
+  if next_t >= noel_t_end {
+    noel_close(restore_focus=true)
+    return
+  }
+  if next_t != cur_t {
+    sess.t.set(next_t)
+  }
+  match (sess.inst.draw)(next_t, sess.yaw, sess.pitch, next_now) {
+    Some(_) => ()
+    Option::None => {
+      noel_close(restore_focus=true)
+      sfbase::toast_later(sf::t("web-main.noel.blessingFull"))
+    }
+  }
+}
+
+///|
+fn noel_caption_shown(t : Double) -> String {
+  let total = utf16::len(noel_caption_formula)
+  let k = noel_clamp01((t - noel_t_fold0) / 2.4)
+  let n = dmath::floor(k * total.to_double() + 0.0001).to_int()
+  let clamped = if n < 0 { 0 } else if n > total { total } else { n }
+  utf16::clamped_view(noel_caption_formula, start=0, end=clamped)
+}
+
+///|
+/// Mounts the full-window Christmas Easter egg overlay directly under the window `root`
+/// (in `full_layers_node`, so both main windows and standalone chat windows receive it).
+/// Defers creating the overlay `show` node until `noel_session` first opens so idle windows pay zero nodes.
+pub fn noel_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
+  let sides = match sides { Some(f) => f, None => fn() { (0.0, 0.0) } }
+  let wid = ui::reactive_window_id()
+  let mount = fn() {
+    root.show(at_once=true, fn() {
+      guard noel_session.get() is Some(_) else { return false }
+      let (w, h) = root.window()
+      w > 0.0 && h > 0.0
+    }, fn(n) {
+      let sess = match noel_session.untracked() {
+        Some(s) => s
+        Option::None => return
+      }
+      n.stacked(.Is(sess.stack), loc="src/sfnoel/noel_overlay.pion@stillfail") |> ignore
+      sf::opaque_layer_enter(sess.stack)
+
+      let hook_id = ui::on_before_frame(fn() {
+        if ui::current_window_id() != wid || !n.alive() {
+          return
+        }
+        match noel_session.untracked() {
+          Some(cur) if cur.id == sess.id => {
+            let at = ui::clock_now()
+            let dt = if cur.last_ms < 0.0 {
+              0.0
+            } else {
+              (at - cur.last_ms) / 1000.0
+            }
+            cur.last_ms = at
+            noel_step(cur, dt)
+          }
+          _ => ()
+        }
+      })
+
+      n.owns(fn() {
+        ui::remove_before_frame(hook_id)
+        sf::opaque_layer_leave(sess.stack)
+        noel_dispose_session(sess)
+        match noel_session.untracked() {
+          Some(cur) if cur.id == sess.id => noel_session.set(Option::None)
+          _ => ()
+        }
+      })
+      |> ignore
+
+      // Discard GPU resources immediately if the window loses focus, is hidden/minimized, or backgrounds.
+      n.reacts(fn() { (ui::window_visible_of(wid), ui::window_focused_of(wid)) }, fn(st) {
+        if !st.0 || !st.1 {
+          match noel_session.untracked() {
+            Some(cur) if cur.id == sess.id => noel_close(restore_focus=false)
+            _ => ()
+          }
+        }
+      }, at_start=false)
+
+      // Exit and release snapshot if window dimensions change so the captured frame never stretches.
+      let (init_w, init_h) = signals::untracked(fn() { n.window() })
+      n.reacts(fn() { n.window() }, fn(sz) {
+        if (sz.0 - init_w).abs() > 1.0 || (sz.1 - init_h).abs() > 1.0 {
+          match noel_session.untracked() {
+            Some(cur) if cur.id == sess.id => noel_close(restore_focus=true)
+            _ => ()
+          }
+        }
+      }, at_start=false)
+
+      sf::fullscreen_overlay_node(n, fn() { noel_close(restore_focus=true) }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+      .ground(.Is(noel_bg_ink), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      |> ignore
+
+      // Interactive stage: renders the GPU shader target and captures orbit drag & tap-to-hang.
+      let drag_last_x : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_last_y : signals::Ref[Double] = signals::ref_new(0.0)
+      let drag_moved : signals::Ref[Double] = signals::ref_new(0.0)
+      let stage = n.box(fn(s) {
+        s
+        .over(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        // Keep display refresh frames running while the overlay is mounted.
+        .alpha(.By(fn() {
+          let _ = s.drawn_while(fn(_) { true })
+          1.0
+        }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .cursor(.By(fn() {
+          let cur_t = sess.t.get()
+          let rel = sess.released.get()
+          if cur_t >= noel_t_fold1 && !rel {
+            if sess.dragging.get() {
+              Some(view::Cursor::Grabbing)
+            } else {
+              Some(view::Cursor::Grab)
+            }
+          } else {
+            Option::None
+          }
+        }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .on_drag(fn(d) {
+          let (ww, wh) = if d.w > 0.0 && d.h > 0.0 { (d.w, d.h) } else { s.window() }
+          if ww <= 0.0 || wh <= 0.0 {
+            return
+          }
+          match d.kind {
+            .Down => {
+              drag_last_x.v = d.x
+              drag_last_y.v = d.y
+              drag_moved.v = 0.0
+              sess.dragging.set(true)
+            }
+            .Moved => {
+              let dx = (d.x - drag_last_x.v) / ww
+              let dy = (d.y - drag_last_y.v) / wh
+              drag_moved.v = drag_moved.v + dx.abs() + dy.abs()
+              drag_last_x.v = d.x
+              drag_last_y.v = d.y
+              let cur_t = sess.t.untracked()
+              if cur_t >= noel_t_fold1 && !sess.released.untracked() {
+                sess.yaw = sess.yaw + dx * 4.0
+                sess.pitch = noel_clamp(sess.pitch - dy * 1.6, noel_min_pitch, noel_max_pitch)
+              }
+            }
+            .Up => {
+              sess.dragging.set(false)
+              let cur_t = sess.t.untracked()
+              if drag_moved.v <= 0.006 && cur_t >= noel_t_fold1 - 0.3 && !sess.released.untracked() && sess.orn_count < noel_max_ornaments {
+                let nx = noel_clamp01(d.x / ww)
+                let ny = noel_clamp01(d.y / wh)
+                (sess.inst.hang)(nx, ny, sess.yaw, sess.pitch, sess.now.untracked())
+                sess.orn_count = sess.orn_count + 1
+              }
+            }
+            .Off => sess.dragging.set(false)
+          }
+        }, whole=true, captures=true)
+        |> ignore
+        s.box(fn(img) {
+          img.over(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail").presses(.Is(false)) |> ignore
+          ui::shader_view(img, sess.target, fit=2) |> ignore
+        }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+        |> ignore
+      }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+      ignore(stage)
+
+      // Safe-area insets shared by HUD layers while background and stage remain fullscreen.
+      let safe_insets = fn() -> (Double, Double, Double) {
+        let (sl, sr) = sides()
+        let sb = ui::system_bars()
+        let left = sf::dmax(0.0, sl)
+        let right = sf::dmax(sf::dmax(0.0, sr), sf::native_clear())
+        let bottom = sf::dmax(0.0, sb.bottom)
+        (left, right, bottom)
+      }
+
+      // Caption HUD (`fold(∘, e, 2026)  =  ★` + localized crystal subtitle, t in 15.2..21.7).
+      let cap_alpha = fn() {
+        let cur_t = sess.t.get()
+        noel_ss(noel_t_fold0 - 0.2, noel_t_fold0 + 0.4, cur_t) * (1.0 - noel_ss(noel_t_play - 0.4, noel_t_play, cur_t))
+      }
+      n.show(at_once=true, fn() { cap_alpha() > 0.005 }, fn(cap) {
+        let (ww, wh) = cap.window()
+        let (safe_l, safe_r, safe_b) = safe_insets()
+        let avail_w = sf::dmax(0.0, ww - safe_l - safe_r)
+        let h_pad = sf::dmin(16.0, avail_w * 0.05)
+        let inner_w = sf::dmax(120.0, avail_w - h_pad * 2.0)
+        let fs = sf::dmin(noel_clamp(wh * 0.026, 18.0, 30.0), sf::dmax(12.0, inner_w / 17.0))
+        let sub_fs = noel_clamp(wh * 0.0165, 12.0, 18.0)
+        let foot_pad = sf::dmax(44.0, wh * 0.065) + safe_b
+        cap
+        .over(.Is(true), edges=(Some(safe_l + h_pad), Option::None, Some(safe_r + h_pad), Some(foot_pad)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .presses(.Is(false))
+        .alpha(.By(cap_alpha), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        |> ignore
+        cap.box(fn(line) {
+          line.row(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail").presses(.Is(false)) |> ignore
+          line.box(fn(w) {
+            w
+            .words(.By(fn() { noel_caption_shown(sess.t.get()) }), ink=noel_caption_ink, look=view::WordsLook::{ ..view::words_plain, size: fs, weight: 500, line: fs * 1.3, wrap: false, tracking: .Ems(0.06) }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words_halo(.Is((fs * 0.5, noel_caption_halo)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+          line.show(at_once=true, fn() { sess.t.get() >= noel_t_fold1 }, fn(eq_box) {
+            eq_box
+            .alpha(.By(fn() { noel_ss(noel_t_fold1, noel_t_fold1 + 0.4, sess.t.get()) }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words(.Is(noel_caption_eq), ink=noel_caption_ink, look=view::WordsLook::{ ..view::words_plain, size: fs, weight: 500, line: fs * 1.3, wrap: false, tracking: .Ems(0.06) }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words_halo(.Is((fs * 0.6, noel_caption_halo)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+        }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+        |> ignore
+        cap.show(at_once=true, fn() { sess.t.get() >= noel_t_sub0 }, fn(sub) {
+          sub
+          .max_width(.Is(Some(inner_w)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .alpha(.By(fn() { noel_ss(noel_t_sub0, noel_t_sub0 + 0.5, sess.t.get()) }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .words(.By(fn() { sf::t("web-main.noel.captionSub") }), ink=noel_sub_ink, look=view::WordsLook::{ ..view::words_plain, size: sub_fs, weight: 400, line: sub_fs * 1.4, wrap: true }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .words_centered(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .presses(.Is(false))
+          |> ignore
+        }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+      }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+
+      // Interactive hint bar + "回到工作 ↩" pill button (visible when t >= 21.2 and not yet released).
+      let hint_alpha = fn() {
+        let cur_t = sess.t.get()
+        if sess.released.get() || cur_t < noel_t_play {
+          0.0
+        } else {
+          noel_ss(noel_t_play, noel_t_play + 0.5, cur_t)
+        }
+      }
+      n.show(at_once=true, fn() { hint_alpha() > 0.005 }, fn(bar) {
+        let (ww, wh) = bar.window()
+        let (safe_l, safe_r, safe_b) = safe_insets()
+        let avail_w = sf::dmax(0.0, ww - safe_l - safe_r)
+        let compact = avail_w < 960.0
+        let hint_fs = noel_clamp(wh * 0.0165, 12.0, 16.0)
+        let pill_fs = noel_clamp(wh * 0.0175, 13.0, 17.0)
+        let pill_h = noel_clamp(wh * 0.05, 34.0, 44.0)
+        let bottom_pad = sf::dmax(24.0, wh * 0.045) + safe_b
+        let side_pad = sf::dmax(20.0, avail_w * 0.032)
+        bar
+        .over(.Is(true), edges=(Some(safe_l), Option::None, Some(safe_r), Some(bottom_pad)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .alpha(.By(hint_alpha), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        |> ignore
+        if compact {
+          let inner_w = sf::dmax(120.0, avail_w - 24.0)
+          bar
+          .padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .gap(.Is(12.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+          bar.box(fn(ht) {
+            ht
+            .max_width(.Is(Some(inner_w)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words(.By(fn() { sf::t("web-main.noel.hintCompact") }), ink=noel_hint_ink, look=view::WordsLook::{ ..view::words_plain, size: hint_fs, weight: 400, line: hint_fs * 1.4, wrap: true }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words_centered(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+          sf::action_box_node(bar, fn() { sf::t("web-main.noel.returnWork") }, fn(_) { noel_release() }, fn(btn) {
+            btn
+            .height(.Is(Some(pill_h)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .padding(.Is((18.0, 0.0, 18.0, 0.0)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .radius(.Is(pill_h / 2.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .ground(.By(fn() { if sf::lit_node(btn) { noel_pill_bg_lit } else { noel_pill_bg } }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .border(noel_pill_border, 1.0, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+            btn.box(fn(lbl) {
+              lbl
+              .words(.By(fn() { sf::t("web-main.noel.returnWork") }), ink=noel_pill_ink, look=view::WordsLook::{ ..view::words_plain, size: pill_fs, weight: 500, line: pill_fs * 1.3, wrap: false }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .presses(.Is(false))
+              |> ignore
+            }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+        } else {
+          bar.height(.Is(Some(pill_h)), loc="src/sfnoel/noel_overlay.pion@stillfail") |> ignore
+          bar.box(fn(ht) {
+            ht
+            .over(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+            ht.box(fn(w) {
+              w
+              .words(.By(fn() { sf::t("web-main.noel.hint") }), ink=noel_hint_ink, look=view::WordsLook::{ ..view::words_plain, size: hint_fs, weight: 400, line: hint_fs * 1.4, wrap: false }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .presses(.Is(false))
+              |> ignore
+            }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+          sf::action_box_node(bar, fn() { sf::t("web-main.noel.returnWork") }, fn(_) { noel_release() }, fn(btn) {
+            btn
+            .over(.Is(true), edges=(Option::None, Some(0.0), Some(side_pad), Some(0.0)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .height(.Is(Some(pill_h)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .padding(.Is((20.0, 0.0, 20.0, 0.0)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .radius(.Is(pill_h / 2.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .ground(.By(fn() { if sf::lit_node(btn) { noel_pill_bg_lit } else { noel_pill_bg } }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .border(noel_pill_border, 1.0, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .lies_along(.Is(.Middle), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+            btn.box(fn(lbl) {
+              lbl
+              .words(.By(fn() { sf::t("web-main.noel.returnWork") }), ink=noel_pill_ink, look=view::WordsLook::{ ..view::words_plain, size: pill_fs, weight: 500, line: pill_fs * 1.3, wrap: false }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .presses(.Is(false))
+              |> ignore
+            }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+
+      // Closing ephemeral blessing (`e ∘ 你 = 你。圣诞快乐，明年见。`, t in 31.0..34.0, never persisted).
+      let msg_alpha = fn() {
+        let cur_t = sess.t.get()
+        if cur_t < noel_t_msg0 {
+          0.0
+        } else {
+          noel_ss(noel_t_msg0, noel_t_msg1, cur_t) * (1.0 - noel_ss(noel_t_end - 0.5, noel_t_end, cur_t))
+        }
+      }
+      n.show(at_once=true, fn() { msg_alpha() > 0.005 }, fn(wrap) {
+        let (ww, wh) = wrap.window()
+        let (safe_l, safe_r, safe_b) = safe_insets()
+        let avail_w = sf::dmax(0.0, ww - safe_l - safe_r)
+        let h_margin = sf::dmin(16.0, avail_w * 0.05)
+        let card_max_w = sf::dmax(160.0, avail_w - h_margin * 2.0)
+        let card_pad_x = if avail_w < 420.0 { 14.0 } else { 18.0 }
+        let text_max_w = sf::dmax(120.0, card_max_w - card_pad_x * 2.0)
+        let narrow_card = avail_w < 640.0
+        let bottom_pad = sf::dmax(96.0, wh * 0.14) + safe_b
+        let body_fs = noel_clamp(wh * 0.02, 14.0, 18.0)
+        let meta_fs = noel_clamp(wh * 0.015, 11.0, 13.0)
+        wrap
+        .over(.Is(true), edges=(Some(safe_l + h_margin), Option::None, Some(safe_r + h_margin), Some(bottom_pad)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .alpha(.By(msg_alpha), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .offset(.By(fn() { (0.0, (1.0 - noel_ss(noel_t_msg0, noel_t_msg1, sess.t.get())) * 14.0) }), loc="src/sfnoel/noel_overlay.pion@stillfail")
+        .presses(.Is(false))
+        |> ignore
+        wrap.box(fn(card) {
+          card
+          .max_width(.Is(Some(card_max_w)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .ground(.Is(noel_msg_card_bg), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .border(noel_msg_card_border, 1.0, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .radius(.Is(18.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .padding(.Is((card_pad_x, 12.0, card_pad_x, 12.0)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .gap(.Is(4.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+          .presses(.Is(false))
+          |> ignore
+          card.box(fn(meta) {
+            meta
+            .max_width(.Is(Some(text_max_w)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words(.By(fn() { sf::t("web-main.noel.onlyYou") }), ink=noel_msg_meta_ink, look=view::WordsLook::{ ..view::words_plain, size: meta_fs, weight: 400, line: meta_fs * 1.35, wrap: true }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .words_centered(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+            .presses(.Is(false))
+            |> ignore
+          }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+          |> ignore
+          if narrow_card {
+            card.box(fn(body) {
+              body
+              .max_width(.Is(Some(text_max_w)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .words(.By(fn() { sf::t("web-main.noel.blessingFull") }), ink=noel_pill_ink, look=view::WordsLook::{ ..view::words_plain, size: body_fs, weight: 400, line: body_fs * 1.35, wrap: true }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .words_centered(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail")
+              .presses(.Is(false))
+              |> ignore
+            }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+          } else {
+            card.box(fn(body) {
+              body.row(.Is(true), loc="src/sfnoel/noel_overlay.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail").presses(.Is(false)) |> ignore
+              body.box(fn(formula) {
+                formula
+                .words(.By(fn() { sf::t("web-main.noel.blessingFormula") }), ink=noel_pill_ink, look=view::WordsLook::{ ..view::words_plain, size: body_fs, weight: 500, line: body_fs * 1.35, wrap: false }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+                .presses(.Is(false))
+                |> ignore
+              }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              |> ignore
+              body.box(fn(tail) {
+                tail
+                .words(.By(fn() { sf::t("web-main.noel.blessingTail") }), ink=noel_pill_ink, look=view::WordsLook::{ ..view::words_plain, size: body_fs, weight: 400, line: body_fs * 1.35, wrap: false }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+                .presses(.Is(false))
+                |> ignore
+              }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+              |> ignore
+            }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+        |> ignore
+      }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+    }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { noel_session.get() is Some(_) }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
+}
+
+///|
+/// Static golden Christmas star shown beside a chat composer when reduced motion is enabled
+/// (or when GPU rendering is unavailable). Clicking it dismisses the star.
+pub fn noel_star_node(parent : view::View, chat_key : String, tips : sf::TipLayer) -> Unit {
+  parent.show(at_once=true, fn() { noel_star_shown(chat_key) }, fn(slot) {
+    let side = sf::theme().round.side
+    sf::action_box_node(slot, fn() { sf::t("web-main.noel.starLabel") }, fn(_) {
+      noel_star_key.set("")
+    }, fn(b) {
+      b
+      .width(.Is(Some(side)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      .height(.Is(Some(side)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      .radius(.Is(side / 2.0), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      .lies_along(.Is(.Middle), loc="src/sfnoel/noel_overlay.pion@stillfail")
+      |> ignore
+      sf::icon_node(b, "sparks", 16.0, .Is(noel_star_ink), loc="src/sfnoel/noel_overlay.pion@stillfail") |> ignore
+      sf::tip_node(tips, b, fn() { sf::t("web-main.noel.blessingFull") }) |> ignore
+    }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+    |> ignore
+  }, loc="src/sfnoel/noel_overlay.pion@stillfail")
+}

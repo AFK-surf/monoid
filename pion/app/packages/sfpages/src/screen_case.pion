@@ -291,6 +291,20 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
 }
 
 ///|
+/// The corners of a simulator's picture inside its device case at `r`, turned with the case.
+fn case_panel_corners(k : DeviceCase, r : SRect) -> (Double, Double, Double, Double) {
+  let unit = sf::dmin(r.w, r.h) * case_corner_share
+  let corner = fn(i : Int) {
+    if k.corners.length() == 4 {
+      k.corners[(i + 4 - k.turn) % 4] * unit
+    } else {
+      0.0
+    }
+  }
+  (corner(0), corner(1), corner(2), corner(3))
+}
+
+///|
 /// The device's case round its picture in `o` (over the stage): its buttons behind it (in their pressed picture, and in
 /// a way, under a press), it over them, a home button on it, and where each is pressed while it is driven; the
 /// picture's corners, outside the panel, cut off as far in as the case over them (the panel's own less a little, it
@@ -311,15 +325,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
       SRect::{ x: ox + r.x * scale, y: oy + r.y * scale, w: r.w * scale, h: r.h * scale }
     }
     let picture = fn(name : String) { case_picture(k.station, k.key, k.turn, name) }
-    let corner = fn(r : SRect, i : Int) {
-      let unit = sf::dmin(r.w, r.h) * case_corner_share
-      if k.corners.length() == 4 {
-        k.corners[(i + 4 - k.turn) % 4] * unit
-      } else {
-        0.0
-      }
-    }
-    device_corners_node(c, pg, fn(r) { (corner(r, 0), corner(r, 1), corner(r, 2), corner(r, 3)) })
+    device_corners_node(c, pg, fn(r) { case_panel_corners(k, r) })
     let held = u.logs.buttons_held
     let downs : collections::OrderedMap[String, signals::Signal[Bool]] = collections::ordered_map_new()
     for b in k.buttons {

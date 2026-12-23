@@ -11,7 +11,7 @@ import "station_sys"
 // Kept strictly under `<data>/run/model-runners` so agent orphan sweeps never touch model servers.
 
 let MODEL_SERVER_START_SLACK_MS : Int64 = 5000L
-let MODEL_SERVER_RECONNECT_MS : Array[Int64] = [200L, 1000L, 5000L, 15000L]
+let MODEL_SERVER_RECONNECT_MS : ImmArray[Int64] = [200L, 1000L, 5000L, 15000L]
 
 fn model_runners_dir(data : String) -> String {
   data + "/run/model-runners"
@@ -153,26 +153,8 @@ fn next_server_proc_gen() -> Int64 {
   NEXT_SERVER_PROC_GEN.fetch_add(1).to_int64()
 }
 
-/// Event-driven link to a model server's runner (`station/src/agents/model-servers.ts` `RunnerLink`).
-struct RunnerLinkHandle {
-  opened : () -> Bool
-  /// Blocks until the runner reports process exit (`true`) or connection close (`false`).
-  wait_event : () -> Bool
-  signal : (String) -> Unit
-  done : () -> Unit
-  detach : () -> Unit
-}
-
-struct SupervisedDeps {
-  connect : () -> RunnerLinkHandle
-  alive : () -> ProcessAlive
-  kill : (String) -> Unit
-  /// Sleeps up to `ms`, returning early if `wake` is cancelled (zero polling).
-  wait_or_exit : (Int64, host_runtime::CancelToken) -> Unit
-  errors : () -> String
-}
-
-/// Managed handle to a running model server process (`station/src/agents/model-servers.ts` `ServerProcess`).
+/// Managed handle to a running model server process (`station/src/agents/model-servers.ts` `ServerProcess`), used on
+/// the hub's thread; a supervised one's `sup` is what other threads are handed (`SupHandle`).
 struct ServerProcess {
   gen : Int64
   is_exited : () -> Bool
@@ -180,161 +162,368 @@ struct ServerProcess {
   end : () -> Result[Unit, String]
   detach : () -> Unit
   errors : () -> String
+  sup : Option[SupHandle]
 }
 
-struct SuperviseState {
-  mut left : Bool
-  mut is_gone : Bool
-  mut link : RunnerLinkHandle
-  exit_callbacks : Array[() -> Unit]
-  exit_tok : host_runtime::CancelToken
+/// What a supervised runner is checked and told through: its process group and socket (the runner's metadata and the
+/// station's stop), or (tests) a script.
+enum SupDeps {
+  Runner(ModelRunnerInfo, host_runtime::CancelToken)
+  Script(SupScript)
 }
 
-fn mark_supervised_gone(st_lock : Mutex[SuperviseState]) -> Unit {
-  let st = st_lock.lock()
-  if st.is_gone {
-    st_lock.unlock()
-    return
-  }
-  st.is_gone = true
-  let exit_tok = st.exit_tok
-  let cbs : Array[() -> Unit] = []
-  for cb in st.exit_callbacks { cbs.push(cb) }
-  st.exit_callbacks.clear()
-  st_lock.unlock()
-  host_runtime::cancel(exit_tok)
-  for cb in cbs { cb() }
+/// (tests) A supervised runner's script: per connect whether it opened and whether its link then said the process
+/// exited; from which connect its group reads as gone (`gone_from`), the signal that ends it ("": none), or that it
+/// cannot be told (`unknown`); the link it is let go during (`detach_on`, -1: none); and what was done with it, with
+/// how many exits were told and kills sent as each link was waited on (`seen`).
+struct SupScript {
+  links : ImmArray[(Bool, Bool)]
+  gone_from : Int
+  gone_on : String
+  unknown : Bool
+  detach_on : Int
+  seen : Mutex[Array[(Int, Int)]]
+  connects : AtomicInt
+  gone : AtomicInt
+  kills : Mutex[Array[String]]
+  waits : Mutex[Array[Int64]]
+  done : AtomicInt
+  detached : AtomicInt
 }
 
-/// Supervises a model server under its runner (`station/src/agents/model-servers.ts` `supervise`).
+fn SupScript::new(links : ImmArray[(Bool, Bool)], gone_from~ : Int = 1000000, gone_on~ : String = "", unknown~ : Bool = false, detach_on~ : Int = -1) -> SupScript {
+  SupScript::{ links, gone_from, gone_on, unknown, detach_on, seen: Mutex::new([]), connects: AtomicInt::new(0), gone: AtomicInt::new(0), kills: Mutex::new([]), waits: Mutex::new([]), done: AtomicInt::new(0), detached: AtomicInt::new(0) }
+}
+
+/// A supervised model server's runner (`station/src/agents/model-servers.ts` `supervise`), shared by the thread that
+/// watches it, the hub and whoever ends it: its state under a lock and its tokens alone, the runner's socket the
+/// watch thread's (`SupHandle::watch`). Others reach its link only by its descriptor, under the lock.
 /// - A closed socket is NOT an exit while `alive() != No`: reconnects with `MODEL_SERVER_RECONNECT_MS` backoff.
 /// - Never signals the process group on a lost connection.
 /// - `end()` signals via runner TERM (5s), then process group TERM (5s) & KILL (5s) ONLY while `alive() == Yes`.
-fn supervise_with(spawn_fn : (() -> Unit) -> Unit, o : SupervisedDeps) -> ServerProcess {
-  let first = (o.connect)()
-  let exit_tok = host_runtime::CancelToken::new()
-  let st_lock : Mutex[SuperviseState] = Mutex::new(SuperviseState::{
-    left: false,
-    is_gone: false,
-    link: first,
-    exit_callbacks: [],
-    exit_tok: exit_tok,
-  })
-  let stop_tok = host_runtime::CancelToken::new()
-  let watch_loop = fn() -> Unit {
-    let mut watched = first
-    while true {
-      let exited_ev = (watched.wait_event)()
-      let (stop_now, cur_gone) = {
-        let st = st_lock.lock()
-        let res = (st.left || st.is_gone, st.is_gone)
-        st_lock.unlock()
-        res
-      }
-      if stop_now || cur_gone { return }
-      if exited_ev {
-        mark_supervised_gone(st_lock)
-        return
-      }
-      // Connection closed without exit: reconnect with backoff while process group is not confirmed dead.
-      let mut n = 0
-      let mut reconnected = false
-      while !reconnected {
-        let done_check = {
-          let st = st_lock.lock()
-          let d = st.left || st.is_gone
-          st_lock.unlock()
-          d
-        }
-        if done_check { return }
-        if (o.alive)() is ProcessAlive::No {
-          mark_supervised_gone(st_lock)
-          return
-        }
-        let idx = if n < MODEL_SERVER_RECONNECT_MS.length() { n } else { MODEL_SERVER_RECONNECT_MS.length() - 1 }
-        (o.wait_or_exit)(MODEL_SERVER_RECONNECT_MS[idx], stop_tok)
-        n = n + 1
-        let after_wait = {
-          let st = st_lock.lock()
-          let d = st.left || st.is_gone
-          st_lock.unlock()
-          d
-        }
-        if after_wait { return }
-        let next = (o.connect)()
-        if (next.opened)() {
-          let st = st_lock.lock()
-          if st.left || st.is_gone {
-            st_lock.unlock()
-            (next.detach)()
-            return
-          }
-          st.link = next
-          st_lock.unlock()
-          watched = next
-          reconnected = true
-        }
-      }
-    }
-  }
-  spawn_fn(watch_loop)
-  let wait_exit_up_to = fn(ms : Int64) -> Bool {
-    let already = {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
-      g
-    }
-    if already { return true }
-    (o.wait_or_exit)(ms, exit_tok)
-    let st = st_lock.lock()
-    let g = st.is_gone
-    st_lock.unlock()
-    g
-  }
-  ServerProcess::{
+struct SupHandle {
+  gen : Int64
+  deps : SupDeps
+  st : Mutex[SupState]
+  // (cancelled once it is gone, waking whoever waits for its exit; once it is let go, waking the watch's backoff)
+  exit_tok : host_runtime::CancelToken
+  stop_tok : host_runtime::CancelToken
+  // (its stderr's tail)
+  errs : Mutex[Array[String]]
+  // (how many times it was found gone: once)
+  told : AtomicInt
+}
+
+struct SupState {
+  mut left : Bool
+  mut is_gone : Bool
+  // The link now: its socket's descriptor (-1: none), and the token ending its read; `done` asked of it.
+  mut link_fd : Int
+  mut link_stop : host_runtime::CancelToken
+  mut want_done : Bool
+  // Who is told its exit: a hub's mailbox, by its recipe.
+  exits : Array[(host_runtime::Mailbox[ModelServerCmd], String)]
+}
+
+// A link the watch thread holds: the runner's socket, or (tests) a script's.
+enum SupLink {
+  Sock(RunnerSocket, host_runtime::CancelToken)
+  Scripted(Int)
+}
+
+enum SupOpen {
+  Opened(SupLink)
+  NotOpened
+  // (let go meanwhile: the watch ends)
+  Refused
+}
+
+fn SupHandle::new(deps : SupDeps) -> SupHandle {
+  SupHandle::{
     gen: next_server_proc_gen(),
-    is_exited: fn() -> Bool {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
-      g
-    },
-    on_exit: fn(cb : () -> Unit) -> Unit {
-      let call_now = {
-        let st = st_lock.lock()
-        if st.is_gone {
-          st_lock.unlock()
-          true
-        } else {
-          st.exit_callbacks.push(cb)
-          st_lock.unlock()
-          false
-        }
-      }
-      if call_now { cb() }
-    },
-    end: fn() -> Result[Unit, String] {
-      supervise_end_protocol(st_lock, o.alive, o.kill, wait_exit_up_to)
-    },
-    detach: fn() -> Unit {
-      let cur_link = {
-        let st = st_lock.lock()
-        st.left = true
-        let l = st.link
-        st_lock.unlock()
-        l
-      }
-      host_runtime::cancel(stop_tok)
-      (cur_link.detach)()
-    },
-    errors: o.errors,
+    deps,
+    st: Mutex::new(SupState::{ left: false, is_gone: false, link_fd: -1, link_stop: host_runtime::CancelToken::new(), want_done: false, exits: [] }),
+    exit_tok: host_runtime::CancelToken::new(),
+    stop_tok: host_runtime::CancelToken::new(),
+    errs: Mutex::new([""]),
+    told: AtomicInt::new(0),
   }
 }
 
-fn supervise(w : World, s : Scope, o : SupervisedDeps) -> ServerProcess {
-  let _ = w
-  supervise_with(fn(f : () -> Unit) -> Unit { spawn(s, f) }, o)
+fn SupHandle::gone(self : SupHandle) -> Bool {
+  let g = self.st.with_lock(fn(st) {
+    let g = st.is_gone
+    g
+  })
+  g
+}
+
+// Let go, gone, or the station stopping: the watch ends.
+fn SupHandle::ended(self : SupHandle) -> Bool {
+  let d = self.st.with_lock(fn(st) {
+    let d = st.left || st.is_gone
+    d
+  })
+  d || (match self.deps { Runner(_, stop) => host_runtime::cancelled(stop); _ => false })
+}
+
+fn SupHandle::errors(self : SupHandle) -> String {
+  let s_out = self.errs.with_lock(fn(e) {
+    let s_out = e[0]
+    s_out
+  })
+  s_out
+}
+
+// Its exit told to `box` as `ProcessExited` of `recipe_id` (at once where it is gone already).
+fn SupHandle::tell_exit(self : SupHandle, box : host_runtime::Mailbox[ModelServerCmd], recipe_id : String) -> Unit {
+  let now = self.st.with_lock(fn(st) {
+    if st.is_gone { true } else { st.exits.push((box, recipe_id)); false }
+  })
+  if now { let _ = box.send(ModelServerCmd::ProcessExited(recipe_id, self.gen, self.errors())) }
+}
+
+fn SupHandle::mark_gone(self : SupHandle) -> Unit {
+  let tells : Array[(host_runtime::Mailbox[ModelServerCmd], String)] = []
+  let first = self.st.with_lock(fn(st) {
+    if st.is_gone { false } else {
+      st.is_gone = true
+      for t in st.exits { tells.push(t) }
+      st.exits.clear()
+      true
+    }
+  })
+  if !first { return }
+  let _ = self.told.fetch_add(1)
+  host_runtime::cancel(self.exit_tok)
+  for t in tells { let _ = t.0.send(ModelServerCmd::ProcessExited(t.1, self.gen, self.errors())) }
+}
+
+fn SupHandle::alive(self : SupHandle) -> ProcessAlive {
+  match self.deps {
+    Runner(info, _) => {
+      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(info.pgid, station_sys::SIG_PROBE, true)) {
+        return ProcessAlive::No
+      }
+      same_start(station_sys::proc_start_time_ms(info.pgid), info.started_at)
+    }
+    Script(sc) => if sc.unknown { ProcessAlive::Unknown } else if sc.gone.load() != 0 || sc.connects.load() >= sc.gone_from { ProcessAlive::No } else { ProcessAlive::Yes }
+  }
+}
+
+fn SupHandle::kill(self : SupHandle, sig : String) -> Unit {
+  match self.deps {
+    Runner(info, _) => {
+      if !(self.alive() is ProcessAlive::Yes) { return }
+      let signo = if sig == "KILL" { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
+      let _ = station_sys::proc_kill(info.pgid, signo, true)
+    }
+    Script(sc) => {
+      sc.kills.with_lock(fn(k) { k.push(sig) })
+      if sig == sc.gone_on { sc.gone.store(1) }
+    }
+  }
+}
+
+/// Sleeps up to `ms`, returning early if `wake` (or the station's stop) is cancelled (zero polling).
+fn SupHandle::wait_or_exit(self : SupHandle, w : Option[World], ms : Int64, wake : host_runtime::CancelToken) -> Unit {
+  match (self.deps, w) {
+    (Runner(_, stop), Some(w)) => {
+      if ms <= 0L || host_runtime::cancelled(stop) || host_runtime::cancelled(wake) { return }
+      let combined = host_runtime::CancelToken::any(stop, wake)
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, combined)
+      let r = match opened { Ok(r) => r; Err(_) => return }
+      let cap = if ms > 2147483647L { 2147483647 } else { ms.to_int() }
+      let _ = r.wait(w, cap)
+      r.close(w)
+    }
+    (Script(sc), _) => sc.waits.with_lock(fn(xs) { xs.push(ms) })
+    _ => ()
+  }
+}
+
+fn SupHandle::wait_exit_up_to(self : SupHandle, w : Option[World], ms : Int64) -> Bool {
+  if self.gone() { return true }
+  self.wait_or_exit(w, ms, self.exit_tok)
+  self.gone()
+}
+
+// A link to the runner, taken as the one now unless it was let go meanwhile (then let go too).
+fn SupHandle::link_open(self : SupHandle, w : Option[World]) -> SupOpen {
+  match (self.deps, w) {
+    (Runner(info, _), Some(w)) => {
+      let link_stop = host_runtime::CancelToken::new()
+      match runner_link(w, info.socket, info.runner_pid, link_stop) {
+        Err(_) => SupOpen::NotOpened
+        Ok(sock) => {
+          let fd = sock.fd
+          if !self.attach(fd, link_stop) { sock.leave(w); return SupOpen::Refused }
+          SupOpen::Opened(SupLink::Sock(sock, link_stop))
+        }
+      }
+    }
+    (Script(sc), _) => {
+      let n = sc.connects.fetch_add(1)
+      if n >= sc.links.length() || !sc.links[n].0 { return SupOpen::NotOpened }
+      if !self.attach(-1, host_runtime::CancelToken::new()) { return SupOpen::Refused }
+      SupOpen::Opened(SupLink::Scripted(n))
+    }
+    _ => SupOpen::NotOpened
+  }
+}
+
+fn SupHandle::attach(self : SupHandle, fd : Int, link_stop : host_runtime::CancelToken) -> Bool {
+  let attached = self.st.with_lock(fn(st) {
+    if st.left || st.is_gone { false } else {
+      st.link_fd = fd
+      st.link_stop = link_stop
+      st.want_done = false
+      true
+    }
+  })
+  attached
+}
+
+// Blocks until the link says the process exited (`true`) or it closed (`false`); the link then let go (ended where
+// `done` was asked or the process exited).
+fn SupHandle::wait_event(self : SupHandle, w : Option[World], link : SupLink) -> Bool {
+  match (link, w) {
+    (Sock(sock, link_stop), Some(w)) => {
+      let stop = match self.deps { Runner(_, stop) => stop; _ => link_stop }
+      let mut exited_clean = false
+      while !host_runtime::cancelled(stop) && !host_runtime::cancelled(link_stop) {
+        match sock.read(w) {
+          Ok(AgentOutput::Idle) => continue
+          Ok(AgentOutput::Out(b)) => sock.consumed(b.length().to_int64())
+          Ok(AgentOutput::ErrorStream(b)) => self.errs.with_lock(fn(e) { e[0] = append_server_error_tail(e[0], b.to_string()) })
+          Ok(AgentOutput::Closed) | Ok(AgentOutput::Exited(_)) => { exited_clean = true; break }
+          Err(_) => break
+        }
+      }
+      let do_done = self.st.with_lock(fn(st) {
+        st.link_fd = -1
+        st.want_done || exited_clean
+      })
+      if do_done { close_runner_sock_done(w, sock) } else { sock.leave(w) }
+      exited_clean
+    }
+    (Scripted(n), _) => match self.deps {
+      Script(sc) => {
+        let kills = sc.kills.with_lock(fn(k) { let n = k.length(); n })
+        sc.seen.with_lock(fn(xs) { xs.push((self.told.load(), kills)) })
+        if n == sc.detach_on { self.detach() }
+        sc.links[n].1 && n != sc.detach_on
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+
+/// The watch: follows the runner's link, reconnecting while its process group may live, till it exits or is let go.
+fn SupHandle::watch(self : SupHandle, w : Option[World]) -> Unit {
+  let mut link = match self.link_open(w) { Opened(l) => Some(l); NotOpened => None; Refused => return }
+  while true {
+    let exited_ev = match link { Some(l) => self.wait_event(w, l); None => false }
+    if self.ended() { return }
+    if exited_ev {
+      self.mark_gone()
+      return
+    }
+    // Connection closed without exit: reconnect with backoff while process group is not confirmed dead.
+    let mut n = 0
+    link = None
+    while link.is_none() {
+      if self.ended() { return }
+      if self.alive() is ProcessAlive::No {
+        self.mark_gone()
+        return
+      }
+      let idx = if n < MODEL_SERVER_RECONNECT_MS.length() { n } else { MODEL_SERVER_RECONNECT_MS.length() - 1 }
+      self.wait_or_exit(w, MODEL_SERVER_RECONNECT_MS[idx], self.stop_tok)
+      n = n + 1
+      if self.ended() { return }
+      match self.link_open(w) {
+        Opened(l) => link = Some(l)
+        NotOpened => ()
+        Refused => return
+      }
+    }
+  }
+}
+
+// Asks the runner to signal its process group (`sig`), where a link is open.
+fn SupHandle::signal(self : SupHandle, sig : String) -> Unit {
+  self.st.with_lock(fn(st) {
+    if st.link_fd >= 0 {
+      let _ = runner_send(st.link_fd, RunnerCommand::{ op: "signal", signal: Some(sig), group: Some(true) }.to_json() + "\n")
+    }
+  })
+}
+
+// The runner told it is done with (its link ended by the watch).
+fn SupHandle::done(self : SupHandle) -> Unit {
+  let link_stop = self.st.with_lock(fn(st) {
+    st.want_done = true
+    st.link_stop
+  })
+  host_runtime::cancel(link_stop)
+  match self.deps { Script(sc) => { let _ = sc.done.fetch_add(1) }; _ => () }
+}
+
+// Let go of it, its process left running (the watch ends, its link left).
+fn SupHandle::detach(self : SupHandle) -> Unit {
+  let link_stop = self.st.with_lock(fn(st) {
+    st.left = true
+    st.link_stop
+  })
+  host_runtime::cancel(self.stop_tok)
+  host_runtime::cancel(link_stop)
+  match self.deps { Script(sc) => { let _ = sc.detached.fetch_add(1) }; _ => () }
+}
+
+/// Ends it (`station/src/agents/model-servers.ts` `end`): the runner asked TERM, then its group TERM and KILL while
+/// it is known to be its own and alive; done once gone, else said it did not end.
+fn SupHandle::end(self : SupHandle, w : Option[World]) -> Result[Unit, String] {
+  self.signal("TERM")
+  let _ = self.wait_exit_up_to(w, 5000L)
+  for sig in ["TERM", "KILL"] {
+    if self.gone() { break }
+    match self.alive() {
+      ProcessAlive::No => {
+        self.mark_gone()
+        break
+      }
+      ProcessAlive::Unknown => break
+      ProcessAlive::Yes => {
+        self.kill(sig)
+        let _ = self.wait_exit_up_to(w, 5000L)
+        if self.alive() is ProcessAlive::No {
+          self.mark_gone()
+        }
+      }
+    }
+  }
+  if !self.gone() {
+    return Err("the model server did not end")
+  }
+  self.done()
+  Ok(())
+}
+
+// It as the manager holds it on the hub's thread.
+fn SupHandle::process(self : SupHandle, w : Option[World]) -> ServerProcess {
+  ServerProcess::{
+    gen: self.gen,
+    is_exited: fn() -> Bool { self.gone() },
+    // (a supervised one's exit is told through `SupHandle::tell_exit`: what waits on its own thread is only what it was
+    // told since it was gone)
+    on_exit: fn(cb : () -> Unit) -> Unit { if self.gone() { cb() } },
+    end: fn() -> Result[Unit, String] { self.end(w) },
+    detach: fn() -> Unit { self.detach() },
+    errors: fn() -> String { self.errors() },
+    sup: Some(self),
+  }
 }
 
 fn port_free_local(w : World, port : Int) -> Bool {
@@ -412,14 +601,6 @@ fn list_live_model_runners(data : String) -> Array[ModelRunnerInfo] {
   out
 }
 
-/// Guards a `RunnerSocket` so `done()`/`detach()` never close its fd concurrently with `wait_event`'s `sock.read(w)`.
-struct RunnerSockGuard {
-  mut sock : Option[RunnerSocket]
-  mut watch_exited : Bool
-  mut want_done : Bool
-  mut want_detach : Bool
-}
-
 fn close_runner_sock_done(w : World, sk : RunnerSocket) -> Unit {
   let _ = sk.send(RunnerCommand::{ op: "done", signal: None, group: None }.to_json() + "\n")
   sk.reactor.close(w)
@@ -427,135 +608,11 @@ fn close_runner_sock_done(w : World, sk : RunnerSocket) -> Unit {
   if sk.exit_handle >= 0 { tcp_close(w, sk.exit_handle) }
 }
 
+// A runner left by a station before (or just started) supervised: watched on a thread of its own on `s`.
 fn attach_model_runner(w : World, s : Scope, stop : host_runtime::CancelToken, info : ModelRunnerInfo) -> ServerProcess {
-  let err_lock : Mutex[Array[String]] = Mutex::new([""])
-  let alive_fn = fn() -> ProcessAlive {
-    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(info.pgid, station_sys::SIG_PROBE, true)) {
-      return ProcessAlive::No
-    }
-    same_start(station_sys::proc_start_time_ms(info.pgid), info.started_at)
-  }
-  let wait_or_exit = fn(ms : Int64, wake : host_runtime::CancelToken) -> Unit {
-    if ms <= 0L || host_runtime::cancelled(stop) || host_runtime::cancelled(wake) { return }
-    let combined = host_runtime::CancelToken::any(stop, wake)
-    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, combined)
-    let r = match opened { Ok(r) => r; Err(_) => return }
-    let cap = if ms > 2147483647L { 2147483647 } else { ms.to_int() }
-    let _ = r.wait(w, cap)
-    r.close(w)
-  }
-  supervise(w, s, SupervisedDeps::{
-    connect: fn() -> RunnerLinkHandle {
-      let link_stop = host_runtime::CancelToken::new()
-      match runner_link(w, info.socket, info.runner_pid, link_stop) {
-        Err(_) => RunnerLinkHandle::{
-          opened: fn() -> Bool { false },
-          wait_event: fn() -> Bool { false },
-          signal: fn(_sig : String) -> Unit { () },
-          done: fn() -> Unit { () },
-          detach: fn() -> Unit { () },
-        }
-        Ok(sock) => {
-          let sk_guard : Mutex[RunnerSockGuard] = Mutex::new(RunnerSockGuard::{
-            sock: Some(sock),
-            watch_exited: false,
-            want_done: false,
-            want_detach: false,
-          })
-          RunnerLinkHandle::{
-            opened: fn() -> Bool { true },
-            wait_event: fn() -> Bool {
-              let mut exited_clean = false
-              while !host_runtime::cancelled(stop) && !host_runtime::cancelled(link_stop) {
-                match sock.read(w) {
-                  Ok(AgentOutput::Idle) => continue
-                  Ok(AgentOutput::Out(b)) => sock.consumed(b.length().to_int64())
-                  Ok(AgentOutput::ErrorStream(b)) => {
-                    let e = err_lock.lock()
-                    e[0] = append_server_error_tail(e[0], b.to_string())
-                    err_lock.unlock()
-                  }
-                  Ok(AgentOutput::Closed) => { exited_clean = true; break }
-                  Err(_) => break
-                }
-              }
-              let (sk_opt, do_done) = {
-                let g = sk_guard.lock()
-                g.watch_exited = true
-                let sk = g.sock
-                g.sock = None
-                let dd = g.want_done || exited_clean
-                sk_guard.unlock()
-                (sk, dd)
-              }
-              match sk_opt {
-                Some(sk) => if do_done { close_runner_sock_done(w, sk) } else { sk.leave(w) }
-                None => ()
-              }
-              exited_clean
-            },
-            signal: fn(sig : String) -> Unit {
-              let g = sk_guard.lock()
-              match g.sock {
-                Some(sk) => {
-                  let _ = sk.send(RunnerCommand::{ op: "signal", signal: Some(sig), group: Some(true) }.to_json() + "\n")
-                }
-                None => ()
-              }
-              sk_guard.unlock()
-            },
-            done: fn() -> Unit {
-              let sk_opt = {
-                let g = sk_guard.lock()
-                g.want_done = true
-                if g.watch_exited {
-                  let sk = g.sock
-                  g.sock = None
-                  sk_guard.unlock()
-                  sk
-                } else {
-                  sk_guard.unlock()
-                  None
-                }
-              }
-              host_runtime::cancel(link_stop)
-              match sk_opt { Some(sk) => close_runner_sock_done(w, sk); None => () }
-            },
-            detach: fn() -> Unit {
-              let sk_opt = {
-                let g = sk_guard.lock()
-                g.want_detach = true
-                if g.watch_exited {
-                  let sk = g.sock
-                  g.sock = None
-                  sk_guard.unlock()
-                  sk
-                } else {
-                  sk_guard.unlock()
-                  None
-                }
-              }
-              host_runtime::cancel(link_stop)
-              match sk_opt { Some(sk) => sk.leave(w); None => () }
-            },
-          }
-        }
-      }
-    },
-    alive: alive_fn,
-    kill: fn(sig : String) -> Unit {
-      if !(alive_fn() is ProcessAlive::Yes) { return }
-      let signo = if sig == "KILL" { station_sys::SIG_KILL } else { station_sys::SIG_TERM }
-      let _ = station_sys::proc_kill(info.pgid, signo, true)
-    },
-    wait_or_exit: wait_or_exit,
-    errors: fn() -> String {
-      let e = err_lock.lock()
-      let s_out = e[0]
-      err_lock.unlock()
-      s_out
-    },
-  })
+  let sup = SupHandle::new(SupDeps::Runner(info, stop))
+  spawn(s, fn() -> Unit { sup.watch(Some(w)) })
+  sup.process(Some(w))
 }
 
 /// Prepares runner directory and persists runner port BEFORE spawning (`station/src/agents/model-servers.ts` `startServer`).
@@ -586,58 +643,6 @@ fn prepare_model_server_spawn(
   Ok((dir, id, cmd))
 }
 
-/// Pure `supervise` end protocol: runner TERM -> wait 5s -> process group TERM -> wait 5s -> KILL -> wait 5s
-/// ONLY while `alive() == Yes`; never signals `Unknown`, stops signaling on failure.
-fn supervise_end_protocol(
-  st_lock : Mutex[SuperviseState],
-  alive : () -> ProcessAlive,
-  kill : (String) -> Unit,
-  wait_exit_up_to : (Int64) -> Bool,
-) -> Result[Unit, String] {
-  let cur_link = {
-    let st = st_lock.lock()
-    let l = st.link
-    st_lock.unlock()
-    l
-  }
-  (cur_link.signal)("TERM")
-  let _ = wait_exit_up_to(5000L)
-  for sig in ["TERM", "KILL"] {
-    let gone_now = {
-      let st = st_lock.lock()
-      let g = st.is_gone
-      st_lock.unlock()
-      g
-    }
-    if gone_now { break }
-    match alive() {
-      ProcessAlive::No => {
-        mark_supervised_gone(st_lock)
-        break
-      }
-      ProcessAlive::Unknown => break
-      ProcessAlive::Yes => {
-        kill(sig)
-        let _ = wait_exit_up_to(5000L)
-        if alive() is ProcessAlive::No {
-          mark_supervised_gone(st_lock)
-        }
-      }
-    }
-  }
-  let (final_gone, final_link) = {
-    let st = st_lock.lock()
-    let res = (st.is_gone, st.link)
-    st_lock.unlock()
-    res
-  }
-  if !final_gone {
-    return Err("the model server did not end")
-  }
-  (final_link.done)()
-  Ok(())
-}
-
 /// Runs the blocking `stillfail-runner` spawn + attach for an already-prepared `(dir, id, program, args, env)`.
 fn run_prepared_model_server_runner(
   w : World,
@@ -655,7 +660,7 @@ fn run_prepared_model_server_runner(
     Some(b) => b
     None => return Err("stillfail-runner binary not found")
   }
-  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or("/"))
+  let home = match station_sys::env_homedir() { "" => "/"; h => h }
   let argv : Array[String] = [bin, "--dir", dir, "--id", id, "--cwd", home, "--", program]
   for a in args { argv.push(a) }
   let env_list : Array[(String, String)] = []

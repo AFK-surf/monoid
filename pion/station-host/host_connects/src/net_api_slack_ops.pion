@@ -56,7 +56,7 @@ fn slack_cell_text(cell : base_codec::Json) -> String {
   let raw = match j_str(cell, "type") {
     "rich_text" => slack_rich_text(cell)
     "raw_number" => match base_codec::json_get(cell, "number") {
-      Some(Num(_, raw_s)) => raw_s
+      Some(Num(n, raw_s)) => base_codec::json_num_repr(n, raw_s)
       Some(Str(s)) => s
       _ => j_str(cell, "text")
     }
@@ -375,19 +375,35 @@ pub fn feishu_edit_message(
   Ok(true)
 }
 
-fn feishu_card_ended_json(ctype : String, said : String, end_why : String) -> String {
-  let (title, template) = if ctype == "text" && end_why == "message" {
-    ("Replied", "green")
-  } else {
-    let label = match end_why {
-      "message" => "Closed: a new message came"
-      "replaced" => "Closed: a newer question replaced it"
-      "withdrawn" => "Withdrawn"
-      "closed" | "" => "Closed"
-      other => other
+fn feishu_ended_words(ctype : String, end_why : String, who : String, words : host_upkeep::Words) -> String {
+  match end_why {
+    "message" => {
+      let key = if ctype == "text" { "station.card.replied" } else { "station.card.endedByMessage" }
+      if who.trim() != "" {
+        words.tr(key, [("name", who.trim())])
+      } else {
+        words.tr(key + "Bare", [])
+      }
     }
-    (label, "grey")
+    "replaced" => words.tr("station.card.endedReplaced", [])
+    "withdrawn" => words.tr("station.card.endedWithdrawn", [])
+    _ => words.tr("station.card.endedClosed", [])
   }
+}
+
+fn feishu_card_ended_json(
+  ctype : String,
+  said : String,
+  end_why : String,
+  who~ : String = "",
+  words~ : Option[host_upkeep::Words] = None,
+) -> String {
+  let w_i18n = match words {
+    Some(wd) => wd
+    None => host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  }
+  let template = if ctype == "text" && end_why == "message" { "green" } else { "grey" }
+  let title = feishu_ended_words(ctype, end_why, who, w_i18n)
   let els : Array[base_codec::Json] = []
   if said.trim() != "" {
     els.push(base_codec::json_obj([("tag", base_codec::json_str("markdown")), ("content", base_codec::json_str(said))]))
@@ -420,10 +436,17 @@ pub fn feishu_card_ended(
   card : base_codec::Json,
   end_why : String,
   end_by_ts : String = "",
+  end_by : String = "",
+  end_by_name : String = "",
+  words : Option[host_upkeep::Words] = None,
 ) -> Result[Unit, String] {
   let ctype = j_str(card, "type")
   if ctype != "" && ctype != "options" && ctype != "text" { return Ok(()) }
   if end_why == "message" && end_by_ts.starts_with("card-") { return Ok(()) }
+  let effective_said = match feishu_card_ended_text(ts, said) {
+    Some(t) => t
+    None => return Ok(())
+  }
   let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
@@ -431,7 +454,41 @@ pub fn feishu_card_ended(
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
   let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
-  let card_json = feishu_card_ended_json(ctype, said, end_why)
+  let who = if end_why == "message" {
+    if end_by_name.trim() != "" {
+      end_by_name.trim()
+    } else if end_by.trim() != "" {
+      match namebook_known_person(data, "feishu", connect_id, end_by.trim()) {
+        Some(n) if n.trim() != "" => n.trim()
+        _ => if end_by.trim().starts_with("cli_") {
+          end_by.trim()
+        } else {
+          let uurl = base + "/open-apis/contact/v3/users/" + url_encode_form_part(end_by.trim()) + "?user_id_type=open_id"
+          match http_request("GET", uurl, [("Authorization", "Bearer " + tok)], "", PERSON_LOOKUP_MS) {
+            Ok((ust, ubody, _)) => match feishu_check_json_response(ust, ubody, "Feishu user lookup") {
+              Ok(parsed) => {
+                let d = base_codec::json_get(parsed, "data").unwrap_or(base_codec::json_null())
+                let n = feishu_person_name(base_codec::json_get(d, "user").unwrap_or(base_codec::json_null()))
+                if n != "" { namebook_note_person(data, "feishu", connect_id, end_by.trim(), n, "", "", clock_now_ms(w)) }
+                n
+              }
+              Err(_) => ""
+            }
+            Err(_) => ""
+          }
+        }
+      }
+    } else {
+      ""
+    }
+  } else {
+    ""
+  }
+  let eff_words = match words {
+    Some(wd) => Some(wd)
+    None => Some(host_upkeep::config_lang(w, data))
+  }
+  let card_json = feishu_card_ended_json(ctype, effective_said, end_why, who~, words=eff_words)
   let body = base_codec::json_stringify(base_codec::json_obj([("content", base_codec::json_str(card_json))]))
   let (st, resp, _) = match http_request("PATCH", base + "/open-apis/im/v1/messages/" + url_encode_form_part(ts), hdrs, body, 15000) {
     Ok(r) => r
@@ -532,21 +589,22 @@ fn slack_api_ok_or_error(raw : String) -> Result[Unit, String] {
   }
 }
 
-let SLACK_STATUS_UPGRADE_HOOK : Mutex[Array[(World, String, String, host_runtime::CancelToken) -> Result[Bool, String]]] = Mutex::new([])
-
-/// Registers the `host_sessions` callback invoked when `agents.sessions.setStatus` returns
-/// `not_authorized` or Slack reconcile checks for manifest upgrades.
-pub fn register_slack_status_upgrade_hook(cb : (World, String, String, host_runtime::CancelToken) -> Result[Bool, String]) -> Unit {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  slot.clear(); slot.push(cb)
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
-}
-
+// Asked of host_sessions (`SlackHooksTo`) when `agents.sessions.setStatus` returns `not_authorized` or Slack
+// reconcile checks for manifest upgrades; a stop ends the wait.
 fn invoke_slack_status_upgrade_hook(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken) -> Result[Bool, String] {
-  let slot = SLACK_STATUS_UPGRADE_HOOK.lock()
-  let cb_opt = if slot.length() > 0 { Some(slot[0]) } else { None }
-  SLACK_STATUS_UPGRADE_HOOK.unlock()
-  match cb_opt { Some(cb) => cb(w, data, connect_id, stop); None => Err("no upgrade hook") }
+  let _ = w
+  let to = match slack_hooks() { Some(t) => t; None => return Err("no upgrade hook") }
+  let reply : Channel[Result[Bool, String]] = Channel::new(1)
+  if !to.upgrades.try_send(SlackUpgradeAsk::{ data, connect_id, stop, reply }) { return Err("upgrade hook busy") }
+  slack_hooks_wake(to)
+  while !host_runtime::cancelled(stop) {
+    match reply.recv_timeout(50L) {
+      Ok(Some(res)) => return res
+      Ok(None) => return Err("no upgrade hook")
+      Err(_) => ()
+    }
+  }
+  Err("cancelled")
 }
 
 fn slack_call_working_with(

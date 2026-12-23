@@ -53,10 +53,12 @@ fn pcx_text(db : sql_db::Db, q : String) -> String {
   }
 }
 
-test "connect plugin (4, 5): an external user's message begins a chat that is nobody's; the same message again is one" {
+test "connect plugin (4, 5): an external user's message begins a chat that is nobody's; the same message again is one" (w : World) {
+  station_sys::set_world(w)
   let db = pcx_db()
   let data = station_sys::tmpdir() + "/host-sessions-plugin-connect-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let author = "plugin:acme.echo:alice@example.com"
   let msg = host_plugins::ConnectMessage::{ plugin: "acme.echo", ws: "ws_a", author, channel: "room-1", text: "hi", ts: "p-0a1b" }
   pcx_ck(handle_connect_inbound_in_db(db, data, Some("ws_a"), 1700000000000L, plugin_inbound_event(msg)) == Ok(true), "taken")
@@ -105,7 +107,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
     "secret_list", "secret_use", "secret_run", "secret_save", "password_use", "password_run", "device_use", "device_control",
     "device_list", "phone_send", "station_use", "station_task", "station_move", "station_rescue", "sign_in", "login", "browser",
     "computer", "permissions", "screen", "slack_api", "git_identity", "chat_create", "session_send", "search", "chat_read",
-    "chat_list", "session_history", "chat_configure", "chat_archive", "project_manage", "archive_policy", "workspace_limit",
+    "chat_list", "session_history", "chat_configure", "chat_archive", "workspace_limit",
     "job_start", "job_list", "job_log", "job_stop", "skill_read",
   ]
   for n in refused {
@@ -116,7 +118,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
   }
   // (every tool of the catalog but those of its own threads, a third-party server's or a plugin's too)
   for n in catalog {
-    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !PLUGIN_EXTERNAL_TOOLS.contains(n), n + ": the allow list alone decides")
+    pcx_ck(mcp_tool_hidden_for_session(false, n, external=true) == !base_codec::string_in(PLUGIN_EXTERNAL_TOOLS, n), n + ": the allow list alone decides")
   }
   for n in ["acme__do", "p_0a1b2c3d_tool"] {
     pcx_ck(mcp_tool_hidden_for_session(false, n, external=true), n + ": not listed")
@@ -138,7 +140,7 @@ fn pcx_wire(sent : Array[String]) -> host_plugins::Wire {
       let _ = host_plugins::ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Ok(host_plugins::Secret::{ value: "tok-12345", active: fn() { true } }) }, given)?
       Ok(1L)
     },
-    send: fn(_c, text) {
+    send: fn(_c, text, _binary) {
       sent.push(text)
       Ok(())
     },
@@ -146,12 +148,14 @@ fn pcx_wire(sent : Array[String]) -> host_plugins::Wire {
   }
 }
 
-test "connect plugin: end to end on the real module: a message out there is a chat here, the chat's reply goes out" {
+test "connect plugin: end to end on the real module: a message out there is a chat here, the chat's reply goes out" (w : World) {
+  station_sys::set_world(w)
   let wasm = pcx_file(["host_plugins/testdata/connect_echo_demo.wasm"])
   let m = match proto::parse_manifest(pcx_file(["../plugin_sdk/examples/connect_echo_demo/manifest.json"]).to_string()) { Ok(m) => m; Err(_) => panic("manifest") }
   let db = pcx_db()
   let data = station_sys::tmpdir() + "/host-sessions-plugin-e2e-" + clock_monotonic_us().to_string()
   pcx_ck(station_sys::mkdir_p(data), "data")
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let sent : Array[String] = []
   let now = 1700000000000L
   let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("") }, dial: fn(_a, _b, _c, _d, _e) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
@@ -176,7 +180,8 @@ test "connect plugin: end to end on the real module: a message out there is a ch
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "connect plugin (P0-2): an external user's chat is told no memory of the workspace, a station or a person" {
+test "connect plugin (P0-2): an external user's chat is told no memory of the workspace, a station or a person" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-plugin-launch-" + clock_monotonic_us().to_string()
   let (data, ws, agent) = (dir + "/data", dir + "/ws", dir + "/data/agent")
   for d in [ws, data + "/mesh", agent + "/skills/machines", agent + "/skills/people"] {
@@ -208,7 +213,8 @@ test "connect plugin (P0-2): an external user's chat is told no memory of the wo
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "connect plugin (R3 P0): an external user's chat is launched on Claude Code with no shell or file tool, another runtime refused" {
+test "connect plugin (R3 P0): an external user's chat is launched on Claude Code with no shell or file tool, another runtime refused" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/host-sessions-plugin-nolocal-" + clock_monotonic_us().to_string()
   let (data, cwd, home) = (dir + "/data", dir + "/ws", dir + "/home")
   for d in [data, cwd, home] {
@@ -224,7 +230,7 @@ test "connect plugin (R3 P0): an external user's chat is launched on Claude Code
   }
   match launch(station_drivers::RuntimeKind::Claude, "claude") {
     Ok(s) => {
-      pcx_ck(!s.args.contains("--dangerously-skip-permissions") && s.args.contains("--tools") && s.args.contains("--allowedTools"), "no shell or file tool: " + s.args.join(" "))
+      pcx_ck(!s.args.to_array().contains("--dangerously-skip-permissions") && s.args.to_array().contains("--tools") && s.args.to_array().contains("--allowedTools"), "no shell or file tool: " + s.args.to_array().join(" "))
     }
     Err(e) => panic("claude: " + e)
   }

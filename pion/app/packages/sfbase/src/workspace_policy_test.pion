@@ -1,0 +1,113 @@
+import "codec"
+import "collections"
+import "settings"
+import "signals"
+
+///|
+fn wp_ws(id : String, role : String, org : Option[codec::Json], hidden : Array[String]) -> codec::Json {
+  let w : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String(id)), ("role", codec::Json::String(role))])
+  match org {
+    Some(o) => w.set("org", o)
+    Option::None => ()
+  }
+  if !hidden.is_empty() {
+    w.set("ui_config", codec::Json::Object(collections::ordered_map_from_array([("hidden", codec::Json::Array(collections::arr_map(hidden, fn(k) { codec::Json::String(k) })))])))
+  }
+  codec::Json::Object(w)
+}
+
+///|
+fn wp_read(wss : Array[codec::Json], loaded? : Bool) -> Unit {
+  let loaded = match loaded { Some(x) => x, None => true }
+  let account : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("loaded", if loaded { codec::Json::True } else { codec::Json::False }), ("workspaces", codec::Json::Array(wss))])
+  workspaces_of(Some(codec::Json::Array([codec::Json::Object(account)]))) |> ignore
+}
+
+///|
+fn wp_org(guests : Option[Bool], byod : Option[Bool], xshare : Option[Bool]) -> codec::Json {
+  let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String("acme")), ("name", codec::Json::String("Acme"))])
+  for x in [("allow_guests", guests), ("allow_byod_station", byod), ("allow_external_xshare", xshare)] {
+    match x.1 {
+      Some(b) => o.set(x.0, if b { codec::Json::True } else { codec::Json::False })
+      Option::None => ()
+    }
+  }
+  codec::Json::Object(o)
+}
+
+///|
+fn wp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+///|
+test "an org's workspace: its guardrails and the features hidden from the person, a personal workspace's all allowed" {
+  reset()
+  wp_read([
+    wp_ws("corp", "owner", Some(wp_org(Some(false), Some(false), Some(false))), ["usage", "vault", "", "usage"]),
+    wp_ws("mine", "owner", Option::None, []),
+    wp_ws("old", "member", Some(wp_org(Option::None, Option::None, Option::None)), []),
+  ])
+  wp_must(workspace_is_org("corp") && workspace_org_id("corp") == "acme" && workspace_org_name("corp") == "Acme", "corp an org's")
+  wp_must(!workspace_org_allow_guests("corp") && !workspace_org_allow_byod_station("corp") && !workspace_org_allow_external_xshare("corp"), "corp's guardrails")
+  wp_must(!workspace_feature_allowed("corp", "usage") && !workspace_feature_allowed("corp", "vault"), "corp hides usage, vault (an owner too)")
+  wp_must(workspace_feature_allowed("corp", "board") && workspace_feature_allowed("corp", "chat_share"), "corp shows the rest")
+  wp_must(!workspace_is_org("mine") && workspace_org_id("mine") == "", "mine no org's")
+  for k in client_feature_keys {
+    wp_must(workspace_feature_allowed("mine", k), "mine shows " + k)
+    wp_must(workspace_feature_allowed("", k), "no workspace shows " + k)
+  }
+  wp_must(workspace_org_allow_guests("mine") && workspace_org_allow_byod_station("mine") && workspace_org_allow_external_xshare("mine"), "mine allows all")
+  // (a cloud from before says no guardrail: each allowed)
+  wp_must(workspace_is_org("old") && workspace_org_allow_guests("old") && workspace_org_allow_byod_station("old") && workspace_org_allow_external_xshare("old"), "old org allows all")
+  wp_must(workspace_place_allowed("corp", "chats") && workspace_place_allowed("corp", "mine") && workspace_place_allowed("corp", "plugin:x"), "lists, and applets while plugins show")
+  wp_must(!workspace_place_allowed("corp", "usage") && workspace_place_allowed("corp", "files"), "places by feature")
+  wp_read([wp_ws("corp", "owner", Some(wp_org(Option::None, Option::None, Option::None)), ["plugins"])])
+  wp_must(!workspace_place_allowed("corp", "plugin:x") && workspace_place_allowed("mine", "plugin:x"), "a plugin's applet goes with plugins")
+  reset()
+  wp_must(!workspace_is_org("corp") && workspace_feature_allowed("corp", "usage"), "reset lets all go")
+}
+
+///|
+test "what an org hides is read again only as it changes, kept through a partial list, let go of with the workspace" {
+  reset()
+  let mut told = 0
+  let watch = signals::watch(fn() { told += 1 })
+  let read = fn() { watch.read(fn() { workspace_feature_allowed("corp", "usage") }) }
+  wp_read([wp_ws("corp", "member", Some(wp_org(Option::None, Option::None, Option::None)), ["usage"])])
+  wp_must(!read(), "hidden")
+  let at = told
+  wp_read([wp_ws("corp", "member", Some(wp_org(Option::None, Option::None, Option::None)), ["usage"])])
+  wp_must(told == at, "the same said again tells nothing")
+  wp_read([wp_ws("corp", "member", Some(wp_org(Option::None, Option::None, Option::None)), [])])
+  wp_must(told > at && read(), "shown again as the org opens it")
+  wp_read([wp_ws("corp", "member", Some(wp_org(Option::None, Option::None, Option::None)), ["usage"])])
+  wp_must(!read(), "hidden again")
+  wp_read([], loaded=false)
+  wp_must(!read(), "a partial list keeps it")
+  wp_read([])
+  wp_must(read(), "gone with the workspace")
+  watch.stop()
+  reset()
+}
+
+///|
+test "a page of a hidden feature: the stack goes back to the page under it, Home where it was the first" {
+  reset()
+  wp_read([wp_ws("corp", "member", Some(wp_org(Option::None, Option::None, Option::None)), ["usage", "stations", "archive", "files"])])
+  wp_must(page_feature(Page::Place("usage")) == "usage" && page_feature(Page::Place("chats")) == "", "places")
+  wp_must(route_feature(settings::Route::Station("ws/st")) == "stations" && route_feature(settings::Route::Workspace) == "", "routes")
+  wp_must(page_feature(Page::Archived) == "archive" && page_feature(Page::Files) == "files", "archived, files")
+  wp_must(route_feature(settings::Route::Archive) == "archive", "settings' archive")
+  wp_must(route_feature(settings::Route::Hub) == "stations" && route_feature(settings::Route::Scheduling) == "stations", "hub, scheduling")
+  wp_must(page_feature(Page::Place("plugin:x")) == "plugins", "a plugin's applet")
+  wp_must(page_feature(Page::Screen(ScreenAt::{ station: "corp/st", screen: "s", title: "", until_gone: false })) == "remote", "a screen")
+  wp_must(page_feature(Page::Terminal(TerminalAt::{ station: "corp/st", terminal: "t", watch: false, cwd: "" })) == "remote", "a terminal")
+  wp_must(pages_hidden_from("corp", [Page::Home, Page::Settings, Page::Setting(settings::Route::General)]) is None, "none hidden")
+  wp_must(pages_hidden_from("corp", [Page::Home, Page::Settings, Page::Setting(settings::Route::Usage)]) == Some(2), "settings' usage")
+  wp_must(pages_hidden_from("corp", [Page::Place("stations"), Page::Setting(settings::Route::Station("corp/st"))]) == Some(0), "a place first")
+  wp_must(pages_hidden_from("mine", [Page::Home, Page::Setting(settings::Route::Usage)]) is None, "a workspace of none")
+  reset()
+}

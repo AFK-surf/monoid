@@ -76,27 +76,27 @@ fn verified_farview_archive(dir : String, name : String, sha : String, stop : ho
 }
 
 fn farview_flight_begin(dir : String) -> Option[Channel[Result[Bool, String]]] {
-  let m = FARVIEW_INFLIGHT.lock()
-  match m.get(dir) {
-    Some(waiters) => {
-      let ch : Channel[Result[Bool, String]] = Channel::new(1)
-      waiters.push(ch)
-      FARVIEW_INFLIGHT.unlock()
-      Some(ch)
+  FARVIEW_INFLIGHT.with_lock(fn(m) {
+    match m.get(dir) {
+      Some(waiters) => {
+        let ch : Channel[Result[Bool, String]] = Channel::new(1)
+        waiters.push(ch)
+        Some(ch)
+      }
+      None => {
+        m.set(dir, [])
+        None
+      }
     }
-    None => {
-      m.set(dir, [])
-      FARVIEW_INFLIGHT.unlock()
-      None
-    }
-  }
+  })
 }
 
 fn farview_flight_finish(dir : String, outcome : Result[Bool, String]) -> Unit {
-  let m = FARVIEW_INFLIGHT.lock()
-  let waiters = m.get(dir).unwrap_or([])
-  let _ = m.remove(dir)
-  FARVIEW_INFLIGHT.unlock()
+  let waiters : Array[Channel[Result[Bool, String]]] = []
+  FARVIEW_INFLIGHT.with_lock(fn(m) {
+    for ch in m.get(dir).unwrap_or([]) { waiters.push(ch) }
+    let _ = m.remove(dir)
+  })
   for ch in waiters {
     let _ = ch.send(outcome)
   }

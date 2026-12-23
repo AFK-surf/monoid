@@ -1,0 +1,297 @@
+// `readdir_stat` walk parity: the same fixtures answered through `readdir` + `lstat` and through a
+// `readdir_stat` packing exactly those answers must give byte-identical JSON for every ask
+// (finding/strict, maxEntries and stopAfter sweeps, hardlinks, symlinks, entry errors, depth cap).
+
+fn bulk_put(out : Bytes, at : Int, v : Int64, n : Int) -> Unit {
+  for i in 0..<n {
+    out[at + i] = ((v >> (i * 8).to_int64()) & 255L).to_int() as Byte
+  }
+}
+
+/// Packs `sfp_readdir_stat` records for `dir` from `ops.readdir` and `ops.lstat` of each joined path.
+fn bulk_pack(ops : FsOps, dir : String) -> (Bytes, Int) {
+  let rd = ops.readdir
+  let ls = ops.lstat
+  let (listed, err) = rd(dir)
+  if err != 0 {
+    return (Bytes::new(0), err)
+  }
+  let names : Array[Bytes] = []
+  let stats : Array[StatInfo] = []
+  let mut total = 0
+  let mut start = 0
+  for i in 0..<listed.length() {
+    if listed[i].to_int() != 0 {
+      continue
+    }
+    let name = host_shim::decode_utf8_lossy_range(listed, start, i)
+    start = i + 1
+    let st = ls(join_path("/", dir, name))
+    let nb = name.to_bytes()
+    names.push(nb)
+    stats.push(st)
+    total = total + 48 + nb.length()
+  }
+  let out = Bytes::new(total)
+  let mut at = 0
+  for k in 0..<names.length() {
+    let st = stats[k]
+    let nb = names[k]
+    let ok = st.code == 0
+    bulk_put(out, at, nb.length().to_int64(), 4)
+    bulk_put(out, at + 4, st.code.to_int64(), 4)
+    bulk_put(out, at + 8, if ok { st.kind } else { 0L }, 8)
+    bulk_put(out, at + 16, if ok { st.dev } else { 0L }, 8)
+    bulk_put(out, at + 24, if ok { st.ino } else { 0L }, 8)
+    bulk_put(out, at + 32, if ok { st.nlink } else { 0L }, 8)
+    bulk_put(out, at + 40, if ok { st.blocks } else { 0L }, 8)
+    for j in 0..<nb.length() {
+      out[at + 48 + j] = nb[j]
+    }
+    at = at + 48 + nb.length()
+  }
+  (out, 0)
+}
+
+fn bulk_of(ops : FsOps) -> FsOps {
+  FsOps::{
+    lstat: ops.lstat,
+    readdir: ops.readdir,
+    readdir_stat: Some(fn(p : String) -> (Bytes, Int) { bulk_pack(ops, p) }),
+    exists: ops.exists,
+    is_dir: ops.is_dir,
+    head: ops.head,
+    now_ms: ops.now_ms,
+  }
+}
+
+/// The wave-4 workspace plus entries whose lstat fails (EACCES, ENOENT after listing, ELOOP),
+/// a 40-deep chain and a device boundary.
+fn bulk_fixture() -> FsOps {
+  let (ops, _) = w4_fp_workspace()
+  let base_ls = ops.lstat
+  let base_rd = ops.readdir
+  let stats : Map[String, StatInfo] = Map::new()
+  let dirs : Map[String, Array[String]] = Map::new()
+  let chain : Array[String] = []
+  let mut p = "/w/zdeep"
+  for i in 0..<40 {
+    stats.set(p, StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: 9000L + i.to_int64(), nlink: 1L, blocks: 8L })
+    dirs.set(p, ["d", "f"])
+    stats.set(p + "/f", StatInfo::{ code: 0, kind: 1L, dev: 1L, ino: 9500L + i.to_int64(), nlink: 1L, blocks: 16L })
+    chain.push(p)
+    p = p + "/d"
+  }
+  dirs.set(p, [])
+  stats.set(p, StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: 9999L, nlink: 1L, blocks: 8L })
+  stats.set("/w/zmnt", StatInfo::{ code: 0, kind: 2L, dev: 2L, ino: 5L, nlink: 3L, blocks: 8L })
+  dirs.set("/w/zmnt", ["inside"])
+  stats.set("/w/zmnt/inside", StatInfo::{ code: 0, kind: 1L, dev: 2L, ino: 6L, nlink: 1L, blocks: 8L })
+  stats.set("/w/zerr", StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: 8800L, nlink: 1L, blocks: 8L })
+  dirs.set("/w/zerr", ["a", "denied", "gone", "loop", "z"])
+  stats.set("/w/zerr/a", StatInfo::{ code: 0, kind: 1L, dev: 1L, ino: 8801L, nlink: 1L, blocks: 8L })
+  stats.set("/w/zerr/denied", StatInfo::{ code: 2, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L })
+  stats.set("/w/zerr/loop", StatInfo::{ code: 5, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L })
+  stats.set("/w/zerr/z", StatInfo::{ code: 0, kind: 0L, dev: 1L, ino: 8802L, nlink: 2L, blocks: 0L })
+  FsOps::{
+    lstat: fn(q : String) -> StatInfo {
+      match stats.get(q) {
+        Some(st) => st
+        None => base_ls(q)
+      }
+    },
+    readdir: fn(q : String) -> (Bytes, Int) {
+      if q == "/w" {
+        let (listed, err) = base_rd(q)
+        return (w4_fp_concat(listed, w4_fp_pack(["zdeep", "zerr", "zmnt"])), err)
+      }
+      match dirs.get(q) {
+        Some(names) => (w4_fp_pack(names), 0)
+        None => base_rd(q)
+      }
+    },
+    readdir_stat: None,
+    exists: ops.exists,
+    is_dir: ops.is_dir,
+    head: ops.head,
+    now_ms: ops.now_ms,
+  }
+}
+
+fn w4_fp_concat(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
+}
+
+fn bulk_same(ops : FsOps, bulk : FsOps, ask : String) -> Unit {
+  let want = base_codec::json_stringify(answer_with_ops(ask, "/", ops))
+  let got = base_codec::json_stringify(answer_with_ops(ask, "/", bulk))
+  expect(got == want, "readdir_stat walk differs for " + ask + ": got " + got + " want " + want)
+}
+
+test "footprint readdir_stat: byte-identical answers to readdir + lstat across asks" {
+  let ops = bulk_fixture()
+  let bulk = bulk_of(ops)
+  let roots = ["/w", "/w/zerr", "/w/zdeep", "/w/data", "/w/out", "/w/missing", "/w/zerr/denied"]
+  let flags = [
+    "\"finding\":true,\"strict\":true", "\"finding\":true,\"strict\":false",
+    "\"finding\":false,\"strict\":true", "\"finding\":false,\"strict\":false",
+  ]
+  for r in 0..<roots.length() {
+    for f in 0..<flags.length() {
+      let head = "{\"path\":\"" + roots[r] + "\"," + flags[f]
+      bulk_same(ops, bulk, head + "}")
+      bulk_same(ops, bulk, head + ",\"maxDurationMs\":0}")
+      for m in 0..<140 {
+        bulk_same(ops, bulk, head + ",\"maxEntries\":" + m.to_string() + "}")
+      }
+      let mut limit = 0
+      while limit < 2000000 {
+        bulk_same(ops, bulk, head + ",\"stopAfter\":" + limit.to_string() + "}")
+        limit = if limit == 0 { 1 } else { limit * 3 }
+      }
+    }
+  }
+  // A root whose base is spelled differently is listed by readdir + lstat of `base` joined paths.
+  bulk_same(ops, bulk, "{\"path\":\"/w/zerr/\",\"base\":\"/w/zerr\",\"finding\":false}")
+}
+
+test "footprint readdir_stat: strict entry error names the joined path" {
+  let bulk = bulk_of(bulk_fixture())
+  let got = base_codec::json_stringify(answer_with_ops("{\"path\":\"/w/zerr\",\"strict\":true}", "/", bulk))
+  expect(got == "{\"error\":\"EACCES: permission denied, lstat '/w/zerr/denied'\",\"code\":\"EACCES\"}", got)
+}
+
+test "footprint readdir_stat: unsupported (-1) falls back to readdir + lstat" {
+  let ops = bulk_fixture()
+  let unsupported = FsOps::{
+    lstat: ops.lstat,
+    readdir: ops.readdir,
+    readdir_stat: Some(fn(_p : String) -> (Bytes, Int) { (Bytes::new(0), -1) }),
+    exists: ops.exists,
+    is_dir: ops.is_dir,
+    head: ops.head,
+    now_ms: ops.now_ms,
+  }
+  bulk_same(ops, unsupported, "{\"path\":\"/w\",\"finding\":true,\"strict\":true}")
+}
+
+test "footprint readdir_stat: cancellation is still seen within a listed directory" {
+  let ops = bulk_fixture()
+  let bulk = bulk_of(ops)
+  let mut calls = 0
+  let got = answer_with_ops_cancel("{\"path\":\"/w/zerr\",\"finding\":false}", "/", bulk, fn() -> Bool {
+    calls = calls + 1
+    calls > 2
+  })
+  expect(base_codec::json_stringify(got) == "{\"error\":\"aborted\",\"code\":\"ABORT_ERR\"}", base_codec::json_stringify(got))
+}
+
+/// `/b`: 600 one-block files, listed only through `readdir_stat` (`listing` may rewrite its bytes).
+fn bulk_many(
+  clock : () -> Int64,
+  listing : (Bytes) -> Bytes,
+) -> FsOps {
+  let names : Array[String] = []
+  let stats : Map[String, StatInfo] = Map::new()
+  stats.set("/b", StatInfo::{ code: 0, kind: 2L, dev: 1L, ino: 1L, nlink: 1L, blocks: 0L })
+  for i in 0..<600 {
+    let name = "f" + (1000 + i).to_string()
+    names.push(name)
+    stats.set("/b/" + name, StatInfo::{ code: 0, kind: 1L, dev: 1L, ino: 10L + i.to_int64(), nlink: 1L, blocks: 1L })
+  }
+  let plain = FsOps::{
+    lstat: fn(q : String) -> StatInfo {
+      match stats.get(q) {
+        Some(st) => st
+        None => StatInfo::{ code: 1, kind: 0L, dev: 0L, ino: 0L, nlink: 0L, blocks: 0L }
+      }
+    },
+    readdir: fn(q : String) -> (Bytes, Int) {
+      if q == "/b" { (w4_fp_pack(names), 0) } else { (Bytes::new(0), 4) }
+    },
+    readdir_stat: None,
+    exists: fn(_q : String) -> Bool { false },
+    is_dir: fn(_q : String) -> Bool { false },
+    head: fn(_q : String, _most : Int) -> (Bytes, Int) { (Bytes::new(0), 1) },
+    now_ms: clock,
+  }
+  FsOps::{
+    lstat: plain.lstat,
+    readdir: fn(_q : String) -> (Bytes, Int) { panic("readdir_stat walk listed by readdir") },
+    readdir_stat: Some(fn(q : String) -> (Bytes, Int) {
+      let (got, err) = bulk_pack(plain, q)
+      (listing(got), err)
+    }),
+    exists: plain.exists,
+    is_dir: plain.is_dir,
+    head: plain.head,
+    now_ms: clock,
+  }
+}
+
+fn bulk_slice(b : Bytes, from : Int, to : Int) -> Bytes {
+  let out = Bytes::new(to - from)
+  for i in from..<to {
+    out[i - from] = b[i]
+  }
+  out
+}
+
+test "footprint readdir_stat: a listing without whole records fails EIO, never fewer entries" {
+  let fixed = fn() -> Int64 { 1000L }
+  let cuts : Array[(String, (Bytes) -> Bytes)] = [
+    ("short head", fn(b : Bytes) -> Bytes { bulk_slice(b, 0, b.length() - 53 + 10) }),
+    ("short name", fn(b : Bytes) -> Bytes { bulk_slice(b, 0, b.length() - 1) }),
+    ("trailing byte", fn(b : Bytes) -> Bytes { w4_fp_concat(b, Bytes::new(1)) }),
+    ("huge name_len", fn(b : Bytes) -> Bytes {
+      let out = bulk_slice(b, 0, b.length())
+      out[3] = 127 as Byte
+      out
+    }),
+    ("negative name_len", fn(b : Bytes) -> Bytes {
+      let out = bulk_slice(b, 0, b.length())
+      out[3] = 255 as Byte
+      out
+    }),
+  ]
+  for i in 0..<cuts.length() {
+    let (what, cut) = cuts[i]
+    let ops = bulk_many(fixed, cut)
+    let strict = base_codec::json_stringify(answer_with_ops("{\"path\":\"/b\",\"strict\":true}", "/", ops))
+    expect(strict == "{\"error\":\"EIO: i/o error, scandir '/b'\",\"code\":\"EIO\"}", what + ": " + strict)
+    let lax = answer_with_ops("{\"path\":\"/b\"}", "/", ops)
+    expect(w4_fp_complete(lax), what + " lax complete")
+  }
+  let whole = base_codec::json_stringify(answer_with_ops("{\"path\":\"/b\",\"strict\":true}", "/", bulk_many(fixed, fn(b : Bytes) -> Bytes { b })))
+  expect(whole == "{\"size\":307200,\"complete\":true}", whole)
+}
+
+test "footprint readdir_stat: the duration budget cuts a listed directory at a 256-entry check" {
+  // now_ms calls: until (1), walk start (2, 3), directory (4), entries 0 and 256 (5, 6), entry 512 (7).
+  let mut calls = 0
+  let clock = fn() -> Int64 {
+    calls = calls + 1
+    if calls <= 6 { 1000L } else { 5000L }
+  }
+  let got = base_codec::json_stringify(answer_with_ops("{\"path\":\"/b\",\"maxDurationMs\":100}", "/", bulk_many(clock, fn(b : Bytes) -> Bytes { b })))
+  expect(got == "{\"size\":262144,\"complete\":false,\"reason\":\"duration\"}", got)
+  expect(calls == 7, "now_ms calls " + calls.to_string())
+}
+
+test "footprint readdir_stat: cancellation past entry 256 is seen at the next check" {
+  let mut asked = 0
+  let got = answer_with_ops_cancel("{\"path\":\"/b\"}", "/", bulk_many(fn() -> Int64 { 1000L }, fn(b : Bytes) -> Bytes { b }), fn() -> Bool {
+    // walk start (1), directory (2), entries 0 and 256 (3, 4), entry 512 (5).
+    asked = asked + 1
+    asked > 4
+  })
+  expect(base_codec::json_stringify(got) == "{\"error\":\"aborted\",\"code\":\"ABORT_ERR\"}", base_codec::json_stringify(got))
+  expect(asked == 5, "cancelled() calls " + asked.to_string())
+}

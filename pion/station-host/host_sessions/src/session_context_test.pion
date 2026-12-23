@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "sql_db"
 import "host_http"
@@ -7,15 +8,20 @@ import "station_jobs"
 import "station_store"
 
 fn context_db() -> sql_db::Db {
-  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install station_store schema")
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,0)", []).is_ok(), "session")
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "thread")
-  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0)", []).is_ok(), "joined")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      station_store::core_schema_ddl() +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('chat:c1','ember','chat:c1','claude','p','/w','t',0,0);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0);",
+    )
+  }).is_ok(), "install station_store schema")
   db
 }
 
-test "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back" {
+test "a conversation begun anew after its context was cleared is told so, afresh where asked, its long chat read back" (w : World) {
+  station_sys::set_world(w)
   let db = context_db()
   let owner = wt_test_owner(scratch("context"))
   debug_assert(cleared_note(db, owner, "chat:c1").is_none(), "never ran in a conversation: nothing to tell")
@@ -37,7 +43,7 @@ test "a conversation begun anew after its context was cleared is told so, afresh
   debug_assert(owner.read_back.contains(key),"read-back stays pending before Written")
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
-  let run = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:[],profile:"p",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t",thread_id:5L,trigger_ts:"", opening: false}
+  let run = Running::{progress_post:false, progress_seq: 0L,pending:None,tried:[],profile:"p",prompt:"",steerable:false,input:mailbox,unread:false, unread_threads: Map::new(),held:Map::new(),next_held:0,stop:host_runtime::CancelToken::new(),turn:"t",thread_id:5L,trigger_ts:"", opening: false, direct_ack: 0, compact: false}
   debug_assert(acknowledge(db,owner,key,run,40L).is_ok(),"Written acknowledged")
   debug_assert(!owner.read_back.contains(key),"Written consumed the read-back")
   context_cleared(db,owner,key,true)
@@ -57,16 +63,21 @@ fn clear_engine(dir : String) -> (SessionEngine, sql_db::Db) {
   let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
   let engine = match attach(dir, admin) { Ok(e) => e; Err(e) => panic(e) }
   let db = match engine.app.gen().resources.db { Some(d) => d; None => panic("db") }
-  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES('chat:c1','ember','chat:c1','agy','p','/w','t',0,0,1,'rs-1')", []).is_ok(), "session")
-  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1')", []).is_ok(), "thread")
-  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0)", []).is_ok(), "joined")
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES('chat:c1','ember','chat:c1','agy','p','/w','t',0,0,1,'rs-1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,'chat:c1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,'chat:c1','ember',0);",
+    )
+  }).is_ok(), "seed clear_engine")
   (engine, db)
 }
 
 fn waiting_run(turn : String, stop : host_runtime::CancelToken) -> Running {
   let input_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let input = match input_res { Ok(m) => m; Err(e) => panic(e) }
-  Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["p"], profile: "p", prompt: "hi", steerable: true, stop: stop, turn: turn, input: input, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: false }
+  Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: ["p"], profile: "p", prompt: "hi", steerable: true, stop: stop, turn: turn, input: input, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false }
 }
 
 fn waiting_jobs(dir : String) -> station_jobs::JobManager {
@@ -77,7 +88,8 @@ fn runtime_id_of(db : sql_db::Db, key : String) -> String {
   match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "runtime_session_id"); _ => "?" }
 }
 
-test "a clear asked while a turn waits stops that turn and clears its context once it ends" {
+test "a clear asked while a turn waits stops that turn and clears its context once it ends" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-waiting")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -87,26 +99,27 @@ test "a clear asked while a turn waits stops that turn and clears its context on
   let stop_tok = host_runtime::CancelToken::new()
   owner.active.set(key, waiting_run("t-wait", stop_tok))
   let mut stops = 0
-  let asked = clear_session_at(db, owner, key, true, 200L, "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] {
+  let asked = clear_session_at(db, owner, key, false, 200L, "busy", "empty", "cleared", fn() -> Result[Unit, (Int, String)] {
     stops += 1
     stop_session_at(db, owner, key, jobs, 200L, fn() -> Result[Unit, (Int, String)] { Ok(()) })
   })
   debug_assert(asked.is_ok(), "the clear is taken at once, never busy: " + (match asked { Err((c, e)) => c.to_string() + " " + e; Ok(_) => "" }))
   debug_assert(stops == 1 && host_runtime::cancelled(stop_tok), "the waiting turn is stopped as by the person's stop")
   debug_assert(owner.stopping.get(key) == Some("t-wait"), "its end is a stop")
-  debug_assert(match owner.clearing.get(key) { Some((t, rb)) => t == "t-wait" && rb; None => false }, "the clear is kept for that turn")
+  debug_assert(match owner.clearing.get(key) { Some((t, rb)) => t == "t-wait" && !rb; None => false }, "the clear is kept for that turn")
   debug_assert(runtime_id_of(db, key) == "rs-1", "nothing cleared while the turn runs")
   // (the turn ends: actor_handle_ended_with lets go of its slot, then the stopped turn's settling clears)
   let _ = owner.active.remove(key)
   debug_assert(clear_after_stopped_at(db, owner, key, "t-wait", "cleared", 300L) is Ok(true), "cleared as the turn ended")
   debug_assert(runtime_id_of(db, key) == "", "the runtime conversation let go")
-  debug_assert(owner.read_back.contains(key), "readBack kept")
+  debug_assert(!owner.read_back.contains(key), "a clear reads nothing back")
   debug_assert(!owner.clearing.contains(key), "nothing kept to clear again")
   debug_assert(clear_after_stopped_at(db, owner, key, "t-wait", "cleared", 400L) is Ok(false), "a second end clears nothing")
   engine.close()
 }
 
-test "a clear asked while a turn runs without waiting is refused as busy" {
+test "a clear asked while a turn runs without waiting is refused as busy" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-busy")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -125,7 +138,8 @@ test "a clear asked while a turn runs without waiting is refused as busy" {
   engine.close()
 }
 
-test "a clear kept for a turn is let go when its stop fails or another turn ends" {
+test "a clear kept for a turn is let go when its stop fails or another turn ends" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-other")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -143,7 +157,8 @@ test "a clear kept for a turn is let go when its stop fails or another turn ends
   engine.close()
 }
 
-test "a turn's end keeps a clear only for that same turn ending stopped" {
+test "a turn's end keeps a clear only for that same turn ending stopped" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-ended")
   match station_store::Store::open(dir + "/stillfail.db") { Ok(st) => st.close(); Err(e) => panic(e.message) }
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
@@ -170,7 +185,8 @@ test "a turn's end keeps a clear only for that same turn ending stopped" {
   engine.close()
 }
 
-test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" {
+test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-clear-empty")
   let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
@@ -194,7 +210,8 @@ test "a clear asked while a turn waits with no context, or while the turn is bei
   engine.close()
 }
 
-test "a turn's wait written or left is told as its session's change, other states are not" {
+test "a turn's wait written or left is told as its session's change, other states are not" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("context-state-told")
   let (engine, db) = clear_engine(dir)
   let told : Array[String] = []
@@ -226,7 +243,8 @@ test "a turn's wait written or left is told as its session's change, other state
   engine.close()
 }
 
-test "host_release_shell underflow guard and idempotent SessionEngine::close keep process shell reusable" {
+test "host_release_shell underflow guard and idempotent SessionEngine::close keep process shell reusable" (w : World) {
+  station_sys::set_world(w)
   // Extra release_shell when owners == 0 must never underflow unsigned owners or segfault the next acquire_shell.
   host_native::release_shell()
   host_native::release_shell()

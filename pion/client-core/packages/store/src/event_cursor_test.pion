@@ -2,6 +2,8 @@
 // station started anew, nothing written down while a reading afresh is under way or a list of it is owed, a late
 // failure of an earlier reading saying nothing, and what a core before wrote down taken up.
 
+import "sql"
+
 fn ec_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)
@@ -73,4 +75,15 @@ test "event cursor: what a core before wrote down is taken up, restored till a s
   c.put_back(was)
   ec_must(c.since() == Some("ab.9") && !c.busy() && c.to_keep().is_none(), "put back whole")
   ec_must(heard_pref_key("w/s") == "heard:w/s", "kept by its address")
+}
+
+test "event cursor: preference bounds use unsigned UTF-8 byte order" {
+  ec_must("\u{E000}" < "\u{10000}" && "\u{10000}" > "\u{FFFF}", "planes")
+  ec_must("a" == "a" && "a" < "aa" && "aa" > "a", "prefix")
+  let db = rc_open(RowCacheMockDb::new())
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  ec_must(pref_put_soon_staged(db, "ws", "\u{10000}", "1", schedule) is sql::SqlResult::Ok(_), "stage")
+  ec_must(pending_has_in_range(db, PREF_PENDING, "ws", "\u{E000}", "\u{10001}"), "across planes")
+  ec_must(!pending_has_in_range(db, PREF_PENDING, "ws", "\u{E000}", "\u{10000}"), "exclusive")
+  db.close()
 }

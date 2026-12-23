@@ -1,10 +1,18 @@
 // The station's shell is not in this test: its reads are of the station's database alone, and a reader that asks the
 // shell anything (a file, the config) is answered that there is none. Never linked into anything shipped.
+#define _POSIX_C_SOURCE 200809L
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+int64_t fs_mono_us(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t) != 0) abort();
+  return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
 
 static int no_shell_token;
 

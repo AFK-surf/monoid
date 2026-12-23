@@ -167,3 +167,23 @@ test "a chat's row's menu in a browser offers 在新标签页打开 (a tab where
   if !(sfbase::chat_path("ws1/st1", "s c/1") == "/o/ws1/st1/s%20c%2F1" && sfbase::chat_path("st1", "s-c1") == "" && sfbase::chat_path("ws1/st1", "") == "") { panic("chat_path") }
   if !(sfbase::chat_link("ws1/st1", "s-c1").ends_with("/o/ws1/st1/s-c1")) { panic("chat_link no longer its origin and path") }
 }
+
+test "a folder pin has the same quick action, protection, board order and icon as a top pin" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let src = sfbase::Source::{ ..sfbase::sample_source, read_only: false }
+  let loose = sfbase::ChatItem::{ ..sample_chat(0), station: "ws1/st1", pinned: Some(false), pin_folder: None, thread: Some(1.0), kept: false }
+  let top = sfbase::ChatItem::{ ..loose, session: "top", id: "top", pinned: Some(true) }
+  let filed = sfbase::ChatItem::{ ..loose, session: "filed", id: "filed", pin_folder: Some("blue") }
+  for item in [loose, top, filed] {
+    let pinned = item.session == "top" || item.session == "filed"
+    let labels = collections::arr_filter_map(chat_menu_items(src, item, share_from=fn() { sf::at_point(0.0, 0.0) }), fn(i) { collections::opt_map(i, fn(m) { m.label }) })
+    if labels.contains(sf::t("web-main.chat.unpin")) != pinned || labels.contains(sf::t("web-main.chat.pin")) == pinned { panic("pin action: " + item.session) }
+    if labels.contains(sf::t("web-main.chat.keep")) == pinned { panic("pin protection: " + item.session) }
+    if labels.contains(sf::t("web-main.chat.organize")) { panic("old station offered folders") }
+    if card_head_of(Some(item)).pinned != pinned { panic("board pin icon") }
+  }
+  let cards = board_cards("station:ws1/st1", [loose, filed, top], [], fn() { "" })
+  if cards != [BoardKey::ChatKey(sfbase::row_name(filed)), BoardKey::ChatKey(sfbase::row_name(top)), BoardKey::ChatKey(sfbase::row_name(loose))] { panic("pin order") }
+}

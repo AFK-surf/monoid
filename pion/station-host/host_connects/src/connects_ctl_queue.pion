@@ -1,0 +1,80 @@
+import "host_runtime"
+
+// What the station's live connects are told (`ConnectsCtl`), queued for them without ever holding up who tells them.
+// The sessions actor tells them on its own thread, also before they started (they wait for the workspace's connect
+// fence, `ConnectsFenced`) and while they wait on a worker to end (`PAUSE_WAIT_MS`): a bounded channel there stood the
+// actor still once it filled, the fence's own request queued behind it, until the watch ended the process (2026-12-14).
+// Every `Reload` not taken yet is one (each reads config.json as it is then), taken after the others, which keep their
+// order.
+pub struct ConnectsCtlQueue {
+  priv state : Mutex[ConnectsCtlState]
+  // (at most one wake waiting: a sender never waits on it, the taker looks at `state` again after each)
+  priv wake : host_runtime::BoundedChan[Bool]
+}
+
+pub struct ConnectsCtlState {
+  priv mut items : Array[ConnectsCtl]
+  priv mut head : Int
+  priv mut reload_pending : Bool
+  priv mut closed : Bool
+}
+
+pub fn ConnectsCtlQueue::new() -> ConnectsCtlQueue {
+  let state : ConnectsCtlState = ConnectsCtlState::{ items: [], head: 0, reload_pending: false, closed: false }
+  ConnectsCtlQueue::{ state: Mutex::new(state), wake: host_runtime::BoundedChan::new(1) }
+}
+
+// Queued, never waiting: false once closed.
+pub fn ConnectsCtlQueue::send(self : ConnectsCtlQueue, ctl : ConnectsCtl) -> Bool {
+  let open = self.state.with_lock(fn(st) {
+    if st.closed {
+      false
+    } else {
+      match ctl {
+        Reload => st.reload_pending = true
+        other => st.items.push(other)
+      }
+      true
+    }
+  })
+  if !open { return false }
+  // (after the state changed: a taker that found it empty either sees it now or has this wake waiting)
+  let _ = self.wake.try_send(true)
+  true
+}
+
+// The next told, waiting for one: the others in their order, then one `Reload` for all asked; None once closed and
+// nothing is left.
+pub fn ConnectsCtlQueue::recv(self : ConnectsCtlQueue) -> Option[ConnectsCtl] {
+  while true {
+    // (taken under the lock, answered past it: Some(x) taken, None to wait)
+    let mut taken : Option[Option[ConnectsCtl]] = None
+    self.state.with_lock(fn(st) {
+      if st.head < st.items.length() {
+        let ctl = st.items[st.head]
+        st.head = st.head + 1
+        if st.head >= st.items.length() {
+          st.items = []
+          st.head = 0
+        }
+        taken = Some(Some(ctl))
+      } else if st.reload_pending {
+        st.reload_pending = false
+        taken = Some(Some(ConnectsCtl::Reload))
+      } else if st.closed {
+        taken = Some(None)
+      }
+    })
+    if let Some(answer) = taken { return answer }
+    let _ = self.wake.recv()
+  }
+  None
+}
+
+// Nothing more taken (`send` false); a taker waiting is woken, and gets None once what was queued is taken.
+pub fn ConnectsCtlQueue::close(self : ConnectsCtlQueue) -> Unit {
+  self.state.with_lock(fn(st) {
+    st.closed = true
+  })
+  self.wake.close()
+}

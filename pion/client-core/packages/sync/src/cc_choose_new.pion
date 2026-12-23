@@ -6,13 +6,25 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "sql"
-import "store"
 import "present"
 
 /// `#choice`: what station `id` of `scope` runs a new chat on, as kept (the preset picked's model where it names one),
 /// its mode the pending chat's or the device's default where the station runs Claude Code's terminal.
 fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) -> base_codec::Json {
-  let kept = match self.choose_record("ws:" + scope_ws + ":station:" + id) {
+  let kept = self.choose_kept_choice(scope_ws, id)
+  match self.choose_bound(scope_ws) {
+    Some((_, Some(pm), _)) => return present::bound_choice(pm, kept)
+    _ => ()
+  }
+  let station = choose_address(scope_ws, id)
+  // (Claude's terminal mode once its overview is read: every station talked to runs it)
+  let supported = !present::cj_none(self.choose_model_overview_or_null(station))
+  self.choose_with_tui(scope_ws, kept, supported)
+}
+
+/// What was last picked on station `id`, without what the new chat page adds to it.
+fn ClientCore::choose_kept_choice(self : ClientCore, scope_ws : String, id : String) -> base_codec::Json {
+  match self.choose_record("ws:" + scope_ws + ":station:" + id) {
     Some(k) => k
     None =>
     match self.choose_record("station:" + id) {
@@ -20,12 +32,9 @@ fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) 
       None => base_codec::json_obj([])
     }
   }
-  match self.choose_bound(scope_ws) {
-    Some((_, Some(pm), _)) => return present::bound_choice(pm, kept)
-    _ => ()
-  }
-  let station = choose_address(scope_ws, id)
-  let supported = present::cj_true(self.choose_model_overview_or_null(station), "claudeTui")
+}
+
+fn ClientCore::choose_with_tui(self : ClientCore, scope_ws : String, kept : base_codec::Json, supported : Bool) -> base_codec::Json {
   let device_tui = match self.choose_record("defaultTui") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
@@ -37,42 +46,81 @@ fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) 
   present::cj_with(kept, "tui", base_codec::json_bool(supported && next_tui))
 }
 
-/// `#runsBound`: whether station `addr` runs the model a preset binds (`pm`; and its runtime, where it names one).
+/// `#runsBound`: whether station `addr` runs the model a preset binds (`pm`; and its runtime, where it names one),
+/// decided of what its models are gathered of (`present::station_runs_bound`), never its whole list of options made.
 fn ClientCore::choose_runs_bound(self : ClientCore, addr : String, pm : base_codec::Json) -> Bool {
-  // (the options alone, nothing picked there resolved of them)
-  let overview = self.choose_model_overview_or_null(addr)
-  let entry = match present::option_of(self.choose_station_options(addr, overview), present::cj_text(pm, "model"), self.lang) {
-    Some(e) => e
-    None => return false
-  }
-  let rt = present::cj_text(pm, "runtime")
-  let runtimes = present::ch_strings(present::cj_arr(entry, "runtimes"))
-  if present::cj_true(pm, "tui") && ((rt.is_some() && rt != Some("claude")) || !present::ch_has(runtimes, "claude") || !present::cj_true(overview, "claudeTui")) {
-    return false
-  }
-  if cj_string(pm, "speed") == Some("ultrafast") {
-    let allowed = match present::norm_profiles(present::cj_get(pm, "profiles")) {
-      Some(ps) => Some(ps)
-      None => match present::cj_text(pm, "profile") { Some(p) => Some([p]); None => None }
-    }
-    if (rt.is_some() && rt != Some("codex")) || !present::offers_ultrafast(overview, cj_string(pm, "model"), present::cj_arr(present::cj_at(entry, "accounts"), "codex"), allowed=allowed) {
-      return false
-    }
-  }
-  match rt {
-    Some(r) => present::ch_has(runtimes, r) && present::runtime_installed(overview, Some(r))
-    None => {
-      if runtimes.length() == 0 {
-        return true
+  let key = match self.choose.runs_bound {
+    Some(m) => {
+      let k = addr + "\u{1}" + base_codec::json_stringify(pm)
+      match m.get(k) {
+        Some(b) => {
+          // (its overview read as it was decided: noted again for what the page read, `new_chat_reads`)
+          self.note_overview_read(addr)
+          return b
+        }
+        None => Some(k)
       }
-      for i in 0..<runtimes.length() {
-        if present::runtime_installed(overview, Some(runtimes[i])) {
-          return true
+    }
+    None => None
+  }
+  let (bound, read) = self.choose_runs_bound_made(addr, pm)
+  // (decided of no overview read, a read that may have failed: never kept for the page's later steps, which read again;
+  // none read for good is kept as none by `choose_model_overview` itself)
+  match (key, self.choose.runs_bound) {
+    (Some(k), Some(m)) if read => m.set(k, bound)
+    _ => ()
+  }
+  bound
+}
+
+/// Whether `addr` runs `pm`, and whether that was decided of an overview read.
+fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : base_codec::Json) -> (Bool, Bool) {
+  self.choose.runs_bound_runs += 1
+  let read = self.choose_model_overview(addr)
+  let overview = match read {
+    Some(o) => o
+    None => base_codec::Json::Null
+  }
+  let scope_ws = choose_scope_of(addr)
+  let joined = match self.choose_kept_workspace(scope_ws) {
+    Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
+    None => false
+  }
+  let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
+  // Only reuse a decision on the exact raw object (or its stamped ModelKept overlay with no edits), after access and overlays have been checked.
+  let held = if edits_empty {
+    match self.overview_cache.model_overviews.get(addr) {
+      Some(m) => if !self.overview_readings.has_station_profiles(self.db.id, addr) {
+        match m.ov {
+          Some(raw) if physical_equal(raw, overview) => Some(m)
+          _ => None
+        }
+      } else {
+        let (epoch, srev) = self.overview_readings.station_profiles_stamp_of(self.db.id, addr)
+        match m.overlaid {
+          Some((ep, rv, cached)) if ep == epoch && rv == srev && physical_equal(cached, overview) => Some(m)
+          _ => None
         }
       }
-      false
+      None => None
     }
+  } else {
+    None
   }
+  let binding = if held.is_some() { base_codec::json_stringify(pm) } else { "" }
+  match held {
+    Some(m) => match m.bound {
+      Some((bound_ov, key, lang, was_joined, result)) if physical_equal(bound_ov, overview) && key == binding && lang == self.lang && was_joined == joined => return (result, true)
+      _ => ()
+    }
+    None => ()
+  }
+  let bound = present::station_runs_bound(overview, pm, scope_ws, joined, self.lang)
+  match held {
+    Some(m) if binding.length() <= 1024 => m.bound = Some((overview, binding, self.lang, joined, bound))
+    _ => ()
+  }
+  (bound, read.is_some())
 }
 
 /// `#keepChoice`: what a new chat on station `id` of `scope` runs kept (`key`: a board draft's own).
@@ -80,6 +128,7 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
   let kept : Array[(String, base_codec::Json)] = []
   for i in 0..<present::CHOOSE_FIELDS.length() {
     let f = present::CHOOSE_FIELDS[i]
+    if (f == "profile" || f == "profiles") && key == Some(choose_auto_choice_key(scope_ws)) { continue }
     if f == "tui" {
       if present::cj_true(choice, "tui") {
         kept.push(("tui", base_codec::json_bool(true)))
@@ -115,7 +164,7 @@ fn ClientCore::choose_keep_choice(self : ClientCore, scope_ws : String, id : Str
 
 /// `#pickBest`: the least busy station of `pool` (`station-busy.ts`) that runs `pm` (any, where none), held while
 /// another is not a step and a half less busy, the one just used last among equals.
-fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
+fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], remember : Bool = true, sticky : Bool = true) -> Option[base_codec::Json] {
   let list : Array[base_codec::Json] = []
   for i in 0..<pool.length() {
     let ok = match pm {
@@ -134,7 +183,7 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
     return None
   }
   let recent = self.choose.auto_recent.get(scope_ws)
-  let shown = self.choose.auto_shown.get(scope_ws)
+  let shown = if sticky { self.choose.auto_shown.get(scope_ws) } else { None }
   let ranks : Array[(Int, Double, Int)] = []
   for i in 0..<list.length() {
     let (agents, cpu) = present::busy_of(list[i])
@@ -171,7 +220,7 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
   }
   let best = list[order[0]]
   match cj_string(best, "id") {
-    Some(id) => self.choose.auto_shown.set(scope_ws, id)
+    Some(id) => if remember { self.choose.auto_shown.set(scope_ws, id) }
     None => ()
   }
   Some(best)
@@ -180,6 +229,9 @@ fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json
 /// `#pickAuto`: the best allowlisted station; one that says the resolved runtime is not installed gives way to one
 /// that has it.
 fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  if pm.is_none() && allowlisted.length() > 1 {
+    return self.choose_auto_page(scope_ws, allowlisted).0
+  }
   let station = match self.choose_pick_best(allowlisted, scope_ws, pm) {
     Some(s) => s
     None => return None
@@ -199,11 +251,11 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   if updates.length() == 0 || !any_missing {
     return Some(station)
   }
-  if self.choose_profiles_shown(addr).is_none() {
+  if self.choose_readable_profiles(addr).is_none() {
     return Some(station)
   }
   let options = self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(station, "joined")))
-  let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=present::cj_true(raw, "accountSubsets"))
+  let r = present::resolve_choice(options, self.choose_choice(scope_ws, id), self.lang, subsets=true)
   let wanted = match r.runtime {
     Some(x) => if x.length() > 0 { x } else { return Some(station) }
     None => return Some(station)
@@ -224,25 +276,38 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   }
 }
 
-/// `#isAutoMode`: whether `scope`'s new chats are assigned across the workspace's allowlisted stations now.
-fn ClientCore::choose_is_auto_mode(self : ClientCore, scope_ws : String, online : Array[base_codec::Json], picked : Option[(base_codec::Json, String, Option[String])]) -> Bool {
+/// A fixed station or a preset that names stations rules out automatic assignment.
+fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String)]) -> Bool {
+  if kept.length() > 0 && kept != present::AUTO_STATION { return false }
   match picked {
-    Some((p, _, _)) =>
-    match present::preset_binds(p) {
-      (_, Some(_)) => return false
-      _ => ()
-    }
-    None => ()
+    Some((p, _)) => present::preset_binds(p).1.is_none()
+    None => true
   }
-  let kept = self.choose_kept(scope_ws)
-  if kept == present::AUTO_STATION {
+}
+
+/// `#isAutoMode`: whether the workspace assigns new chats automatically.
+fn ClientCore::choose_is_auto_mode(
+  self : ClientCore,
+  scope_ws : String,
+  online : Array[base_codec::Json],
+  picked : Option[(base_codec::Json, String)],
+  pool? : Array[base_codec::Json],
+  kept? : String,
+) -> Bool {
+  let last = match kept { Some(id) => id; None => self.choose_kept(scope_ws) }
+  if !choose_can_assign(last, picked) { return false }
+  if last == present::AUTO_STATION {
     return true
   }
   let preset_auto = match picked {
-    Some((p, _, _)) => present::cj_true(p, "autoStation")
+    Some((p, _)) => present::cj_true(p, "autoStation")
     None => false
   }
-  kept.length() == 0 && (self.choose_auto_pool(online, choose_allowlisted(online)).length() > 0 || preset_auto)
+  let any = match pool {
+    Some(rows) => rows.length() > 0
+    None => self.choose_has_auto_pool(online)
+  }
+  any || preset_auto
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -256,8 +321,7 @@ fn ClientCore::choose_on_station(self : ClientCore, addr : String) -> (Array[bas
   let scope_ws = choose_scope_of(addr)
   let sid = present::choose_station_id(addr)
   let options = self.choose_station_options(addr, raw)
-  let subsets = overview.is_none() || present::cj_true(raw, "accountSubsets")
-  (options, present::resolve_choice(options, self.choose_choice(scope_ws, sid), self.lang, subsets=subsets))
+  (options, present::resolve_choice(options, self.choose_choice(scope_ws, sid), self.lang, subsets=true))
 }
 
 /// `#stationOptions`: the models station `addr` runs for its workspace's chats (`#onStation`'s, without what is picked
@@ -265,22 +329,11 @@ fn ClientCore::choose_on_station(self : ClientCore, addr : String) -> (Array[bas
 fn ClientCore::choose_station_options(self : ClientCore, addr : String, raw : base_codec::Json) -> Array[base_codec::Json] {
   let scope_ws = choose_scope_of(addr)
   let sid = present::choose_station_id(addr)
-  let ws_stations = self.choose_ws_stations(scope_ws)
-  let mut joined = false
-  for i in 0..<ws_stations.length() {
-    if cj_string(ws_stations[i], "id") == Some(sid) {
-      joined = present::cj_true(ws_stations[i], "joined")
-      break
-    }
+  let joined = match self.choose_kept_workspace(scope_ws) {
+    Some(k) => k.station_joined(sid) == Some(true)
+    None => false
   }
-  let profiles = present::cj_arr(raw, "profiles")
-  let mut unserved = false
-  for i in 0..<profiles.length() {
-    if !present::cj_false(profiles[i], "enabled") && !present::profile_serves(profiles[i], scope_ws, joined) {
-      unserved = true
-    }
-  }
-  self.choose_models_of(addr, raw, scope_ws, if unserved { Some(joined) } else { None })
+  self.choose_models_of(addr, raw, scope_ws, Some(joined))
 }
 
 /// `#boardKey`: where the pick of board draft `id` on station `addr` is kept.
@@ -308,6 +361,16 @@ fn ClientCore::choose_choice_of(self : ClientCore, addr : String, of_name : Stri
   }
 }
 
+fn all_profiles_unavailable(profiles : Array[base_codec::Json]) -> Bool {
+  let mut seen = false
+  for p in profiles {
+    if present::cj_arr(p, "runtimes").length() == 0 { continue }
+    seen = true
+    if present::unavailable_check_state(present::cj_at(p, "check")).is_none() { return false }
+  }
+  seen
+}
+
 /// `#onStationFor`: `#onStation` of control `of_name` (a board draft's of its station's models whole).
 fn ClientCore::choose_on_station_for(self : ClientCore, addr : String, of_name : String) -> Result[(Array[base_codec::Json], present::Resolved), String] {
   if of_name == "new" {
@@ -319,21 +382,23 @@ fn ClientCore::choose_on_station_for(self : ClientCore, addr : String, of_name :
     None => base_codec::Json::Null
   }
   let options = self.choose_models_of(addr, raw, choose_scope_of(addr), None)
-  let subsets = overview.is_none() || present::cj_true(raw, "accountSubsets")
   match self.choose_choice_of(addr, of_name) {
-    Ok(c) => Ok((options, present::resolve_choice(options, c, self.lang, subsets=subsets)))
+    Ok(c) => Ok((options, present::resolve_choice(options, c, self.lang, subsets=true)))
     Err(e) => Err(e)
   }
 }
 
 /// `#face`: a new chat's model control as its page draws it closed (`NewChatPick`), of station `station` alone; null
 /// while its overview is not read.
-fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[base_codec::Json]) -> base_codec::Json {
+fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[base_codec::Json], resolved : Option[present::Resolved] = None, agg : Option[AutoOptions] = None) -> base_codec::Json {
   let overview = match self.choose_model_overview(station) {
     Some(o) => o
     None => return base_codec::Json::Null
   }
-  let r = present::resolve_choice(options, self.choose_choice(choose_scope_of(station), present::choose_station_id(station)), self.lang, subsets=present::cj_true(overview, "accountSubsets"))
+  let r = match resolved {
+    Some(x) => x
+    None => present::resolve_choice(options, self.choose_choice(choose_scope_of(station), present::choose_station_id(station)), self.lang, subsets=true)
+  }
   let value = present::picked_value(r)
   let all_rts : Array[String] = []
   for i in 0..<options.length() {
@@ -345,10 +410,20 @@ fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[
     }
   }
   let (_, _, _, account) = present::named_account(value, r.entry, base_codec::Json::Null, true, self.lang)
-  let fast_text = present::speed_mark_text(value, base_codec::Json::Null, fn(id : String) -> base_codec::Json { present::overview_profile(overview, id) }, accounts=r.accounts)
+  let fast_text = match agg {
+    Some(a) => {
+      let mid = present::cj_text(value, "model")
+      let rt = r.runtime.unwrap_or("")
+      match r.speed {
+        Some("ultrafast") => if a.offers(mid, rt, "ultrafast", self.lang, effort=r.effort, context=r.context) { Some("Ultrafast") } else { None }
+        _ => if r.fast == Some(true) && a.offers(mid, rt, "fast", self.lang, effort=r.effort, context=r.context) { Some("Fast") } else { None }
+      }
+    }
+    None => present::speed_mark_text(value, base_codec::Json::Null, fn(id : String) -> base_codec::Json { present::overview_profile(overview, id) }, accounts=r.accounts)
+  }
   let fields : Array[(String, base_codec::Json)] = [
     ("value", value),
-    ("valueOption", match r.entry { Some(e) => e; None => base_codec::Json::Null }),
+    ("valueOption", match r.entry { Some(e) => present::selected_option(e, value, overview); None => base_codec::Json::Null }),
     ("efforts", present::ch_str_arr(r.efforts)),
     ("account", account),
     ("fastText", present::cj_opt_str(fast_text)),
@@ -372,8 +447,17 @@ fn row_text(s : base_codec::Json, k : String) -> String {
   }
 }
 
-/// `#newChat`: a new chat's page (`NewChatView`, before it is shaped).
+/// `#newChat`: a new chat's page (`NewChatView`, before it is shaped), each station decided once whether it runs the
+/// model a preset binds (`runs_bound`), however many of the page's steps ask.
 fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_codec::Json {
+  let before = self.choose.runs_bound
+  self.choose.runs_bound = Some(Map::new())
+  let page = self.choose_new_chat_made(scope_ws)
+  self.choose.runs_bound = before
+  page
+}
+
+fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> base_codec::Json {
   let lang = self.lang
   let raw_kept = self.choose_kept(scope_ws)
   let kept = if raw_kept == present::AUTO_STATION { "" } else { raw_kept }
@@ -399,26 +483,35 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
-  set("autoPoolCount", base_codec::json_int(self.choose_auto_pool(online, allowlisted).length()))
+  self.overview_cache.page_pool = None
+  let auto_pool = self.choose_auto_pool(online, allowlisted, page=Some(scope_ws))
+  set("autoPoolCount", base_codec::json_int(auto_pool.length()))
   let picked = self.choose_picked_one(scope_ws)
   let (binds_model, binds_stations) = match picked {
-    Some((p, _, _)) => present::preset_binds(p)
+    Some((p, _)) => present::preset_binds(p)
     None => (None, None)
   }
   let has_binds = picked.is_some()
-  let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked)
+  let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked, pool=auto_pool, kept=raw_kept)
   set("autoStation", base_codec::json_bool(auto_mode))
   let mut station : Option[base_codec::Json] = None
+  let mut agg : Option[AutoOptions] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
     // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `choose_auto_pool`)
-    station = self.choose_pick_best(self.choose_auto_pool(online, allowlisted), scope_ws, binds_model)
+    if binds_model.is_none() && auto_pool.length() > 1 {
+      let (target, merged) = self.choose_auto_page(scope_ws, auto_pool)
+      station = target
+      agg = Some(merged)
+    } else {
+      station = self.choose_pick_best(auto_pool, scope_ws, binds_model)
+    }
     set("down", base_codec::json_bool(false))
     stations_shown = online
   } else {
     // The station a person picked stays picked while it is down; only one never picked, or no longer the workspace's,
     // gives way to the first up.
-    let held = self.choose_held(scope_ws)
+    let held = self.choose_held(scope_ws, kept=raw_kept)
     station = match held {
       Some(h) => Some(h)
       None => if online.length() > 0 { Some(online[0]) } else { None }
@@ -441,7 +534,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   let preset_fields = fn() -> Unit {
     match picked {
-      Some((p, at, _)) => {
+      Some((p, at)) => {
         set("preset", base_codec::json_str(match present::cj_text(p, "id") { Some(x) => x; None => "" }))
         set("presetStation", base_codec::json_str(at))
         set("presetName", base_codec::json_str(match present::cj_text(p, "name") { Some(x) => x; None => "" }))
@@ -472,13 +565,19 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let mut id = row_text(st, "id")
   let mut name = row_text(st, "name")
   let mut addr = row_text(st, "station")
-  let mut shown_profiles = self.choose_profiles_shown(addr)
+  let mut read_profiles = self.choose_readable_profiles(addr)
   let mut raw = self.choose_model_overview_or_null(addr)
-  let mut options = if shown_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
-  let mut r = present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
+  let mut options = if agg.is_none() && read_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
+  let mut r = match agg {
+    Some(a) => {
+      options = a.options
+      a.resolve_choice(lang)
+    }
+    None => present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
+  }
   match r.runtime {
     Some(wanted) =>
-    if auto_mode && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) {
+    if auto_mode && agg.is_none() && wanted.length() > 0 && !present::runtime_installed(raw, Some(wanted)) {
       let pool : Array[base_codec::Json] = []
       for i in 0..<allowlisted.length() {
         match cj_string(allowlisted[i], "station") {
@@ -492,10 +591,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
           id = row_text(st, "id")
           name = row_text(st, "name")
           addr = row_text(st, "station")
-          shown_profiles = self.choose_profiles_shown(addr)
+          read_profiles = self.choose_readable_profiles(addr)
           raw = self.choose_model_overview_or_null(addr)
-          options = if shown_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
-          r = present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=present::cj_none(raw) || present::cj_true(raw, "accountSubsets"))
+          options = if read_profiles.is_some() { self.choose_models_of(addr, raw, scope_ws, Some(present::cj_true(st, "joined"))) } else { [] }
+          r = present::resolve_choice(options, self.choose_choice(scope_ws, id), lang, subsets=true)
         }
         None => ()
       }
@@ -511,29 +610,45 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     None => []
   }
   let opts_now = options
-  let raw_now = raw
+  // (the overview's profiles and the options by model read once, not again for each run of the history)
+  let raw_ix = match agg { Some(a) if a.sources.length() > 0 => a.sources[0].ix; _ => choose_ov_index(raw) }
+  let opts_by_model : Map[String, base_codec::Json] = Map::new()
+  for i in 0..<opts_now.length() {
+    match cj_string(opts_now[i], "model") {
+      Some(om) => if !opts_by_model.contains(om) { opts_by_model.set(om, opts_now[i]) }
+      None => ()
+    }
+  }
   set("frequent", base_codec::json_arr(present::frequent_combos(
     history,
     opts_now,
     r,
     None,
     false,
-    fn(mid : String) -> Bool { present::offers_ultrafast(raw_now, Some(mid), present::cj_arr(present::cj_at(match present::option_of(opts_now, Some(mid), lang) { Some(o) => o; None => base_codec::Json::Null }, "accounts"), "codex")) },
-    present::cj_true(raw, "claudeTui"),
+    fn(mid : String) -> Bool {
+      if agg is Some(a) { return a.offers(Some(mid), "codex", "ultrafast", lang) }
+      let o = match opts_by_model.get(mid) {
+        Some(x) if mid.length() > 0 => Some(x)
+        _ => present::option_of(opts_now, Some(mid), lang)
+      }
+      raw_ix.uf_offers(Some(mid), present::cj_arr(present::cj_at(match o { Some(x) => x; None => base_codec::Json::Null }, "accounts"), "codex"))
+    },
+    !present::cj_none(raw),
     lang,
   )))
   let joined = present::cj_true(st, "joined")
-  let all = match shown_profiles {
+  let all = match read_profiles {
     Some(ps) => ps
     None => []
   }
-  let profiles = match shown_profiles {
+  let profiles = match read_profiles {
     Some(ps) => present::cj_arr(present::serving_in(base_codec::json_obj([("profiles", base_codec::json_arr(ps))]), scope_ws, joined), "profiles")
     None => all
   }
-  let have = shown_profiles.is_some()
+  let have = read_profiles.is_some()
   set("waiting", base_codec::json_bool(!have))
-  let lends = have && profiles.length() == 0 && !joined && self.choose_lends(scope_ws, addr)
+  let unavailable = have && options.length() == 0 && all_profiles_unavailable(profiles)
+  let lends = have && (profiles.length() == 0 || unavailable) && !joined && self.choose_lends(scope_ws, addr)
   let mut disabled = false
   let mut not_in_workspace = false
   for i in 0..<all.length() {
@@ -546,7 +661,9 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   let scope_missing = !joined && not_in_workspace
   set("profileScopeMissing", base_codec::json_bool(scope_missing))
-  let blocked : Option[String] = if have && profiles.length() == 0 {
+  let blocked : Option[String] = if unavailable && lends {
+    None
+  } else if have && profiles.length() == 0 {
     if lends {
       None
     } else if disabled {
@@ -569,6 +686,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   }
   let problem : Option[String] = if !have {
     Some(i18n::tr(lang, "core-logic.choose.problem.loading", args=[("name", name)]))
+  } else if unavailable && lends {
+    Some(i18n::tr(lang, "core-logic.choose.problem.unavailable_borrow", args=[("name", name)]))
+  } else if unavailable {
+    Some(i18n::tr(lang, "core-logic.choose.problem.unavailable_profiles", args=[("name", name)]))
   } else if lends && not_in_workspace {
     Some(i18n::tr(lang, "core-logic.choose.problem.scope_borrow", args=[("name", name)]))
   } else if lends {
@@ -618,7 +739,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   set("efforts", present::ch_str_arr(r.efforts))
   set("accounts", base_codec::json_arr(r.accounts))
   // Its model control as the page draws it closed (none while its profiles are read); its panel is `pick`.
-  let mut pick = if have { self.choose_face(addr, options) } else { base_codec::Json::Null }
+  let mut pick = if have { self.choose_face(addr, options, resolved=Some(r), agg=agg) } else { base_codec::Json::Null }
   // A model borrowed from its panel on its way here: its control shows it (`#lent`).
   match self.choose_lent_for(addr, "new") {
     Some(lent) => if !present::cj_none(pick) {
@@ -658,8 +779,10 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     }
   }
   let usage = self.choose_preset_usage(scope_ws)
-  let own = self.choose_own_presets(scope_ws, online, usage)
+  let own = self.choose_own_presets(scope_ws, usage, station_names)
   let presets : Array[base_codec::Json] = []
+  // (the projects kept read once, where there is a preset to show)
+  let projects : Map[String, base_codec::Json] = if own.length() > 0 { self.choose_preset_projects(scope_ws) } else { Map::new() }
   for i in 0..<own.length() {
     let (p, at, station_name) = own[i]
     let pid = match present::cj_text(p, "id") {
@@ -676,10 +799,14 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
       ("station", base_codec::json_str(at)),
       ("stationName", base_codec::json_str(station_name)),
     ]
-    present::preset_meta(fields, p, station_names, lang)
-    match self.choose_preset_project(scope_ws, pid) {
-      Some(project) => fields.push(("project", base_codec::json_str(project)))
-      None => ()
+    present::preset_meta(fields, p, station_names, lang, title=self.preset_model_title(at, p))
+    match projects.get(pid) {
+      Some(entry) => {
+        for key in ["project", "folder"] {
+          if let Some(value) = present::cj_string(entry, key) { fields.push((key, base_codec::json_str(value))) }
+        }
+      }
+      _ => ()
     }
     if used {
       fields.push(("used", base_codec::json_bool(true)))
@@ -733,7 +860,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
         ]))
         if problem.is_none() {
           let preset_name = match picked {
-            Some((p, _, _)) => match present::cj_text(p, "name") { Some(x) => x; None => "" }
+            Some((p, _)) => match present::cj_text(p, "name") { Some(x) => x; None => "" }
             None => ""
           }
           set("problem", base_codec::json_str(i18n::tr(lang, "core-logic.choose.problem.preset_model_missing", args=[("name", name), ("preset", preset_name), ("model", present::model_name(m, lang))])))
@@ -769,11 +896,13 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
     Err(_) => return Err(i18n::tr(self.lang, "core-logic.choose.error.no_stations_yet"))
   }
   let picked = self.choose_picked_one(scope_ws)
-  let auto = self.choose_is_auto_mode(scope_ws, online, picked)
+  let kept = self.choose_kept(scope_ws)
+  let pool = if choose_can_assign(kept, picked) { self.choose_auto_pool(online, choose_allowlisted(online)) } else { [] }
+  let auto = self.choose_is_auto_mode(scope_ws, online, picked, pool=pool, kept=kept)
   let current = if auto {
-    self.choose_pick_auto(self.choose_auto_pool(online, choose_allowlisted(online)), scope_ws, match picked { Some((p, _, _)) => present::preset_binds(p).0; None => None })
+    self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
-    match self.choose_held(scope_ws) {
+    match self.choose_held(scope_ws, kept=kept) {
       Some(h) => Some(h)
       None => if online.length() > 0 { Some(online[0]) } else { None }
     }
@@ -787,6 +916,36 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
       i18n::tr(self.lang, "core-logic.choose.error.none_online")
     })
   }
+}
+
+/// Drop large `accounts` subtrees that `NewChatView` strips anyway before running `present_times`,
+/// so `present_times` does not format timestamps on hundreds of discarded profile entries.
+/// Relies on `NewChatView`, `ModelOption`, and `NewChatPickModel` omitting `accounts`
+/// (guarded by `choose_accounts_test.pion`).
+fn new_chat_strip_for_times(v : base_codec::Json) -> base_codec::Json {
+  let fields = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return v
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    let (k, x) = f
+    if k == "accounts" {
+      continue
+    } else if k == "model" {
+      out.push((k, if present::cj_is_obj(x) { present::cj_without(x, "accounts") } else { x }))
+    } else if k == "pick" && present::cj_is_obj(x) {
+      let vo = present::cj_at(x, "valueOption")
+      if present::cj_is_obj(vo) && present::cj_in(vo, "accounts") {
+        out.push((k, present::cj_with(x, "valueOption", present::cj_without(vo, "accounts"))))
+      } else {
+        out.push((k, x))
+      }
+    } else {
+      out.push((k, x))
+    }
+  }
+  base_codec::json_obj(out)
 }
 
 /// The `newChat` topic (`scope`): a new chat's page as its shape says it; waiting while signed out.
@@ -806,15 +965,11 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   }
   // (its own view not read yet, as `/v1/me` lands before `/v1/workspaces/<ws>`: told once it is; the summary
   // `/v1/me` keeps only counts its stations)
-  let view_held = match store::get_workspace(self.db, scope_ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match present::cj_get(j, "stations") {
-        Some(base_codec::Json::Arr(_)) => true
-        _ => false
-      }
-      base_codec::JsonParseResult::Err(_) => false
+  let view_held = match self.workspace_doc(scope_ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match present::cj_get(j, "stations") {
+      Some(base_codec::Json::Arr(_)) => true
+      _ => false
     }
     _ => false
   }
@@ -827,7 +982,7 @@ fn ClientCore::evaluate_new_chat_topic(self : ClientCore, id : Int64, topic : pr
   let (out, read) = self.noting_overview_reads(fn() -> Option[protocol::CoreEvent] {
     self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
       self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
-        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(self.choose_new_chat(scope_ws), self.station_clock()), tolerant=true), None))
+        Some(protocol::CoreEvent::Value(id, present::as_shaped("NewChatView", present::present_times(new_chat_strip_for_times(self.choose_new_chat(scope_ws)), self.station_clock()), tolerant=true), None))
       })
     })
   })

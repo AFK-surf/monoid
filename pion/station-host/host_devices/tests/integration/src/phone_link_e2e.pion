@@ -1,6 +1,7 @@
 import "grant_proto"
 import "host_devices"
 import "host_runtime"
+import "station_sys"
 
 // Top-level live DevicesService + DevicesClock parity E2E for `station/test/adb.test.ts`:
 // - localized replies (zh / en-US) via explicit Product (no global cells)
@@ -39,9 +40,7 @@ fn ple_serve_adbd_loop(
         } else {
           raw
         }
-        let log = opened_services.lock()
-        log.push(svc)
-        opened_services.unlock()
+        opened_services.with_lock(fn(log) { log.push(svc) })
         let okay = host_devices::adb_pack_msg(host_devices::ADB_CMD_OKAY, 9, local_id, Bytes::new(0))
         let _ = host_devices::write_raw_bytes_nosig(w, fd, okay, tok, 2000)
         if svc.contains("cat /proc/sys/kernel/random/boot_id") && tcp_probe_reply.length() > 0 {
@@ -61,8 +60,8 @@ fn ple_serve_adbd_loop(
 pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
   let tok = host_runtime::CancelToken::new()
   let tag = clock_monotonic_us().to_string()
-  let db = "/tmp/phone-link-e2e-" + tag + ".db"
-  let fake_adb = "/tmp/phone-link-fake-adb-" + tag
+  let db = station_sys::tmpdir() + "/phone-link-e2e-" + tag + ".db"
+  let fake_adb = station_sys::tmpdir() + "/phone-link-fake-adb-" + tag
   let _ = fs_remove(w, fake_adb)
   let _ = setenv("STILLFAIL_ADB".as_cstr(), fake_adb.as_cstr(), 1)
 
@@ -233,7 +232,7 @@ pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
 
     // 5. Production workspace removal via `sync_rigs_from_cloud_json` (`cloud.json` `removed_at` & left `joined[]`)
     //    ends offers immediately WITHOUT GRACE!
-    let cloud_dir = "/tmp/phone-link-cloud-" + tag
+    let cloud_dir = station_sys::tmpdir() + "/phone-link-cloud-" + tag
     let mesh_dir = cloud_dir + "/mesh"
     debug_assert(hd_mkdir_p(mesh_dir.as_cstr()) == 0, "mkdir mesh_dir")
     let cloud_file = mesh_dir + "/cloud.json"
@@ -286,13 +285,13 @@ pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
     }
     let stk1 = adb_e2e_read_next_line(w, ck1, carryk1, tok)
     debug_assert(stk1.contains("\"adb\":\"connected\""), "keep connected 1")
-    let log1 = svcs1.lock()
-    debug_assert(log1.length() == 4, "expected 4 keepLending+keepTcp services, got " + log1.length().to_string())
-    debug_assert(log1[0].contains("STILLFAIL_ADB_KEEP=1 pm grant fail.still.android android.permission.WRITE_SECURE_SETTINGS"), "pm grant")
-    debug_assert(log1[1].contains("STILLFAIL_ADB_KEEP=1 cmd deviceidle whitelist +fail.still.android"), "whitelist")
-    debug_assert(log1[2].contains("cat /proc/sys/kernel/random/boot_id"), "keepTcp probe")
-    debug_assert(log1[3] == "tcpip:5555", "tcpip:5555")
-    svcs1.unlock()
+    svcs1.with_lock(fn(log1) {
+      debug_assert(log1.length() == 4, "expected 4 keepLending+keepTcp services, got " + log1.length().to_string())
+      debug_assert(log1[0].contains("STILLFAIL_ADB_KEEP=1 pm grant fail.still.android android.permission.WRITE_SECURE_SETTINGS"), "pm grant")
+      debug_assert(log1[1].contains("STILLFAIL_ADB_KEEP=1 cmd deviceidle whitelist +fail.still.android"), "whitelist")
+      debug_assert(log1[2].contains("cat /proc/sys/kernel/random/boot_id"), "keepTcp probe")
+      debug_assert(log1[3] == "tcpip:5555", "tcpip:5555")
+    })
 
     // Re-share with same connect port (40001) + pair=true -> no redundant connect probe!
     let (ck2, sk2) = match host_runtime::socketpair() { Ok(p) => p; Err(e) => panic(e) }
@@ -324,9 +323,7 @@ pub fn test_phone_link_full_parity_e2e(w : World) -> Unit {
     }
     let stk3 = adb_e2e_read_next_line(w, ck3, carryk3, tok)
     debug_assert(stk3.contains("\"adb\":\"connected\""), "moved port connected")
-    let log3 = svcs3.lock()
-    debug_assert(log3.length() == 3, "same boot skips tcpip:5555, got " + log3.length().to_string())
-    svcs3.unlock()
+    svcs3.with_lock(fn(log3) { debug_assert(log3.length() == 3, "same boot skips tcpip:5555, got " + log3.length().to_string()) })
 
     // In-flight connect refusal + newer offer (`connect_again`).
     let (ca, sa) = match host_runtime::socketpair() { Ok(p) => p; Err(e) => panic(e) }

@@ -11,22 +11,24 @@ let SLACK_BOT_IDS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 let SLACK_SEEN : Mutex[Map[String, (String, String)]] = Mutex::new(Map::new())
 
 pub fn slack_seen_of(connect_id : String) -> Option[(String, String)] {
-  let m = SLACK_SEEN.lock()
-  let v = m.get(connect_id)
-  SLACK_SEEN.unlock()
+  let v = SLACK_SEEN.with_lock(fn(m) {
+    let v = m.get(connect_id)
+    v
+  })
   v
 }
 
 fn slack_set_bot_id(connect_id : String, bot_id : String) -> Unit {
-  let m = SLACK_BOT_IDS.lock()
-  m.set(connect_id, bot_id)
-  SLACK_BOT_IDS.unlock()
+  SLACK_BOT_IDS.with_lock(fn(m) {
+    m.set(connect_id, bot_id)
+  })
 }
 
 fn slack_bot_id_of(connect_id : String) -> String {
-  let m = SLACK_BOT_IDS.lock()
-  let v = m.get(connect_id).unwrap_or("")
-  SLACK_BOT_IDS.unlock()
+  let v = SLACK_BOT_IDS.with_lock(fn(m) {
+    let v = m.get(connect_id).unwrap_or("")
+    v
+  })
   v
 }
 
@@ -86,9 +88,7 @@ fn slack_auth_test_loop(
         match base_codec::json_parse(body) {
           Ok(j) if j_bool(j, "ok", false) => {
             slack_set_bot_id(connect_id, j_str(j, "bot_id"))
-            let seen = SLACK_SEEN.lock()
-            seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id")))
-            SLACK_SEEN.unlock()
+            SLACK_SEEN.with_lock(fn(seen) { seen.set(connect_id, (j_str(j, "url"), j_str(j, "user_id"))) })
             return Some((j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"), backoff))
           }
           _ => {

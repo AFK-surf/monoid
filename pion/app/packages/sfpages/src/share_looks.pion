@@ -146,7 +146,15 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore
     item.box(fn(n) {
-      let st = fn() { if on() || item.pointed() || item.focus_shown() { looks_name_on } else { looks_name } }
+      let st = fn() {
+        let lit = on() || item.pointed() || item.focus_shown()
+        match (sf::comma_look_now(), lit) {
+          (true, true) => looks_name_comma_on
+          (true, false) => looks_name_comma
+          (false, true) => looks_name_on
+          (false, false) => looks_name
+        }
+      }
       n.words(.By(name), loc="src/sfpages/share_looks.pion@stillfail").words_look(.By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_looks.pion@stillfail").ink(.By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     }, loc="src/sfpages/share_looks.pion@stillfail")
     |> ignore

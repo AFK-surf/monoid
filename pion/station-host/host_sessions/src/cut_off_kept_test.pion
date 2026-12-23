@@ -18,8 +18,10 @@ fn ck_ok(r : Result[Int, sql_db::SqlError], what : String) -> Unit {
   match r { Ok(_) => (); Err(e) => panic(what + ": " + e.message) }
 }
 
-test "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing" {
-  let db = ck_db(scratch("cut-off-kept"))
+test "cut_off_kept: offered after a second restart until let be, again for a later cut off, with what it was doing" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cut-off-kept")
+  let db = ck_db(dir)
   let day = 86400000L
   let now = 30L * day
   ck_ok(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s-cut','cl','thread','claude','cc','/w','t1',1,1),('s-old','cl','thread','claude','cc','/w','t2',1,1),('s-led','cl','thread','claude','cc','/w','t3',1,1),('s-on','cl','thread','claude','cc','/w','t4',1,1)", []), "sessions")
@@ -37,6 +39,8 @@ test "cut_off_kept: offered after a second restart until let be, again for a lat
   // (cut off again by a later restart: offered again)
   ck_ok(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES('a2','s-cut','user',?1,?2,'aborted','other: cut off by restart')", [sql_db::int64_to_json(now - 5L), sql_db::int64_to_json(now - 4L)]), "turn a2")
   debug_assert(cut_off_kept(db, now).contains("s-cut"), "a later cut off offered again")
+  db.close()
+  ds_rm_rf(dir)
 }
 
 // station/test/handover-recovery.test.ts's fifty: the overview says the first 20, GET /interrupted all 50 in the same
@@ -60,7 +64,8 @@ fn ck_first(a : Array[String], n : Int) -> Array[String] {
   out
 }
 
-test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one order, the 50th let be alone" {
+test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one order, the 50th let be alone" (w : World) {
+  station_sys::set_world(w)
   let dir = scratch("cut-off-fifty")
   let db = ck_db(dir)
   let owner = wt_test_owner(dir)
@@ -83,4 +88,105 @@ test "interrupted_all: fifty cut off, the overview's first 20, all fifty in one 
   // (the 50th let be alone: the 49 others still, in their order)
   let _ = owner.interrupted.remove(order[49])
   debug_assert(ck_keys(interrupted_all(db, owner, "", true)) == ck_first(order, 49), "the other 49 in their order")
+  db.close()
+  ds_rm_rf(dir)
+}
+
+// store.ts `CUT_OFF_KEPT` read as station/test/cut-off-kept-bounded.test.ts holds it: by the open sessions
+// (sessions_live), each by its latest turn (turns_by_session), never by every turn ended this week (turns_ended).
+fn ck_plan(db : sql_db::Db) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + CUT_OFF_KEPT_SQL, [base_codec::json_int(0), base_codec::json_int(10)]) {
+    Ok(rs) => rs
+    Err(e) => panic("EXPLAIN QUERY PLAN: " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows { parts.push(text_column(r, "detail")) }
+  parts.join(" | ")
+}
+
+fn ck_session(db : sql_db::Db, key : String, archived : Bool) -> Unit {
+  ck_ok(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,archived_at) VALUES(?1,'cl','thread','claude','cc','/w',?1,1,1,?2)", [base_codec::json_str(key), if archived { base_codec::json_int(5) } else { base_codec::Json::Null }]), "session " + key)
+}
+
+fn ck_turn(db : sql_db::Db, id : String, key : String, started : Int64, cut : Bool) -> Unit {
+  ck_ok(db.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail) VALUES(?1,?2,'message',?3,?4,?5,?6)", [base_codec::json_str(id), base_codec::json_str(key), sql_db::int64_to_json(started), sql_db::int64_to_json(started + 1L), base_codec::json_str(if cut { "aborted" } else { "completed" }), if cut { base_codec::json_str("other: cut off by restart") } else { base_codec::Json::Null }]), "turn " + id)
+}
+
+test "cut_off_kept: read by the open sessions and their latest turns, never turns_ended" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cut-off-kept-plan")
+  let db = ck_db(dir)
+  let plan = ck_plan(db)
+  debug_assert(plan.contains("SCAN s USING INDEX sessions_live") || plan.contains("SEARCH s USING COVERING INDEX sessions_live"), "sessions_live: " + plan)
+  debug_assert(plan.contains("SEARCH u USING COVERING INDEX turns_by_session"), "turns_by_session: " + plan)
+  debug_assert(plan.contains("SEARCH t USING INTEGER PRIMARY KEY (rowid=?)"), "latest turn by rowid: " + plan)
+  debug_assert(!plan.contains("turns_ended") && !plan.contains("SCAN t") && !plan.contains("SCAN u") && !plan.contains("SCAN turns"), "no turns scan: " + plan)
+  db.close()
+  ds_rm_rf(dir)
+}
+
+// What the statement read before (by turns_ended): it went through every turn ended since ?1, archived chats' too.
+let CK_BY_TURNS_ENDED : String = "SELECT t.session_key FROM turns t WHERE t.ended_at >= ?1 AND t.detail = 'other: cut off by restart' AND NOT EXISTS (SELECT 1 FROM turns u WHERE u.session_key = t.session_key AND u.started_at > t.started_at) AND NOT EXISTS (SELECT 1 FROM cut_off_let_be l WHERE l.session = t.session_key AND l.turn = t.id) ORDER BY t.ended_at DESC LIMIT ?2"
+
+test "cut_off_kept: a hundred archived chats cut off with a long past cost nothing and are not offered, the open one is" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cut-off-kept-archived")
+  let db = ck_db(dir)
+  let day = 86400000L
+  let now = 30L * day
+  for n in 0..<100 {
+    let key = "old-" + n.to_string()
+    ck_session(db, key, true)
+    for k in 0..<30 { ck_turn(db, key + "-" + k.to_string(), key, now - day + (k * 10).to_int64(), false) }
+    ck_turn(db, key + "-cut", key, now - day + 1000L, true)
+  }
+  ck_session(db, "open", false)
+  ck_turn(db, "open-0", "open", now - day, false)
+  ck_turn(db, "open-cut", "open", now - day + 500L, true)
+  debug_assert(cut_off_kept(db, now) == ["open"], "only the open chat")
+  // (a budget of VM steps the open sessions fit in: what it read by turns_ended, 3,102 turns this week, does not)
+  let params = [sql_db::int64_to_json(now - 7L * day), base_codec::json_int(CUT_OFF_KEPT_MOST)]
+  let b = sql_db::budget(steps=2000L)
+  match db.all_within(b, CUT_OFF_KEPT_SQL, params) {
+    Done(rows) => debug_assert(rows.length() == 1, "one row")
+    Out(p) => panic("over budget by the open sessions: " + p.steps.to_string() + " steps")
+    Refused(w) => panic("refused: " + w)
+    Failed(e) => panic(e.message)
+  }
+  match db.all_within(b, CK_BY_TURNS_ENDED, params) {
+    Out(_) => ()
+    _ => panic("by turns_ended it fit in the budget: the case does not tell the two apart")
+  }
+  db.close()
+  ds_rm_rf(dir)
+}
+
+test "cut_off_kept: the latest of turns started at once by rowid, let be until cut off again, a chat left running too" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("cut-off-kept-tie")
+  let db = ck_db(dir)
+  let day = 86400000L
+  let now = 30L * day
+  ck_session(db, "tie-cut", false)
+  ck_turn(db, "a1", "tie-cut", now - 100L, false)
+  ck_turn(db, "a2", "tie-cut", now - 100L, true)
+  ck_session(db, "tie-on", false)
+  ck_turn(db, "b1", "tie-on", now - 90L, true)
+  ck_turn(db, "b2", "tie-on", now - 90L, false)
+  ck_session(db, "taken", false)
+  ck_turn(db, "c1", "taken", now - 80L, true)
+  ck_turn(db, "c2", "taken", now - 70L, false)
+  ck_session(db, "old", false)
+  ck_turn(db, "d1", "old", now - 8L * day, true)
+  // (still marked running as the process before left it: recover reads before running is cleared)
+  ck_session(db, "running", false)
+  ck_turn(db, "e1", "running", now - 60L, true)
+  ck_ok(db.run("UPDATE sessions SET running = 1 WHERE key = 'running'", []), "running")
+  debug_assert(cut_off_kept(db, now) == ["running", "tie-cut"], "the latest by rowid, newest cut off first")
+  let_cut_off_be(db, ["tie-cut"], now)
+  debug_assert(cut_off_kept(db, now) == ["running"], "let be stays let be")
+  ck_turn(db, "a3", "tie-cut", now - 10L, true)
+  debug_assert(cut_off_kept(db, now) == ["tie-cut", "running"], "a later cut off offered again")
+  db.close()
+  ds_rm_rf(dir)
 }

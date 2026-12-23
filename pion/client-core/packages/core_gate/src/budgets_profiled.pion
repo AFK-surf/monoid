@@ -1,0 +1,202 @@
+// Cold reads of the profiled overview, with the large unprofiled fields
+// present on disk. Measure only the reads for the subscription in question.
+import "base_codec"
+import "effect"
+import "sync"
+
+fn ba_attach_empty(d : BudgetDb,addr : String) -> Unit {
+  d.begin("attach")
+  let transport = sync::StationTransport::{
+    request_k: fn(_method : String,_path : String,_headers : Array[(String,String)],_body : Bytes,k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(sync::HttpReply::{status:404,headers:[],body:"{}".to_bytes()}))
+    },
+    stream_k: fn(path : String,_headers : Array[(String,String)],_chunk : (Bytes) -> Unit,k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // Neither fixture advances as far as the first 25-second stream ping.
+      if !path.starts_with("/events") && !path.starts_with("/drive/watch") { k(effect::Exit::Succeeded(())) }
+    },
+  }
+  d.core.attach_station_transport(addr,transport,workspace="ws")
+  d.core.note_station_link(addr,sync::ConnectionState::Connected)
+  d.finish()
+}
+fn ba_workspace(g : Budgets,path : String,prefix : String,count : Int,live : Bool) -> Result[BudgetDb,String] {
+  let ids : Array[String] = []
+  let stations : Array[base_codec::Json] = []
+  let online : Array[String] = []
+  for i in 0..<count {
+    let id = prefix+i.to_string()
+    ids.push(id)
+    online.push("ws/"+id)
+    stations.push(jobj([("id",js(id)),("name",js("Station "+i.to_string())),(if live { "online" } else { "joined" },jb(live))]))
+  }
+  let d = ba_open(g.dir+"/"+path,ids,station=online[0],at_now=true,online=if live { Some(online) } else { None })?
+  g.dbs.push(d)
+  let members = [jobj([("id",js(if live { "s1" } else { "m1" })),("email",js(BA_EMAIL)),("name",js("Lin")),("role",js("owner"))])]
+  if live { members.push(jobj([("id",js("s2")),("email",js("kai@example.com")),("name",js("Kai")),("role",js("member"))])) }
+  let ws = jobj([("id",js("ws")),("name",js("Example")),("role",js("owner"))])
+  let doc = patch(ws,[("stations",jarr(stations)),("members",jarr(members))])
+  d.put("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)",[js("ws"),js(encoded(doc))])?
+  let me = jobj([("user",jobj([("sub",js("s1")),("email",js(BA_EMAIL))])),("workspaces",jarr([ws]))])
+  d.put("INSERT OR REPLACE INTO account_doc(name,json) VALUES ('me',?)",[js(encoded(me))])?
+  Ok(d)
+}
+
+fn ba_profile_fixture(index : Int,profile_count : Int,tick : Int = 0,clear : Bool = false) -> base_codec::Json {
+  let models = ["claude-opus-5-5","gpt-6.2-astra","gemini-4-neon","claude-sonnet-5-5"]
+  let runtimes = ["claude","codex","agy","claude"]
+  let rt = runtimes[index%4]
+  let model = models[index%4]
+  let key = index.to_string()
+  let connects : Array[base_codec::Json] = []
+  let processes : Array[base_codec::Json] = []
+  let env : Array[base_codec::Json] = []
+  let profiles : Array[base_codec::Json] = []
+  let users : Array[base_codec::Json] = []
+  for i in 0..<18 {
+    connects.push(jobj([("id",js("conn-"+key+"-"+i.to_string())),("kind",js("slack")),("name",js("Team Connect "+i.to_string())),("team",js("Example")),
+      ("enabled",jb(true)),("mode",js("multi-session")),("requireMention",jb(true)),("bind",jobj([("runtime",js(rt)),("model",js(model))])),
+      ("sessions",ji(i+1)),("connection",jobj([("state",js("connected"))])),("slack",jobj([("botToken",js("")),("appToken",js(""))]))]))
+  }
+  for i in 0..<24 {
+    processes.push(jobj([("pgid",ji(10000+i)),("startedAt",ji64(BA_NOW-i.to_int64()*60000L)),("runtime",js(rt)),("rssMb",ji(128+i*4)),
+      ("label",js("/srv/work/st-"+key+"/repo-"+i.to_string()+" --model "+model+" "+repeat_str("task-context ",14)))]))
+    env.push(jobj([("key",js("ENV_"+key+"_"+i.to_string())),("secret",jb(false)),("value",js("configured-value-"+i.to_string()+"-"+repeat_str("payload-",60)))]))
+  }
+  let updates : Array[base_codec::Json] = []
+  for item in [("station","Station","2026.12.06"),("claude","Claude Code","2.1.0"),("codex","Codex","1.9.0"),("agy","Antigravity CLI","1.4.0")] {
+    let u = jobj([("id",js(item.0)),("name",js(item.1)),("version",js(item.2)),("latest",js(item.2)),("installed",jb(true)),("newer",jb(false)),("updatable",jb(false))])
+    if item.0 == "station" { put_field(u,"channel",js("stable")) }
+    put_field(u,"state",js("idle"))
+    updates.push(u)
+  }
+  for i in 0..<profile_count {
+    let suffix = key+"-"+i.to_string()
+    let checked = ji64(BA_NOW/1000L)
+    let window = jobj([("label",js("5 小时")),("usedPercent",ji(15+i%10*5))]) // non-ui: quota fixture
+    profiles.push(jobj([("id",js("p-"+suffix)),("name",js("Lin "+suffix)),("runtime",js(rt)),("runtimes",ba_ids([rt])),("enabled",jb(true)),
+      ("access",jobj([("kind",js("subscription")),("key",js(""))])),("home",js("/home/lin/"+i.to_string())),("homeExists",jb(true)),("env",jarr([])),("usedBy",jarr([])),
+      ("loginCommand",js(rt+" /login")),("models",ba_ids([model])),
+      ("check",jobj([("state",js("ok")),("plan",js("max_20x")),("detail",js("")),("checkedAt",checked)])),
+      ("quota",jobj([("state",js("ok")),("checkedAt",checked),("windows",jarr([window]))]))]))
+  }
+  if tick > 0 { users.push(js("U"+tick.to_string())) }
+  else { for i in 0..<120 { users.push(js("U"+ba_pad(index*1000+i,9))) } }
+  let login = jobj([("runtime",js(rt)),("email",js("lin+"+key+"@example.com")),("loggedIn",jb(true)),("plan",js("max_20x"))])
+  return jobj([("viewer",jobj([("via",js("mesh"))])),("sharing",jb(true)),("shareAllowAuto",jb(true)),("accountSubsets",jb(true)),
+    ("sessionRuntimeChange",jb(true)),("connectRuntimeChange",jb(true)),("claudeTui",jb(true)),("interrupted",ji(tick%2)),
+    ("counts",jobj([("sessions",ji(40)),("running",ji(if clear { 30 } else { 2+tick })),("warm",ji(4))])),
+    ("connects",jarr(connects)),("processes",jarr(processes)),("agentEnv",jarr(env)),("updates",jarr(updates)),("profiles",jarr(profiles)),
+    ("machineLogins",if clear { jarr([]) } else { jarr([login]) }),("slackUsers",jarr(users)),("slackTeams",jarr([])),("logins",jarr([])),
+    ("archiving",jobj([("days",ji(7)),("slackDays",ji(0)),("reviewed",jb(true)),("canEdit",jb(true))])),("diagnostics",jobj([("logs",jb(true))]))])
+}
+
+fn ba_reset_overviews(d : BudgetDb) -> Unit {
+  d.begin("reset")
+  d.core.overview_cache.reset_counters()
+  d.core.choose.models_runs = 0
+  d.finish()
+}
+fn ba_cold_profiles(d : BudgetDb) -> Result[Unit,String] {
+  d.restart(account=true,at_now=true)?
+  for i,id in d.places {
+    let addr = "ws/"+id
+    if i > 0 { ba_attach_empty(d,addr) }
+    d.link(addr,true)
+  }
+  ba_reset_overviews(d)
+  Ok(())
+}
+fn ba_part(d : BudgetDb,id : Int,part : String) -> Result[base_codec::Json,String] {
+  d.value(id,jobj([("topic",js("stationPart")),("scope",js("ws")),("station",js(d.core.station)),("part",js(part))]))
+}
+fn ba_read_limit(g : Budgets,world : World,label : String,size : Int,kb : Int) -> Result[Unit,String] {
+  let limit = kb*1024
+  if g.print { io_println(world,encoded(jobj([("label",js(label)),("bytes",ji(size)),("limit",ji(limit))]))) }
+  ensure(size <= limit,label+" read "+size.to_string()+" > "+limit.to_string())
+}
+fn ba_profile_ticks(d : BudgetDb) -> Result[Unit,String] {
+  let core = d.core
+  let st = core.station
+  let reads : Array[String] = []
+  d.begin("profiled memory")
+  let memory = core.with_overview_read_scope(fn() -> Option[base_codec::Json] {
+    let _ = core.overview_raw_cached(st)
+    d.db.with_read_trace(fn(q : String) -> Unit { reads.push(q) },fn() -> Option[base_codec::Json] { core.overview_profiled(st) })
+  })
+  ensure_eq_int(reads.length(),0,"in-memory profiled queries")?
+  d.finish()
+  ba_cold_profiles(d)?
+  d.begin("profiled cold")
+  let cold = d.core.overview_profiled(st)
+  ensure(memory.is_some() && cold.is_some(),"missing profiled overview")?
+  d.finish()
+  ensure_eq_int(d.core.overview_cache.overviews_read,0,"cold full overviews")?
+  ba_eq(memory.unwrap_or(base_codec::Json::Null),cold.unwrap_or(base_codec::Json::Null),"memory and SQL profiled parts")?
+  ba_cold_profiles(d)?
+  let _ = ba_part(d,611,"profiles")?
+  let _ = ba_part(d,612,"machineLogins")?
+  for i,id in d.places { let _ = d.publish("overview",ba_profile_fixture(i,4),station="ws/"+id)? }
+  ba_reset_overviews(d)
+  for tick in 1..<26 {
+    for i,id in d.places {
+      let frames = d.publish("overview",ba_profile_fixture(i,4,tick=tick),station="ws/"+id)?
+      for f in ba_array(frames) { ensure(j_i(f,"id") != 611 && j_i(f,"id") != 612,"volatile tick emitted "+encoded(f))? }
+    }
+  }
+  let oc = d.core.overview_cache
+  ensure_eq_int(oc.station_part_runs,0,"volatile part runs")?
+  ensure_eq_int(oc.profiled_parts_decorated,0,"volatile decorations")?
+  let burst = d.batch(st,[ba_event("overview",ba_profile_fixture(0,4,clear=true)),ba_event("overview-patch",jobj([("set",jobj([("interrupted",ji(9))]))]))])?
+  let mut emitted = 0
+  for f in ba_array(burst) { if j_i(f,"id") == 612 { emitted += 1 } }
+  ensure_eq_int(emitted,1,"login delta before volatile patch")
+}
+fn budget_profiled_parts(g : Budgets,world : World) -> Result[Unit,String] {
+  for scale in 0..<3 {
+    let count = if scale == 2 { 12 } else { 4 }
+    let profiles = if scale == 1 { 12 } else { 4 }
+    let suffix = ["1x","profiles3x","3x"][scale]
+    let d = ba_workspace(g,"cold-"+suffix,"st-",count,false)?
+    for i,id in d.places {
+      let st = "ws/"+id
+      if i > 0 { ba_attach_empty(d,st) }
+      let _ = d.publish("overview",ba_profile_fixture(i,profiles),station=st)?
+    }
+    if scale < 2 {
+      ba_cold_profiles(d)?
+      let id = if scale == 0 { 601 } else { 625 }
+      ensure_eq_int(ba_array(ba_part(d,id,"machineLogins")?).length(),1,"machine logins")?
+      ba_read_limit(g,world,"cold.stationPart.machineLogins"+(if scale == 0 { "" } else { ".profiles3x" }),d.count.bytes,if scale == 0 { 24 } else { 48 })?
+      ensure_eq_int(ba_array(ba_part(d,id+1,"profiles")?).length(),profiles,"profiles")?
+      let oc = d.core.overview_cache
+      ensure_eq_int(oc.overviews_read,0,"full reads")?
+      ensure_eq_int(oc.overviews_decorated,0,"full decorations")?
+      ensure_eq_int(oc.profiled_parts_decorated,1,"shared decoration")?
+    }
+    ba_cold_profiles(d)?
+    let pick = d.value([603,627,620][scale],jobj([("topic",js("pick")),("station",js(d.core.station)),("of",js("new"))]))?
+    ensure(ba_arr(pick,"options").length() >= 1,"empty pick")?
+    ba_eq(ba_get(pick,"otherStations"),jb(false),"pick stations")?
+    ba_read_limit(g,world,"cold.pick."+suffix,d.count.bytes,[96,216,240][scale])?
+    ensure_eq_int(d.core.overview_cache.overviews_read,0,"pick full reads")?
+    ensure_eq_int(d.core.overview_cache.model_slim_reads,1,"pick model cuts")?
+    ba_cold_profiles(d)?
+    let nc = d.value([631,632,633][scale],jobj([("topic",js("newChat")),("scope",js("ws"))]))?
+    ensure(ba_arr(nc,"stations").length() >= 1 && !(ba_get(nc,"model") is base_codec::Json::Null),"empty newChat")?
+    ba_read_limit(g,world,"cold.newChat."+suffix,d.count.bytes,[96,216,240][scale])?
+    let nc_slim = d.core.overview_cache.model_slim_reads
+    let nc_models = d.core.choose.models_runs
+    ensure_eq_int(d.core.overview_cache.overviews_read,0,"newChat full reads")?
+    ensure(nc_slim >= 1,"newChat model cuts")?
+    ensure(nc_models >= 1,"newChat model runs")?
+    let pick2 = d.value([634,635,636][scale],jobj([("topic",js("pick")),("station",js(d.core.station)),("of",js("new"))]))?
+    ensure(ba_arr(pick2,"options").length() >= 1,"empty pick after newChat")?
+    ba_read_limit(g,world,"warm.pickAfterNewChat."+suffix,d.count.bytes,[16,40,48][scale])?
+    ensure_eq_int(d.core.overview_cache.overviews_read,0,"newChat->pick full reads")?
+    ensure_eq_int(d.core.overview_cache.model_slim_reads,nc_slim,"newChat->pick model cuts")?
+    ensure_eq_int(d.core.choose.models_runs,nc_models,"newChat->pick model runs")?
+    if scale == 0 { ba_profile_ticks(d)? }
+    d.close()
+  }
+  Ok(())
+}

@@ -816,6 +816,19 @@ fn ldm_step(name : String, run : () -> Result[Unit, String]) -> Result[Unit, Str
   res
 }
 
+fn test_linux_desktop_media_portal_only(w : World, base : String) -> Result[Unit, String] {
+  if station_sys::os_name() != "linux" { return Ok(()) }
+  ldm_step("portal subprocess", fn() -> Result[Unit, String] { test_linux_portal_subprocess_e2e(w, base) })
+}
+
+fn test_linux_desktop_media_rest_only(w : World, base : String) -> Result[Unit, String] {
+  if station_sys::os_name() != "linux" { return Ok(()) }
+  ldm_step("session discovery", fn() -> Result[Unit, String] { test_linux_session_discovery_and_native_fallback_e2e(w, base) })?
+  ldm_step("screen tools", fn() -> Result[Unit, String] { test_linux_screen_tools_e2e_all(w, base) })?
+  ldm_step("mic subprocess", fn() -> Result[Unit, String] { test_linux_mic_subprocess_e2e(w, base) })?
+  Ok(())
+}
+
 fn test_linux_desktop_media_e2e_all(w : World, base : String) -> Result[Unit, String] {
   if station_sys::os_name() != "linux" { return Ok(()) }
   ldm_step("portal subprocess", fn() -> Result[Unit, String] { test_linux_portal_subprocess_e2e(w, base) })?

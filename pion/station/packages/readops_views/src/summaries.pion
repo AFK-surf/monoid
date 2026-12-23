@@ -120,6 +120,27 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
     }
     _ => ()
   }
+  match readops_core::field(r, "compaction_times") {
+    base_codec::Json::Str(s) =>
+    if s.length() > 0 {
+      match base_codec::json_parse(s) {
+        Ok(base_codec::Json::Arr(items)) => {
+          let nums : Array[base_codec::Json] = []
+          for item in items {
+            match item {
+              base_codec::Json::Num(_, _) => nums.push(item)
+              _ => ()
+            }
+          }
+          if nums.length() > 0 {
+            v.push(("compactionTimes", base_codec::json_arr(nums)))
+          }
+        }
+        _ => ()
+      }
+    }
+    _ => ()
+  }
   v.push(
     ("running", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "running"), base_codec::json_num(1.0)))),
   )
@@ -152,6 +173,7 @@ pub struct Lists {
   pub watches : Map[String, base_codec::Json]
   pub lengths : Map[String, base_codec::Json]
   pub usages : Map[String, base_codec::Json]
+  pub station_auto : Map[String, Bool]
 }
 
 fn str_array_to_json(xs : Array[String]) -> Array[base_codec::Json] {
@@ -171,10 +193,7 @@ fn session_stats(
   if keys.length() == 0 {
     return Ok(out)
   }
-  let rows = match db.all(
-    SESSION_STATS_SQL + " WHERE s.key IN (SELECT value FROM json_each(?))",
-    [readops_core::ids_json(str_array_to_json(keys))],
-  ) {
+  let rows = match db.all(SESSION_STATS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }
@@ -243,12 +262,41 @@ fn participants_of(
   }
   let firsts : Map[String, Map[String, Double]] = Map::new()
   let order : Array[String] = []
-  let rows = match db.all(
-    "SELECT ts.session, ts.connect, t.id, t.surface FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session IN (SELECT value FROM json_each(?))",
-    [readops_core::ids_json(str_array_to_json(keys))],
-  ) {
+  let rows = match db.all(SESSION_THREADS_OF_SQL, [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
+  // Every thread's people at once (one statement, not one a thread: a thread several sessions share is read once),
+  // each thread's in the order its own PEOPLE_AT read gives (thread_people's key: author).
+  let people_of : Map[String, Array[Map[String, base_codec::Json]]] = Map::new()
+  let thread_ids : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    let id = readops_core::field(rows[i], "id")
+    let id_key = sql_db::stringify_json(id)
+    if !people_of.contains(id_key) {
+      people_of.set(id_key, [])
+      thread_ids.push(id)
+    }
+  }
+  if thread_ids.length() == 1 {
+    // (one thread, as a session's summary has: its PEOPLE_AT alone, without json_each)
+    let one_people = match db.all(PEOPLE_AT_SQL, [thread_ids[0]]) {
+      Ok(ps) => ps
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    people_of.set(sql_db::stringify_json(thread_ids[0]), one_people)
+  } else if thread_ids.length() > 1 {
+    let all_people = match db.all(PEOPLE_AT_THREADS_SQL, [readops_core::ids_json(thread_ids)]) {
+      Ok(ps) => ps
+      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    }
+    for i in 0..<all_people.length() {
+      let a = all_people[i]
+      match people_of.get(sql_db::stringify_json(readops_core::field(a, "thread"))) {
+        Some(list) => list.push(a)
+        None => ()
+      }
+    }
   }
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -262,9 +310,9 @@ fn participants_of(
         m
       }
     }
-    let people_rows = match db.all(PEOPLE_AT_SQL, [readops_core::field(r, "id")]) {
-      Ok(ps) => ps
-      Err(e) => return Err(readops_core::ReadError::Sql(e))
+    let people_rows = match people_of.get(sql_db::stringify_json(readops_core::field(r, "id"))) {
+      Some(ps) => ps
+      None => []
     }
     let is_chat = readops_chats::mb_json_eq(readops_core::field(r, "surface"), base_codec::json_str("chat"))
     let conn_str = readops_core::js_text(readops_core::field(r, "connect"))
@@ -328,8 +376,8 @@ fn lengths_and_usages(
   if keys.length() == 0 {
     return (lengths, usages)
   }
-  let list = [readops_core::ids_json(str_array_to_json(keys))]
-  match db.all("SELECT session, n FROM transcript_lengths WHERE session IN (SELECT value FROM json_each(?))", list) {
+  let list = [readops_core::key_set_json(keys)]
+  match db.all(TRANSCRIPT_LENGTHS_OF_SQL, list) {
     Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]
@@ -344,12 +392,8 @@ fn lengths_and_usages(
       Ok(b) => b
       Err(_) => return None
     }
-    let source = if incremental {
-      "session_usage u JOIN usage_totals_source_sessions c ON c.session = u.session AND c.done = 1"
-    } else {
-      "session_usage u"
-    }
-    let rows = match db.all("SELECT u.session, u.usage FROM " + source + " WHERE u.session IN (SELECT value FROM json_each(?))", list) {
+    let usage_sql = if incremental { SESSION_USAGE_COUNTED_OF_SQL } else { SESSION_USAGE_OF_SQL }
+    let rows = match db.all(usage_sql, list) {
       Ok(rs) => rs
       Err(_) => return None
     }
@@ -380,6 +424,77 @@ fn lengths_and_usages(
   (lengths, usages)
 }
 
+fn station_auto_bare(s : String) -> String {
+  let t = s.trim()
+  let mut at = 0
+  for i in 0..<t.length() {
+    if t.code_unit_at(i) == 47 { at = i + 1 }
+  }
+  t.slice(at, t.length())
+}
+
+fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if keys.length() == 0 {
+    return out
+  }
+  let has_table = match db.has_schema("table", "session_stations") {
+    Ok(b) => b
+    Err(_) => false
+  }
+  if !has_table {
+    return out
+  }
+  for i in 0..<keys.length() {
+    out.set(keys[i], false)
+  }
+  match db.all(SESSION_STATIONS_OF_SQL, [readops_core::key_set_json(keys)]) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        let k = readops_core::js_text(readops_core::field(r, "key"))
+        let sk = if k != "" { k } else { readops_core::js_text(readops_core::field(r, "session")) }
+        if sk == "" { continue }
+        let auto_on = match readops_core::field(r, "auto") {
+          base_codec::Json::Num(n, _) => n != 0.0
+          _ => false
+        }
+        if auto_on {
+          out.set(sk, true)
+          continue
+        }
+        let mut distinct = 0
+        let seen : Map[String, Bool] = Map::new()
+        match readops_core::field(r, "stations") {
+          base_codec::Json::Str(raw) if raw != "" => {
+            match js_json::parse(raw) {
+              Ok(js_json::JValue::Arr(xs)) => {
+                for j in 0..<xs.length() {
+                  match xs[j] {
+                    js_json::JValue::Str(s) => {
+                      let id = station_auto_bare(js_json::sanitize_str(s))
+                      if id != "" && !seen.contains(id) {
+                        seen.set(id, true)
+                        distinct = distinct + 1
+                      }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        out.set(sk, distinct >= 2)
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
 pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_core::ReadError] {
   let bindings = match list_bindings(db, keys) {
     Ok(b) => b
@@ -398,6 +513,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     Err(e) => return Err(e)
   }
   let (lengths, usages) = lengths_and_usages(db, keys)
+  let station_auto = station_autos_of(db, keys)
   Ok(Lists::{
     stats: stats,
     bindings: bindings,
@@ -405,6 +521,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     watches: watches,
     lengths: lengths,
     usages: usages,
+    station_auto: station_auto,
   })
 }
 
@@ -420,6 +537,24 @@ pub fn summary_with(
     Ok(None) => return Err(readops_core::refused_coded(404, "unknown session " + key, "station.refused.chat.gone"))
     Err(e) => return Err(e)
   }
+  match readops_core::field(row, "compactions") {
+    base_codec::Json::Num(n, _) if n > 0.0 =>
+    match db.first("SELECT times FROM session_compactions WHERE session = ?1", [base_codec::json_str(key)]) {
+      Ok(Some(cr)) => row.set("compaction_times", sql_db::row_val(cr, "times"))
+      _ => ()
+    }
+    _ => ()
+  }
+  summary_with_row(known, key, row, l)
+}
+
+/// `summary_with` of a session whose row (every column of `sessions`) was read already, as the session list's are.
+fn summary_with_row(
+  known : readops_core::Known,
+  key : String,
+  row : Map[String, base_codec::Json],
+  l : Lists,
+) -> Result[base_codec::Json, readops_core::ReadError] {
   let v = summary_session_json(row)
   let bound = match l.bindings.get(key) {
     Some(bs) => bs
@@ -474,9 +609,9 @@ pub fn summary_with(
   let rt = readops_core::field(row, "runtime")
   let ctx_actions = if readops_chats::mb_json_eq(rt, base_codec::json_str("claude")) ||
   readops_chats::mb_json_eq(rt, base_codec::json_str("codex")) {
-    base_codec::json_arr([base_codec::json_str("compact"), base_codec::json_str("clear")])
+    base_codec::json_arr([base_codec::json_str("compact"), base_codec::json_str("clear"), base_codec::json_str("afresh")])
   } else {
-    base_codec::json_arr([base_codec::json_str("clear")])
+    base_codec::json_arr([base_codec::json_str("clear"), base_codec::json_str("afresh")])
   }
   readops_chats::obj_set(v, "contextActions", ctx_actions)
   match l.watches.get(key) {
@@ -489,6 +624,15 @@ pub fn summary_with(
   }
   match l.usages.get(key) {
     Some(u) => readops_chats::obj_set(v, "usage", u)
+    None => ()
+  }
+  match l.station_auto.get(key) {
+    Some(auto_ok) => {
+      let conn = readops_core::js_text(readops_core::field(row, "connect"))
+      if conn == "chat" || conn == "stillfail" || conn == "ember" {
+        readops_chats::obj_set(v, "stationAuto", base_codec::json_bool(auto_ok))
+      }
+    }
     None => ()
   }
   Ok(base_codec::json_obj(v))
@@ -636,16 +780,40 @@ pub fn session_list(
     }
   }
   let keys : Array[String] = []
+  let compacted_keys : Array[String] = []
   for i in 0..<rows.length() {
-    keys.push(readops_core::js_text(readops_core::field(rows[i], "key")))
+    let k = readops_core::js_text(readops_core::field(rows[i], "key"))
+    keys.push(k)
+    match readops_core::field(rows[i], "compactions") {
+      base_codec::Json::Num(n, _) if n > 0.0 => compacted_keys.push(k)
+      _ => ()
+    }
+  }
+  if compacted_keys.length() > 0 {
+    match db.all(SESSION_COMPACTIONS_OF_SQL, [readops_core::key_set_json(compacted_keys)]) {
+      Ok(crows) => {
+        let cmap : Map[String, base_codec::Json] = Map::new()
+        for cr in crows {
+          cmap.set(readops_core::js_text(sql_db::row_val(cr, "session")), sql_db::row_val(cr, "times"))
+        }
+        for i in 0..<rows.length() {
+          match cmap.get(keys[i]) {
+            Some(ts) => rows[i].set("compaction_times", ts)
+            None => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
   }
   let l = match lists_of(db, keys) {
     Ok(v) => v
     Err(e) => return Err(e)
   }
   let out : Array[base_codec::Json] = []
+  // (each listed row is its session's whole `sessions` row: SELECT * or s.*, so no read again by its key)
   for i in 0..<keys.length() {
-    match summary_with(db, known, keys[i], l) {
+    match summary_with_row(known, keys[i], rows[i], l) {
       Ok(item) => out.push(item)
       Err(e) => return Err(e)
     }

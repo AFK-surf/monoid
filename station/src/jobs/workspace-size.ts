@@ -40,15 +40,65 @@ export const SESSIONS_AT_WORK = atWork(`EXISTS (SELECT 1 FROM active_watch_jobs 
 /// The same on a store whose running jobs' lookup is still being prepared (store/active-jobs-upgrade.ts).
 export const SESSIONS_AT_WORK_BEFORE_UPGRADE = atWork("EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')");
 
+/// Whether SESSIONS_AT_WORK_CANDIDATES answers as SESSIONS_AT_WORK does, and cheaply: both waits' lookups filled
+/// (store/recover-waits.ts: `session_awake_deadlines` holds then every live session not running whose latest turn ended
+/// waiting), and few running jobs, running sessions and open turns (an unrelated many fall back, as the bounded tests
+/// read: never reading them through).
+export const SESSIONS_AT_WORK_FAST_READY = `SELECT
+  (SELECT complete FROM session_recover_wait_meta WHERE id = 1) = 1 AS rw_ready,
+  (SELECT complete FROM session_awake_wait_meta WHERE id = 1) = 1 AS aw_ready,
+  NOT EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session LIMIT 1 OFFSET 32) AS watch_small,
+  NOT EXISTS (SELECT 1 FROM active_other_jobs LIMIT 1 OFFSET 32) AS other_small,
+  NOT EXISTS (SELECT 1 FROM sessions INDEXED BY sessions_running WHERE running = 1 LIMIT 1 OFFSET 64) AS run_small,
+  NOT EXISTS (SELECT 1 FROM turns INDEXED BY turns_ended WHERE ended_at IS NULL LIMIT 1 OFFSET 64) AS open_small`;
+/// SESSIONS_AT_WORK read from the sessions that may be at work rather than from every session shown: those running,
+/// `?1`, those with a running job, those waiting (an ended turn's by `session_awake_deadlines`, an open one's by
+/// `turns_ended`), each checked as SESSIONS_AT_WORK checks it; then those of them among the latest `?2 + 1` shown, by
+/// the `?2 + 1`th shown sought once from the oldest of them up (`sessions_live`). Read only where
+/// SESSIONS_AT_WORK_FAST_READY says all its marks.
+export const SESSIONS_AT_WORK_CANDIDATES = `WITH cand(key) AS (
+  SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1
+  UNION SELECT value FROM json_each(?1)
+  UNION SELECT session FROM active_watch_jobs INDEXED BY active_watch_jobs_session
+  UNION SELECT session FROM active_other_jobs
+  UNION SELECT session FROM session_awake_deadlines
+  UNION SELECT t.session_key FROM turns t INDEXED BY turns_ended
+    WHERE t.ended_at IS NULL AND t.declared = 'waiting'
+      AND t.rowid = (SELECT t2.rowid FROM turns t2 INDEXED BY turns_by_session
+        WHERE t2.session_key = t.session_key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)
+), hit AS MATERIALIZED (
+  SELECT s.rowid AS rid, s.key, s.workspace, s.last_active_at AS at FROM cand c CROSS JOIN sessions s ON s.key = c.key
+  WHERE s.archived_at IS NULL AND (s.running = 1 OR s.key IN (SELECT value FROM json_each(?1))
+    OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)
+    OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)
+    OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting')
+), edge AS MATERIALIZED (SELECT at, rid FROM hit ORDER BY at, rid LIMIT 1
+), bound AS MATERIALIZED (
+  SELECT last_active_at AS at, rowid AS rid FROM sessions INDEXED BY sessions_live
+  WHERE archived_at IS NULL AND (last_active_at, rowid) >= (SELECT at, rid FROM edge)
+  ORDER BY last_active_at DESC, rowid DESC LIMIT 1 OFFSET ?2
+)
+SELECT h.key, h.workspace FROM hit h WHERE NOT EXISTS (SELECT 1 FROM bound b WHERE (h.at, h.rid) < (b.at, b.rid))
+ORDER BY h.at DESC, h.rid DESC`;
+
+const missingSchema = (error: unknown) => /no such (table|index): /.test(error instanceof Error ? error.message : "");
+
 /// The sessions whose workspaces are measured this round: those at work (SESSIONS_AT_WORK); `processes`, those whose
 /// process runs now.
 export function workspaceSessionsToMeasure(db: DatabaseSync, processes: readonly string[], most = MEASURED_MOST): { key: string; workspace: string }[] {
-  const args = [JSON.stringify(processes), most];
-  let rows: unknown[];
-  try { rows = db.prepare(SESSIONS_AT_WORK).all(...args); }
-  catch (error) {
-    if (!/no such table: active_(watch|other)_jobs/.test(error instanceof Error ? error.message : "")) throw error;
-    rows = db.prepare(SESSIONS_AT_WORK_BEFORE_UPGRADE).all(...args);
+  if (most <= 0) return [];
+  const asked = JSON.stringify(processes);
+  let rows: unknown[] | undefined;
+  try {
+    const ready = db.prepare(SESSIONS_AT_WORK_FAST_READY).get() as Record<string, unknown> | undefined;
+    if (ready !== undefined && Object.values(ready).every((v) => v === 1)) rows = db.prepare(SESSIONS_AT_WORK_CANDIDATES).all(asked, most - 1);
+  } catch (error) { if (!missingSchema(error)) throw error; }
+  if (rows === undefined) {
+    try { rows = db.prepare(SESSIONS_AT_WORK).all(asked, most); }
+    catch (error) {
+      if (!/no such table: active_(watch|other)_jobs/.test(error instanceof Error ? error.message : "")) throw error;
+      rows = db.prepare(SESSIONS_AT_WORK_BEFORE_UPGRADE).all(asked, most);
+    }
   }
   return rows.map((r) => ({ key: (r as { key: string }).key, workspace: (r as { workspace: string }).workspace }));
 }

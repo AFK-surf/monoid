@@ -1,0 +1,453 @@
+import "base_codec"
+import "form"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_rules_bridge"
+
+// Regression tests for #14896: a full-function Pion station (`m.rig == None`) whose moved workspace lock is pinned
+// with no person chains or statement bodies yet (`waiting_for_lock == true`) must admit control-plane roster peers
+// (including peers added after the move) strictly for head-only `lock.person.*` / `lock.bodies.*` bootstrap sync,
+// promote staged logs as bodies arrive, exclude in-force removed peers once `!eff.waiting && syncing_moved`, and
+// refuse all non-bootstrap methods, bytes, non-roster outsiders, and cross-workspace peers.
+
+fn fsb_send(
+  p : Plane,
+  peer : String,
+  ws : String,
+  req : base_codec::Json,
+  now : Int64,
+  secs : Int64,
+  outsider : Bool = false,
+  has_bytes : Bool = false,
+) -> Result[base_codec::Json, String] {
+  let encoded = match station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: ws, request: req, has_bytes: has_bytes }, true) {
+    Ok(b) => b.to_string()
+    Err(e) => return Err("encode failed: " + e)
+  }
+  let trimmed = if encoded.ends_with("\n") { encoded.slice(0, encoded.length() - 1) } else { encoded }
+  let head_json = match base_codec::json_parse(trimmed) {
+    Ok(j) => j
+    Err(e) => return Err("head parse failed: " + e)
+  }
+  let mut reply_bytes : Option[Bytes] = None
+  let saved_tap = p.gate.shell_tap
+  p.gate.shell_tap = Some(fn(op : String, _args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "istream.write" { reply_bytes = bytes }
+  })
+  let recv = Plane::{ ..p, front: None }
+  let in_q = exchange_for(peer, "", Bytes::new(0), None, None, None, 10L, Read, now + ANSWER_MS)
+  in_q.stream = 11L
+  in_q.outsider = outsider
+  recv.request_head(in_q, head_json, now, secs)
+  let _ = p.net.active.remove(recv.serial)
+  p.gate.shell_tap = saved_tap
+  match reply_bytes {
+    Some(raw) => {
+      let s = raw.to_string()
+      let line = if s.ends_with("\n") { s.slice(0, s.length() - 1) } else { s }
+      match base_codec::json_parse(line) {
+        Ok(j) => match base_codec::json_get(j, "error") {
+          Some(Str(e)) => Err(e)
+          _ => Ok(base_codec::json_get(j, "result").unwrap_or(base_codec::json_null()))
+        }
+        Err(e) => Err("reply parse failed: " + e)
+      }
+    }
+    None => Err("no reply from request_head")
+  }
+}
+
+fn fsb_accept_outsider(p : Plane, conn : Int64, peer : String, now : Int64, secs : Int64) -> Bool {
+  match p.front {
+    Some(front) => {
+      front.remotes.set(conn, peer)
+      front.alpns.set(conn, station_mesh::PEER_BYTES_ALPN)
+    }
+    None => panic("fsb_accept_outsider requires front")
+  }
+  p.accepted(conn, now, secs)
+  let out = match p.net.pool.inbound.get(conn) {
+    Some(ic) => ic.outsider
+    None => panic("accepted connection missing from pool.inbound")
+  }
+  p.pool_inbound_closed(conn, "test cleanup")
+  out
+}
+
+fn fsb_answered_check(p : Plane, token : Int64, ws : String, peer : String, now : Int64) -> Result[PeerAnswer, String] {
+  let q = exchange_for(peer, ws, Bytes::new(0), None, None, None, 20L, Handle, now + ANSWER_MS)
+  q.stream = 21L
+  q.bootstrap_peer = true
+  q.allow_rig = false
+  q.outside = false
+  let mut reply_bytes : Option[Bytes] = None
+  let saved_tap = p.gate.shell_tap
+  p.gate.shell_tap = Some(fn(op : String, _args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "istream.write" { reply_bytes = bytes }
+  })
+  let recv = Plane::{ ..p, front: None }
+  recv.net.waiting.set(token, q)
+  recv.answered(token, Ok(PeerAnswer::of(base_codec::json_str("ok"), None)))
+  let _ = p.net.waiting.remove(token)
+  let _ = p.net.active.remove(recv.serial)
+  p.gate.shell_tap = saved_tap
+  match reply_bytes {
+    Some(raw) => {
+      let s = raw.to_string()
+      let line = if s.ends_with("\n") { s.slice(0, s.length() - 1) } else { s }
+      match base_codec::json_parse(line) {
+        Ok(j) => match base_codec::json_get(j, "error") {
+          Some(Str(e)) => Err(e)
+          _ => Ok(PeerAnswer::of(base_codec::json_get(j, "result").unwrap_or(base_codec::json_null()), None))
+        }
+        Err(e) => Err("reply parse failed: " + e)
+      }
+    }
+    None => Err("no reply from answered")
+  }
+}
+
+fn fsb_assert_denied(p : Plane, peer : String, ws : String, req : base_codec::Json, now : Int64, secs : Int64, label : String, has_bytes : Bool = false) -> Unit {
+  match fsb_send(p, peer, ws, req, now, secs, has_bytes=has_bytes) {
+    Err(e) => debug_assert(e == "peer not admitted", label + ": expected peer not admitted, got " + e)
+    Ok(v) => panic(label + ": expected refusal, got " + base_codec::json_stringify(v))
+  }
+}
+
+fn fsb_person_head_hash(store : station_cloud::CloudStore, genesis : String) -> String {
+  for kv in store.person_chains {
+    if kv.0 == genesis && kv.1.length() > 0 {
+      return station_cloud::hash_of_entry(kv.1[kv.1.length() - 1])
+    }
+  }
+  ""
+}
+
+fn fsb_peers_json(ids : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<ids.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("{\"id\":\"" + ids[i] + "\",\"name\":\"s" + i.to_string() + "\",\"ips\":[]}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+fn fsb_run_scenario(joined : Bool, seed_base : Int) -> Unit {
+  let ws_home = if joined { "ws-fsb-home-" + seed_base.to_string() } else { "ws-fsb-moved-" + seed_base.to_string() }
+  let ws = if joined { "ws-fsb-joined-" + seed_base.to_string() } else { ws_home }
+  let ws_opt : Option[String] = if joined { Some(ws) } else { None }
+
+  let st_a = lp_pub_hex(lp_seed(seed_base + 1))
+  let st_b_tag = seed_base + 2
+  let st_b = lp_pub_hex(lp_seed(st_b_tag))
+  let st_r = lp_pub_hex(lp_seed(seed_base + 3))
+  let st_new = lp_pub_hex(lp_seed(seed_base + 4))
+  let st_out = lp_pub_hex(lp_seed(seed_base + 5))
+  let st_home_only = lp_pub_hex(lp_seed(seed_base + 6))
+
+  let alice_s = lp_seed(seed_base + 10)
+  let bob_s = lp_seed(seed_base + 11)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+
+  // Pre-move genesis lists only [st_a, st_r]; st_b and st_new are added after the move.
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin")],
+    [lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk), lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk)],
+    [st_a, st_r],
+    alice_s,
+  )
+  let gh = station_cloud::hash_of_entry(g)
+  let a_gen = lp_person_genesis("alice", alice_s, "alice")
+  let b_gen = lp_person_genesis("bob", bob_s, "bob")
+  let a_root = station_cloud::hash_of_entry(a_gen)
+  let b_root = station_cloud::hash_of_entry(b_gen)
+  let mv = lrp_moved(ws, gh, a_root, alice_s)
+
+  let (ae1, ab1) = lp_person_say("alice", alice_s, a_gen, a_gen, 1L, ws, "open", [
+    ("origins", form::Json::Arr([form::Json::Str("https://stillfail.test")])),
+    ("rp_id", form::Json::Str("stillfail.test")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("email", form::Json::Str("alice@example.com")),
+  ], None, "01010101010101010101010101010101")
+  let ab1_h = station_rules_bridge::body_hash(ab1).unwrap_or("")
+  let (ae2, ab2) = lp_person_say("alice", alice_s, a_gen, ae1, 2L, ws, "member", [
+    ("sub", form::Json::Str("bob")),
+    ("email", form::Json::Str("bob@example.com")),
+    ("lock", form::Json::Str(b_root)),
+    ("role", form::Json::Str("admin")),
+  ], Some(ab1_h), "02020202020202020202020202020202")
+  let ab2_h = station_rules_bridge::body_hash(ab2).unwrap_or("")
+  let (ae3, ab3) = lp_person_say("alice", alice_s, a_gen, ae2, 3L, ws, "station", [
+    ("key", form::Json::Str(st_a)),
+  ], Some(ab2_h), "03030303030303030303030303030303")
+  let ab3_h = station_rules_bridge::body_hash(ab3).unwrap_or("")
+  let (ae4, ab4) = lp_person_say("alice", alice_s, a_gen, ae3, 4L, ws, "station", [
+    ("key", form::Json::Str(st_b)),
+  ], Some(ab3_h), "04040404040404040404040404040404")
+  let ab4_h = station_rules_bridge::body_hash(ab4).unwrap_or("")
+  let (ae5, ab5) = lp_person_say("alice", alice_s, a_gen, ae4, 5L, ws, "station", [
+    ("key", form::Json::Str(st_r)),
+  ], Some(ab4_h), "05050505050505050505050505050505")
+  let ab5_h = station_rules_bridge::body_hash(ab5).unwrap_or("")
+  let (ae6, ab6) = lp_person_say("alice", alice_s, a_gen, ae5, 6L, ws, "station.remove", [
+    ("key", form::Json::Str(st_r)),
+    ("cancels", form::Json::Arr([form::Json::Str(ab5_h)])),
+  ], Some(ab5_h), "06060606060606060606060606060606")
+
+  // Conflicting seq=1 entry on alice's log to verify fork=false during bootstrap.
+  let (ae1_alt, _) = lp_person_say("alice", alice_s, a_gen, a_gen, 1L, ws, "open", [
+    ("origins", form::Json::Arr([form::Json::Str("https://alt.stillfail.test")])),
+    ("rp_id", form::Json::Str("alt.stillfail.test")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("email", form::Json::Str("alice@example.com")),
+  ], None, "99999999999999999999999999999999")
+
+  // Admin bob adds post-move station st_new. While bob's body bb1 is absent, alice's chain is complete
+  // (`eff.waiting == false`) yet `syncing_moved == true`, exercising in-force removal exclusion.
+  let (be1, bb1) = lp_person_say("bob", bob_s, b_gen, b_gen, 1L, ws, "station", [
+    ("key", form::Json::Str(st_new)),
+  ], None, "07070707070707070707070707070707")
+
+  let ws_peers = fsb_peers_json([st_b, st_a, st_r, st_new])
+  let fs = FaultFs::new()
+  let cloud_json = if joined {
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_b + "\",\"workspace\":\"" + ws_home + "\",\"workspace_name\":\"Home\",\"name\":\"b\"," +
+    "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":" + fsb_peers_json([st_b, st_home_only]) + ",\"revocations\":[]," +
+    "\"joined\":[{\"workspace\":\"" + ws + "\",\"workspace_name\":\"Joined\",\"name\":\"b\",\"locked\":true,\"grant_keys\":{\"keys\":[]},\"peers\":" + ws_peers + ",\"revocations\":[]}]}"
+  } else {
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_b + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"Team\",\"name\":\"b\"," +
+    "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":" + ws_peers + ",\"revocations\":[]}"
+  }
+  fs.files.set("/b/mesh/cloud.json", cloud_json)
+  let store_b = station_cloud::CloudStore::open("/b", fs.as_fs())
+  store_b.peers_current = true
+  match store_b.keep_lock([g, mv], Some(1700000100.0), ws=ws_opt, fork=false) {
+    Ok(_) => ()
+    Err(e) => panic("keep_lock failed: " + e)
+  }
+  let b = lo_plane(store_b, st_b_tag, st_b, true)
+  let secs = 1800000000L
+  let now = secs * 1000L
+  let mode = if joined { "joined" } else { "home" }
+
+  debug_assert(store_b.rig_in(ws).is_none(), mode + ": B is a full station")
+  debug_assert(waiting_for_lock(store_b, ws, secs), mode + ": B starts waiting_for_lock")
+  debug_assert(store_b.syncing_moved(secs.to_double(), ws=ws_opt), mode + ": B starts syncing_moved")
+  debug_assert(store_b.person_chains.length() == 0, mode + ": B starts with no person chains")
+
+  // 1. Inbound accept admits post-move roster peer st_new (not outsider) and rejects st_out (outsider).
+  if fsb_accept_outsider(b, 101L, st_new, now, secs) {
+    let why = match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs, outsider=true) {
+      Err(e) => e
+      Ok(v) => base_codec::json_stringify(v)
+    }
+    panic(mode + ": st_new rejected as outsider -> " + why + " (waiting_for_lock=" + waiting_for_lock(store_b, ws, secs).to_string() + ")")
+  }
+  debug_assert(fsb_accept_outsider(b, 102L, st_out, now, secs), mode + ": st_out rejected as outsider")
+  if joined {
+    debug_assert(!fsb_accept_outsider(b, 103L, st_home_only, now, secs), mode + ": st_home_only accepted for home ws")
+    fsb_assert_denied(b, st_home_only, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs, mode + ": cross-workspace peer denied")
+  }
+
+  // 2. exchange_admitted, still_admitted (via Plane::answered), and peer_exchanges_check keep st_new alive without allow_rig.
+  let q_boot = exchange_for(st_new, ws, Bytes::new(0), None, None, None, 30L, AcceptStream, now + ANSWER_MS, method="lock.person.offer")
+  q_boot.bootstrap_peer = true
+  q_boot.allow_rig = false
+  debug_assert(exchange_admitted(store_b, st_b, q_boot, secs), mode + ": exchange_admitted admits waiting full-station bootstrap peer")
+  debug_assert(fsb_answered_check(b, -9001L, ws, st_new, now) is Ok(_), mode + ": Plane::answered admits waiting full-station bootstrap peer")
+  let q_keep = exchange_for(st_new, "", Bytes::new(0), None, None, None, 31L, AcceptStream, now + ANSWER_MS)
+  q_keep.call_id = 9002L
+  b.net.active.set(9002L, q_keep)
+  b.peer_exchanges_check(secs)
+  debug_assert(b.net.active.contains(9002L), mode + ": peer_exchanges_check keeps waiting bootstrap AcceptStream alive")
+  let _ = b.net.active.remove(9002L)
+
+  // Accept st_r while waiting_for_lock == true (in pre-move roster and not yet removed); keep conn open to verify
+  // pool_check_revocations evicts it once !eff.waiting && moved_out_of detects station.remove(st_r).
+  match b.front {
+    Some(front) => {
+      front.remotes.set(109L, st_r)
+      front.alpns.set(109L, station_mesh::PEER_BYTES_ALPN)
+    }
+    None => panic("missing front")
+  }
+  b.accepted(109L, now, secs)
+  debug_assert(match b.net.pool.inbound.get(109L) { Some(ic) => !ic.outsider; None => false }, mode + ": st_r accepted while waiting")
+  let q_off_new = exchange_for(st_new, ws, Bytes::new(0), None, None, None, 33L, Read, now + ANSWER_MS, method="lock.person.offer")
+  q_off_new.call_id = 9004L
+  q_off_new.bootstrap_peer = true
+  q_off_new.allow_lock_off = true
+  b.net.active.set(9004L, q_off_new)
+  let q_off_removed = exchange_for(st_r, ws, Bytes::new(0), None, None, None, 34L, Read, now + ANSWER_MS, method="lock.person.offer")
+  q_off_removed.call_id = 9005L
+  q_off_removed.bootstrap_peer = true
+  q_off_removed.allow_lock_off = true
+  b.net.active.set(9005L, q_off_removed)
+  b.peer_exchanges_check(secs)
+  debug_assert(b.net.pool.inbound.contains(109L), mode + ": st_r inbound conn kept while waiting")
+  debug_assert(b.net.active.contains(9004L) && b.net.active.contains(9005L), mode + ": allow_lock_off bootstrap exchanges kept while waiting")
+
+  // 3. Adversarial method refusals during full-station waiting bootstrap (including rig.added/rig.proof and bytes).
+  let q_rig_on_full = exchange_for(st_new, ws, Bytes::new(0), None, None, None, 35L, AcceptStream, now + ANSWER_MS, method="rig.added")
+  q_rig_on_full.bootstrap_peer = true
+  q_rig_on_full.allow_rig = true
+  debug_assert(!exchange_admitted(store_b, st_b, q_rig_on_full, secs), mode + ": exchange_admitted denies rig.added on full station")
+  for m in ["describe", "task.list", "lock.kept", "lock.offer", "lock.get", "lock.head", "lock.person.get", "lock.bodies.get", "rig.added", "rig.proof"] {
+    fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str(m))]), now, secs, mode + ": " + m)
+  }
+  fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.offer")), ("genesis", base_codec::json_str(a_root)), ("entries", base_codec::json_arr([]))]), now, secs, mode + ": has_bytes", has_bytes=true)
+  fsb_assert_denied(b, st_out, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs, mode + ": outsider lock.person.kept")
+
+  // 4. Full bootstrap sequence via request_head from post-move peer st_new.
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == "{\"logs\":{}}", mode + ": waiting kept reveals nothing")
+    Err(e) => panic(mode + ": waiting lock.person.kept failed: " + e)
+  }
+
+  // Stage unbound admin log bob first; it must stay aside until alice's member body binds bob.
+  let bob_raw = [station_rules_bridge::form_to_base(b_gen), station_rules_bridge::form_to_base(be1)]
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.offer")), ("genesis", base_codec::json_str(b_root)), ("entries", base_codec::json_arr(bob_raw))]), now, secs) {
+    Ok(v) => debug_assert(station_common::json_int_field(v, "taken") == Some(0), mode + ": unbound bob staged with taken=0")
+    Err(e) => panic(mode + ": bob offer failed: " + e)
+  }
+  debug_assert(store_b.person_chains.length() == 0, mode + ": unbound bob not inserted into person_chains")
+  debug_assert(match store_b.bootstrap_staged_logs.get(ws) { Some(m) => m.contains(b_root); None => false }, mode + ": unbound bob staged")
+
+  // Deliver alice's root log.
+  let alice_raw : Array[base_codec::Json] = []
+  for e in [a_gen, ae1, ae2, ae3, ae4, ae5, ae6] { alice_raw.push(station_rules_bridge::form_to_base(e)) }
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.offer")), ("genesis", base_codec::json_str(a_root)), ("entries", base_codec::json_arr(alice_raw))]), now, secs) {
+    Ok(v) => debug_assert(station_common::json_int_field(v, "taken").unwrap_or(0) > 0, mode + ": alice root log accepted")
+    Err(e) => panic(mode + ": alice offer failed: " + e)
+  }
+  let alice_head_before = fsb_person_head_hash(store_b, a_root)
+  debug_assert(alice_head_before == station_cloud::hash_of_entry(ae6), mode + ": alice head at ae6")
+
+  // Attempt fork switch on alice's log while bootstrapping (fork: false).
+  let fork_raw = [station_rules_bridge::form_to_base(a_gen), station_rules_bridge::form_to_base(ae1_alt)]
+  let _ = fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.offer")), ("genesis", base_codec::json_str(a_root)), ("entries", base_codec::json_arr(fork_raw))]), now, secs)
+  debug_assert(fsb_person_head_hash(store_b, a_root) == alice_head_before, mode + ": fork=false prevents switching alice head")
+
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.bodies.kept"))]), now, secs) {
+    Ok(v) => debug_assert(base_codec::json_stringify(v) == "{\"hashes\":[]}", mode + ": waiting bodies.kept reveals nothing")
+    Err(e) => panic(mode + ": waiting lock.bodies.kept failed: " + e)
+  }
+
+  // Deliver alice's bodies (including station.remove(st_r)), intentionally withholding bob's body bb1.
+  // This promotes bob's staged log, clears waiting_for_lock, and keeps syncing_moved == true.
+  let alice_bodies : Array[base_codec::Json] = []
+  for ab in [ab1, ab2, ab3, ab4, ab5, ab6] { alice_bodies.push(station_rules_bridge::form_to_base(ab)) }
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.bodies.offer")), ("bodies", base_codec::json_arr(alice_bodies))]), now, secs) {
+    Ok(v) => debug_assert(station_common::json_int_field(v, "taken").unwrap_or(0) > 0, mode + ": alice bodies accepted")
+    Err(e) => panic(mode + ": alice bodies offer failed: " + e)
+  }
+  debug_assert(!waiting_for_lock(store_b, ws, secs), mode + ": waiting_for_lock cleared once alice open body arrives")
+  debug_assert(store_b.syncing_moved(secs.to_double(), ws=ws_opt), mode + ": syncing_moved still true while bob body bb1 missing")
+  debug_assert(fsb_person_head_hash(store_b, b_root) == station_cloud::hash_of_entry(be1), mode + ": bob staged log promoted")
+
+  // 5. While !eff.waiting && syncing_moved: removed peer st_r must be evicted and denied everywhere, while st_new stays admitted.
+  b.peer_exchanges_check(secs)
+  debug_assert(!b.net.pool.inbound.contains(109L), mode + ": pool_check_revocations evicted st_r after station.remove")
+  debug_assert(!b.net.active.contains(9005L), mode + ": peer_exchanges_check evicted st_r allow_lock_off bootstrap exchange")
+  debug_assert(b.net.active.contains(9004L), mode + ": peer_exchanges_check kept st_new allow_lock_off bootstrap exchange")
+  let _ = b.net.active.remove(9004L)
+  debug_assert(fsb_accept_outsider(b, 104L, st_r, now, secs), mode + ": removed st_r rejected as outsider")
+  fsb_assert_denied(b, st_r, ws, base_codec::json_obj([("method", base_codec::json_str("lock.person.kept"))]), now, secs, mode + ": removed st_r lock.person.kept")
+  let q_removed = exchange_for(st_r, ws, Bytes::new(0), None, None, None, 32L, AcceptStream, now + ANSWER_MS, method="lock.person.kept")
+  q_removed.bootstrap_peer = true
+  q_removed.allow_rig = false
+  debug_assert(!exchange_admitted(store_b, st_b, q_removed, secs), mode + ": removed st_r denied by exchange_admitted")
+  match fsb_answered_check(b, -9003L, ws, st_r, now) {
+    Err(e) => debug_assert(e == "peer membership changed", mode + ": removed st_r answered refusal: " + e)
+    Ok(_) => panic(mode + ": removed st_r must not pass answered/still_admitted")
+  }
+  debug_assert(!fsb_accept_outsider(b, 105L, st_new, now, secs), mode + ": non-removed st_new still accepted")
+  fsb_assert_denied(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, mode + ": st_new describe still denied while syncing_moved")
+
+  // 6. Deliver bob's remaining body bb1 to finish syncing_moved and clear bootstrap_staged_logs.
+  match fsb_send(b, st_new, ws, base_codec::json_obj([("method", base_codec::json_str("lock.bodies.offer")), ("bodies", base_codec::json_arr([station_rules_bridge::form_to_base(bb1)]))]), now, secs) {
+    Ok(v) => debug_assert(station_common::json_int_field(v, "taken").unwrap_or(0) > 0, mode + ": bob body bb1 accepted")
+    Err(e) => panic(mode + ": bob body offer failed: " + e)
+  }
+  debug_assert(!waiting_for_lock(store_b, ws, secs), mode + ": waiting_for_lock false after completion")
+  debug_assert(!store_b.syncing_moved(secs.to_double(), ws=ws_opt), mode + ": syncing_moved false after completion")
+  debug_assert(store_b.bootstrap_staged_logs.get(ws).is_none(), mode + ": bootstrap_staged_logs cleared after completion")
+  debug_assert(eligible(store_b, ws, st_a, secs).is_some(), mode + ": st_a now eligible")
+  debug_assert(eligible(store_b, ws, st_new, secs).is_some(), mode + ": post-move st_new now eligible")
+  debug_assert(eligible(store_b, ws, st_r, secs).is_none(), mode + ": removed st_r remains ineligible")
+}
+
+test "regression(#14896): full station in moved home workspace admits bootstrap sync and enforces least privilege" {
+  fsb_run_scenario(false, 8100)
+}
+
+test "regression(#14896): full station in moved joined workspace admits bootstrap sync and isolates cross-workspace peers" {
+  fsb_run_scenario(true, 8200)
+}
+
+test "regression(#14896): home rig with lock-pending.json stays admitted for rig.added and refuses task.list and stranger" {
+  let ws = "ws-fsb-r11-home"
+  let rig_tag = 8301
+  let rig_id = lp_pub_hex(lp_seed(rig_tag))
+  let st_peer = lp_pub_hex(lp_seed(8302))
+  let st_out = lp_pub_hex(lp_seed(8303))
+  let alice_s = lp_seed(8310)
+  let a_gen = lp_person_genesis("alice", alice_s, "alice")
+  let a_root = station_cloud::hash_of_entry(a_gen)
+  let fs = FaultFs::new()
+  fs.files.set(
+    "/rig/mesh/cloud.json",
+    "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + rig_id + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"HomeRig\",\"name\":\"r\"," +
+    "\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":" + fsb_peers_json([rig_id, st_peer]) + ",\"revocations\":[]," +
+    "\"rig\":{\"owner\":\"alice\",\"owner_email\":\"alice@example.com\",\"owner_name\":\"Alice\",\"person\":\"" + a_root + "\"}}",
+  )
+  let store_r = station_cloud::CloudStore::open("/rig", fs.as_fs())
+  store_r.peers_current = true
+  let fake_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  fs.files.set("/rig/mesh/lock-pending.json", "{\"hash\":\"" + fake_hash + "\"}")
+  let r = lo_plane(store_r, rig_tag, rig_id, true)
+  let secs = 1800000000L
+  let now = secs * 1000L
+
+  debug_assert(store_r.rig_in(ws).is_some(), "home rig recognized in ws")
+  debug_assert(waiting_for_lock(store_r, ws, secs), "lock-pending.json puts home rig in waiting_for_lock")
+  debug_assert(!store_r.syncing_moved(secs.to_double(), ws=None), "home rig with lock-pending.json is not syncing_moved")
+
+  // Control-plane peer must be accepted (not outsider) and kept alive by still_any / pool_check_revocations.
+  match r.front {
+    Some(front) => {
+      front.remotes.set(201L, st_peer)
+      front.alpns.set(201L, station_mesh::PEER_BYTES_ALPN)
+    }
+    None => panic("missing front")
+  }
+  r.accepted(201L, now, secs)
+  debug_assert(match r.net.pool.inbound.get(201L) { Some(ic) => !ic.outsider; None => false }, "home rig with lock-pending.json accepts roster peer, not outsider")
+  let q_keep = exchange_for(st_peer, "", Bytes::new(0), None, None, None, 201L, AcceptStream, now + ANSWER_MS)
+  q_keep.call_id = 9101L
+  r.net.active.set(9101L, q_keep)
+  r.peer_exchanges_check(secs)
+  debug_assert(r.net.pool.inbound.contains(201L), "still_any keeps home rig peer connection alive after lock-pending.json")
+  debug_assert(r.net.active.contains(9101L), "peer_exchanges_check keeps AcceptStream alive on home rig")
+  let _ = r.net.active.remove(9101L)
+  r.pool_inbound_closed(201L, "test cleanup")
+
+  // Non-bootstrap RPCs and untrusted stranger are denied; rig.added from roster peer passes admission door.
+  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("task.list"))]), now, secs, "home rig lock-pending task.list")
+  fsb_assert_denied(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("describe"))]), now, secs, "home rig lock-pending describe")
+  fsb_assert_denied(r, st_out, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs, "home rig lock-pending stranger rig.added")
+  match fsb_send(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("rig.added"))]), now, secs) {
+    Err(e) => debug_assert(e != "peer not admitted", "home rig lock-pending roster rig.added passed admission door, got " + e)
+    Ok(_) => ()
+  }
+  match fsb_send(r, st_peer, ws, base_codec::json_obj([("method", base_codec::json_str("rig.proof"))]), now, secs) {
+    Err(e) => debug_assert(e != "peer not admitted", "home rig lock-pending roster rig.proof passed admission door, got " + e)
+    Ok(_) => ()
+  }
+}

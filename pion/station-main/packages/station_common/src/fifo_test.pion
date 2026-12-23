@@ -1,0 +1,255 @@
+/// The keys of `m`, oldest first, as `each` visits them.
+fn keys_of[V](m : BoundedFifoMap[V]) -> Array[String] {
+  let out : Array[String] = []
+  m.each(fn(k : String, _v : V) -> Unit { out.push(k) })
+  out
+}
+
+test "FifoQueue keeps 2000 items in order and empties taken slots" {
+  let q : FifoQueue[Int] = FifoQueue::new()
+  check(q.is_empty() && q.length() == 0 && q.pop().is_none() && q.peek().is_none(), "new queue is empty")
+  for i in 0..<2000 {
+    q.push(i)
+  }
+  check(q.length() == 2000, "all queued")
+  check(q.peek() == Some(0), "peek leaves the head")
+  check(q.pop() == Some(0), "first out")
+  check(q.length() == 1999 && q.peek() == Some(1), "head moved")
+  for i in 1..<2000 {
+    check(q.pop() == Some(i), "order kept at " + i.to_string())
+    check(q.length() == 1999 - i, "length after pop")
+    check(q.is_empty() == (q.length() == 0), "empty iff no items")
+  }
+  check(q.is_empty() && q.to_array().length() == 0 && q.pop().is_none(), "emptied queue")
+  q.push(7)
+  check(q.peek() == Some(7) && q.length() == 1, "emptied queue takes items again")
+}
+
+test "FifoQueue keeps order across steady push and pop" {
+  let q : FifoQueue[String] = FifoQueue::new()
+  for i in 0..<40 {
+    q.push("k" + i.to_string())
+  }
+  for _ in 0..<20 {
+    ignore(q.pop())
+  }
+  check(q.length() == 20 && q.peek() == Some("k20"), "head after pops")
+  q.push("tail")
+  let all = q.to_array()
+  check(all.length() == 21 && all[0] == "k20" && all[20] == "tail", "order after pops")
+  // Steady push/pop: the live items stay in order, the oldest first.
+  for i in 0..<10000 {
+    q.push("s" + i.to_string())
+    ignore(q.pop())
+    check(q.length() == 21, "live count steady")
+  }
+  let after = q.to_array()
+  check(after[0] == "s9979" && after[20] == "s9999", "steady order kept")
+}
+
+test "FifoQueue retain, each and clear" {
+  let q : FifoQueue[Int] = FifoQueue::new()
+  for i in 0..<10 {
+    q.push(i)
+  }
+  ignore(q.pop())
+  ignore(q.pop())
+  q.retain(fn(x : Int) -> Bool { x % 2 == 0 })
+  check(q.to_array() == [2, 4, 6, 8] && q.length() == 4 && q.peek() == Some(2), "retain keeps order")
+  let mut sum = 0
+  q.each(fn(x : Int) -> Unit { sum = sum + x })
+  check(sum == 20, "each visits live items")
+  q.retain(fn(_x : Int) -> Bool { false })
+  check(q.is_empty() && q.length() == 0 && q.to_array().length() == 0, "retain none")
+  q.push(7)
+  q.clear()
+  check(q.is_empty() && q.pop().is_none() && q.peek().is_none(), "clear")
+  q.push(8)
+  check(q.to_array() == [8], "cleared queue takes items again")
+}
+
+test "BoundedFifoMap drops the oldest key past its bound" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(3)
+  check(m.put("a", 1).is_none() && m.put("b", 2).is_none() && m.put("c", 3).is_none(), "fill")
+  check(m.put("b", 20).is_none(), "update drops nothing")
+  check(m.get("b") == Some(20), "updated")
+  match m.put("d", 4) {
+    Some((k, v)) => check(k == "a" && v == 1, "oldest dropped")
+    None => check(false, "an eviction")
+  }
+  match m.put("e", 5) {
+    Some((k, v)) => check(k == "b" && v == 20, "update kept its place")
+    None => check(false, "second eviction")
+  }
+  check(m.length() == 3 && !m.contains("a") && !m.contains("b") && m.contains("c"), "bound kept")
+  let none : BoundedFifoMap[Int] = BoundedFifoMap::new(0)
+  check(none.put("x", 1).is_none() && none.put_last("y", 2).is_none(), "zero bound drops nothing")
+  check(none.length() == 0 && !none.contains("x") && none.get("y").is_none() && none.pop_oldest().is_none(), "zero bound keeps nothing")
+  let negative : BoundedFifoMap[Int] = BoundedFifoMap::new(-3)
+  check(negative.put("x", 1).is_none() && negative.put_last("x", 1).is_none() && negative.length() == 0, "negative bound keeps nothing")
+}
+
+test "BoundedFifoMap remove leaves no stale key to drop a live one" {
+  let m : BoundedFifoMap[String] = BoundedFifoMap::new(3)
+  ignore(m.put("a", "1"))
+  ignore(m.put("b", "2"))
+  ignore(m.put("c", "3"))
+  check(m.remove("a") == Some("1") && m.remove("a").is_none(), "removed once")
+  check(m.put("d", "4").is_none(), "room after remove")
+  match m.put("e", "5") {
+    Some((k, _)) => check(k == "b", "stale key skipped, live oldest dropped")
+    None => check(false, "an eviction")
+  }
+  check(m.length() == 3 && m.contains("c") && m.contains("d") && m.contains("e"), "live keys")
+  // Put and remove fresh keys: the first drops the oldest c, then what is held and its order never change.
+  for i in 0..<5000 {
+    let k = "t" + i.to_string()
+    ignore(m.put(k, k))
+    ignore(m.remove(k))
+    check(m.length() == 2 && keys_of(m) == ["d", "e"], "live keys steady")
+  }
+  check(m.pop_oldest() == Some(("d", "4")) && m.length() == 1, "only the old live keys left")
+}
+
+test "BoundedFifoMap retain drops by prefix and clear empties" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(10)
+  ignore(m.put("x:1", 1))
+  ignore(m.put("y:1", 2))
+  ignore(m.put("x:2", 3))
+  ignore(m.put("y:2", 4))
+  m.retain(fn(k : String) -> Bool { !k.starts_with("x:") })
+  check(m.length() == 2 && !m.contains("x:1") && m.contains("y:2"), "prefix dropped")
+  check(keys_of(m) == ["y:1", "y:2"], "order follows")
+  m.clear()
+  check(m.length() == 0 && keys_of(m).length() == 0 && m.pop_oldest().is_none(), "clear")
+  check(m.put("z", 5).is_none() && keys_of(m) == ["z"], "cleared map takes keys again")
+}
+
+test "BoundedFifoMap: a key removed and put again is never dropped by its stale entry" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(3)
+  ignore(m.put("a", 1))
+  ignore(m.put("b", 2))
+  check(m.remove("a") == Some(1), "removed")
+  ignore(m.put("a", 10))
+  ignore(m.put("c", 3))
+  match m.put("d", 4) {
+    Some((k, v)) => check(k == "b" && v == 2, "the oldest live key b dropped, not the new a")
+    None => check(false, "an eviction")
+  }
+  check(m.get("a") == Some(10) && m.contains("c") && m.contains("d") && !m.contains("b"), "live keys")
+}
+
+test "BoundedFifoMap: retain after a key is put again keeps one entry for it and asks once" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(10)
+  ignore(m.put("a", 1))
+  ignore(m.put("b", 2))
+  ignore(m.remove("a"))
+  ignore(m.put("a", 3))
+  let mut asked_a = 0
+  m.retain(fn(k : String) -> Bool {
+    if k == "a" { asked_a = asked_a + 1 }
+    true
+  })
+  check(asked_a == 1, "pred asked once for a")
+  check(keys_of(m) == ["b", "a"], "one entry a key, in order")
+  m.retain(fn(k : String) -> Bool { k != "a" })
+  check(!m.contains("a") && m.contains("b") && m.length() == 1 && keys_of(m) == ["b"], "a dropped once")
+}
+
+test "BoundedFifoMap put_last moves a key to the tail; pop_oldest and each go oldest first" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(3)
+  ignore(m.put_last("a", 1))
+  ignore(m.put_last("b", 2))
+  ignore(m.put_last("c", 3))
+  check(m.put_last("a", 10).is_none(), "moving a held key drops nothing")
+  match m.put_last("d", 4) {
+    Some((k, v)) => check(k == "b" && v == 2, "b is oldest once a moved")
+    None => check(false, "an eviction")
+  }
+  let seen : Array[String] = []
+  m.each(fn(k : String, v : Int) -> Unit { seen.push(k + "=" + v.to_string()) })
+  check(seen.join(",") == "c=3,a=10,d=4", "each skips stale entries, oldest first")
+  match m.pop_oldest() {
+    Some((k, v)) => check(k == "c" && v == 3, "pop oldest")
+    None => check(false, "a key")
+  }
+  check(m.length() == 2 && !m.contains("c"), "popped key gone")
+  // Moving one key again and again: it stays the newest, the others keep their order.
+  for i in 0..<5000 {
+    ignore(m.put_last("a", i))
+    check(m.length() == 2 && keys_of(m) == ["d", "a"], "a stays the newest")
+  }
+  match m.pop_oldest() {
+    Some((k, _)) => check(k == "d", "d older than the moved a")
+    None => check(false, "d")
+  }
+  check(m.pop_oldest() == Some(("a", 4999)) && m.pop_oldest().is_none() && m.length() == 0, "drained")
+}
+
+test "BoundedFifoMap unbounded keeps every key until its holder takes the oldest" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::unbounded()
+  for i in 0..<5000 {
+    check(m.put("k" + i.to_string(), i).is_none(), "nothing dropped")
+  }
+  check(m.length() == 5000 && m.get("k0") == Some(0) && m.get("k4999") == Some(4999), "all held")
+  check(m.put_last("k0", -1).is_none(), "moving drops nothing")
+  check(m.pop_oldest() == Some(("k1", 1)), "k1 oldest once k0 moved")
+  m.retain(fn(k : String) -> Bool { k != "k2" })
+  check(m.pop_oldest() == Some(("k3", 3)) && !m.contains("k2"), "retain dropped k2")
+  check(m.remove("k0") == Some(-1) && m.length() == 4996, "remove")
+  m.clear()
+  check(m.length() == 0 && m.pop_oldest().is_none(), "clear")
+}
+
+test "BoundedFifoMap each and retain go oldest first, asking retain once a key" {
+  let m : BoundedFifoMap[Int] = BoundedFifoMap::new(4)
+  ignore(m.put("a", 1))
+  ignore(m.put("b", 2))
+  ignore(m.put("c", 3))
+  ignore(m.put("d", 4))
+  ignore(m.put("b", 20))
+  ignore(m.put_last("a", 10))
+  match m.put("e", 5) {
+    Some((k, v)) => check(k == "b" && v == 20, "b oldest once a moved")
+    None => check(false, "an eviction")
+  }
+  let seen : Array[String] = []
+  m.each(fn(k : String, v : Int) -> Unit { seen.push(k + "=" + v.to_string()) })
+  check(seen.join(",") == "c=3,d=4,a=10,e=5", "each oldest first")
+  let asked : Array[String] = []
+  m.retain(fn(k : String) -> Bool {
+    asked.push(k)
+    k != "d" && k != "e"
+  })
+  check(asked.join(",") == "c,d,a,e", "retain asks each key once, oldest first")
+  check(keys_of(m) == ["c", "a"] && m.get("a") == Some(10) && m.length() == 2, "retain keeps order")
+  // A callback may read the map it walks.
+  let mut read = 0
+  m.each(fn(k : String, _v : Int) -> Unit { if m.contains(k) { read = read + 1 } })
+  m.retain(fn(k : String) -> Bool { m.get(k) == Some(10) })
+  check(read == 2 && keys_of(m) == ["a"], "reads inside callbacks")
+}
+
+test "FifoQueue each and retain go head first, asking retain once an item" {
+  let q : FifoQueue[Int] = FifoQueue::new()
+  for i in 0..<20 {
+    q.push(i)
+  }
+  for _ in 0..<7 {
+    ignore(q.pop())
+  }
+  for i in 20..<25 {
+    q.push(i)
+  }
+  let seen : Array[Int] = []
+  q.each(fn(x : Int) -> Unit { seen.push(x) })
+  check(seen.length() == 18 && seen[0] == 7 && seen[17] == 24, "each head first across the wrap")
+  let asked : Array[Int] = []
+  q.retain(fn(x : Int) -> Bool {
+    asked.push(x)
+    x % 3 == 0
+  })
+  check(asked == seen, "retain asks each item once, head first")
+  check(q.to_array() == [9, 12, 15, 18, 21, 24] && q.peek() == Some(9), "retain keeps order")
+  check(q.pop() == Some(9) && q.length() == 5, "pop after retain")
+}

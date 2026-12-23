@@ -4,6 +4,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 
 // A station's ⋯ menu (station_menu_items), including while it is offline during an update. A menu's None is drawn as
 // a line, never as an absent item: what a station does not offer now (restart and 改成只跑任务 while it is offline, 迁移
@@ -24,9 +25,9 @@ test "a station's menu leaves out what it does not offer, one line before what t
   // During an update the station can be offline. Also cover the online owner, someone else's station and a joined one.
   for pair in [
     (false, true, false, ["edit", "line", "trash"]),
-    (true, true, false, ["edit", "power", "boxes", "line", "trash"]),
-    (true, false, false, ["edit", "power", "line", "trash"]),
-    (true, true, true, ["edit", "power", "boxes", "line", "trash"]),
+    (true, true, false, ["edit", "power", "move", "boxes", "line", "trash"]),
+    (true, false, false, ["edit", "power", "move", "line", "trash"]),
+    (true, true, true, ["edit", "power", "move", "boxes", "line", "trash"]),
   ] { let (online, mine, joined, expected) = pair;
     let station : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", (if online { codec::Json::True } else { codec::Json::False })), ("mine", (if mine { codec::Json::True } else { codec::Json::False })), ("joined", (if joined { codec::Json::True } else { codec::Json::False }))]))
     let entries = station_menu_items(core, here, Some(station))
@@ -34,4 +35,137 @@ test "a station's menu leaves out what it does not offer, one line before what t
     if !(icons == expected) { panic("assert_eq failed at station_menu_wbtest.mbt:34: online=\{online} mine=\{mine} joined=\{joined}") }
     if !(collections::opt_unwrap(collections::opt_unwrap(collections::arr_last(entries))).danger) { panic("assertion failed at station_menu_wbtest.mbt:35: expected true") }
   }
+}
+
+///|
+test "a station its workspace's org owns: its menu has no rename, tasks mode, retire or remove, only what uses it" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fix_org_said("2")
+  let src = sffixture::fixture("settings")
+  // (the workspaces' list read, as every frame reads it: what the org allows is held of it)
+  sfbase::workspace_in_view(src) |> ignore
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let station : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow")), ("online", codec::Json::True), ("mine", codec::Json::True)]))
+  let managed = settings::station_org_managed(core, here, "st1")
+  let icons = collections::arr_map(station_menu_items(core, here, Some(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  sffixture::fix_org_said("")
+  if !managed { panic("the org's station not seen as the org's") }
+  if !(icons == ["power", "move"]) { panic("org station menu: " + icons.join(",")) }
+  if settings::station_byod_here(core, here) { panic("an org binding its stations lets people bring their own") }
+}
+
+///|
+/// A station of `ws1` online and its own, offering every way out its menu knows: moving its things (moving turned on),
+/// its connects drained, its chats moved away and it retired.
+fn menu_station_offering_all() -> codec::Json {
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let connect = obj([("id", codec::Json::String("c1")), ("name", codec::Json::String("render"))])
+  obj([
+    ("station", codec::Json::String("ws1/st1")),
+    ("id", codec::Json::String("st1")),
+    ("name", codec::Json::String("Willow")),
+    ("online", codec::Json::True),
+    ("mine", codec::Json::True),
+    ("overview", obj([
+      ("move", obj([("offered", codec::Json::True)])),
+      ("connects", codec::Json::Array([connect])),
+      ("copies", obj([("canRetire", codec::Json::True)])),
+    ])),
+  ])
+}
+
+///|
+/// The icons of `station`'s menu over the made-up settings, moving turned on, with what the fixture's `ws1` is told
+/// of its org (`org`, sffixture's fix_org_said) and the features hidden from the person (`hidden`).
+fn menu_icons_of(station : codec::Json, org : String, hidden : Option[Array[String]]) -> Array[String] {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sffixture::fix_org_said(org)
+  sffixture::fix_hidden_said(hidden)
+  let src = sffixture::fixture("settings")
+  sfbase::workspace_in_view(src) |> ignore
+  let base = sfbase::settings_core(src, rig_workspace)
+  // (another full station online to drain to, and the viewer the workspace's owner, as a drain asks)
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let others = obj([("station", codec::Json::String("ws1/st2")), ("name", codec::Json::String("Birch")), ("online", codec::Json::True), ("mode", codec::Json::String("full"))])
+  let stations_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(codec::Json::Array([station, others])), error: Option::None, version: 1 } }, loc="src/sfpages/station_menu_wbtest.pion:1@stillfail")
+  let core = settings::Core::{ ..base, move_on: fn() { true }, topic: fn(name, params) {
+    if name == "stations" {
+      stations_c
+    } else if name == "workspace" {
+      let inner = (base.topic)(name, params)
+      signals::computed(fn(_) -> settings::Read {
+        let r = inner.get()
+        let w : collections::OrderedMap[String, codec::Json] = match r.value { Some(codec::Json::Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+        w.set("role", codec::Json::String("owner"))
+        settings::Read::{ ..r, value: Some(codec::Json::Object(w)) }
+      }, loc="src/sfpages/station_menu_wbtest.pion:2@stillfail")
+    } else {
+      (base.topic)(name, params)
+    }
+  } }
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let icons = collections::arr_map(station_menu_items(core, here, Some(station)), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  sffixture::fix_org_said("")
+  sffixture::fix_hidden_said(Option::None)
+  icons
+}
+
+///|
+test "a station its workspace's org owns, every way out offered and its connects shown: restarting it alone" {
+  // (a station of no org offering the same: all of them, the drain's arrow among them)
+  let own = menu_icons_of(menu_station_offering_all(), "", Option::None)
+  if !own.contains("move") || !own.contains("arrow-right") || !own.contains("trash") { panic("a station of no org: " + own.join(",")) }
+  let org = menu_icons_of(menu_station_offering_all(), "2", Some([]))
+  if !(org == ["power", "move"]) { panic("org station menu with moving and connects on: " + org.join(",")) }
+}
+
+///|
+test "a non-manager member sees only batch switch/unlock when online and non-tasks" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let src = sffixture::fixture("settings")
+  let core = sfbase::settings_core(src, rig_workspace)
+  let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let mk = fn(online : Bool, mode : String) {
+    obj([
+      ("station", codec::Json::String("ws1/st1")),
+      ("id", codec::Json::String("st1")),
+      ("name", codec::Json::String("Willow")),
+      ("online", if online { codec::Json::True } else { codec::Json::False }),
+      ("mode", codec::Json::String(mode)),
+    ])
+  }
+  let icons_of = fn(st : codec::Json) {
+    collections::arr_map(station_menu_items(core, here, Some(st), manager=false), fn(entry) { match entry { Some(item) => item.icon; Option::None => "line" } })
+  }
+  let on_full = icons_of(mk(true, "default"))
+  if !(on_full == ["move"]) { panic("non-manager online default: " + on_full.join(",")) }
+  if !station_menu_offers(core, here, Some(mk(true, "default")), manager=false) { panic("non-manager offers batch") }
+  let off_full = icons_of(mk(false, "default"))
+  if !(off_full == []) || station_menu_offers(core, here, Some(mk(false, "default")), manager=false) { panic("non-manager offline must be empty") }
+  let on_tasks = icons_of(mk(true, "tasks"))
+  if !(on_tasks == []) || station_menu_offers(core, here, Some(mk(true, "tasks")), manager=false) { panic("non-manager tasks must be empty") }
+}
+
+///|
+test "a station of no org where the workspace hides its connects from the person: no 准备维护, the rest as it was" {
+  let icons = menu_icons_of(menu_station_offering_all(), "", Some(["connects"]))
+  if icons.contains("arrow-right") { panic("drain offered with connects hidden: " + icons.join(",")) }
+  if !icons.contains("move") || !icons.contains("trash") { panic("the rest of the menu: " + icons.join(",")) }
 }

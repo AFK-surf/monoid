@@ -95,14 +95,41 @@ test "实验性功能's page: its switches, each off by default and on and off a
     let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
     let kept = fn(id : String) { settings::field(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "experimental"), id) is Some(codec::Json::True) }
-    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "实时速率悬浮窗"] {
+    for label in ["对话列表看板视图", "按住 ⌘/Ctrl 点击引用文本", "工作区插件", "Comma 风格界面", "Telegram 连接", "新版通知与待处理收件箱", "新版远程工作区", "点击 Agent 直接切换模型"] {
       if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
     }
-    // (those three alone: the new chat page, its composer and the new-chat page are the only ones, no switch of their own)
-    if !(t.all(.Switch).length() == 3) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+    if w >= 700.0 {
+      for label in ["2026 圣诞回顾"] {
+        if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:80: \{at}: \{label}") }
+      }
+      if t.query(.Switch, label="Arc 风格侧栏") is Some(_) { panic("\{at}: the Arc sidebar is no switch, the one list") }
+      if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+    } else {
+      // On narrow 390x844 one card holds them all, its foot below the fold; scroll down to verify the last switch
+      // ("2026 圣诞回顾") is genuinely visible and toggleable on mobile too.
+      if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:83: \{at}: \{repr_array(collections::arr_map(collections::arr_map(t.all(.Switch), fn(n) { n.label }), fn(x) { utf16::debug_quote(x) }))}") }
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
+      for label in ["2026 圣诞回顾"] {
+        if !(t.query(.Switch, label=label) is Some(_)) { panic("assertion failed after scroll at experimental_wbtest.mbt:80: \{at}: \{label}") }
+      }
+      t.click(.Switch, label="2026 圣诞回顾")
+      t.run_for(ui::move_most_ms)
+      if !(kept("christmasRecap")) { panic("\{at}: 2026 圣诞回顾 on after mobile scroll") }
+      if sfnoel::recap_open() {
+        t.key(ui::key_escape)
+        t.run_for(ui::move_most_ms)
+      }
+      t.click(.Switch, label="2026 圣诞回顾")
+      t.run_for(ui::move_most_ms)
+      if kept("christmasRecap") { panic("\{at}: 2026 圣诞回顾 off again on mobile") }
+      t.wheel(w / 2.0, h / 2.0, -600.0)
+      t.run_for(ui::move_most_ms)
+    }
     if !(t.query(.Switch, label="试用新对话页") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:84: \{at}: no 试用新对话页") }
     if !(t.query(.Switch, label="试用新输入框") is Option::None) { panic("assertion failed at experimental_wbtest.mbt:85: \{at}: no 试用新输入框") }
-    if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("rateOverlay")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if !(!kept("board") && !kept("cmdQuote") && !kept("plugins") && !kept("agentClickModel")) { panic("assertion failed at experimental_wbtest.mbt:86: \{at}: all off by default") }
+    if signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) { panic("\{at}: 点击 Agent 直接切换模型 off by default") }
     // (but the wide frame's own: the sidebar's edge over what its pane shows by 6, sfdesk/pane_view.mbt's, as
     // station_move_wbtest's move_audit has it)
     let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
@@ -113,12 +140,24 @@ test "实验性功能's page: its switches, each off by default and on and off a
     t.click(.Switch, label="对话列表看板视图")
     t.run_for(ui::move_most_ms)
     if kept("board") { panic("assertion failed at experimental_wbtest.mbt:96: \{at}: 看板 off again") }
+    // (点击 Agent 直接切换模型: what the capsule and a message's agent do follows it the frame it is pressed)
+    // (on a phone near the foot of the one card: brought up over the fold first)
+    if w < 700.0 {
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
+    }
+    t.click(.Switch, label="点击 Agent 直接切换模型")
+    t.run_for(ui::move_most_ms)
+    if !(kept("agentClickModel") && signals::untracked(fn() { sfbase::agent_click_model_feature.get() })) { panic("\{at}: 点击 Agent 直接切换模型 on") }
+    t.click(.Switch, label="点击 Agent 直接切换模型")
+    t.run_for(ui::move_most_ms)
+    if kept("agentClickModel") || signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) { panic("\{at}: 点击 Agent 直接切换模型 off again") }
   }
 }
 
 ///|
 test "settings search finds each experimental switch by its words, on 实验性功能; 外观 no longer has 试用新对话页" {
-  for words in ["对话列表看板视图"] {
+  for words in ["对话列表看板视图", "点击 Agent 直接切换模型"] {
     let t = settings_search_tester(390.0, 2)
     t.tap_text("搜索设置")
     t.type_text(words)
@@ -342,17 +381,21 @@ test "a station's ⋯: one line, over what takes it away, never two, on the test
 
 ///|
 test "实验性功能 agyFileInput: outer link row opens workspace picker dialog with per-workspace and all-workspaces toggles; non-managers read-only" {
-  for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
+  // (windows tall enough that the row under the nine switches is on screen)
+  for win in [(390.0, 1280.0, 2), (1280.0, 960.0, 0)] {
     let (w, h, platform) = win
     let (t, _src) = exp_at("settings-experimental", w, h, platform=platform)
     let at = "\{dmath::format_double_shortest(w)}"
-    // Outer page keeps only the 3 per-device switches; agyFileInput is a link row showing status summary.
-    if !(t.all(.Switch).length() == 3) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
+    // Outer page keeps only the 9 per-device switches; agyFileInput is a link row showing status summary.
+    if !(t.all(.Switch).length() == 9) { panic("assert_eq failed at experimental_wbtest.mbt:334: \{at}: outer switches") }
     if !(t.find("Antigravity 消息走文件读取") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:335: \{at}: row title") }
     if !(t.find("未开启") is Some(_)) { panic("assertion failed at experimental_wbtest.mbt:336: \{at}: initially off") }
 
-    // Tap the link row (or its value on narrow) to open the workspace picker dialog.
+    // Tap the link row (or its value on narrow) to open the workspace picker dialog (on a phone's page, under the switches
+    // past its foot: the page scrolled to it first).
     if w < 700.0 {
+      t.wheel(w / 2.0, h / 2.0, 600.0)
+      t.run_for(ui::move_most_ms)
       t.tap_text("未开启")
     } else {
       t.tap_text("Antigravity 消息走文件读取")
@@ -426,6 +469,9 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
   } }
   open_fixture_over("settings-experimental", src)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/experimental_wbtest.mbt:416:11-416:100@stillfail")
+  t.run_for(ui::move_most_ms)
+  // (under the switches past the page's foot: scrolled to it first)
+  t.wheel(195.0, 422.0, 600.0)
   t.run_for(ui::move_most_ms)
   t.tap_text("未开启")
   t.run_for(ui::move_most_ms)

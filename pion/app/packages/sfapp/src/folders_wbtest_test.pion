@@ -1,0 +1,2528 @@
+// Arc's folders in the sidebar (sfpages' folder_heading_node, folder_editor_node, folder_drag, folder_flip,
+// folder_organize_node) on the made-up core's projects-arc… modes: folders above, the unclassified under a hairline,
+// empty folders, what a mouse's pointer offers (none pressed while hidden), a folder made, a new chat
+// in one, a chat dragged into one (a closed one opened while held over), and the tidy-up: its plan, a folder renamed
+// and a chat left out, applied with the core's answer late, every line drawn from where it stood, 撤销.
+
+///|
+/// The frame periods the app is held to (60, 120, 24 and 7 fps).
+let folder_periods : Array[Double] = [1000.0 / 60.0, 1000.0 / 120.0, 1000.0 / 24.0, 1000.0 / 7.0]
+
+///|
+/// The days workspace ws1's list shows now, by key.
+fn folder_keys(src : sfbase::Source) -> Array[String] {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  match view {
+    Some(v) => collections::arr_map(v.days, fn(d) { d.key })
+    None => []
+  }
+}
+
+///|
+/// The folder chat `title` is in now ("" none), as ws1's list says.
+fn folder_of_title(src : sfbase::Source, title : String) -> String {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  match view {
+    Some(v) => {
+      for d in v.days {
+        for it in d.items {
+          if it.title == title {
+            return it.pin_folder.unwrap_or("")
+          }
+        }
+      }
+      "?"
+    }
+    None => "?"
+  }
+}
+
+///|
+/// A desktop window of `mode` (1280 by 800), its first page shown, at frame period `ms`.
+fn folder_desk(mode : String, ms? : Double) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let src = fixture_app(mode)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:47@stillfail")
+  match ms {
+    Some(p) => t.set_frame_period(p)
+    None => ()
+  }
+  t.run_for(first_page_ms + ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "folders: named folders above, empty ones with their hint, the unclassified last" {
+  let (t, src) = folder_desk("projects-arc")
+  let keys = folder_keys(src)
+  if !(keys.length() >= 3 && keys[keys.length() - 1] == "unclassified") { panic("unclassified last: \{keys.join(",")}") }
+  if !(keys.contains("folder:design-review") && keys.contains("folder:release-qa")) { panic("empty folders shown: \{keys.join(",")}") }
+  let names = collections::arr_filter(keys, fn(k) { k.starts_with("folder:") })
+  let sorted = names.copy()
+  collections::arr_sort_by(sorted, fn(a, b) { if a == b { 0 } else if a < b { -1 } else { 1 } })
+  if !(names == sorted) { panic("folders by name: \{names.join(",")}") }
+  if t.find("拖入对话，或点 + 新建") is None { panic("an empty folder says what to do with it") }
+  let (_, folder_y) = collections::opt_unwrap(t.find("board"))
+  let (_, loose_y) = collections::opt_unwrap(t.find("未归类"))
+  if !(loose_y > folder_y) { panic("the unclassified under the folders") }
+  if !(t.corner_faults() == []) { panic("corners: \{t.corner_faults().join("; ")}") }
+}
+
+///|
+/// The toolbar also offers 新建对话. Only count buttons in the unclassified heading.
+fn loose_chat_button(t : ui::Tester) -> Option[(Double, Double, Double, Double)] {
+  let (_, y) = collections::opt_unwrap(t.find("未归类"))
+  let mut found : Option[(Double, Double, Double, Double)] = None
+  for b in t.all(.Button, label="新建对话") {
+    let r = b.rect
+    if (r.1 + r.3 / 2.0 - y).abs() <= 1.0 {
+      if found is Some(_) { panic("duplicate unclassified +") }
+      found = Some(r)
+    }
+  }
+  found
+}
+
+///|
+test "folders: the unclassified + clears the previous folder before the new chat is sent" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let asked = signals::ref_new(false)
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "newChat.create" {
+        if settings::field(Some(params), "project") is Some(_) { panic("unexpected project in newChat.create") }
+        asked.v = true
+      }
+      (base.call)(name, params, cb)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在文件夹内新建对话")
+  t.run_for(ui::move_most_ms)
+  if sfbase::new_chat_folder("ws1") != Some("board") { panic("expected board") }
+  let (x, y, w, h) = collections::opt_unwrap(loose_chat_button(t))
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .NewChat) || sfbase::new_chat_folder("ws1") is Some(_) { panic("expected a new chat without a folder") }
+  if t.query(.Button, label="新对话将放进「board」") is Some(_) { panic("stale folder capsule") }
+  t.type_text("design-review")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !asked.v { panic("no newChat.create") }
+}
+
+///|
+test "folders: touch keeps the unclassified heading free of desktop actions" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1000.0, platform=2)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if loose_chat_button(t) is Some(_) { panic("desktop + on touch") }
+}
+
+///|
+test "folders: 一键整理 at the unclassified's heading on a desktop, collapsible; the folders' section offers + a folder alone" {
+  let (t, src) = folder_desk("projects-arc")
+  let org = fn() { collections::opt_unwrap(t.query(.Button, label="一键整理")).rect }
+  let (ox, oy, ow, oh) = org()
+  let (_, loose_y) = collections::opt_unwrap(t.find("未归类"))
+  let (_, sec_y) = collections::opt_unwrap(t.find("已固定"))
+  if (oy + oh / 2.0 - loose_y).abs() > 1.0 { panic("一键整理 in line with 未归类: \{oy + oh / 2.0} vs \{loose_y}") }
+  if (oy + oh / 2.0 - sec_y).abs() < 12.0 { panic("一键整理 not in the folders' section's line") }
+  let (ax, _, aw, _) = collections::opt_unwrap(t.query(.Button, label="新建文件夹")).rect
+  // Chevron sits in the end column, + 30pt to its left, 一键整理 26pt left of + (56pt left of the end column).
+  if (ax + aw - (ox + ow) - 56.0).abs() > 0.5 { panic("organize ends 56pt before the folder button: \{ax + aw} vs \{ox + ow}") }
+  // (one of it: the list's bar is not there beside it)
+  if t.all(.Button, label="一键整理").length() != 1 { panic("one 一键整理") }
+  if t.query(.Button, has="未归类") is None || sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified starts open and collapsible") }
+  if t.find("给设置页加一个深色模式开关") is None { panic("unclassified chat hidden while open") }
+  t.tap_text("未归类")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") || t.find("给设置页加一个深色模式开关") is Some(_) { panic("tapping 未归类 should collapse unclassified") }
+  t.tap_text("未归类")
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfbase::group_collapsed(src, "ws1", "unclassified") || t.find("给设置页加一个深色模式开关") is None { panic("tapping 未归类 again should expand unclassified") }
+  sfbase::toggle_group_collapsed(src, "ws1", "unclassified")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("toggle_group_collapsed should collapse unclassified") }
+  sfbase::set_all_groups_collapsed(src, "ws1", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") || !sfbase::group_collapsed(src, "ws1", "folder:board") { panic("collapse all should collapse both folders and unclassified") }
+  sfbase::toggle_group_collapsed(src, "ws1", "folder:board")
+  t.run_for(ui::move_most_ms)
+  if sfbase::group_collapsed(src, "ws1", "folder:board") || !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("expanding board keeps unclassified closed") }
+  t.run_for(ui::move_most_ms)
+  let (cx, _, _, _) = org()
+  if (cx - ox).abs() > 0.5 { panic("after collapse all, 一键整理 where it was: \{cx} vs \{ox}") }
+  t.click(.Button, label="一键整理")
+  t.run_for(200.0)
+  if t.find("正在分析对话并生成整理方案…") is None && t.find("整理建议") is None { panic("一键整理 pressed begins a tidy-up") }
+  let _ = src
+}
+
+///|
+test "folders: 一键整理 only in the list of all, as its card is: none in 我的 or 关注, back in 全部" {
+  let (t, src) = folder_desk("projects-arc")
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  if t.query(.Button, label="一键整理") is None { panic("in 全部") }
+  let plus_x = fn() {
+    let (x, _, w, _) = collections::opt_unwrap(loose_chat_button(t))
+    x + w / 2.0
+  }
+  let all_x = plus_x()
+  for f in ["mine", "watching"] {
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, f) })
+    t.run_for(ui::move_most_ms)
+    if sfbase::filter_of(src, "ws1") != f { panic("the list is \{f}'s") }
+    let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", f))
+    let keys = collections::arr_map(collections::opt_unwrap(view).days, fn(d) { d.key })
+    if f == "mine" && !(keys.contains("unclassified") && collections::arr_iter(keys).any(fn(k) { k.starts_with("folder:") })) { panic("我的 shows folders and the unclassified: \{keys.join(",")}") }
+    if f == "mine" && (plus_x() - all_x).abs() > 0.5 { panic("unclassified + moved in 我的") }
+    if t.query(.Button, label="一键整理") is Some(_) { panic("no 一键整理 in \{f}") }
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "all") })
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="一键整理") is None { panic("back in 全部") }
+}
+
+///|
+test "folders: two lines under a folder: the second's icon under the folder name, its words where the title's are" {
+  for c in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    new_run()
+    let src = fixture_app("projects-arc")
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=c.0, h=c.1, platform=c.2, loc="src/sfapp/folders_wbtest_test.pion:120@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (tx, ty, _, th) = t.get(.Link, label="夜里的构建又失败了").rect
+    // (its title's words, its second line's, and the bell it leads with)
+    let words_at = fn(lead : String) { collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0.starts_with(lead) && w.5 > 0.5 && w.2 >= ty - 0.5 && w.2 + w.4 <= ty + th + 0.5 })) }
+    let title = words_at("夜里的构建")
+    let second = words_at("测试机的磁盘")
+    if (second.1 - title.1).abs() > 0.5 { panic("\{c.0}: its second line's words where its title's are: \{second.1} vs \{title.1}") }
+    let (bx, by, bw, _) = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Image && s.label == "需要处理" && s.rect.1 >= ty && s.rect.1 <= ty + th })).rect
+    ignore(by)
+    // (the mark's column: 14 wide, 20 before the words, as the title's mark and the folder's are)
+    if (bx + bw / 2.0 - (title.1 - 20.0 + 7.0)).abs() > 0.5 { panic("\{c.0}: its bell in the folder's mark's column: \{bx + bw / 2.0} vs \{title.1 - 13.0}") }
+    if !(t.corner_faults() == []) { panic("\{c.0}: \{t.corner_faults().join("; ")}") }
+  }
+}
+
+///|
+test "folders: a folder's + and ··· shown while the mouse points at it, nothing pressed there otherwise" {
+  for p in folder_periods {
+    let (t, _) = folder_desk("projects-arc", ms=p)
+    let (bx, by) = collections::opt_unwrap(t.find("board"))
+    if t.query(.Button, label="在文件夹内新建对话") is Some(_) { panic("+ hidden at rest (\{p})") }
+    t.move_to(bx, by)
+    t.run_for(100.0)
+    let plus = t.query(.Button, label="在文件夹内新建对话")
+    if plus is None { panic("+ shown while pointed (\{p})") }
+    if t.query(.Button, label="更多文件夹操作") is None { panic("··· shown while pointed (\{p})") }
+    // (pointed elsewhere: gone from the tree, so a press where it was is the heading's, never the hidden button's)
+    t.move_to(900.0, 600.0)
+    t.run_for(100.0)
+    if t.query(.Button, label="在文件夹内新建对话") is Some(_) { panic("+ gone as the pointer leaves (\{p})") }
+    if !(t.hover_only_faults() == []) { panic("hover-only faults: \{t.hover_only_faults().join("; ")}") }
+  }
+}
+
+///|
+test "folders: + opens a new chat in its folder, its capsule clears it, newChat.create told the folder" {
+  let (t, src) = folder_desk("projects-arc")
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在文件夹内新建对话")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::new_chat_folder("ws1") == Some("board")) { panic("its folder kept for the new chat") }
+  if t.query(.Button, label="新对话将放进「board」") is None { panic("its capsule on the new chat's page") }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])
+  sfbase::new_chat_folder_into("ws1", params)
+  if !(params.get("project") is None && params.get("folder") == Some(codec::Json::String("board"))) { panic("newChat.create told the folder") }
+  t.click(.Button, label="新对话将放进「board」")
+  t.run_for(100.0)
+  if !(sfbase::new_chat_folder("ws1") is None) { panic("× lets it go") }
+  ignore(src)
+}
+
+///|
+test "folders: a folder made in place, empty, with its prompt; the list grouped by folder" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  if sfbase::pane_list_query(src, "ws1", "all").group_by != "arc" { panic("the Arc sidebar its list") }
+  t.click(.Button, label="文件夹")
+  t.run_for(ui::move_most_ms)
+  t.type_text("设计稿")
+  t.run_for(50.0)
+  t.click(.Button, label="创建")
+  t.run_for(ui::move_most_ms * 2.0)
+  let keys = folder_keys(src)
+  if !keys.contains("folder:设计稿") { panic("the folder made shows: \{keys.join(",")}") }
+}
+
+///|
+test "folders: a chat dragged by the mouse into a folder (a closed one opened while held), into the unclassified" {
+  for p in folder_periods {
+    let (t, src) = folder_desk("projects-arc", ms=p)
+    sfbase::set_group_collapsed(src, "ws1", "folder:design-review", true)
+    t.run_for(ui::move_most_ms)
+    let title = "首页的列表改成按天分组"
+    if !(folder_of_title(src, title) == "board") { panic("starts in board (\{p}): \{folder_of_title(src, title)}") }
+    let (rx, ry) = collections::opt_unwrap(t.find(title))
+    let (hx, hy) = collections::opt_unwrap(t.find("design-review"))
+    t.hold_drag(rx, ry, hx, hy, steps=12)
+    if t.find("移至「design-review」") is None { panic("where it would go said (\{p})") }
+    // (held over the closed folder: it opens after a while)
+    for _ in 0..<40 {
+      t.hold_move(hx, hy)
+    }
+    if sfbase::group_collapsed(src, "ws1", "folder:design-review") { panic("a closed folder held over opens (\{p})") }
+    // (the hand where the heading is now, as a person's follows it)
+    let (hx2, hy2) = collections::opt_unwrap(t.find("design-review"))
+    t.hold_move(hx2, hy2)
+    if !(sfpages::fdrag_over_group() == "folder:design-review") { panic("still over it before letting go (\{p}): \{sfpages::fdrag_over_group()}") }
+    t.release(hx2, hy2)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_of_title(src, title) == "design-review") { panic("let go there, in it (\{p}): \{folder_of_title(src, title)}") }
+    // (and back out, into the unclassified)
+    let (rx2, ry2) = collections::opt_unwrap(t.find(title))
+    let (ux, uy) = collections::opt_unwrap(t.find("未归类"))
+    t.drag(rx2, ry2, ux, uy, steps=12)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_of_title(src, title) == "") { panic("let go on the unclassified, in none (\{p}): \{folder_of_title(src, title)}") }
+  }
+}
+
+///|
+test "folders: a finger's row keeps its swipe and scroll, never dragged into a folder" {
+  new_run()
+  let src = fixture_app("projects-arc")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:160@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let title = "首页的列表改成按天分组"
+  let before = folder_of_title(src, title)
+  let (rx, ry) = collections::opt_unwrap(t.find(title))
+  t.drag(rx, ry, rx, ry + 200.0, steps=10)
+  t.run_for(ui::move_most_ms)
+  if !(folder_of_title(src, title) == before) { panic("a finger's drag moves the list, not the chat") }
+}
+
+///|
+test "folders: the tidy-up planned, a folder renamed and a chat left out, applied as the core answers late, lines drawn from where they stood, 撤销" {
+  for p in folder_periods {
+    let (t, src) = folder_desk("projects-arc-zero", ms=p)
+    t.click(.Button, label="一键整理")
+    t.run_for(200.0)
+    if t.find("正在分析对话并生成整理方案…") is None { panic("asking said (\{p})") }
+    t.run_for(1000.0)
+    if t.find("整理建议") is None { panic("its plan (\{p})") }
+    // (its first new folder renamed: what is typed after its name)
+    let lead = collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "新建" }))
+    t.tap(lead.1 + lead.3 + 30.0, lead.2 + lead.4 / 2.0)
+    t.run_for(50.0)
+    t.type_text("2")
+    t.run_for(50.0)
+    // (one chat left where it is)
+    let left_title = "整理发布清单"
+    t.click(.Checkbox, label=left_title)
+    t.run_for(50.0)
+    let moved_title = "迁移数据库的演练"
+    let (_, from_y) = collections::opt_unwrap(t.find(moved_title))
+    t.click(.Button, label="应用整理")
+    // (the core's answer late: nothing moved yet, the card at work)
+    t.run_for(60.0)
+    if p < 100.0 && !(folder_of_title(src, moved_title) == "") { panic("nothing moved before the core answers (\{p})") }
+    // (as it lands: the row drawn from where it stood, on its way, then where its folder has it)
+    let ys : Array[Double] = []
+    for _ in 0..<24 {
+      t.frame()
+      match t.find(moved_title) {
+        Some((_, y)) => ys.push(y)
+        None => ()
+      }
+    }
+    t.run_for(ui::move_most_ms * 2.0)
+    let into = folder_of_title(src, moved_title)
+    if !(into == "界2面打磨" || into == "发布与运维") { panic("moved into its folder (\{p}): \{into}") }
+    if !(folder_keys(src).contains("folder:界2面打磨")) { panic("the folder made as renamed (\{p}): \{folder_keys(src).join(",")}") }
+    if !(folder_of_title(src, left_title) == "") { panic("the chat left out stays (\{p})") }
+    let (_, to_y) = collections::opt_unwrap(t.find(moved_title))
+    let between = collections::arr_iter(ys).filter(fn(y) { (y - from_y).abs() > 1.0 && (y - to_y).abs() > 1.0 }).count()
+    if (from_y - to_y).abs() > 4.0 && p < 100.0 && between == 0 { panic("drawn on its way from \{from_y} to \{to_y}, not at once (\{p}): \{ys.length()} frames \{collections::arr_map(ys, fn(y) { y.to_int().to_string() }).join(",")}") }
+    // (撤销: put back as it was)
+    if t.find("已整理") is None { panic("what was done said (\{p})") }
+    t.click(.Button, label="撤销")
+    t.run_for(ui::move_most_ms * 3.0)
+    if !(folder_of_title(src, moved_title) == "") { panic("撤销 puts it back (\{p}): \{folder_of_title(src, moved_title)}") }
+  }
+}
+
+///|
+test "folders: the tidy-up where no station is reached says so, 重试 and 关闭" {
+  let (t, _) = folder_desk("projects-arc-unreached")
+  t.run_for(1200.0)
+  if t.find("现在没有能整理的在线 station") is None { panic("unreached said") }
+  if t.query(.Button, label="重试") is None { panic("重试 offered") }
+  t.click(.Button, label="关闭")
+  t.run_for(ui::move_most_ms)
+  if t.find("现在没有能整理的在线 station") is Some(_) { panic("closed") }
+}
+
+///|
+test "folders: 4 viewports draw the folders with no corner faults" {
+  for v in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 0), (1280.0, 800.0, 0)] {
+    for mode in ["projects-arc", "projects-arc-zero", "projects-arc-compact", "projects-arc-organize", "projects-arc-prompt", "projects-chat", "projects-chat-more", "projects-tags", "settings-home", "projects-preset", "archived-filter-many"] {
+      new_run()
+      let src = fixture_app(mode)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=v.0, h=v.1, platform=v.2, loc="src/sfapp/folders_wbtest_test.pion:224@stillfail")
+      t.run_for(first_page_ms + 2500.0)
+      if mode == "projects-arc" || mode == "archived-filter-many" {
+        let label = if mode == "projects-arc" { "筛选会话：全部" } else if v.2 == 2 { "筛选" } else { "筛选会话：已归档" }
+        t.click(.Button, label=label)
+        t.run_for(ui::move_most_ms)
+        if mode == "archived-filter-many" && t.find("#ui-review") is None { panic("archive tags missing") }
+      }
+      if !(t.corner_faults() == []) { panic("\{mode} \{v.0}x\{v.1}: \{t.corner_faults().join("; ")}") }
+    }
+  }
+}
+
+///|
+test "folders: 4 viewports in Comma's look draw the folders, the tidy-up card and the prompt panel with no corner faults" {
+  let bad : Array[String] = []
+  for v in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 0), (1280.0, 800.0, 0)] {
+    for mode in ["projects-arc", "projects-arc-compact", "projects-arc-organize", "projects-arc-prompt", "projects-arc-new"] {
+      new_run()
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+      let made = fn() {
+        match kept.v {
+          Some(s) => s
+          Option::None => {
+            let s = fixture_app(mode)
+            kept.v = Some(s)
+            s
+          }
+        }
+      }
+      let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=v.0, h=v.1, platform=v.2, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion:250@stillfail")
+      t.run_for(first_page_ms + 2500.0)
+      let comma = sf::comma_look_now()
+      // (but the new chat's composer on the page beside a wide list, its box's corner (20) none of Comma's ladder's
+      // before folders came (090acfe21f's home alike): the composer's own, not the folders')
+      let faults = collections::arr_filter(t.corner_faults(), fn(f) { !f.starts_with("「预设 ") })
+      sf::set_comma_look(false)
+      if !comma { panic("drawn in Comma's look: \{mode}") }
+      if !(faults == []) { bad.push("\{mode} \{v.0}x\{v.1}: \{faults.join("; ")}") }
+    }
+  }
+  if !bad.is_empty() { panic(bad.join("\n")) }
+}
+
+///|
+test "folders: + a folder and 一键整理 offered with no folder, grouped on a desktop, and to a finger" {
+  for c in [("projects-arc-zero", 390.0, 844.0, 2), ("projects-arc-zero", 1280.0, 800.0, 0), ("projects-arc", 1280.0, 800.0, 0), ("projects-arc", 390.0, 844.0, 2)] {
+    new_run()
+    let src = fixture_app(c.0)
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=c.1, h=c.2, platform=c.3, loc="src/sfapp/folders_wbtest_test.pion:300@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    if t.query(.Button, label="文件夹") is None && t.query(.Button, label="新建文件夹") is None { panic("missing project action") }
+    if c.3 == 2 && c.0 == "projects-arc" {
+      t.drag(188.0, 630.0, 188.0, 300.0, steps=18)
+      t.run_for(ui::move_most_ms)
+    }
+    if t.query(.Button, label="一键整理") is None { panic("一键整理 offered: \{c.0} \{c.1}") }
+  }
+}
+
+///|
+test "folders: a folder made with a name there is refused, its prompt kept, the panel open with why" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  t.click(.Button, label="文件夹")
+  t.run_for(ui::move_most_ms)
+  t.type_text("board")
+  t.run_for(50.0)
+  t.click(.Button, label="创建")
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find("已存在") is None { panic("why said in the panel") }
+  if t.query(.Button, label="创建") is None { panic("the panel stays open") }
+}
+
+///|
+test "folders: a tidy-up with a folder there and one made: 撤销 restores each pin and keeps the new folder" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  sffixture::fx_arc_plan_existing.v = true
+  // (each chat's lock as it was before)
+  let locks = fn() {
+    let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+    for d in collections::opt_unwrap(view).days {
+      for it in d.items {
+        out.set(it.title, it.pinned.unwrap_or(false))
+      }
+    }
+    out
+  }
+  let before = locks()
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  let asked = sffixture::fx_arc_last_apply[sffixture::fx_arc_last_apply.length() - 1]
+  let sent = collections::arr_map(settings::items(Some(asked), "newFolders"), fn(f) { settings::text(Some(f), "name") })
+  if !sent.contains("board") { panic("a folder there the card knew not of is sent as the plan said: \{sent.join(",")}") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms * 3.0)
+  let after = locks()
+  { let it = collections::ordered_map_iter_lazy(before); while true { match (it.next)() { Some((title, was)) => {
+    if collections::ordered_map_get_mapkey(after, title) != Some(was) { panic("\{title}: locked as it was \{was}") }
+    if folder_of_title(src, title) != "" { panic("\{title} back in no folder") }
+  }, None => break } } }
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+}
+
+///|
+test "folders: a tidy-up whose new folders no station made moves nothing into them and says no success" {
+  let (t, src) = folder_desk("projects-arc-zero-foldersfail")
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  if t.find("已整理 0") is Some(_) { panic("no 已整理 0") }
+  if t.find("整理建议") is None { panic("the plan stays") }
+  if folder_of_title(src, "迁移数据库的演练") != "" { panic("nothing moved into a folder not made") }
+}
+
+///|
+test "folders: opening a folder new chat on a phone resets stale fresh state" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let created = signals::ref_new(false)
+  let take_stations : Array[String] = []
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "composer.take" {
+        take_stations.push(settings::text(Some(params), "station"))
+      }
+      if name == "newChat.create" {
+        created.v = true
+      }
+      (base.call)(name, params, cb)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::fresh.made.set("s-stale-other-ws")
+  sfpages::folder_new_chat("ws1", "board")
+  t.run_for(ui::move_most_ms)
+  if sfbase::fresh.made.untracked() != "" { panic("folder_new_chat must reset fresh.made") }
+  if !(sfbase::app.nav.top() is .NewChat) { panic("expected NewChat") }
+  t.type_text("hello folder")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !created.v { panic("expected newChat.create after folder_new_chat") }
+  if take_stations.is_empty() || !take_stations[0].starts_with("ws1/") {
+    panic("expected composer.take for ws1, got: \{take_stations.join(",")}")
+  }
+}
+
+///|
+test "folders: a press and a short sideways move on a mouse's row open it, never drag it" {
+  let (t, src) = folder_desk("projects-arc")
+  let title = "首页的列表改成按天分组"
+  let (rx, ry) = collections::opt_unwrap(t.find(title))
+  t.drag(rx, ry, rx + 3.0, ry, steps=3)
+  t.run_for(ui::move_most_ms)
+  if sfpages::fdrag_over_group() != "" { panic("no drag under the slop") }
+  if folder_of_title(src, title) != "board" { panic("still in its folder") }
+  t.tap(rx, ry)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is sfbase::Page::Chat(_)) { panic("a press opens its chat") }
+}
+
+///|
+/// The station and thread of chat `title` in ws1's list now.
+fn folder_row_of(src : sfbase::Source, title : String) -> (String, Int) {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  for d in collections::opt_unwrap(view).days {
+    for it in d.items {
+      if it.title == title {
+        return (it.station, it.thread.unwrap_or(0.0).to_int())
+      }
+    }
+  }
+  panic("no row " + title)
+}
+
+///|
+test "folders: 撤销 lets be a chat another device moved since, and keeps the empty personal folder" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  // (moved since by another device: into a group there before the tidy-up)
+  let moved = "迁移数据库的演练"
+  let into = folder_of_title(src, moved)
+  if into != "界面打磨" { panic("the tidy-up moved it: \{into}") }
+  let (st, th) = folder_row_of(src, moved)
+  // (as another device does it: classified there by the stations)
+  sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), true, folder="board")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms * 3.0)
+  if folder_of_title(src, moved) != "board" { panic("the chat another device moved is let be: \{folder_of_title(src, moved)}") }
+  if folder_of_title(src, "整理发布清单") != "" { panic("the rest put back") }
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+  if t.find("没能移动") is None { panic("what was let be said") }
+}
+
+///|
+test "folders: 撤销 keeps a folder it made whose prompt another device saved since, its chats put back all the same" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  if folder_of_title(src, "迁移数据库的演练") != "界面打磨" { panic("the tidy-up moved it") }
+  // (another device saves the folder's prompt since: as the stations have it)
+  let prompt = "界面打磨：改动附前后对比图。"
+  sfbase::folder_write(src, "ws1", Some("界面打磨"), prompt=prompt, on_done=fn(_) { })
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms * 3.0)
+  if folder_of_title(src, "迁移数据库的演练") != "" { panic("its chats put back: \{folder_of_title(src, "迁移数据库的演练")}") }
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+  if !sffixture::fx_arc_exists("界面打磨") { panic("the one edited since kept") }
+  if sffixture::fx_arc_prompt_of("界面打磨") != prompt { panic("its new prompt kept: \{sffixture::fx_arc_prompt_of("界面打磨")}") }
+  if t.find("没能移动") is Some(_) { panic("nothing refused said") }
+}
+
+///|
+test "folders: a tidy-up that moves nothing keeps the folders it made" {
+  // (every move refused by the made-up stations, its folders made)
+  let (t, _) = folder_desk("projects-arc-zero-movesfail")
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+  if t.find("已整理 0") is Some(_) { panic("no 已整理 0") }
+}
+
+///|
+test "folders: a tidy-up that moves nothing keeps a folder it made the stations said no version of" {
+  let (t, _) = folder_desk("projects-arc-zero-movesfail")
+  sffixture::fx_arc_unversioned.v = "界面打磨"
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+  if !sffixture::fx_arc_delete_as_of.is_empty() || !sffixture::fx_arc_exists("发布与运维") { panic("no implicit folder deletion") }
+  if !sffixture::fx_arc_exists("界面打磨") { panic("the one of no version kept") }
+}
+
+///|
+test "folders: 撤销 keeps a folder it made the stations said no version of, its chats put back all the same" {
+  let (t, src) = folder_desk("projects-arc-zero")
+  sffixture::fx_arc_unversioned.v = "界面打磨"
+  t.click(.Button, label="一键整理")
+  t.run_for(1200.0)
+  t.click(.Button, label="应用整理")
+  t.run_for(ui::move_most_ms * 3.0)
+  if folder_of_title(src, "迁移数据库的演练") != "界面打磨" { panic("the tidy-up moved it") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms * 3.0)
+  if folder_of_title(src, "迁移数据库的演练") != "" { panic("its chats put back: \{folder_of_title(src, "迁移数据库的演练")}") }
+  if !sffixture::fx_arc_deletes.is_empty() || !sffixture::fx_arc_exists("界面打磨") { panic("personal folder must survive") }
+  if !sffixture::fx_arc_delete_as_of.is_empty() || !sffixture::fx_arc_exists("发布与运维") { panic("no implicit folder deletion") }
+  if !sffixture::fx_arc_exists("界面打磨") { panic("the one of no version kept") }
+}
+
+///|
+test "folders: a station from before the route a folder is made by refuses it, nothing written over, why said" {
+  let (t, src) = folder_desk("projects-arc-zero-old")
+  t.click(.Button, label="文件夹")
+  t.run_for(ui::move_most_ms)
+  t.type_text("新项目")
+  t.run_for(50.0)
+  t.click(.Button, label="创建")
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find("版本较旧") is None { panic("why said in the panel") }
+}
+
+///|
+/// The labels of ws1's list's groups' day headings, as the list says them, a group's key with each.
+fn folder_day_breaks(src : sfbase::Source) -> Array[String] {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  let out : Array[String] = []
+  for d in collections::opt_unwrap(view).days {
+    for b in d.day_breaks {
+      out.push(d.key + ":" + b.1)
+    }
+  }
+  out
+}
+
+///|
+test "folders: a folder's chats in no days, the unclassified's in theirs but no 今天 right under their heading" {
+  let (t, src) = folder_desk("projects-arc")
+  let breaks = folder_day_breaks(src)
+  if collections::arr_iter(breaks).any(fn(b) { b.starts_with("folder:") }) { panic("no day in a folder: \{breaks.join(",")}") }
+  if !breaks.contains("unclassified:星期三") { panic("an earlier day of the unclassified marked: \{breaks.join(",")}") }
+  if breaks.contains("unclassified:今天") { panic("no 今天 where today begins them: \{breaks.join(",")}") }
+  if t.find("今天") is Some(_) { panic("no 今天 drawn under 未归类") }
+  // (its first chat right under its heading)
+  let (_, loose_y) = collections::opt_unwrap(t.find("未归类"))
+  let (_, first_y) = collections::opt_unwrap(t.find("给设置页加一个深色模式开关"))
+  if !(first_y > loose_y && first_y - loose_y < 40.0) { panic("today's first under 未归类: \{loose_y} → \{first_y}") }
+}
+
+///|
+test "folders: 显示模式 简洁 shows each row's title alone a line high, kept in the prefs, 归档 still offered" {
+  let (t, src) = folder_desk("projects-arc")
+  let title = "整理发布清单"
+  let (_, _, _, h0) = t.get(.Link, label=title).rect
+  if t.find("正在核对第三项") is None { panic("its second line, standard") }
+  let opener = collections::arr_iter(t.all(.Button)).find_first(fn(b) { b.label.starts_with("筛选会话") })
+  match opener {
+    Some(b) => t.click(.Button, label=b.label)
+    None => panic("the list's filter")
+  }
+  t.run_for(ui::move_most_ms)
+  if t.find("显示模式") is None { panic("显示模式 under the grouping") }
+  t.click(.Radio, label="简洁")
+  t.run_for(ui::move_most_ms)
+  if sffixture::fx_list_display.v != "compact" { panic("kept in the prefs: listDisplay") }
+  if !sfbase::list_compact(src) { panic("said compact") }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  let (x, y, w, h) = t.get(.Link, label=title).rect
+  if !(h < h0 && h >= 24.0 && h <= 28.0) { panic("a line high: \{h} (was \{h0})") }
+  if t.find("正在核对第三项") is Some(_) { panic("no second line") }
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="归档「" + title + "」") is None { panic("归档 pointed at") }
+  // (and back: the standard two)
+  sfbase::set_list_compact(src, false)
+  t.run_for(ui::move_most_ms)
+  if sffixture::fx_list_display.v != "" { panic("the standard kept") }
+  if t.find("正在核对第三项") is None { panic("its second line back") }
+}
+
+///|
+/// The titles of folder `folder`'s chats in ws1's list, in its order.
+fn folder_titles(src : sfbase::Source, folder : String) -> Array[String] {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  match collections::arr_iter(collections::opt_unwrap(view).days).find_first(fn(d) { d.group_folder == Some(folder) }) {
+    Some(d) => collections::arr_map(d.items, fn(i) { i.title })
+    None => []
+  }
+}
+
+///|
+test "folders: a chat dragged among its folder's (up, down), into another's between two, onto a heading first; the order kept" {
+  let a = "首页的列表改成按天分组"
+  let b = "Slack 里问的报销流程"
+  let c = "整理发布清单"
+  let d = "和 Ana 一起看新版的引导页"
+  for p in folder_periods {
+    let (t, src) = folder_desk("projects-arc", ms=p)
+    if !(folder_titles(src, "board") == [a, b]) { panic("board by time first (\{p}): \{folder_titles(src, "board").join(",")}") }
+    // (up: b over a's top half, the seam over a)
+    let (bx, by) = collections::opt_unwrap(t.find(b))
+    let (ax, ay) = collections::opt_unwrap(t.find(a))
+    t.hold_drag(bx, by, ax, ay, steps=12)
+    match sfpages::fdrag_seam_now() {
+      Some((k, above)) => if !(above && k.starts_with("r/")) { panic("the seam over a (\{p}): \{k} \{above}") }
+      None => panic("a seam drawn (\{p})")
+    }
+    t.release(ax, ay)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_titles(src, "board") == [b, a]) { panic("up (\{p}): \{folder_titles(src, "board").join(",")}") }
+    if sffixture::fx_folder_order_of("ws1", "board").length() != 2 { panic("kept by the account (\{p}): \{sffixture::fx_folder_order_of("ws1", "board").join(",")}") }
+    // (down: b under a's middle)
+    let (bx, by) = collections::opt_unwrap(t.find(b))
+    let (ax, ay) = collections::opt_unwrap(t.find(a))
+    t.drag(bx, by, ax, ay + 22.0, steps=12)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_titles(src, "board") == [a, b]) { panic("down (\{p}): \{folder_titles(src, "board").join(",")}") }
+    // (from another folder, between the two: over b's top half)
+    let (cx, cy) = collections::opt_unwrap(t.find(c))
+    let (bx, by) = collections::opt_unwrap(t.find(b))
+    t.drag(cx, cy, bx, by, steps=12)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_titles(src, "board") == [a, c, b]) { panic("into its slot (\{p}): \{folder_titles(src, "board").join(",")}") }
+    if folder_titles(src, "monoid").contains(c) { panic("out of its folder (\{p})") }
+    // (onto a folder's heading: first in it)
+    let (dx, dy) = collections::opt_unwrap(t.find(d))
+    let (hx, hy) = collections::opt_unwrap(t.find("board"))
+    t.drag(dx, dy, hx, hy, steps=12)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_titles(src, "board") == [d, a, c, b]) { panic("first (\{p}): \{folder_titles(src, "board").join(",")}") }
+  }
+}
+
+///|
+test "folders: a finger's menu puts a chat up and down among its folder's" {
+  new_run()
+  let src = fixture_app("projects-arc")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:600@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let a = "首页的列表改成按天分组"
+  let b = "Slack 里问的报销流程"
+  let (bx, by) = collections::opt_unwrap(t.find(b))
+  t.touch(0, bx, by)
+  t.advance(ui::long_press_ms + ui::input_step_ms)
+  t.draw()
+  t.touch(2, bx, by)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("分类")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("排序")
+  t.run_for(ui::move_most_ms)
+  let check = fn(up_off : Bool) {
+    let up = t.get(.Button, label="上移")
+    let down = t.get(.Button, label="下移")
+    if up.disabled != up_off || down.disabled == up_off { panic("wrong reorder boundary") }
+    let (x, y, w, h) = if up_off { up.rect } else { down.rect }
+    let before = sffixture::fx_reorders.length()
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.run_for(ui::move_most_ms)
+    if sffixture::fx_reorders.length() != before { panic("disabled action reordered") }
+  }
+  check(false)
+  if folder_titles(src, "board") != [a, b] { panic("past the end") }
+  t.tap_text("上移")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == [b, a]) { panic("up: \{folder_titles(src, "board").join(",")}") }
+  check(true)
+  if folder_titles(src, "board") != [b, a] { panic("past the start") }
+  t.tap_text("下移")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == [a, b]) { panic("down: \{folder_titles(src, "board").join(",")}") }
+  check(false)
+}
+
+///|
+test "folders: two moves from the same sheet reach the first position" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:700@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let extra = "夜里的构建又失败了"
+  let (st, th) = folder_row_of(src, extra)
+  sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), true, folder="board")
+  t.run_for(ui::move_most_ms * 2.0)
+  let first = folder_titles(src, "board")
+  if first.length() != 3 { panic("need three rows") }
+  let (x, y) = collections::opt_unwrap(t.find(first[2]))
+  t.touch(0, x, y)
+  t.run_for(750.0)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("分类")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("排序")
+  t.run_for(ui::move_most_ms)
+  let rect = t.get(.Button, label="上移").rect
+  let down = t.get(.Button, label="下移").rect
+  let check = fn(titles : Array[String]) {
+    let mut top = -1.0
+    for label in titles {
+      let (_, y, _, h) = t.get(.Button, label=label).rect
+      if y <= top || y + h > rect.1 { panic("wrong neighbor or covered row: " + label) }
+      top = y
+    }
+  }
+  check(first)
+  for expected in [[first[0], first[2], first[1]], [first[2], first[0], first[1]]] {
+    t.tap_text("上移")
+    t.run_for(ui::move_most_ms * 2.0)
+    if folder_titles(src, "board") != expected { panic("wrong order after repeated action") }
+    if t.get(.Button, label="上移").rect != rect || t.get(.Button, label="下移").rect != down { panic("repeated action moved") }
+    check(expected)
+  }
+  if !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("wrong actions at top") }
+}
+
+///|
+test "folders: a folder's prompt edited with no paths or links asked, those it had kept as they were" {
+  let (t, src) = folder_desk("projects-arc")
+  sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find("文件夹 Prompt（可选）") is None && t.find("文件夹 Prompt") is None { panic("its prompt asked") }
+  if t.find("关联路径或链接") is Some(_) { panic("no paths or links asked") }
+  t.type_text("。")
+  t.run_for(50.0)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms * 2.0)
+  if sffixture::fx_arc_infos.length() != 1 { panic("expected one save") }
+  match sffixture::fx_project_refs_of("design-review") {
+    Some(refs) => if !(refs == ["AFK-surf/monoid", "https://github.com/AFK-surf/monoid"]) { panic("its paths and links as they were: \{refs.join(",")}") }
+    None => panic("saved")
+  }
+}
+
+///|
+test "folders: a folder's order said by its chats' ids, a clientKey it said one by let go of" {
+  let (t, src) = folder_desk("projects-arc")
+  let a = "首页的列表改成按天分组"
+  let b = "Slack 里问的报销流程"
+  sffixture::fx_arc_keyed.v = a
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  let it = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(view).days).flat_map(fn(d) { collections::arr_iter(d.items) }).find_first(fn(i) { i.title == a }))
+  let by_id = it.station + "/" + it.id
+  let by_client = it.station + "/ck-made-here"
+  // (said first by its clientKey, as its folder's + says a chat it makes)
+  sfbase::folder_reorder(src, "ws1", by_client, folder="board", at="first")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == [a, b]) { panic("first by its clientKey: \{folder_titles(src, "board").join(",")}") }
+  // (put under the other, by its id: the clientKey it was said by let go of)
+  let (ax, ay) = collections::opt_unwrap(t.find(a))
+  let (bx, by) = collections::opt_unwrap(t.find(b))
+  t.drag(ax, ay, bx, by + 22.0, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == [b, a]) { panic("down: \{folder_titles(src, "board").join(",")}") }
+  let kept = sffixture::fx_folder_order_of("ws1", "board")
+  if !(kept.length() == 2 && kept[1] == by_id && !kept.contains(by_client)) { panic("by ids alone: \{kept.join(",")}") }
+}
+
+///|
+/// The key folder orders say chat `title` of ws1's list by (`station/id`).
+fn folder_key_of(src : sfbase::Source, title : String) -> String {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  for d in collections::opt_unwrap(view).days {
+    for it in d.items {
+      if it.title == title {
+        return sfbase::folder_chat_key_of(it)
+      }
+    }
+  }
+  panic("no row " + title)
+}
+
+///|
+test "folders: a chat let go on itself after a drag asks nothing" {
+  let (t, src) = folder_desk("projects-arc")
+  let b = "Slack 里问的报销流程"
+  let before = folder_titles(src, "board")
+  let (bx, by) = collections::opt_unwrap(t.find(b))
+  t.hold_drag(bx, by, bx + 30.0, by, steps=8)
+  t.release(bx + 30.0, by)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == before) { panic("as it was: \{folder_titles(src, "board").join(",")}") }
+  if !sffixture::fx_reorders.is_empty() { panic("no folder.reorder asked") }
+}
+
+///|
+/// Folder board of ws1 holding [A, B, C, D] in that order, B and D unread (the rest read): their titles.
+fn folder_four(t : ui::Tester, src : sfbase::Source) -> Array[String] {
+  let four = ["Slack 里问的报销流程", "首页的列表改成按天分组", "和 Ana 一起看新版的引导页", "夜里的构建又失败了"]
+  for title in [four[2], four[3]] {
+    let (st, th) = folder_row_of(src, title)
+    sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), true, folder="board")
+  }
+  t.run_for(ui::move_most_ms)
+  sffixture::fx_set_folder_order("ws1", "board", collections::arr_map(four, fn(x) { folder_key_of(src, x) }))
+  sfbase::folder_reorder(src, "ws1", folder_key_of(src, four[0]), folder="board", at="first")
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(folder_titles(src, "board") == four) { panic("set up: \{folder_titles(src, "board").join(",")}") }
+  sffixture::fx_reorders.clear()
+  four
+}
+
+///|
+test "folders: put in order within a filtered list, the chats it hides left where they stand" {
+  // (a mouse's drag, then a finger's 上移)
+  for finger in [false, true] {
+    new_run()
+    let src = fixture_app("projects-arc")
+    let t = if finger {
+      ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:700@stillfail")
+    } else {
+      ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:701@stillfail")
+    }
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let four = folder_four(t, src)
+    sfbase::set_unread_filter("ws1", true)
+    t.run_for(ui::move_most_ms * 2.0)
+    let (dx, dy) = collections::opt_unwrap(t.find(four[3]))
+    if finger {
+      t.touch(0, dx, dy)
+      t.advance(ui::long_press_ms + ui::input_step_ms)
+      t.draw()
+      t.touch(2, dx, dy)
+      t.run_for(ui::move_most_ms)
+      t.tap_text("分类")
+      t.run_for(ui::move_most_ms)
+      t.tap_text("排序")
+      t.run_for(ui::move_most_ms)
+      t.tap_text("上移")
+    } else {
+      let (bx, by) = collections::opt_unwrap(t.find(four[1]))
+      t.drag(dx, dy, bx, by, steps=12)
+    }
+    t.run_for(ui::move_most_ms * 2.0)
+    sfbase::set_unread_filter("ws1", false)
+    t.run_for(ui::move_most_ms * 2.0)
+    if !(folder_titles(src, "board") == [four[0], four[3], four[1], four[2]]) { panic("the hidden where they stood (finger \{finger}): \{folder_titles(src, "board").join(",")}") }
+  }
+}
+
+///|
+test "folders: a chat put in another folder with its place in one ask, refused there: only that place let go of, another ordered meanwhile kept" {
+  let (t, src) = folder_desk("projects-arc")
+  let x = "整理发布清单"
+  let other = "和 Ana 一起看新版的引导页"
+  let y = "Slack 里问的报销流程"
+  let a = "首页的列表改成按天分组"
+  // (monoid as ordered by hand: x first; its station to refuse x's folder a while later)
+  sffixture::fx_set_folder_order("ws1", "monoid", [folder_key_of(src, x), folder_key_of(src, other)])
+  sffixture::fx_set_folder_order("ws1", "board", [folder_key_of(src, a), folder_key_of(src, y)])
+  sfbase::folder_reorder(src, "ws1", folder_key_of(src, a), folder="board", at="first")
+  t.run_for(ui::move_most_ms * 2.0)
+  sffixture::fx_reorders.clear()
+  sffixture::fx_classify_refuse.v = true
+  // (x dragged into board, over y: between a and y)
+  let (xx, xy) = collections::opt_unwrap(t.find(x))
+  let (yx, yy) = collections::opt_unwrap(t.find(y))
+  t.drag(xx, xy, yx, yy, steps=12)
+  t.run_for(50.0)
+  // (one ask: its folder with its place, no reorder of its own)
+  if !(sffixture::fx_arc_pins.length() == 1 && settings::field(Some(sffixture::fx_arc_pins[0]), "place") is Some(_)) { panic("one chat.pin with its place") }
+  if !sffixture::fx_reorders.is_empty() { panic("no folder.reorder") }
+  if !(sffixture::fx_folder_order_of("ws1", "board") == [folder_key_of(src, a), folder_key_of(src, x), folder_key_of(src, y)]) { panic("put between: \{sffixture::fx_folder_order_of("ws1", "board").join(",")}") }
+  // (meanwhile, another window: y first in board)
+  sfbase::folder_reorder(src, "ws1", folder_key_of(src, y), folder="board", at="first")
+  t.run_for(sffixture::fx_classify_refuse_wait.v + ui::move_most_ms * 2.0)
+  if !(sffixture::fx_folder_order_of("ws1", "board") == [folder_key_of(src, y), folder_key_of(src, a)]) { panic("out of board, y kept first: \{sffixture::fx_folder_order_of("ws1", "board").join(",")}") }
+  if !(sffixture::fx_folder_order_of("ws1", "monoid") == [folder_key_of(src, x), folder_key_of(src, other)]) { panic("monoid never touched: \{sffixture::fx_folder_order_of("ws1", "monoid").join(",")}") }
+  if folder_of_title(src, x) != "monoid" { panic("still in monoid") }
+}
+///|
+test "folders: a new chat by a folder's + sends a single launch request without a second reorder" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let launches : Array[String] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "newChat.create" { launches.push(settings::text(Some(params), "folder")) }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在文件夹内新建对话")
+  t.run_for(ui::move_most_ms)
+  t.type_text("把发布说明写一下")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if launches != ["board"] || !sffixture::fx_reorders.is_empty() { panic("expected one automatic placement") }
+}
+
+///|
+test "folders: a new chat by a folder's + that is refused leaves the folder's order as it was" {
+  new_run()
+  let base = fixture_app("projects-arc")
+  let asked : signals::Ref[Bool] = signals::ref_new(false)
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, cb) {
+      if name == "newChat.create" {
+        asked.v = true
+        cb(Err(settings::obj([("code", codec::Json::String("refused")), ("message", codec::Json::String("没能新建"))])))
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:820@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let order = [folder_key_of(src, "Slack 里问的报销流程"), folder_key_of(src, "首页的列表改成按天分组")]
+  sffixture::fx_set_folder_order("ws1", "board", order)
+  let (bx, by) = collections::opt_unwrap(t.find("board"))
+  t.move_to(bx, by)
+  t.run_for(100.0)
+  t.click(.Button, label="在文件夹内新建对话")
+  t.run_for(ui::move_most_ms)
+  t.type_text("把发布说明写一下")
+  t.run_for(50.0)
+  t.key(ui::key_code_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !asked.v { panic("newChat.create asked") }
+  if !sffixture::fx_reorders.is_empty() { panic("no folder.reorder asked") }
+  if !(sffixture::fx_folder_order_of("ws1", "board") == order) { panic("the folder's order as it was: \{sffixture::fx_folder_order_of("ws1", "board").join(",")}") }
+}
+
+///|
+test "folders: a chat whose place in a full folder is refused is never put in that folder" {
+  let (t, src) = folder_desk("projects-arc")
+  // (board's order as full as the core keeps one, of chats still to be made: none let go of)
+  let full = collections::arr_makei(200, fn(n) { "ws1/st1/new:" + n.to_string() })
+  sffixture::fx_set_folder_order("ws1", "board", full)
+  let x = "整理发布清单"
+  let (xx, xy) = collections::opt_unwrap(t.find(x))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  t.drag(xx, xy, hx, hy, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  // (its one ask refused as its place is: nothing asked of its station, nothing moved)
+  if sffixture::fx_arc_pins.length() != 1 { panic("one chat.pin asked: \{sffixture::fx_arc_pins.length()}") }
+  if !sffixture::fx_reorders.is_empty() { panic("no folder.reorder") }
+  if folder_of_title(src, x) != "monoid" { panic("still in monoid: \{folder_of_title(src, x)}") }
+  if !(sffixture::fx_folder_order_of("ws1", "board") == full) { panic("board's order as it was") }
+}
+///|
+test "folders: a chat put in another folder that is refused keeps its place in its own full folder all along" {
+  let (t, src) = folder_desk("projects-arc")
+  let x = "整理发布清单"
+  // (monoid as full as is kept, x first; its station to refuse x's folder a while later)
+  let full = collections::arr_concat([folder_key_of(src, x), folder_key_of(src, "和 Ana 一起看新版的引导页")], collections::arr_makei(198, fn(n) { "ws1/st1/new:" + n.to_string() }))
+  sffixture::fx_set_folder_order("ws1", "monoid", full)
+  sffixture::fx_classify_refuse.v = true
+  let (xx, xy) = collections::opt_unwrap(t.find(x))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  t.drag(xx, xy, hx, hy, steps=12)
+  t.run_for(50.0)
+  // (its folder not said yet: its own folder's order as it was, its place there kept)
+  if !(sffixture::fx_folder_order_of("ws1", "monoid") == full) { panic("monoid as it was while its folder is asked") }
+  if !sffixture::fx_folder_order_of("ws1", "board").contains(folder_key_of(src, x)) { panic("its place in board made with it") }
+  t.run_for(sffixture::fx_classify_refuse_wait.v + ui::move_most_ms * 2.0)
+  if sffixture::fx_folder_order_of("ws1", "board").contains(folder_key_of(src, x)) { panic("out of board's order") }
+  if !(sffixture::fx_folder_order_of("ws1", "monoid") == full) { panic("monoid as it was, x first") }
+  if folder_of_title(src, x) != "monoid" { panic("still in monoid") }
+}
+///|
+test "folders: a full folder a chat was moved out of takes another dragged in, the rest as they stood" {
+  let (t, src) = folder_desk("projects-arc")
+  let a = "首页的列表改成按天分组"
+  let y = "Slack 里问的报销流程"
+  let x = "整理发布清单"
+  let rest = collections::arr_makei(198, fn(n) { "ws1/st1/new:" + n.to_string() })
+  sffixture::fx_set_folder_order("ws1", "board", collections::arr_concat([folder_key_of(src, a), folder_key_of(src, y)], rest))
+  // (y moved out by its menu, into none: out of board's order as it is filed)
+  let (st, th) = folder_row_of(src, y)
+  sfbase::pin_session(src, st, collections::opt_unwrap(sffixture::fx_arc_session(st, th)), false)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !(sffixture::fx_folder_order_of("ws1", "board").length() == 199) { panic("199 left: \{sffixture::fx_folder_order_of("ws1", "board").length()}") }
+  let (xx, xy) = collections::opt_unwrap(t.find(x))
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  t.drag(xx, xy, hx, hy, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  if folder_of_title(src, x) != "board" { panic("put in board: \{folder_of_title(src, x)}") }
+  let kept = sffixture::fx_folder_order_of("ws1", "board")
+  if !(kept == collections::arr_concat([folder_key_of(src, x), folder_key_of(src, a)], rest)) { panic("first, the rest as they stood: \{kept.length()} \{kept[0]} \{kept[1]}") }
+  if sffixture::fx_folder_order_of("ws1", "monoid").contains(folder_key_of(src, x)) { panic("out of monoid's order") }
+}
+
+///|
+/// Tidies chats `moved` (titles) of ws1 into folder `into` as a plan applied does (`folders.organizeApply`), then
+/// undoes it as 撤销 asks (each taken put back where it was, with where it stood by hand there: its restoreOrder).
+fn folder_tidy_undo(t : ui::Tester, src : sfbase::Source, moved : Array[String], into : String, after_apply : () -> Unit) -> Unit {
+  let moves = collections::arr_map(moved, fn(x) {
+    let (st, th) = folder_row_of(src, x)
+    sfbase::OrganizeMove::{ station: st, thread: th.to_double(), name: into, title: x }
+  })
+  let taken : signals::Ref[Array[codec::Json]] = signals::ref_new([])
+  sfbase::folders_organize_apply(src, "ws1", sfbase::OrganizePlan::{ new_folders: [], moves }, fn(r) {
+    match r {
+      Ok(res) => { if res.skipped != moved.length() { panic("pre-existing pins must be skipped") }; taken.v = res.undo }
+      Err(e) => panic("applied: " + e)
+    }
+  })
+  t.run_for(ui::move_most_ms * 3.0)
+  if !taken.v.is_empty() { panic("no undo for a skipped move") }
+  after_apply()
+  sfbase::folders_organize_undo(src, "ws1", taken.v, fn(_) { })
+  t.run_for(ui::move_most_ms * 3.0)
+}
+
+///|
+test "folders: a tidy-up skips a chat already pinned in a folder and preserves manual order" {
+  let (t, src) = folder_desk("projects-arc")
+  let x = "整理发布清单"
+  let p = folder_key_of(src, "和 Ana 一起看新版的引导页")
+  let q = "ws1/st1/new:q"
+  let xk = folder_key_of(src, x)
+  sffixture::fx_set_folder_order("ws1", "monoid", [xk, p, q])
+  folder_tidy_undo(t, src, [x], "board", fn() {
+    if folder_of_title(src, x) != "monoid" { panic("keep existing pin: \{folder_of_title(src, x)}") }
+    if !(sffixture::fx_folder_order_of("ws1", "monoid") == [xk, p, q]) { panic("out of monoid's order: \{sffixture::fx_folder_order_of("ws1", "monoid").join(",")}") }
+  })
+  if folder_of_title(src, x) != "monoid" { panic("back in monoid: \{folder_of_title(src, x)}") }
+  if !(sffixture::fx_folder_order_of("ws1", "monoid") == [xk, p, q]) { panic("back where it stood: \{sffixture::fx_folder_order_of("ws1", "monoid").join(",")}") }
+}
+
+///|
+test "folders: a tidy-up skips adjacent pins and preserves their order" {
+  let (t, src) = folder_desk("projects-arc")
+  let a = "整理发布清单"
+  let b = "和 Ana 一起看新版的引导页"
+  let ak = folder_key_of(src, a)
+  let bk = folder_key_of(src, b)
+  let c = "ws1/st1/new:c"
+  let d = "ws1/st1/new:d"
+  sffixture::fx_set_folder_order("ws1", "monoid", [ak, bk, c, d])
+  folder_tidy_undo(t, src, [a, b], "board", fn() {
+    if !(sffixture::fx_folder_order_of("ws1", "monoid") == [ak, bk, c, d]) { panic("both out of monoid's order: \{sffixture::fx_folder_order_of("ws1", "monoid").join(",")}") }
+  })
+  if !(sffixture::fx_folder_order_of("ws1", "monoid") == [ak, bk, c, d]) { panic("both back where they stood: \{sffixture::fx_folder_order_of("ws1", "monoid").join(",")}") }
+}
+
+///|
+test "folders: a folder's chats under it as a tree's, the unclassified's at the start, room between folders" {
+  for c in [(1280.0, 800.0, 0, false), (1280.0, 800.0, 0, true), (390.0, 844.0, 2, false), (390.0, 844.0, 2, true)] {
+    new_run()
+    let src = fixture_app(if c.3 { "projects-arc-compact" } else { "projects-arc" })
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=c.0, h=c.1, platform=c.2, loc="src/sfapp/folders_wbtest_test.pion:1100@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let said = "\{c.0} compact \{c.3}"
+    let words = t.words()
+    let at = fn(s : String) {
+      match collections::arr_iter(words).find_first(fn(w) { w.0 == s }) {
+        Some(w) => w
+        None => panic("\{said}: no \{s}")
+      }
+    }
+    let head = at("board")
+    let kid = at("Slack 里问的报销流程")
+    let hint = match collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0 == "新建对话" && w.2 > head.2 }) {
+      Some(w) => w
+      None => panic("\{said}: no hint")
+    }
+    // Both layouts reserve one mark column inside the child indent.
+    let title_x = head.1 + 20.0
+    if (kid.1 - title_x).abs() > 0.5 { panic("\{said}: child title \{kid.1} vs \{title_x}") }
+    let marked = at("首页的列表改成按天分组")
+    if (marked.1 - title_x).abs() > 0.5 { panic("\{said}: marked title \{marked.1} vs \{title_x}") }
+    let empty_x = if hint.0 == "新建对话" { title_x } else { head.1 }
+    if (hint.1 - empty_x).abs() > 0.5 { panic("\{said}: empty row start \{hint.1} vs \{empty_x}") }
+    if !c.3 {
+      let second = at("已经把三个步骤整理成一页文档")
+      if !((second.1 - title_x).abs() <= 0.5) { panic("\{said}: its second line under its name: \{second.1} vs \{head.1}") }
+    }
+    // (open, no count at its end)
+    if collections::arr_iter(words).any(fn(w) { w.0 == "2" && ((w.2 + w.4 / 2.0) - (head.2 + head.4 / 2.0)).abs() <= 3.0 }) { panic("\{said}: no count while it is open") }
+    // (a chat pinned at the top: under no folder, its title at the same level as a folder)
+    let pin = at("盯着 CI，绿了告诉我")
+    if (pin.1 - head.1).abs() > 0.5 { panic("\{said}: a pinned chat's title where a folder's name is: \{pin.1} vs \{head.1}") }
+    // (the unclassified's at the list's start, where it is in view)
+    match collections::arr_iter(words).find_first(fn(w) { w.0 == "给设置页加一个深色模式开关" && w.2 < c.1 - 120.0 }) {
+      // (a line each: the unclassified's titles in one line with a folder's, their marks' column the same; two: at the
+      // list's start)
+      Some(loose) =>
+      if c.3 {
+        if !((loose.1 - head.1).abs() <= 0.5) { panic("\{said}: a line each, the unclassified's titles in line: \{loose.1} vs \{kid.1}") }
+      } else if !(loose.1 < kid.1 - 10.0) {
+        panic("\{said}: the unclassified's at the start: \{loose.1} vs \{kid.1}")
+      }
+      None => ()
+    }
+    // (more room between folders than between a folder's chats)
+    let first = t.get(.Link, label="首页的列表改成按天分组").rect
+    let second = t.get(.Link, label="Slack 里问的报销流程").rect
+    let within = second.1 - (first.1 + first.3)
+    let next = at("design-review")
+    let between = next.2 - (second.1 + second.3)
+    if !(between > within) { panic("\{said}: room between folders \{between}, within \{within}") }
+  }
+}
+
+///|
+test "folders: a folder's heading pressed closes it, its count then shown, and opens it again, nothing faulted" {
+  let (t, src) = folder_desk("projects-arc")
+  // (the desk's split handle straddles the sidebar's edge on purpose: sticky_groups' sticky_desk_audit)
+  // (a folder's line 28 high, Arc's: its keys' room under a pointer's 36 the owner's choice, sticky_groups' folder_line_room)
+  // These two non-interactive empty-folder hints deliberately use 35% foreground.
+  let faint_hint = fn(f : String) {
+    (f.starts_with("words \"拖入对话，或点 + 新建\" ") || f.starts_with("words \"长按对话，选「移至文件夹…」放到这里\" ")) &&
+    f.contains("sfpages/folder_heading_node.pion") && f.contains(":1, under 4.5")
+  }
+  let audit = fn() { collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") && !folder_line_room(f) && !faint_hint(f) }) }
+  let btn = fn() { collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") })) }
+  if btn().expanded != Some(true) { panic("open first") }
+  let b = btn()
+  t.click(.Button, label=b.label)
+  t.run_for(ui::move_most_ms * 2.0)
+  if btn().expanded != Some(false) { panic("closed") }
+  if !sfbase::group_collapsed(src, "ws1", "folder:board") { panic("kept closed") }
+  if !(audit() == []) { panic("closed: \{audit().join("; ")}") }
+  // (pointed at, its end is what the pointer is offered; pointed away, its count shows; back, and pressed again: nothing
+  // at its end moves as it opens under the pointer)
+  let (hx, hy, hw, hh) = btn().rect
+  t.move_to(900.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if !collections::arr_iter(t.words()).any(fn(w) { w.0 == "2" && w.2 >= hy && w.2 <= hy + hh }) { panic("its count shown while closed") }
+  t.move_to(hx + hw / 2.0, hy + hh / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=btn().label)
+  t.run_for(ui::move_most_ms * 2.0)
+  if btn().expanded != Some(true) { panic("open again") }
+  if !(audit() == []) { panic("open: \{audit().join("; ")}") }
+}
+
+///|
+/// The room between what ws1's list grouped by folder draws in `t`, words to words: a folder's heading to its first
+/// chat, its first chat to its second, its last to the next line of the top (the chat pinned after board), and an empty
+/// folder's line to the next heading (board, design-review, monoid).
+fn folder_gaps(t : ui::Tester) -> (Double, Double, Double, Double) {
+  let words = t.words()
+  // (the top and foot of the words drawn within box `r`)
+  let drawn = fn(r : (Double, Double, Double, Double)) {
+    let mut top = 1.0e9
+    let mut foot = -1.0e9
+    for w in words {
+      if w.5 > 0.5 && w.2 >= r.1 - 0.5 && w.2 + w.4 <= r.1 + r.3 + 0.5 && w.1 >= r.0 && w.1 < r.0 + r.2 {
+        if w.2 < top { top = w.2 }
+        if w.2 + w.4 > foot { foot = w.2 + w.4 }
+      }
+    }
+    (top, foot)
+  }
+  let head = fn(name : String) { drawn(collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with(name + " ") })).rect) }
+  let board = head("board")
+  let pinned = drawn(t.get(.Link, label="周报的模板").rect)
+  let monoid = head("monoid")
+  let first = drawn(t.get(.Link, label="首页的列表改成按天分组").rect)
+  let second = drawn(t.get(.Link, label="Slack 里问的报销流程").rect)
+  let hint = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(w) { w.0.starts_with("拖入对话") || w.0 == "新建对话" && w.2 > board.1 }))
+  (first.0 - board.1, second.0 - first.1, pinned.0 - second.1, monoid.0 - (hint.2 + hint.4))
+}
+
+///|
+test "folders: a folder's chats close under it, folders apart, an empty one as far from the next as one with chats" {
+  let seen : Array[String] = []
+  for c in [(1280.0, 800.0, 0, false), (1280.0, 800.0, 0, true), (390.0, 844.0, 2, false), (390.0, 844.0, 2, true)] {
+    new_run()
+    let src = fixture_app(if c.3 { "projects-arc-compact" } else { "projects-arc" })
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=c.0, h=c.1, platform=c.2, loc="src/sfapp/folders_wbtest_test.pion:1200@stillfail")
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (to_first, within, between, empty_between) = folder_gaps(t)
+    let said = "\{c.0} compact \{c.3}: heading→first \{to_first}, within \{within}, to the next \{between}, empty to the next \{empty_between}"
+    seen.push(said)
+    if !(to_first <= within + 1.5 && within < between && between <= within + 8.5 && empty_between <= within + 8.5) { panic(said) }
+  }
+  ignore(seen)
+}
+
+///|
+test "folders: a line each shows who is in each chat at its end, but 归档 where it is pointed at" {
+  for comma in [false, true] {
+    for c in [(1280.0, 800.0, 0), (768.0, 1024.0, 0), (390.0, 844.0, 2), (320.0, 568.0, 2)] {
+      new_run()
+      let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+      let made = fn() {
+        match kept.v {
+          Some(s) => s
+          Option::None => {
+            let s = fixture_app("projects-arc-compact")
+            kept.v = Some(s)
+            s
+          }
+        }
+      }
+      let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=c.0, h=c.1, platform=c.2, env=[("STILLFAIL_LOOK", if comma { "comma" } else { "default" })], loc="src/sfapp/folders_wbtest_test.pion:1300@stillfail")
+      t.run_for(first_page_ms + ui::move_most_ms)
+      // Only pointer rows use the dense desktop target. Check touch targets in both looks.
+      let audit = fn() {
+        collections::arr_filter(t.audit(), fn(f) {
+          !(c.2 == 0 && f.starts_with("room: ") && f.contains("stillfail/src/sfpages/chat_row_node.pion")) &&
+          !(f.contains("in what was asked for at stillfail/src/sfpages/folder_heading_node.pion") && f.starts_with("words \"") && (f.contains("拖入对话") || f.contains("长按对话"))) &&
+          !(c.2 == 0 && f.contains("edge_node.mbt")) &&
+          !(c.2 == 0 && folder_line_room(f))
+        })
+      }
+      let title = "首页的列表改成按天分组"
+      let (x, y, w, h) = t.get(.Link, label=title).rect
+      // (its people's faces at its end, in its line)
+      let faces = fn() { collections::arr_iter(t.words()).any(fn(f) { f.0 == "林" && f.5 > 0.5 && f.2 >= y - 0.5 && f.2 + f.4 <= y + h + 0.5 && f.1 > x + w / 2.0 }) }
+      if !faces() { panic("\{c.0}: who is in it at its end") }
+      if sf::comma_look_now() != comma { panic("unexpected look") }
+      if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
+      if (c.2 == 0 || !comma) && !(audit() == []) { panic("\{c.0}: \{audit().join("; ")}") }
+      if c.2 == 2 {
+        let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") }))
+        if (h - 44.0).abs() > 0.1 || (heading.rect.3 - 44.0).abs() > 0.1 { panic("phone row \{h}, heading \{heading.rect.3}") }
+        for fault in t.audit() {
+          if fault.starts_with("room: ") { panic(fault) }
+        }
+        let words = t.words()
+        let board = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "board" }))
+        let kid = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0.starts_with("首页的列表") }))
+        let create = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "新建对话" && v.2 > kid.2 }))
+        if (create.1 - kid.1).abs() > 0.5 { panic("empty chat start \{create.1} vs \{kid.1}") }
+        if kid.2 <= board.2 || (kid.1 - board.1 - 20.0).abs() > 0.5 || arc_place_of(made(), title) >= 0 { panic("filed pin under board") }
+        if collections::arr_iter(words).any(fn(v) { v.0 == "✓" }) { panic("compact completion check") }
+        let face = collections::opt_unwrap(collections::arr_iter(words).find_first(fn(v) { v.0 == "林" && v.2 >= y && v.2 < y + h }))
+        if !collections::arr_iter(t.semantics()).any(fn(v) { !v.hidden && v.role is view::Role::Image && v.rect.0 >= face.1 + face.3 && v.rect.1 >= y && v.rect.1 < y + h }) { panic("model after person") }
+      }
+      if c.2 == 0 {
+        let (_, next_y, _, _) = t.get(.Link, label="Slack 里问的报销流程").rect
+        if (next_y - y - h - 2.0).abs() > 0.1 { panic("gap: \{next_y - y - h}") }
+        let (bx, by) = collections::opt_unwrap(t.find("board"))
+        t.move_to(bx, by)
+        t.run_for(ui::move_most_ms)
+        let corner = if comma { 8.0 } else { 10.0 }
+        let has_corner = fn(cy : Double) {
+          collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && a[1] <= cy && cy < a[1] + a[3] && a[2] > 150.0 && a[4] == corner && a[4] < a[3] / 2.0 })
+        }
+        if !(audit() == []) { panic(audit().join("; ")) }
+        let (mx, my, mw, mh) = t.get(.Button, label="更多文件夹操作").rect
+        if mw != 24.0 || mh != 24.0 || (my + mh / 2.0 - by).abs() > 0.5 || (x + w - 14.0 - 30.0 - mx - mw / 2.0).abs() > 0.5 { panic("hover action insets") }
+        t.move_to(mx + mw / 2.0, my + mh / 2.0)
+        t.run_for(ui::move_most_ms)
+        if !collections::arr_iter(t.drawn_instances()).any(fn(a) { a[5] == 0.0 && (a[0] - mx).abs() < 0.5 && (a[1] - my).abs() < 0.5 && a[4] == corner - 2.0 }) { panic("hover button ground") }
+        if !has_corner(by) { panic("folder heading corner \{c.0} comma=\{comma}") }
+        if (h - 28.0).abs() > 0.1 { panic("compact height \{h}") }
+        if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
+        t.move_to(x + w / 2.0, y + h / 2.0)
+        t.run_for(ui::move_most_ms)
+        if t.query(.Button, label="归档「" + title + "」") is None { panic("归档 pointed at") }
+        if !t.corner_faults().is_empty() { panic(t.corner_faults().join(", ")) }
+        let archive = t.get(.Button, label="归档「" + title + "」").rect
+        if (x + w - archive.0 - archive.2 - 2.0).abs() > 0.5 || (archive.1 - y - 2.0).abs() > 0.5 { panic("archive inset") }
+        if !faces() { panic("归档 hid the people before the model") }
+        if !(audit() == []) { panic("pointed at: \{audit().join("; ")}") }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "folders: narrow desktop compact rows and folder headings stay 28pt tall" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:1205@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let h = t.get(.Link, label="首页的列表改成按天分组").rect.3
+  let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") }))
+  if (h - 28.0).abs() > 0.1 || (heading.rect.3 - 28.0).abs() > 0.1 { panic("desktop row \{h}, heading \{heading.rect.3}") }
+}
+
+///|
+/// Whether chat `title` is pinned at the Arc sidebar's top of ws1's list now, and where among its top (-1 none).
+fn arc_place_of(src : sfbase::Source, title : String) -> Int {
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  match view {
+    Some(v) => {
+      for i, d in v.days {
+        if d.group_kind == "pin" && collections::arr_iter(d.items).any(fn(it) { it.title == title }) {
+          return i
+        }
+      }
+    }
+    None => ()
+  }
+  -1
+}
+
+///|
+test "folders: with no prefs said, the list and frame 0 are the Arc sidebar's; no Arc switch under 实验性功能" {
+  new_run()
+  let src = fixture_app("projects-sticky")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:2000@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if sfbase::pane_list_query(src, "ws1", "all").group_by != "arc" { panic("the Arc list by default") }
+  if sfbase::pane_list_query(src, "ws1", "mine").group_by != "arc" { panic("each filter's list the Arc one") }
+  // (frame 0 asks the list in view: all's Arc list where nothing was kept, the filter kept's Arc list else)
+  if sfbase::cached_list_query_for("ws1") is Some(_) { panic("all is asked at once, nothing kept for it") }
+  sfbase::cached_list_query.v = "ws1|mine|"
+  if sfbase::cached_list_query_for("ws1") != Some(sfbase::arc_list_query("mine")) { panic("an earlier run's list is the Arc one") }
+  sfbase::cached_list_query.v = "ws1|watching|arc"
+  if sfbase::cached_list_query_for("ws1") != Some(sfbase::arc_list_query("watching")) { panic("watching kept") }
+  sfbase::cached_list_query.v = "ws1|all|arc"
+  if sfbase::cached_list_query_for("ws1") is Some(_) { panic("all asked at once") }
+  sfbase::cached_list_query.v = ""
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  if settings::experimental_items_from(prefs).length() == 0 { panic("实验性功能 listed") }
+  for item in settings::experimental_items_from(prefs) { if item.0 == "arcSidebar" { panic("no Arc switch under 实验性功能") } }
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  if t.find("分组方式") is Some(_) { panic("no grouping to choose") }
+  if t.find("显示模式") is None { panic("显示模式 as ever") }
+}
+
+///|
+test "folders: the Arc sidebar on: its list in place of the list grouped or not, 显示模式 alone in its filter" {
+  let (t, src) = folder_desk("projects-arc")
+  if sfbase::pane_list_query(src, "ws1", "all").group_by != "arc" { panic("groupBy arc") }
+  t.click(.Button, label="筛选会话：全部")
+  t.run_for(ui::move_most_ms)
+  if t.find("分组方式") is Some(_) { panic("no grouping to choose") }
+  if t.find("显示模式") is None { panic("显示模式 kept") }
+  if t.find("标准") is None || t.find("简洁") is None { panic("its two looks") }
+}
+
+///|
+test "folders: the top's pinned chats under no folder: kept as the folder before them closes, not under it as it opens" {
+  let (t, src) = folder_desk("projects-arc")
+  // (pinned first, then board, then the second pinned)
+  let keys = folder_keys(src)
+  let mut bi = -1
+  for i, k in keys {
+    if k == "folder:board" { bi = i }
+  }
+  if arc_place_of(src, "盯着 CI，绿了告诉我") != 0 { panic("first pinned first: \{keys.join(",")}") }
+  if arc_place_of(src, "周报的模板") != bi + 1 { panic("second pinned after board: \{keys.join(",")}") }
+  // (open: its title where board's name is, board's last chat a little apart from it)
+  let (bx, _) = collections::opt_unwrap(t.find("board"))
+  let word = fn(s : String) { collections::opt_unwrap(collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s && w.5 > 0.5 })) }
+  let pin = word("周报的模板")
+  let name = word("board")
+  if (pin.1 - name.1).abs() > 0.5 { panic("not under board: \{pin.1} vs \{name.1}") }
+  let slack = t.get(.Link, label="Slack 里问的报销流程").rect
+  let pin_row = t.get(.Link, label="周报的模板").rect
+  if !(pin_row.1 >= slack.1 + slack.3 + sfpages::folder_kid_foot_now() - 0.5) { panic("board's last chat apart from it: \{slack.1 + slack.3} → \{pin_row.1}") }
+  ignore(bx)
+  // (board closed: the pinned after it still shown)
+  sfbase::set_group_collapsed(src, "ws1", "folder:board", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find("Slack 里问的报销流程") is Some(_) { panic("board's chats hidden") }
+  if t.find("周报的模板") is None { panic("the pinned after a closed folder kept") }
+  // (every group closed: none of the pinned counted among them, all still shown)
+  sfbase::set_all_groups_collapsed(src, "ws1", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::grouped_collapse_all_collapsed(src, "ws1") { panic("all closed, the pinned none of them") }
+  if t.find("周报的模板") is None || t.find("盯着 CI，绿了告诉我") is None { panic("the pinned shown with all closed") }
+}
+
+///|
+test "folders: 固定 from a row's menu: first at the top at once, over every folder and pinned chat, its lines noted for the wave" {
+  let (t, src) = folder_desk("projects-arc")
+  let title = "给设置页加一个深色模式开关"
+  if arc_place_of(src, title) >= 0 { panic("not pinned yet") }
+  // The row may be laid out just beyond the bottom edge of this window.
+  sticky_scroll_by(t, 150.0, 250.0, 120.0)
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  // (its menu's quick keys: 固定 among them)
+  let acts = sfpages::flip_acts()
+  t.click(.MenuItem, label="固定")
+  if !(sfpages::flip_acts() > acts) { panic("its lines noted for the wave") }
+  t.run_for(ui::move_most_ms * 2.0)
+  if arc_place_of(src, title) != 0 { panic("first at the top: \{arc_place_of(src, title)} \{folder_keys(src).join(",")}") }
+  if sffixture::fx_arc_pins.length() != 1 { panic("chat.pin asked once") }
+}
+
+///|
+test "folders: a filed pin stays in its folder until dragged to the top" {
+  let (t, src) = folder_desk("projects-arc")
+  let title = "首页的列表改成按天分组"
+  let (view, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  let board = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(view).days).find_first(fn(d) { d.key == "folder:board" }))
+  if !collections::arr_iter(board.items).any(fn(i) { i.title == title && i.pin_folder == Some("board") && i.pinned != Some(true) }) || arc_place_of(src, title) >= 0 { panic("filed pin outside board") }
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  let (_, sy, _, sh) = t.get(.Link, label="Slack 里问的报销流程").rect
+  t.drag(x, y, x, sy + sh * 0.8, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sffixture::fx_arc_pins.is_empty() || folder_of_title(src, title) != "board" { panic("reorder unpinned the chat") }
+  let (cx, cy) = collections::opt_unwrap(t.find(title))
+  let (_, py, _, ph) = t.get(.Link, label="盯着 CI，绿了告诉我").rect
+  t.drag(cx, cy, cx, py + ph * 0.8, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  if folder_of_title(src, title) != "" || arc_place_of(src, title) != 1 { panic("top drop: \{folder_keys(src).join(",")}") }
+}
+
+///|
+test "folders: the top mixed by a mouse: a folder put among the pinned, a pinned chat into a folder, a chat pinned where let go" {
+  let (t, src) = folder_desk("projects-arc")
+  // (monoid's heading let go over the first pinned's upper half: put first)
+  let (mx, my) = collections::opt_unwrap(t.find("monoid"))
+  let (_, py, _, ph) = t.get(.Link, label="盯着 CI，绿了告诉我").rect
+  t.drag(mx, my, mx, py + ph * 0.2, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  let keys = folder_keys(src)
+  if keys.length() < 2 || keys[0] != "folder:monoid" { panic("monoid first: \{keys.join(",")}") }
+  if !(sfbase::group_collapsed(src, "ws1", "folder:monoid") == false) { panic("a drag, not a press: monoid stays open") }
+  // (the second pinned let go on board's heading's middle: unpinned, into board)
+  let (_, by, _, bh) = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("board ") })).rect
+  let (wx, wy) = collections::opt_unwrap(t.find("周报的模板"))
+  t.drag(wx, wy, wx, by + bh / 2.0, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  if arc_place_of(src, "周报的模板") >= 0 { panic("unpinned") }
+  if folder_of_title(src, "周报的模板") != "board" { panic("into board: \{folder_of_title(src, "周报的模板")}") }
+  // (an unclassified chat let go on the first pinned's lower half: pinned, put after it)
+  let title = "给设置页加一个深色模式开关"
+  let (cx, cy) = collections::opt_unwrap(t.find(title))
+  let (_, py2, _, ph2) = t.get(.Link, label="盯着 CI，绿了告诉我").rect
+  t.drag(cx, cy, cx, py2 + ph2 * 0.8, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  let at = arc_place_of(src, title)
+  if at < 0 || at != arc_place_of(src, "盯着 CI，绿了告诉我") + 1 { panic("pinned after it: \{at} \{folder_keys(src).join(",")}") }
+}
+
+///|
+test "folders: section actions share the end column and folder actions stay to its left" {
+  let (t, src) = folder_desk("projects-arc")
+  if sfbase::list_compact(src) || sf::list_end_column(.Side) != 18.0 { panic("expected the two-line desktop column") }
+  let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
+  let add = mid(collections::opt_unwrap(t.query(.Button, label="新建文件夹")).rect)
+  let org = collections::opt_unwrap(t.query(.Button, label="一键整理")).rect
+  let plus = collections::opt_unwrap(loose_chat_button(t))
+  let (hx, hy) = collections::opt_unwrap(t.find("monoid"))
+  t.move_to(hx, hy)
+  t.run_for(ui::move_most_ms)
+  let more = mid(collections::opt_unwrap(t.query(.Button, label="更多文件夹操作")).rect)
+  // (a chat's row: its end column's middle as far in from its end as the list says)
+  let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
+  let col = rx + rw - sf::list_end_column(.Side)
+  if (more + 30.0 - col).abs() > 0.5 { panic("hover action inset") }
+  if (add - col).abs() > 0.5 || (mid(plus) + 30.0 - col).abs() > 0.5 { panic("unclassified + must align with folder More 30pt left of end column") }
+  if (mid(plus) - mid(org) - 26.0).abs() > 0.5 || org.0 + org.2 > plus.0 { panic("organize must sit 26pt left of +") }
+  if (org.1 + org.3 / 2.0 - plus.1 - plus.3 / 2.0).abs() > 0.5 { panic("unclassified buttons at different heights") }
+}
+
+///|
+test "folders: the open and closed chevrons share the end column, also while the hover actions show" {
+  let (t, src) = folder_desk("projects-arc")
+  let (rx, _, rw, _) = t.get(.Link, label="首页的列表改成按天分组").rect
+  let column = rx + rw - sf::list_end_column(.Side)
+  let arrow = fn(name : String, closed : Bool) {
+    let (_, y) = collections::opt_unwrap(t.find(name))
+    collections::arr_iter(t.drawn_instances()).any(fn(i) {
+      i[5] == 11.0 && (i[0] + i[2] / 2.0 - column).abs() <= 0.5 && (i[1] + i[3] / 2.0 - y).abs() <= 2.0 && (if closed { i[2] < i[3] } else { i[2] > i[3] }) && i[2] <= 11.0 && i[3] <= 11.0
+    })
+  }
+  if !arrow("board", false) { panic("open chevron") }
+  if !arrow("未归类", false) { panic("open chevron on unclassified") }
+  sfbase::set_group_collapsed(src, "ws1", "unclassified", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !arrow("未归类", true) { panic("closed chevron on unclassified") }
+  sfbase::set_group_collapsed(src, "ws1", "folder:board", true)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !arrow("board", true) { panic("closed chevron") }
+  let (x, y) = collections::opt_unwrap(t.find("board"))
+  t.move_to(x, y)
+  t.run_for(ui::move_most_ms)
+  if !arrow("board", true) || t.query(.Button, label="更多文件夹操作") is None { panic("keep the chevron beside the actions") }
+}
+
+///|
+test "folders: a folder mark picked from its menu changes only its icon and can be cleared" {
+  let (t, src) = folder_desk("projects-arc")
+  let icon = fn(name : String) {
+    let (v, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+    collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(v).days).find_first(fn(d) { d.group_folder == Some(name) })).group_icon
+  }
+  if icon("monoid") != "glyph:layers:blue" || icon("design-review") != "🎨" || icon("board") != "" { panic("fixture folder marks") }
+  let open = fn() {
+    let (x, y) = collections::opt_unwrap(t.find("monoid"))
+    t.move_to(x, y)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="更多文件夹操作")
+    t.run_for(ui::move_most_ms)
+    t.click(.MenuItem, label="更改图标")
+    t.run_for(ui::move_most_ms)
+    if t.find("图标") is None || t.find("Emoji") is None || t.find("图片") is Some(_) { panic("folder picker tabs") }
+  }
+  open()
+  let cell = collections::opt_unwrap(collections::arr_iter(mark_cells(t)).find_first(fn(b) { b.label != "不使用图标" && b.label != "layers" }))
+  t.click(.Button, label=cell.label)
+  t.run_for(ui::move_most_ms)
+  if icon("monoid") != "glyph:" + cell.label + ":blue" { panic("new mark in sidebar") }
+  open()
+  t.click(.Button, label="不使用图标")
+  t.run_for(ui::move_most_ms)
+  if icon("monoid") != "" || sffixture::fx_arc_infos.length() != 2 { panic("default folder restored") }
+  for call in sffixture::fx_arc_infos {
+    if settings::field(Some(call), "icon") is None || settings::field(Some(call), "note") is Some(_) || settings::field(Some(call), "refs") is Some(_) { panic("icon-only update") }
+  }
+}
+
+///|
+test "folders: the icon editor waits for the complete project, then saves the picked icon" {
+  let (t, base) = folder_desk("projects-arc")
+  let ready = signals::signal(false)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "folder" && settings::text(Some(codec::Json::Object(params)), "id") == "monoid" && !ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  } }
+  sfpages::open_folder_editor(src, "ws1", Some("monoid"), from=.Unanchored)
+  t.run_for(ui::move_most_ms)
+  let key = t.get(.Button, label="更改图标")
+  if !key.disabled || !t.get(.Button, label="保存").disabled { panic("editing before the folder detail") }
+  let (x, y, w, h) = key.rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find("选择图标") is Some(_) { panic("picker opened before the folder detail") }
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="更改图标").disabled { panic("icon remains disabled") }
+  t.click(.Button, label="更改图标")
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="layers").selected != Some(true) || t.get(.Button, label="blue").selected != Some(true) { panic("missing icon from late details") }
+  t.click(.Button, label="不使用图标")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if sffixture::fx_arc_infos.length() != 1 { panic("expected one save") }
+  let call = Some(sffixture::fx_arc_infos[0])
+  if settings::field(call, "icon") != Some(codec::Json::Null) || settings::field(call, "prompt") is Some(_) || settings::field(call, "refs") is Some(_) { panic("expected only the picked icon to change") }
+}
+
+///|
+/// A new folder's panel opened in a window `w` by `h` (`platform`; `look` "comma" in Comma's), its words `lang`'s
+/// (STILLFAIL_LOCALE, as the made-up core's prefs then say it; None: the default), at `scale`: its name's field and its
+/// mark's key, once it has come.
+fn folder_new_panel(w : Double, h : Double, platform : Int, look? : String, lang? : String, scale? : Double) -> (ui::Tester, sfbase::Source, ui::SemNode, ui::SemNode) {
+  new_run()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  // (the fixture made once the Tester's env is in: STILLFAIL_LOOK is read as a fixture is made)
+  let made = fn() {
+    match kept.v {
+      Some(s) => s
+      Option::None => {
+        let s = fixture_app("projects-arc-new")
+        kept.v = Some(s)
+        s
+      }
+    }
+  }
+  let env : Array[(String, String)] = []
+  if look is Some(l) { env.push(("STILLFAIL_LOOK", l)) }
+  if lang is Some(l) { env.push(("STILLFAIL_LOCALE", l)) }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, env=env, loc="src/sfapp/folders_wbtest_test.pion:1640@stillfail")
+  match scale {
+    Some(k) => t.set_font_scale(k)
+    None => ()
+  }
+  t.run_for(first_page_ms + ui::move_most_ms * 2.0)
+  let name = t.get(.TextField, label=sf::t("web-main.folders.name_placeholder"))
+  let key = t.get(.Button, label=sf::t("web-main.folders.change_icon"))
+  (t, made(), name, key)
+}
+
+///|
+test "folders: a new folder's mark keyed at the end of its name's line, as high as its field, in a dialog's width" {
+  let bad : Array[String] = []
+  for c in [(1280.0, 800.0, 0, "", "", 1.0), (1280.0, 800.0, 0, "comma", "", 1.0), (768.0, 1024.0, 0, "comma", "", 1.0), (320.0, 568.0, 2, "", "", 1.0), (390.0, 844.0, 2, "comma", "", 1.0), (1280.0, 800.0, 0, "", "en", 1.0), (390.0, 844.0, 2, "", "en", 1.3), (1280.0, 800.0, 0, "comma", "", 1.3)] {
+    let (w, h, platform, look, lang, scale) = c
+    let (t, _, name, key) = folder_new_panel(w, h, platform, look?=if look == "" { None } else { Some(look) }, lang?=if lang == "" { None } else { Some(lang) }, scale=scale)
+    let at = "\{w}x\{h} \{look} \{lang} \{scale}"
+    // (in English as shown, not only as sf::t says it now)
+    if lang == "en" && (t.query(.Button, label="Change icon") is None || t.query(.TextField, label="Enter folder name…") is None || t.find("Folder name") is None) { bad.push("\{at}: its words English") }
+    let (nx, ny, nw, nh) = name.rect
+    let (kx, ky, kw, kh) = key.rect
+    // (the name's field the frame's editor: its frame round it, the key as high as that frame, square, S2 after it)
+    if (ky + kh / 2.0 - (ny + nh / 2.0)).abs() > 0.5 { bad.push("\{at}: the key's middle the name's: \{ky + kh / 2.0} vs \{ny + nh / 2.0}") }
+    if (kh - sf::theme().control_h).abs() > 0.5 || (kw - kh).abs() > 0.5 { bad.push("\{at}: the key a field's height square: \{kw}x\{kh}") }
+    if !(kx > nx + nw) || kx - (nx + nw) > ui::Space::px(.S2) + 16.5 { bad.push("\{at}: the key right after the name: \{nx + nw} \{kx}") }
+    if t.find(sf::t("web-main.folders.icon_label")) is Some(_) { bad.push("\{at}: no label of its own for the mark") }
+    // (the line as wide as the panel gives a field: a dialog's 520 on a desktop, the window's on a phone)
+    let line = kx + kw - nx
+    if platform == 0 && !(line > 400.0) { bad.push("\{at}: a dialog's width: \{line}") }
+    if platform == 2 && !(nx >= 0.0 && kx + kw <= w && nw >= 120.0) { bad.push("\{at}: in the window, the name roomy: \{nx} \{nw} \{kx + kw}") }
+    // (the prompt's field under the name's line)
+    match t.find(sf::t("web-main.folders.prompt_label")) {
+      Some((_, py)) => if !(py > ky + kh) { bad.push("\{at}: the prompt under the name's line") }
+      None => bad.push("\{at}: the prompt asked")
+    }
+    // (opened on the name where a panel takes the focus as it opens, never on the key)
+    let focused = collections::opt_map(t.focused(), fn(s) { s.label })
+    if !(focused == Some(sf::t("web-main.folders.name_placeholder")) || (platform == 2 && focused is None)) { bad.push("\{at}: opened on the name: \{focused.unwrap_or("none")}") }
+    sf::set_comma_look(false)
+  }
+  sf::set_language(Option::None)
+  if !bad.is_empty() { panic(bad.join("\n")) }
+}
+
+///|
+test "folders: a new folder's label gives its name the focus, Enter makes it, a mark picked by its key made with it" {
+  let (t, src, _, _) = folder_new_panel(1280.0, 800.0, 0)
+  // (the focus elsewhere, then its label pressed: to the name, never the key beside it)
+  t.click(.TextField, label=sf::t("web-main.folders.prompt_placeholder"))
+  t.run_for(50.0)
+  let (lx, ly) = collections::opt_unwrap(t.find(sf::t("web-main.folders.name_label")))
+  t.tap(lx, ly)
+  t.run_for(50.0)
+  if !(collections::opt_map(t.focused(), fn(s) { s.label }) == Some(sf::t("web-main.folders.name_placeholder"))) { panic("its label gives the name the focus") }
+  // (its key: the picker, a mark picked, the panel still there)
+  t.click(.Button, label="更改图标")
+  t.run_for(ui::move_most_ms)
+  let cell = collections::opt_unwrap(collections::arr_iter(mark_cells(t)).find_first(fn(b) { b.label != "不使用图标" }))
+  t.click(.Button, label=cell.label)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label="创建") is None { panic("the panel stays open") }
+  t.click(.TextField, label=sf::t("web-main.folders.name_placeholder"))
+  t.type_text("设计稿")
+  t.run_for(50.0)
+  t.key(ui::key_enter)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !folder_keys(src).contains("folder:设计稿") { panic("Enter makes the folder: \{folder_keys(src).join(",")}") }
+  if sffixture::fx_arc_infos.length() != 1 { panic("expected one create") }
+  match settings::field(Some(sffixture::fx_arc_infos[0]), "icon") {
+    Some(codec::Json::String(ic)) => if !ic.contains(cell.label) { panic("made with its mark: \{ic}") }
+    _ => panic("made with its mark")
+  }
+  // (an existing folder's editor as it was: its mark under a label of its own)
+  sfpages::open_folder_editor(src, "ws1", Some("design-review"), from=.Unanchored)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.find(sf::t("web-main.folders.icon_label")) is None { panic("an existing folder's mark under its own label") }
+}
+
+///|
+test "folders: a new folder's mark key lit and named in a tip under the mouse, gone as it leaves, never over the picker" {
+  for look in ["", "comma"] {
+    let (t, _, _, key) = folder_new_panel(1280.0, 800.0, 0, look?=if look == "" { None } else { Some(look) })
+    let tip = "更改图标"
+    if t.find(tip) is Some(_) { panic("\{look}: no tip before the mouse is on it") }
+    let (x, y, w, h) = key.rect
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    if t.find(tip) is None { panic("\{look}: its tip under the mouse") }
+    t.move_to(x + w / 2.0, y + h * 6.0)
+    t.run_for(ui::move_most_ms * 2.0)
+    if t.find(tip) is Some(_) { panic("\{look}: its tip gone as the mouse leaves") }
+    // (pressed with the mouse on it: the picker, its cells pressable, no tip over them)
+    t.move_to(x + w / 2.0, y + h / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    t.click(.Button, label=tip)
+    t.run_for(ui::move_most_ms * 2.0)
+    let cells = mark_cells(t)
+    if cells.is_empty() { panic("\{look}: the picker opened") }
+    if t.find(tip) is Some(_) { panic("\{look}: no tip over the picker") }
+    let cell = collections::opt_unwrap(collections::arr_iter(cells).find_first(fn(b) { b.label != "不使用图标" }))
+    t.click(.Button, label=cell.label)
+    t.run_for(ui::move_most_ms)
+    if t.query(.Button, label="创建") is None { panic("\{look}: picked, the panel still there") }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "folders: dragging a filed pin into unclassified leaves it there without a pin" {
+  let (t, src) = folder_desk("projects-arc")
+  let title = "首页的列表改成按天分组"
+  let (x, y) = collections::opt_unwrap(t.find(title))
+  let (ux, uy) = collections::opt_unwrap(t.find("未归类"))
+  t.drag(x, y, ux, uy, steps=12)
+  t.run_for(ui::move_most_ms * 2.0)
+  let (list, _) = sfbase::chats_of_query(src, "ws1", sfbase::pane_list_query(src, "ws1", "all"))
+  let loose = collections::opt_unwrap(collections::arr_iter(collections::opt_unwrap(list).days).find_first(fn(d) { d.key == "unclassified" }))
+  if !collections::arr_iter(loose.items).any(fn(i) { i.title == title && i.pinned != Some(true) }) || arc_place_of(src, title) >= 0 { panic("drop went to the top") }
+}
+
+///|
+test "folders: desktop Arc headings scroll off both edges without docking" {
+  new_run()
+  let src = fixture_app("projects-arc")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=420.0, platform=0, loc="src/sfapp/folders_wbtest_test.pion:1441@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let visible = fn(name : String) {
+    collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with(name + " ") && s.rect.1 >= 0.0 && s.rect.1 < 420.0 })
+  }
+  if !visible("board") || visible("release-qa") { panic("bottom folder docked") }
+  sticky_scroll_by(t, 150.0, 250.0, 900.0)
+  if visible("board") || !visible("release-qa") { panic("top folder docked") }
+  sticky_scroll_by(t, 150.0, 250.0, -900.0)
+  if !visible("board") || visible("release-qa") { panic("bottom folder stayed docked") }
+}
+
+///|
+fn folder_compact_scene(phone~ : Bool = true, look~ : String = "comma") -> ui::Tester {
+  new_run()
+  let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let made = fn() {
+    match source.v {
+      Some(s) => s
+      None => {
+        let s = fixture_app("projects-arc-compact")
+        source.v = Some(s)
+        s
+      }
+    }
+  }
+  let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, scale=3.0, env=[("STILLFAIL_LOOK", look)], loc="src/sfapp/folders_wbtest_test.pion:1568@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t
+}
+
+///|
+test "folders: changing menu pages at 3x keeps the sheet height steady" {
+  let t = folder_compact_scene()
+  let logs = t.drive("wait 600\nhold 700 Slack 里问的报销流程\nwait 600\ntap 分类\nwait 600\ntap 排序\nwait 600\ntap 上移\nwait 700")
+  ignore(logs)
+  if !t.get(.Button, label="上移").disabled { panic("up still enabled") }
+}
+
+///|
+test "folders: a lifted chat follows the opening and closing sheet at 60 fps" {
+  let t = folder_compact_scene()
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let row = t.get(.Link, label="夜里的构建又失败了").rect
+  let rest = row.1 + row.3 / 2.0
+  let mut prev = rest
+  let mut high = rest
+  let mut descending = false
+  let mut frames = 0
+  let script = "wait 350\nhold 750 夜里的构建又失败了\nwait 550\ntapxy 35 147\nwait 900"
+  ignore(t.drive(script, each=fn(frame) {
+    frames = frames + 1
+    let mut y = rest
+    // A folder pin has no Keep row. Measure against the actual sheet, not the taller menu of an unpinned chat.
+    let mut sheet = 844.0
+    let mut bottom = 0.0
+    for r in frame.drawn_rects() {
+      if r.2 > 300.0 && r.3 > 300.0 && r.3 < 500.0 { sheet = r.1 }
+      if r.2 > 300.0 && r.2 <= 390.0 && r.3 > 30.0 && r.3 < 55.0 && r.1 > 330.0 && r.1 < rest {
+        y = r.1 + r.3 / 2.0
+        bottom = r.1 + r.3
+        if y < rest - 0.01 && (r.4 & 0xFFL) != 0xFFL { panic("translucent lifted row at \{y}") }
+      }
+    }
+    if frames == 90 && ((sheet - bottom - 12.0).abs() > 0.1 || (sheet - 512.5).abs() > 0.1) { panic("wrong sheet or lift gap") }
+    if (y - prev).abs() > 53.0 { panic("lift jumped from \{prev} to \{y}") }
+    if y > prev + 0.1 { descending = true }
+    if descending && y < prev - 0.1 { panic("lift reversed on dismiss") }
+    if y < high { high = y }
+    prev = y
+  }))
+  if frames < 150 || (high - 479.49).abs() > 0.1 || !descending || (prev - rest).abs() > 0.01 || sf::presented_drawn() {
+    panic("incomplete lift: \{frames} frames, top \{high}, end \{prev}")
+  }
+}
+
+///|
+test "folders: compact heading, archive and undo have concentric grounds in both themes" {
+  for look in ["comma", "default"] {
+    let t = folder_compact_scene(phone=false, look=look)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let radius = if look == "comma" { 6.0 } else { 8.0 }
+    let head = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is .Button && s.label.starts_with("board ") })).rect
+    let chat = t.get(.Link, label="首页的列表改成按天分组").rect
+    let row_title_x = collections::opt_unwrap(t.rect_of("首页的列表改成按天分组")).0
+    if (chat.1 - head.1 - head.3 - 2.0).abs() > 0.01 { panic("expected a 2pt gap: \{head.1} \{head.3} \{chat.1}") }
+    let end = chat.0 + chat.2
+    let ground = fn(y : Double, wide : Bool) {
+      let right = if y == head.1 { end - 14.0 - 18.0 } else { end - 2.0 }
+      for r in t.drawn_rect_corners() {
+        if (r.0 + r.2 - right).abs() < 0.1 && (r.1 - y - 2.0).abs() < 0.1 && (r.3 - 24.0).abs() < 0.1 && (if wide { r.2 > 24.0 } else { r.2 == 24.0 }) {
+          if r.5 != (radius, radius, radius, radius) { panic("wrong \{look} corner \{r.5.0}") }
+          return
+        }
+      }
+      panic("missing \{look} ground at \{end}, \{y}")
+    }
+    for y in [head.1, chat.1] {
+      t.move_to(end - 100.0, y + 14.0)
+      t.run_for(ui::move_most_ms)
+      t.move_to(if y == head.1 { end - 14.0 - 30.0 } else { end - 14.0 }, y + 14.0)
+      t.run_for(ui::move_most_ms)
+      ground(y, false)
+    }
+    t.tap(end - 14.0, chat.1 + 14.0)
+    t.run_for(ui::move_most_ms)
+    ground(chat.1, true)
+    let title = collections::opt_unwrap(t.rect_of("board"))
+    // (归档 where its folder's rows' titles are, its check in their marks' column: a step in from the folder's)
+    if (row_title_x - title.0 - 20.0).abs() > 0.5 { panic("folder row title at \{row_title_x}, heading at \{title.0}") }
+    let archived = collections::opt_unwrap(t.rect_of("归档"))
+    if (archived.0 - row_title_x).abs() > 0.5 { panic("archive text at \{archived.0}, its folder's titles at \{row_title_x}") }
+    // Compare the bounds of the actual icon strokes, including both paths of the folder.
+    let centre = fn(y : Double) {
+      let mut left = title.0
+      let mut right = head.0
+      for a in t.drawn_instances() {
+        if a[5] == 11.0 && a[0] >= head.0 && a[0] + a[2] <= title.0 && (a[1] + a[3] / 2.0 - y).abs() < 12.0 {
+          if a[0] < left { left = a[0] }
+          if a[0] + a[2] > right { right = a[0] + a[2] }
+        }
+      }
+      if left >= right { panic("missing mark at \{y}") }
+      (left + right) / 2.0
+    }
+    let folder = centre(head.1 + 14.0)
+    let mut left = archived.0
+    let mut right = chat.0
+    for a in t.drawn_instances() {
+      if a[5] == 11.0 && a[0] >= chat.0 && a[0] + a[2] <= archived.0 && (a[1] + a[3] / 2.0 - chat.1 - 14.0).abs() < 12.0 {
+        if a[0] < left { left = a[0] }
+        if a[0] + a[2] > right { right = a[0] + a[2] }
+      }
+    }
+    if left >= right { panic("missing check") }
+    let check = (left + right) / 2.0
+    if (check - folder - 20.0).abs() > 0.5 { panic("check at \{check}, folder at \{folder}: its rows' marks 20 in") }
+    for label in ["归档", "撤销"] {
+      let (_, y) = collections::opt_unwrap(t.find(label))
+      if (y - chat.1 - 14.0).abs() > 1.0 { panic("off-centre \{label} at \{y}") }
+    }
+  }
+}
+
+///|
+test "folders: a phone offers creation and organization in their sections and starts a chat in an empty project" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/folders_wbtest_test.pion:1500@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let add_buttons = t.all(.Button, label="新建文件夹")
+  if add_buttons.length() != 1 { panic("新建文件夹") }
+  let (ax, ay, aw, ah) = add_buttons[0].rect
+  let column = ax + aw / 2.0
+  if aw < 44.0 || ah < 44.0 || (ay + ah / 2.0 - collections::opt_unwrap(t.find("已固定")).1).abs() > 1.0 { panic("section target 新建文件夹") }
+  let org_buttons = t.all(.Button, label="一键整理")
+  if org_buttons.length() != 1 { panic("一键整理") }
+  let (ox, oy, ow, oh) = org_buttons[0].rect
+  // Touch keeps the unclassified chevron in the end column (`column`), with 一键整理 33pt to its left (7 + 4 + 22).
+  if (ox + ow / 2.0 + 33.0 - column).abs() > 1.0 { panic("organize button not aligned beside unclassified chevron") }
+  if ow < 44.0 || oh < 44.0 || (oy + oh / 2.0 - collections::opt_unwrap(t.find("未归类")).1).abs() > 1.0 { panic("section target 一键整理") }
+  let loose_cy = oy + oh / 2.0
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && (a[0] + a[2] / 2.0 - column).abs() <= 0.5 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("unclassified chevron not in end column on phone") }
+  let empty = collections::opt_unwrap(t.find("design-review"))
+  let heading = collections::opt_unwrap(collections::arr_iter(t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label.starts_with("design-review ") })).rect
+  let target = heading.1 + heading.3 + 22.0
+  let boxes = collections::arr_map(t.all(.Button, label="新建对话"), fn(b) { "\{b.rect.0},\{b.rect.1} \{b.rect.2}x\{b.rect.3}" }).join("|")
+  if !collections::arr_iter(t.all(.Button, label="新建对话")).any(fn(b) {
+    let (x, y, w, h) = b.rect
+    w >= 44.0 && h >= 44.0 && empty.0 >= x && empty.0 < x + w && (y + h / 2.0 - target).abs() <= 1.0
+  }) { panic("empty project needs its own 44pt row at \{target}: \{boxes}") }
+  t.tap(empty.0, target)
+  t.run_for(ui::move_most_ms)
+  if sfbase::new_chat_folder("ws1") != Some("design-review") { panic("empty project lost") }
+}
+
+///|
+test "folders: six compact sidebar marks align with the archive column and the permanent chevron" {
+  let t = folder_compact_scene(phone=false)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let mid = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 / 2.0 }
+  let title = "首页的列表改成按天分组"
+  let (x, y, w, h) = t.get(.Link, label=title).rect
+  let col = x + w - 14.0
+  let check = fn(name : String, centre : Double) {
+    if centre != col { panic("\{name} at \{centre}, expected \{col}") }
+  }
+  check("add folder", mid(t.get(.Button, label="新建文件夹").rect))
+  let loose_plus = collections::opt_unwrap(loose_chat_button(t))
+  check("unclassified + plus chevron slot", mid(loose_plus) + 30.0)
+  let loose_cy = loose_plus.1 + loose_plus.3 / 2.0
+  let loose_arrow = collections::opt_unwrap(collections::arr_iter(t.drawn_instances()).find_first(fn(a) {
+    a[5] == 11.0 && a[0] > x + w - 32.0 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }))
+  check("unclassified chevron", loose_arrow[0] + loose_arrow[2] / 2.0)
+  let (hx, hy) = collections::opt_unwrap(t.find("board"))
+  let arrow = collections::opt_unwrap(collections::arr_iter(t.drawn_instances()).find_first(fn(a) {
+    a[5] == 11.0 && a[0] > x + w - 32.0 && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
+  }))
+  check("chevron", arrow[0] + arrow[2] / 2.0)
+  // The model occupies the last 16pt of the agent group, after its leading padding.
+  let agent = collections::opt_unwrap(collections::arr_iter(t.all(.Image, label="anthropic · claude")).find_first(fn(a) {
+    a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
+  }))
+  check("model", agent.rect.0 + agent.rect.2 - 8.0)
+  t.move_to(hx, hy)
+  t.run_for(ui::move_most_ms)
+  // Arc keeps the chevron in the end column, one 24pt slot and a 6pt gap past More.
+  check("more plus chevron slot", mid(t.get(.Button, label="更多文件夹操作").rect) + 30.0)
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && a[0] + a[2] / 2.0 == col && (a[1] + a[3] / 2.0 - hy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("hover moved the chevron") }
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  check("archive", mid(t.get(.Button, label="归档「" + title + "」").rect))
+}
+
+///|
+test "folders: narrow desktop keeps the unclassified shortcut in the whole row column" {
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1000.0, platform=0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let (x, y, w, h) = t.get(.Link, label="首页的列表改成按天分组").rect
+  let col = x + w - 30.0
+  let add_r = t.get(.Button, label="新建文件夹").rect
+  if add_r.0 + add_r.2 / 2.0 != col { panic("narrow desktop add folder outside the end column") }
+  let loose_plus = collections::opt_unwrap(loose_chat_button(t))
+  if loose_plus.0 + loose_plus.2 / 2.0 + 30.0 != col { panic("narrow desktop unclassified + outside the chevron-offset column") }
+  let loose_cy = loose_plus.1 + loose_plus.3 / 2.0
+  if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+    a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - loose_cy).abs() < 2.0 && a[2] > a[3]
+  }) { panic("narrow desktop unclassified chevron outside the end column") }
+  let agent = collections::opt_unwrap(collections::arr_iter(t.all(.Image, label="anthropic · claude")).find_first(fn(a) {
+    a.rect.1 >= y && a.rect.1 + a.rect.3 <= y + h
+  }))
+  if agent.rect.0 + agent.rect.2 - 8.0 != col { panic("narrow desktop model outside the end column") }
+}
+
+///|
+/// The centre across of the icon strokes drawn in `t` between `from` and `to` across, their middle within 12 of `y`.
+fn folder_mark_centre(t : ui::Tester, y : Double, from : Double, to : Double) -> Option[Double] {
+  let mut left = to
+  let mut right = from
+  for a in t.drawn_instances() {
+    if a[5] == 11.0 && a[0] >= from && a[0] + a[2] <= to && (a[1] + a[3] / 2.0 - y).abs() < 12.0 {
+      if a[0] < left { left = a[0] }
+      if a[0] + a[2] > right { right = a[0] + a[2] }
+    }
+  }
+  if left >= right { None } else { Some((left + right) / 2.0) }
+}
+
+///|
+/// The visible words `s` in `t` (the first, top down, whose middle is past `below`).
+fn folder_word(t : ui::Tester, s : String, below? : Double) -> (String, Double, Double, Double, Double, Double) {
+  let below = below.unwrap_or(-1.0)
+  match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == s && w.5 > 0.5 && w.2 + w.4 / 2.0 > below }) {
+    Some(w) => w
+    None => panic("no \{s}")
+  }
+}
+
+///|
+/// Chat `title` archived from its row in `t` (a finger's swipe, or a mouse's 归档 key), its tray then at rest: 归档's
+/// words where `peer`'s title starts, its check in the middle of the marks' column of the rows beside it (board's
+/// mark's, `step` in), both within half a point. Returns the row's frame as it was.
+fn folder_tray_lines_up(t : ui::Tester, phone : Bool, said : String, title : String, peer : String, step : Double) -> (Double, Double, Double, Double) {
+  let row = t.get(.Link, label=title).rect
+  let head = folder_word(t, "board")
+  let board = match folder_mark_centre(t, head.2 + head.4 / 2.0, row.0, head.1) {
+    Some(c) => c
+    None => panic("\{said}: no board mark")
+  }
+  let words_x = folder_word(t, peer).1
+  if phone {
+    let y = row.1 + row.3 / 2.0
+    t.drag(row.0 + row.2 - 30.0, y, row.0 + 60.0, y)
+  } else {
+    t.move_to(row.0 + row.2 / 2.0, row.1 + row.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="归档「" + title + "」")
+  }
+  t.run_for(ui::move_most_ms * 2.0)
+  let archived = folder_word(t, "归档", below=row.1)
+  if (archived.2 + archived.4 / 2.0 - row.1 - row.3 / 2.0).abs() > 1.0 { panic("\{said}: 归档 not in the row's place: \{archived.2} vs \{row.1}") }
+  if (archived.1 - words_x).abs() > 0.5 { panic("\{said}: 归档 at \{archived.1}, \{peer} at \{words_x}") }
+  let check = match folder_mark_centre(t, archived.2 + archived.4 / 2.0, row.0, archived.1) {
+    Some(c) => c
+    None => panic("\{said}: no check")
+  }
+  if (check - board - step).abs() > 0.5 { panic("\{said}: check at \{check}, the marks' column at \{board + step}") }
+  row
+}
+
+///|
+/// A window of Arc's folders, a line each (`compact`) or two, on a desktop or a phone, the first page shown.
+fn folder_tray_scene(compact : Bool, phone : Bool) -> ui::Tester {
+  new_run()
+  let src = fixture_app(if compact { "projects-arc-compact" } else { "projects-arc" })
+  let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=if phone { 390.0 } else { 1280.0 }, h=if phone { 844.0 } else { 800.0 }, platform=if phone { 2 } else { 0 }, loc="src/sfapp/folders_wbtest_test.pion:1900@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  t
+}
+
+///|
+test "folders: 归档 archived from a folder's row stands where its folder's titles do, its check in their marks' column" {
+  for c in [(true, false), (false, false), (true, true), (false, true)] {
+    let said = "compact \{c.0} phone \{c.1}"
+    let t = folder_tray_scene(c.0, c.1)
+    folder_tray_lines_up(t, c.1, said, "首页的列表改成按天分组", "Slack 里问的报销流程", 20.0) |> ignore
+    if !t.corner_faults().is_empty() { panic("\{said}: \{t.corner_faults().join(", ")}") }
+  }
+}
+
+///|
+test "folders: 归档 archived from a pinned chat right under a folder stays at the top's level, the folder's last row keeping its room" {
+  for compact in [true, false] {
+    let said = "compact \{compact}"
+    let t = folder_tray_scene(compact, false)
+    let slack = t.get(.Link, label="Slack 里问的报销流程").rect
+    let row = folder_tray_lines_up(t, false, said, "周报的模板", "盯着 CI，绿了告诉我", 0.0)
+    // (never taken into the folder above it: board's last row as it was, as far from it as before)
+    let now = t.get(.Link, label="Slack 里问的报销流程").rect
+    if (now.1 - slack.1).abs() > 0.01 || (now.3 - slack.3).abs() > 0.01 { panic("\{said}: board's last row moved: \{slack.1} → \{now.1}") }
+    if !(row.1 >= now.1 + now.3 + sfpages::folder_kid_foot_now() - 0.5) { panic("\{said}: board's foot lost: \{now.1 + now.3} → \{row.1}") }
+  }
+}
+
+///|
+test "folders: 归档 archived from an unclassified row a line high stands where the unclassified's titles do" {
+  let t = folder_tray_scene(true, false)
+  folder_tray_lines_up(t, false, "unclassified", "给设置页加一个深色模式开关", "迁移数据库的演练", 0.0) |> ignore
+}
+
+///|
+test "folders: 归档 of a folder's row stays in its folder's column all the while its line closes" {
+  for compact in [true, false] {
+    let said = "compact \{compact}"
+    let t = folder_tray_scene(compact, false)
+    folder_tray_lines_up(t, false, said, "首页的列表改成按天分组", "Slack 里问的报销流程", 20.0) |> ignore
+    // (its 撤销 over: its line closes its room, drawn smaller as it goes; 撤销 at the slot's end whatever the row's
+    // column, so 归档 as far before it, at that scale, as at rest)
+    t.run_for(sf::toast_action_ms - ui::move_most_ms * 2.0)
+    t.move_to(1000.0, 700.0)
+    t.draw()
+    let tray = fn(f : ui::Tester) -> Option[(Double, Double, Double)] {
+      let words = f.words()
+      match (collections::arr_iter(words).find_first(fn(w) { w.0 == "归档" && w.5 > 0.05 }), collections::arr_iter(words).find_first(fn(w) { w.0 == "撤销" && w.5 > 0.05 })) {
+        (Some(a), Some(u)) => Some((a.1, u.1, a.3))
+        _ => None
+      }
+    }
+    let (a0, u0, w0) = match tray(t) {
+      Some(r) => r
+      None => panic("\{said}: no tray at rest")
+    }
+    let mut seen = 0
+    ignore(t.drive("wait \{(ui::move_most_ms * 4.0).to_int()}", each=fn(f) {
+      match tray(f) {
+        Some((a, u, w)) if w < w0 - 0.01 => {
+          seen = seen + 1
+          let apart = (u - a) * w0 / w
+          if (apart - (u0 - a0)).abs() > 0.5 { panic("\{said}: 归档 \{apart} before 撤销 as its line closed, \{u0 - a0} at rest") }
+        }
+        _ => ()
+      }
+    }))
+    if seen == 0 { panic("\{said}: no frame of its line closing") }
+    if t.find("首页的列表改成按天分组") is Some(_) { panic("\{said}: its line closed") }
+  }
+}
+
+///|
+test "folders: bare unclassified puts the hairline inline with its actions across viewports and stays still on drag" {
+  let cases = [
+    ("projects-arc-bare-compact", 1280.0, 800.0, 0, true, 1.0),
+    ("projects-arc-bare-compact", 1280.0, 800.0, 0, true, 1.3),
+    ("projects-arc-bare-compact", 1280.0, 800.0, 0, false, 1.0),
+    ("projects-arc-bare-compact-mine", 1280.0, 800.0, 0, true, 1.0),
+    ("projects-arc-bare-compact-mine", 1280.0, 800.0, 0, true, 1.3),
+    ("projects-arc-bare-compact-mine", 1280.0, 800.0, 0, false, 1.0),
+    ("projects-arc-bare-compact-mine", 390.0, 844.0, 0, true, 1.0),
+    ("projects-arc-bare-compact", 390.0, 844.0, 2, true, 1.0),
+  ]
+  for c in cases {
+    let (mode, w, h, platform, comma, scale) = c
+    let tag = "\{mode} \{w}x\{h} p=\{platform} comma=\{comma} s=\{scale}"
+    new_run()
+    let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+    let made = fn() {
+      match kept.v {
+        Some(s) => s
+        Option::None => {
+          let s = fixture_app(mode)
+          kept.v = Some(s)
+          s
+        }
+      }
+    }
+    let env : Array[(String, String)] = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+    let t = ui::Tester::new(fn(cx) { view(cx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w, h=h, platform=platform, corners_held=false, env=env, loc="src/sfapp/folders_wbtest_test.pion:2150@stillfail")
+    t.set_font_scale(scale)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let faults = collections::arr_filter(t.corner_faults(), fn(f) { !f.starts_with("「预设 ") })
+    if !faults.is_empty() { panic("\{tag}: corner faults: \{faults.join("; ")}") }
+    let ink = sf::alpha(sf::theme().p.text, 0.08)
+    let rules = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ink && r.3 <= 1.01 && r.2 > 40.0 && r.0 < 400.0 })
+    // Find the inline rule aligned with the unclassified row's trailing button.
+    let btn_label = if platform == 2 { "一键整理" } else { "新建对话" }
+    let mut matched : Option[((Double, Double, Double, Double, Int64), (Double, Double, Double, Double))] = None
+    for b in t.all(.Button, label=btn_label) {
+      let br = b.rect
+      let bcy = br.1 + br.3 / 2.0
+      for r in rules {
+        if ((r.1 + r.3 / 2.0) - bcy).abs() <= 1.0 {
+          matched = Some((r, br))
+          break
+        }
+      }
+    }
+    guard matched is Some((rule, btn)) else {
+      panic("\{tag}: no inline rule aligned with \{btn_label} (rules=\{rules.length()})")
+    }
+    let col = if mode == "projects-arc-bare-compact" {
+      let add_btn = t.get(.Button, label="新建文件夹").rect
+      add_btn.0 + add_btn.2 / 2.0
+    } else {
+      let below_row = collections::opt_unwrap(collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > rule.1 }))
+      let cr = below_row.rect
+      cr.0 + cr.2 - (if w <= 400.0 { 30.0 } else { sf::dmax(0.0, (cr.3 - 24.0) / 2.0) + 12.0 })
+    }
+    let btn_offset = if platform == 2 { 33.0 } else { 30.0 }
+    if (btn.0 + btn.2 / 2.0 + btn_offset - col).abs() > 0.5 {
+      panic("\{tag}: \{btn_label} mid \{btn.0 + btn.2 / 2.0} + \{btn_offset} != end col \{col}")
+    }
+    let rule_cy = rule.1 + rule.3 / 2.0
+    if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - rule_cy).abs() < 2.0 && a[2] > a[3]
+    }) {
+      panic("\{tag}: unclassified open chevron not aligned with end col \{col}")
+    }
+    for r in rules {
+      if r.1 < rule.1 - 1.0 && rule.1 - r.1 < 40.0 {
+        panic("\{tag}: stacked rule found above inline rule at \{r.1} vs \{rule.1}")
+      }
+    }
+    let left_btn_x = if mode == "projects-arc-bare-compact" && platform == 0 {
+      let org = t.get(.Button, label="一键整理").rect
+      if ((org.1 + org.3 / 2.0) - rule_cy).abs() > 1.0 { panic("\{tag}: 一键整理 not aligned with inline rule") }
+      sf::dmin(btn.0, org.0)
+    } else {
+      btn.0
+    }
+    if left_btn_x - (rule.0 + rule.2) < 6.0 {
+      panic("\{tag}: gap \{left_btn_x - (rule.0 + rule.2)} < 6.0")
+    }
+    // Check that starting a drag on desktop keeps rows below the unclassified hairline still.
+    if platform == 0 && w == 1280.0 && comma {
+      let filed = collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > 80.0 && l.rect.1 + l.rect.3 < rule.1 - 4.0 })
+      let below = collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > rule.1 + 4.0 })
+      if filed is Some(fr) && below is Some(br0) {
+        let before_y = br0.rect.1
+        let fx = fr.rect.0 + fr.rect.2 / 2.0
+        let fy = fr.rect.1 + fr.rect.3 / 2.0
+        t.hold_drag(fx, fy, fx, fy + 24.0, steps=6)
+        t.draw()
+        let after_y = t.get(.Link, label=br0.label).rect.1
+        if (after_y - before_y).abs() > 0.01 {
+          panic("\{tag}: row \{br0.label} shifted on drag: \{before_y} -> \{after_y}")
+        }
+        t.touch(3, fx, fy + 24.0)
+        t.draw()
+      }
+    }
+    // Collapsing bare unclassified replaces the inline hairline with 未归类 + count, hides ungrouped rows,
+    // keeps the heading at the exact same height, and introduces zero corner faults.
+    if platform == 2 {
+      // Scroll the unclassified row clear of the floating bottom tab bar on mobile before tapping it.
+      t.drag(195.0, 520.0, 195.0, 220.0, steps=12)
+      t.run_for(ui::move_most_ms * 2.0)
+    }
+    let loose_btn_before = t.get(.Button, has="未归类").rect
+    let tap_cy = loose_btn_before.1 + loose_btn_before.3 / 2.0
+    let below_chat = collections::arr_iter(t.all(.Link)).find_first(fn(l) { l.rect.0 < 400.0 && l.rect.1 > loose_btn_before.1 + loose_btn_before.3 - 1.0 })
+    t.tap(loose_btn_before.0 + 36.0, tap_cy)
+    t.run_for(ui::move_most_ms * 2.0)
+    let loose_btn_after = t.get(.Button, has="未归类").rect
+    if (loose_btn_after.1 - loose_btn_before.1).abs() > 0.5 || (loose_btn_after.3 - loose_btn_before.3).abs() > 0.5 {
+      panic("\{tag}: unclassified heading shifted on collapse: \{loose_btn_before.1}x\{loose_btn_before.3} -> \{loose_btn_after.1}x\{loose_btn_after.3}")
+    }
+    if t.find("未归类") is None { panic("\{tag}: collapsed bare unclassified missing 未归类 label") }
+    if below_chat is Some(bc) && t.query(.Link, label=bc.label) is Some(_) {
+      panic("\{tag}: ungrouped chat \{bc.label} remained visible after collapse")
+    }
+    if !collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 11.0 && (a[0] + a[2] / 2.0 - col).abs() <= 0.5 && (a[1] + a[3] / 2.0 - tap_cy).abs() < 2.0 && a[2] < a[3]
+    }) {
+      panic("\{tag}: collapsed unclassified missing closed chevron at end col \{col}")
+    }
+    let closed_faults = collections::arr_filter(t.corner_faults(), fn(f) { !f.starts_with("「预设 ") })
+    if !closed_faults.is_empty() { panic("\{tag}: collapsed corner faults: \{closed_faults.join("; ")}") }
+    // Re-expanding restores the inline hairline and ungrouped chats.
+    t.tap(loose_btn_after.0 + 36.0, tap_cy)
+    t.run_for(ui::move_most_ms * 2.0)
+    if below_chat is Some(bc) && t.query(.Link, label=bc.label) is None {
+      panic("\{tag}: ungrouped chat \{bc.label} did not return after expand")
+    }
+    sf::set_comma_look(false)
+    t.dispose()
+  }
+}
+
+///|
+test "folders: collapsing unclassified keeps the active open chat visible while hiding its ungrouped siblings" {
+  let (t, src) = folder_desk("projects-arc-bare-compact")
+  let active = "给设置页加一个深色模式开关"
+  let sibling = "迁移数据库的演练"
+  t.click(.Link, label=active)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Link, label=sibling) is None { panic("expected sibling before collapse") }
+  let loose_btn = t.get(.Button, has="未归类").rect
+  t.tap(loose_btn.0 + 24.0, loose_btn.1 + loose_btn.3 / 2.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if !sfbase::group_collapsed(src, "ws1", "unclassified") { panic("unclassified did not collapse") }
+  if t.query(.Link, label=active) is None { panic("active unclassified chat hidden on collapse") }
+  if t.query(.Link, label=sibling) is Some(_) { panic("inactive unclassified sibling stayed visible on collapse") }
+  t.tap(loose_btn.0 + 24.0, loose_btn.1 + loose_btn.3 / 2.0)
+  t.run_for(ui::move_most_ms * 2.0)
+  if t.query(.Link, label=sibling) is None { panic("inactive unclassified sibling did not return on expand") }
+}
+
+///|
+test "folders: bare unclassified crossfades inline hairline and collapsed title+count without flashing blank" {
+  new_run()
+  let src = fixture_app("projects-arc-bare-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let head = t.get(.Button, has="未归类").rect
+  let tap_x = head.0 + 36.0
+  let tap_y = head.1 + head.3 / 2.0
+  let has_hairline = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+      r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+      r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && (r.4 & 0xFFL) > 0L
+    })
+  }
+  let has_title = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.words()).any(fn(w) {
+      w.0 == "未归类" && w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+    })
+  }
+  let has_count = fn(frame : ui::Tester) -> Bool {
+    collections::arr_iter(frame.words()).any(fn(w) {
+      w.0 != "未归类" && w.0.length() > 0 && w.0.length() <= 3 && w.1 >= head.0 && w.1 <= head.0 + head.2 &&
+      w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+    })
+  }
+  // At rest expanded: hairline visible, collapsed title unmounted.
+  if !has_hairline(t) || has_title(t) { panic("at rest expanded: expected hairline only") }
+  // Collapse: sample 60fps frames; mid-transition must show BOTH hairline and collapsed title+count simultaneously, never blank.
+  let mut collapse_overlap = false
+  let mut collapse_blank = false
+  let tap_str = "tapxy " + tap_x.to_int().to_string() + " " + tap_y.to_int().to_string()
+  ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+    let hl = has_hairline(f)
+    let tl = has_title(f)
+    let cn = has_count(f)
+    if !hl && !tl { collapse_blank = true }
+    if hl && tl && cn { collapse_overlap = true }
+  }))
+  if collapse_blank { panic("collapse flashed blank with neither hairline nor 未归类") }
+  if !collapse_overlap { panic("collapse never overlapped hairline and 未归类+count mid-transition") }
+  if has_hairline(t) || !has_title(t) || !has_count(t) { panic("at rest collapsed: expected 未归类+count only") }
+  // Expand: sample 60fps frames; mid-transition must show BOTH 未归类+count and hairline simultaneously, never blank.
+  let mut expand_overlap = false
+  let mut expand_blank = false
+  ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+    let hl = has_hairline(f)
+    let tl = has_title(f)
+    let cn = has_count(f)
+    if !hl && !tl { expand_blank = true }
+    if hl && tl && cn { expand_overlap = true }
+  }))
+  if expand_blank { panic("expand flashed blank with neither hairline nor 未归类") }
+  if !expand_overlap { panic("expand never overlapped 未归类+count and hairline mid-transition") }
+  if !has_hairline(t) || has_title(t) { panic("at rest re-expanded: expected hairline only") }
+  sf::set_comma_look(false)
+  t.dispose()
+}
+
+///|
+test "folders: expanded bare unclassified keeps hairline without hover pill and keeps 2pt gap" {
+  let cases = [
+    ("projects-arc-bare-compact-mine", false, 1.0),
+    ("projects-arc-bare-compact-mine", true, 1.0),
+    ("projects-arc-bare-compact", false, 1.0),
+    ("projects-arc-bare-compact", true, 1.3),
+  ]
+  for c in cases {
+    let (mode, dark, font_scale) = c
+    let tag = "\{mode} dark=\{dark} fs=\{font_scale}"
+    new_run()
+    let src = fixture_app(mode)
+    let t = ui::Tester::new(fn(cx) { view(cx, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, dark=dark, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/folders_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / 60.0)
+    t.set_font_scale(font_scale)
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let active = "给设置页加一个深色模式开关"
+    t.click(.Link, label=active)
+    t.run_for(ui::move_most_ms)
+    t.move_to(10.0, 10.0)
+    t.draw()
+    let head = t.get(.Button, has="未归类").rect
+    let has_hairline = fn(frame : ui::Tester, alpha_v : Double) -> Bool {
+      let col = sf::alpha(sf::theme().p.text, alpha_v)
+      collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+        r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+        r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && r.4 == col
+      })
+    }
+    let has_any_hairline = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.drawn_rects()).any(fn(r) {
+        r.0 >= head.0 && r.0 + r.2 <= head.0 + head.2 && r.1 >= head.1 && r.1 + r.3 <= head.1 + head.3 &&
+        r.2 > 40.0 && (r.3 - 1.0).abs() < 0.2 && (r.4 & 0xFFL) > 0L
+      })
+    }
+    let has_title = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.words()).any(fn(w) {
+        w.0 == "未归类" && w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+      })
+    }
+    let has_count = fn(frame : ui::Tester) -> Bool {
+      collections::arr_iter(frame.words()).any(fn(w) {
+        w.0 != "未归类" && w.0.length() > 0 && w.0.length() <= 3 && w.1 >= head.0 && w.1 <= head.0 + head.2 &&
+        w.2 >= head.1 && w.2 + w.4 <= head.1 + head.3 + 2.0 && w.5 > 0.0
+      })
+    }
+    let hover_pill = fn(frame : ui::Tester) -> Option[(Double, Double, Double, Double, Int64)] {
+      let bg = sf::theme().p.hover
+      collections::arr_iter(frame.drawn_rects()).find_first(fn(r) {
+        r.4 == bg && r.0 >= head.0 - 1.0 && r.0 + r.2 <= head.0 + head.2 + 1.0 && (r.1 - head.1).abs() <= 1.0 && r.2 > 100.0
+      })
+    }
+    // 1. Unhovered expanded: faint 0.08 hairline only, no hover pill.
+    if !has_hairline(t, 0.08) || has_title(t) || has_count(t) { panic("\{tag}: expected 0.08 hairline only while unhovered") }
+    if hover_pill(t) is Some(_) { panic("\{tag}: unexpected hover pill while unhovered") }
+    // 2. Hovered expanded: keep hairline (0.16), NO full-row hover pill, NO label/count, and >= 2pt gap above selected chat.
+    let hx = head.0 + 36.0
+    let hy = head.1 + 14.0
+    t.move_to(hx, hy)
+    t.draw()
+    if hover_pill(t) is Some(_) { panic("\{tag}: expanded hairline row must not show a full-row hover pill") }
+    if !has_hairline(t, 0.16) { panic("\{tag}: expected 0.16 hovered hairline") }
+    if has_title(t) || has_count(t) { panic("\{tag}: hovered expanded hairline must not show 未归类 or count") }
+    let next_r = t.get(.Link, label=active).rect
+    let exp_gap = next_r.1 - (head.1 + head.3)
+    if exp_gap < 1.9 { panic("\{tag}: expanded row gap \{exp_gap} < 2.0pt") }
+    // Hovering trailing + button keeps hairline steady and draws no full-row hover pill.
+    let head_cy = head.1 + head.3 / 2.0
+    guard collections::arr_iter(t.all(.Button, label="新建对话")).find_first(fn(b) {
+      ((b.rect.1 + b.rect.3 / 2.0) - head_cy).abs() <= 4.0
+    }) is Some(plus_btn) else { panic("\{tag}: missing unclassified + button") }
+    let plus = plus_btn.rect
+    t.move_to(plus.0 + plus.2 / 2.0, plus.1 + plus.3 / 2.0)
+    t.draw()
+    if hover_pill(t) is Some(_) || !has_hairline(t, 0.16) || has_title(t) || has_count(t) {
+      panic("\{tag}: hovering + must keep hairline without full-row hover pill or label")
+    }
+    // 3. Clicking while hovered collapses cleanly with 未归类+count, hover pill, and >= 2pt gap above retained active chat.
+    let tap_str = "tapxy " + hx.to_int().to_string() + " " + hy.to_int().to_string()
+    let mut blank = false
+    ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+      if !has_any_hairline(f) && !has_title(f) { blank = true }
+    }))
+    if blank { panic("\{tag}: hover collapse flashed blank") }
+    if has_any_hairline(t) || !has_title(t) || !has_count(t) { panic("\{tag}: expected 未归类+count after hover collapse") }
+    guard hover_pill(t) is Some(cpill) else { panic("\{tag}: missing hover pill when collapsed under pointer") }
+    let cret_r = t.get(.Link, label=active).rect
+    let col_gap = cret_r.1 - (cpill.1 + cpill.3)
+    if col_gap < 1.9 { panic("\{tag}: collapsed hover pill gap \{col_gap} < 2.0pt above retained chat") }
+    // 4. Clicking again while hovered expands cleanly back to hovered hairline (no hover pill, no label/count).
+    ignore(t.drive(tap_str + "\nwait 450", each=fn(f) {
+      if !has_any_hairline(f) && !has_title(f) { blank = true }
+    }))
+    if blank { panic("\{tag}: hover expand flashed blank") }
+    if hover_pill(t) is Some(_) || !has_hairline(t, 0.16) || has_title(t) || has_count(t) {
+      panic("\{tag}: expected 0.16 hovered hairline without hover pill after hover expand")
+    }
+    // 5. Leaving pointer restores 0.08 hairline.
+    t.move_to(10.0, 10.0)
+    t.draw()
+    if !has_hairline(t, 0.08) || has_title(t) || has_count(t) { panic("\{tag}: expected 0.08 hairline after pointer leaves") }
+    let faults = collections::arr_filter(t.corner_faults(), fn(x) { !x.starts_with("「预设 ") })
+    if !faults.is_empty() { panic("\{tag}: corner faults: \{faults.join("; ")}") }
+    sf::set_comma_look(false)
+    t.dispose()
+  }
+}

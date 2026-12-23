@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_usage"
@@ -7,6 +8,7 @@ import "readops_local"
 import "readops_usage"
 import "sql_db"
 import "station_store"
+import "host_shim"
 
 // Parity tests for:
 // - station/test/usage-fill.test.ts
@@ -221,7 +223,8 @@ test "usage-fill: old station gets historical days back in bounded batches with 
   db3.close()
 }
 
-test "usage-old-schema-no-fill: upgrading old usage schema installs incremental source without reading old calls and never presents incomplete old totals" {
+test "usage-old-schema-no-fill: upgrading old usage schema installs incremental source without reading old calls and never presents incomplete old totals" (w : World) {
+  host_shim::set_world(w)
   // 1. Incremental source installs on old DB with pre-existing usage row without aggregating it
   for recursive in ["OFF", "ON"] {
     let dir = uc_tmp_dir("usage-old-totals-" + recursive)
@@ -318,7 +321,8 @@ test "usage-replay-writes: replaying unchanged usage writes zero total_changes b
   }
 }
 
-test "usage-thread-read: usage_page names still.fail chats without querying first message while reading first message for untitled Slack chats" {
+test "usage-thread-read: usage_page names still.fail chats without querying first message while reading first message for untitled Slack chats" (w : World) {
+  host_shim::set_world(w)
   let dir = uc_tmp_dir("usage-thread-read")
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   let db = ur_db()
@@ -410,27 +414,60 @@ test "usage-timing-bounded: recent_timing_candidates uses turns_ended index seek
   let time_from = now - 7L * 24L * 3600000L
   let same_ts = time_from + 50000L
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for i in 0..<2000 {
-      let k = "old-" + i.to_string()
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'ember','chat','a@x','agy','ag','/w','t-' || ?1,?2,?2)", [base_codec::json_str(k), sql_db::int64_to_json(time_from - 10000000L)])?
-      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at) VALUES('turn-' || ?1,?1,'input',?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(time_from - 10000000L), sql_db::int64_to_json(time_from - 1000L - i.to_int64())])?
-      let _ = t.run("INSERT INTO usage_files(path,session,offset,model,speed) VALUES('/data/transcripts/agy/' || ?1 || '.jsonl',?1,100,'gemini-4-neon',',,,')", [base_codec::json_str(k)])?
-    }
-    for i in 0..<300 {
-      let k = "run-" + i.to_string()
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'ember','chat','a@x','agy','ag','/w','t-' || ?1,?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(now)])?
-      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at) VALUES('turn-' || ?1,?1,'input',?2,NULL)", [base_codec::json_str(k), sql_db::int64_to_json(now - 1000L)])?
-    }
-    for i in 0..<2100 {
-      let k = "same-" + i.to_string()
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'ember','chat','a@x','agy','ag','/w','t-' || ?1,?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(same_ts - 100L), sql_db::int64_to_json(same_ts)])?
-      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at) VALUES('turn-' || ?1,?1,'input',?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(same_ts - 100L), sql_db::int64_to_json(same_ts)])?
-    }
-    for i in 0..<300 {
-      let k = "after-" + i.to_string()
-      let _ = t.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'ember','chat','a@x','agy','ag','/w','t-' || ?1,?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(same_ts + 1000L + i.to_int64()), sql_db::int64_to_json(same_ts + 2000L + i.to_int64())])?
-      let _ = t.run("INSERT INTO turns(id,session_key,kind,started_at,ended_at) VALUES('turn-' || ?1,?1,'input',?2,?3)", [base_codec::json_str(k), sql_db::int64_to_json(same_ts + 1000L + i.to_int64()), sql_db::int64_to_json(same_ts + 2000L + i.to_int64())])?
-    }
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) " +
+      "SELECT 'old-' || i,'ember','chat','a@x','agy','ag','/w','t-old-' || i,?1,?1 FROM seq",
+      [sql_db::int64_to_json(time_from - 10000000L)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at) " +
+      "SELECT 'turn-old-' || i,'old-' || i,'input',?1,?2 - i FROM seq",
+      [sql_db::int64_to_json(time_from - 10000000L), sql_db::int64_to_json(time_from - 1000L)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2000) " +
+      "INSERT INTO usage_files(path,session,offset,model,speed) " +
+      "SELECT '/data/transcripts/agy/old-' || i || '.jsonl','old-' || i,100,'gemini-4-neon',',,,' FROM seq",
+      [],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 300) " +
+      "INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) " +
+      "SELECT 'run-' || i,'ember','chat','a@x','agy','ag','/w','t-run-' || i,?1,?2 FROM seq",
+      [sql_db::int64_to_json(now - 1000L), sql_db::int64_to_json(now)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 300) " +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at) " +
+      "SELECT 'turn-run-' || i,'run-' || i,'input',?1,NULL FROM seq",
+      [sql_db::int64_to_json(now - 1000L)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2100) " +
+      "INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) " +
+      "SELECT 'same-' || i,'ember','chat','a@x','agy','ag','/w','t-same-' || i,?1,?2 FROM seq",
+      [sql_db::int64_to_json(same_ts - 100L), sql_db::int64_to_json(same_ts)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 2100) " +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at) " +
+      "SELECT 'turn-same-' || i,'same-' || i,'input',?1,?2 FROM seq",
+      [sql_db::int64_to_json(same_ts - 100L), sql_db::int64_to_json(same_ts)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 300) " +
+      "INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,token,created_at,last_active_at) " +
+      "SELECT 'after-' || i,'ember','chat','a@x','agy','ag','/w','t-after-' || i,?1 + i,?2 + i FROM seq",
+      [sql_db::int64_to_json(same_ts + 1000L), sql_db::int64_to_json(same_ts + 2000L)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i + 1 < 300) " +
+      "INSERT INTO turns(id,session_key,kind,started_at,ended_at) " +
+      "SELECT 'turn-after-' || i,'after-' || i,'input',?1 + i,?2 + i FROM seq",
+      [sql_db::int64_to_json(same_ts + 1000L), sql_db::int64_to_json(same_ts + 2000L)],
+    )?
     Ok(())
   })
   let got = match builders_usage::recent_timing_candidates(db, time_from.to_double()) {
@@ -448,7 +485,8 @@ test "usage-timing-bounded: recent_timing_candidates uses turns_ended index seek
   db.close()
 }
 
-test "usage-timing-bounded: agy-only startup backfill skips Codex and untracked/upgraded agy files while upgrading legacy agy once" {
+test "usage-timing-bounded: agy-only startup backfill skips Codex and untracked/upgraded agy files while upgrading legacy agy once" (w : World) {
+  host_shim::set_world(w)
   let data = uc_tmp_dir("utb-data")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db = ucp_open(":memory:")

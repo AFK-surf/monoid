@@ -1,0 +1,348 @@
+// What a read of the person's own lock heard from forty stations costs to decide (`personal_seen_beside`,
+// `personal_best`, `personal_record_candidates`, `personal_retired_roots_of`, `personal_merge_same_root`): a chain
+// every station keeps the same is checked once, a station keeping the lock pinned folds no lock of another genesis,
+// and what each decides is what it decided when every copy was checked again. With `PERSONAL_FAST_BENCH=1` the same
+// at 40 stations of 25-entry chains, in microseconds.
+
+import "base_codec"
+import "form"
+import "lock"
+
+fn pf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("cc_personal_fast: " + msg)
+  }
+}
+
+fn pf_bench_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("PERSONAL_FAST_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// `base` grown to `upto` entries, each a device put on by `seed`, the devices' seeds from `salt` up.
+fn pf_grow(base : Array[form::Json], seed : Bytes, upto : Int, salt : Int) -> Array[form::Json] {
+  let out = base.copy()
+  while out.length() < upto {
+    let s = out.length()
+    let add = lw_seed(salt + s)
+    out.push(lw_entry(seed, "person:u-alice", s, Some(lw_hash(out[s - 1])), 10.0 + s.to_double(), "device", form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(add))),
+      ("id", lw_s(lw_pub_hex(add))),
+      ("label", lw_s("Device " + s.to_string())),
+    ])))
+  }
+  out
+}
+
+/// A chain as a station's answer makes it: the same entries, none of them the objects of another's.
+fn pf_copy(ch : Array[form::Json]) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  for i in 0..<ch.length() {
+    out.push(codec_to_form(form_to_codec(ch[i])))
+  }
+  out
+}
+
+fn pf_first(ch : Array[form::Json], n : Int) -> Array[form::Json] {
+  let out : Array[form::Json] = []
+  for i in 0..<n {
+    out.push(ch[i])
+  }
+  out
+}
+
+fn pf_head(ch : Array[form::Json]) -> String {
+  if ch.length() == 0 { "" } else { ch.length().to_string() + ":" + lw_hash(ch[ch.length() - 1]) }
+}
+
+fn pf_seen(core : ClientCore) -> String {
+  let s = core.lock_writes.personal.seen
+  let out : Array[form::Json] = []
+  for i in 0..<s.length() {
+    out.push(codec_to_form(s[i]))
+  }
+  pf_head(out)
+}
+
+/// The lock pinned (alice's of `pm_world`, grown to `n` entries) and another of her geneses of `n` entries.
+struct PfWorld {
+  core : ClientCore
+  pinned : Array[form::Json]
+  other : Array[form::Json]
+}
+
+fn pf_world(name : String, n : Int) -> PfWorld {
+  let core = pm_world(name)
+  let own = core.person_lock_kept_entries()
+  let base : Array[form::Json] = []
+  for i in 0..<own.length() {
+    base.push(codec_to_form(own[i]))
+  }
+  let pinned = pf_grow(base, lw_seed(501), n, 600)
+  pf_must(core.load_person_lock_json(lw_codec(pinned), "u-alice"), "the grown lock pinned")
+  let other = pf_grow([pl_genesis(lw_seed(901), None)], lw_seed(901), n, 300)
+  PfWorld::{ core: core, pinned: pinned, other: other }
+}
+
+/// Each of `stations` says `of(i)` as a read's answer numbered `n` would.
+fn pf_said(core : ClientCore, stations : Int, n : Int, of : (Int) -> Array[Array[form::Json]]) -> Unit {
+  for i in 0..<stations {
+    let _ = core.personal_said(LW_WS + "/st-" + i.to_string(), of(i), n)
+  }
+}
+
+fn pf_from() -> PersonalHeardFrom {
+  PersonalHeardFrom::{ chains: Some([]), n: 0, no: None }
+}
+
+fn pf_us(f : () -> Unit, reps : Int) -> Int64 {
+  let t = clock_monotonic_us()
+  for _ in 0..<reps {
+    f()
+  }
+  (clock_monotonic_us() - t) / reps.to_int64()
+}
+
+/// `pc` counting each signature it is asked to check in `n`.
+fn pf_counted(pc : lock::Crypto, n : Array[Int]) -> lock::Crypto {
+  lock::Crypto::{ ..pc, sig_valid: fn(entry, hash, keys, sub, recovery) {
+    n[0] += 1
+    (pc.sig_valid)(entry, hash, keys, sub, recovery)
+  } }
+}
+
+/// A recovery genesis of alice's, a device on it and its retirement for `successor`.
+fn pf_retired(successor : String) -> Array[form::Json] {
+  let rg = jr_recoverable(lw_seed(232), lw_pub_hex(lw_seed(233)))
+  let radd = lw_entry(lw_seed(232), "person:u-alice", 1, Some(lw_hash(rg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(231)))), ("id", lw_s(lw_pub_hex(lw_seed(234)))), ("label", lw_s("Phone")),
+  ]))
+  [rg, radd, jr_retire([rg, radd], successor)]
+}
+
+/// `e` with a field its hash leaves out.
+fn pf_extra(e : form::Json) -> form::Json {
+  match e {
+    form::Json::Obj(fs) => {
+      let out = fs.copy()
+      out.push(("extra", form::Json::Num(1.0)))
+      form::Json::Obj(out)
+    }
+    other => other
+  }
+}
+
+fn pf_heads(xs : Array[Array[form::Json]]) -> String {
+  let out : Array[String] = []
+  for i in 0..<xs.length() {
+    out.push(pf_head(xs[i]))
+  }
+  out.join(",")
+}
+
+test "personal fast: a station keeping the pinned lock clears what was seen, folding no lock of another genesis" {
+  let w = pf_world("pf-beside-keep", 6)
+  w.core.personal_put_seen(w.other, None)
+  pf_must(pf_seen(w.core) == pf_head(w.other), "seen first")
+  pf_said(w.core, 30, 1, fn(_ : Int) -> Array[Array[form::Json]] { [pf_copy(w.pinned), pf_copy(w.other)] })
+  let before = w.core.lock_writes.verified.count
+  w.core.personal_seen_beside(w.core.personal_fence(), pf_from())
+  pf_must(pf_seen(w.core) == "", "a keeper clears what was seen: " + pf_seen(w.core))
+  pf_must(w.core.lock_writes.verified.count == before, "no signature of the other genesis checked: " + (w.core.lock_writes.verified.count - before).to_string())
+  match w.core.lock_writes.personal.read.keepers {
+    Some(kp) => pf_must(kp.root == personal_root_of(w.pinned) && kp.ids.length() == 30, "the keepers noted: " + kp.ids.length().to_string())
+    None => panic("cc_personal_fast: no keepers noted")
+  }
+}
+
+test "personal fast: every station keeping another genesis takes the last one heard; one keeping none stops it" {
+  let w = pf_world("pf-beside-replaced", 6)
+  pf_said(w.core, 30, 1, fn(_ : Int) -> Array[Array[form::Json]] { [pf_copy(w.pinned)] })
+  w.core.personal_seen_beside(w.core.personal_fence(), pf_from())
+  let other2 = pf_grow([pl_genesis(lw_seed(911), None)], lw_seed(911), 4, 350)
+  pf_said(w.core, 30, 2, fn(i : Int) -> Array[Array[form::Json]] { if i == 29 { [pf_copy(other2)] } else { [pf_copy(w.other)] } })
+  let before = w.core.lock_writes.verified.count
+  w.core.personal_seen_beside(w.core.personal_fence(), pf_from())
+  pf_must(pf_seen(w.core) == pf_head(other2), "the last one heard is seen: " + pf_seen(w.core))
+  let checked = w.core.lock_writes.verified.count - before
+  pf_must(checked == w.other.length() + other2.length(), "each genesis folded once: " + checked.to_string())
+  pf_said(w.core, 30, 3, fn(i : Int) -> Array[Array[form::Json]] { if i == 0 { [] } else { [pf_copy(w.other)] } })
+  w.core.personal_seen_beside(w.core.personal_fence(), pf_from())
+  pf_must(pf_seen(w.core) == pf_head(other2), "one station keeping none decides nothing: " + pf_seen(w.core))
+}
+
+test "personal fast: best of many stations' copies folds each chain once and tells its entries once" {
+  let n = 6
+  let w = pf_world("pf-best", n)
+  let pc = native_person_crypto()
+  let visits = [0]
+  let counted = pf_counted(pc, visits)
+  let same : Array[Array[form::Json]] = []
+  for _ in 0..<30 {
+    same.push(pf_copy(w.pinned))
+  }
+  let (b0, m0) = w.core.personal_best(same, counted)
+  pf_must(visits[0] == 0 && pf_head(b0) == pf_head(w.pinned) && m0.length() == 0, "thirty copies of the pin fold nothing")
+  let ahead = pf_grow(w.pinned, lw_seed(501), n + 1, 700)
+  let parted = pf_grow(pf_first(w.pinned, n - 1), lw_seed(501), n + 1, 800)
+  visits[0] = 0
+  let (_, _) = w.core.personal_best([pf_copy(parted), pf_copy(ahead)], counted)
+  let once = visits[0]
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<30 {
+    chains.push(if i % 2 == 0 { pf_copy(parted) } else { pf_copy(ahead) })
+  }
+  visits[0] = 0
+  let (b1, m1) = w.core.personal_best(chains, counted)
+  pf_must(visits[0] == once && once > 0, "each chain folded once: " + visits[0].to_string() + " of " + once.to_string())
+  pf_must(pf_head(b1) == pf_head(parted), "the first longest that holds wins: " + pf_head(b1))
+  pf_must(m1.length() == ahead.length() + parted.length(), "each other chain told once, the best's own copies too: " + m1.length().to_string())
+  // (the best's entries come after the other's, as its second copy was heard after the other's first)
+  pf_must(person_signed_entry_key(m1[0]) == person_signed_entry_key(ahead[0]) && person_signed_entry_key(m1[ahead.length()]) == person_signed_entry_key(parted[0]), "told as heard")
+  let (b2, m2) = w.core.personal_best([pf_copy(ahead), pf_copy(ahead)], counted)
+  pf_must(pf_head(b2) == pf_head(ahead) && m2.length() == ahead.length(), "a second copy of the best is still told")
+  // Nothing pinned: the last genesis heard that holds and is not retired.
+  let u = pf_world("pf-best-unpinned", n)
+  u.core.person_lock_entries = []
+  let a = u.pinned
+  let b = u.other
+  let (l1, _) = u.core.personal_best([pf_copy(a), pf_copy(b), pf_copy(a)], counted)
+  pf_must(pf_head(l1) == pf_head(a), "[A, B, A] takes A: " + pf_head(l1))
+  let (l2, _) = u.core.personal_best([pf_copy(a), pf_copy(b)], counted)
+  pf_must(pf_head(l2) == pf_head(b), "[A, B] takes B: " + pf_head(l2))
+  let (l3, _) = u.core.personal_best([pf_copy(a), pf_retired(lw_hash(a[0]))], counted)
+  pf_must(pf_head(l3) == pf_head(a), "[A, R retired] takes A: " + pf_head(l3))
+}
+
+test "personal fast: chains of one genesis kept together without folding one the other goes on from" {
+  let n = 6
+  let w = pf_world("pf-merge", n)
+  let pc = native_person_crypto()
+  let visits = [0]
+  let counted = pf_counted(pc, visits)
+  let root = personal_root_of(w.pinned)
+  let ahead = pf_grow(w.pinned, lw_seed(501), n + 2, 700)
+  let r1 = personal_merge_same_root("u-alice", root, w.pinned, pf_copy(w.pinned), counted, held=true)
+  let r2 = personal_merge_same_root("u-alice", root, ahead, pf_copy(w.pinned), counted, held=true)
+  let r3 = personal_merge_same_root("u-alice", root, w.pinned, ahead, counted, held=true)
+  pf_must(physical_equal(r1, w.pinned) && physical_equal(r2, ahead) && physical_equal(r3, ahead) && visits[0] == 0, "same and prefixes fold nothing: " + visits[0].to_string())
+  // (an entry of the same hash written otherwise is no prefix: it is folded)
+  let other_last = pf_first(w.pinned, n - 1)
+  other_last.push(pf_extra(w.pinned[n - 1]))
+  let _ = personal_merge_same_root("u-alice", root, w.pinned, other_last, counted, held=true)
+  pf_must(visits[0] > 0, "an entry written otherwise is folded")
+  // A removal wins over a longer branch from before it, whichever way round.
+  let gone = lw_entry(lw_seed(501), "person:u-alice", n, Some(lw_hash(w.pinned[n - 1])), 100.0, "device.remove", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(602)))),
+  ]))
+  let removed = pf_first(w.pinned, n)
+  removed.push(gone)
+  pf_must(personal_check(removed, "u-alice", pc).is_some(), "the removal holds")
+  let m1 = personal_merge_same_root("u-alice", root, ahead, removed, pc, held=true)
+  let m2 = personal_merge_same_root("u-alice", root, removed, ahead, pc, held=true)
+  pf_must(pf_head(m1) == pf_head(removed) && pf_head(m2) == pf_head(removed), "the removal wins: " + pf_head(m1) + " " + pf_head(m2))
+}
+
+test "personal fast: candidates and retired roots of many copies are those of one each" {
+  let n = 6
+  let u = pf_world("pf-candidates", n)
+  u.core.person_lock_entries = []
+  let a = u.pinned
+  let b = u.other
+  let r = pf_retired(lw_hash(a[0]))
+  let many : Array[Array[form::Json]] = []
+  for i in 0..<30 {
+    many.push(pf_copy(a))
+    if i % 3 == 0 {
+      many.push(pf_copy(b))
+      many.push(pf_copy(r))
+    }
+  }
+  u.core.personal_record_candidates([pf_copy(a), pf_copy(b), pf_copy(r)], true)
+  let one = pf_heads(u.core.lock_writes.personal.read.candidates)
+  u.core.personal_record_candidates(many, true)
+  let all = pf_heads(u.core.lock_writes.personal.read.candidates)
+  pf_must(one == all && one == pf_head(a) + "," + pf_head(b), "the same candidates: " + one + " / " + all)
+  let pc = native_person_crypto()
+  let visits = [0]
+  let counted = pf_counted(pc, visits)
+  let r1 = personal_retired_roots_of("u-alice", [pf_copy(a), pf_copy(r)], counted)
+  let once = visits[0]
+  visits[0] = 0
+  let r30 = personal_retired_roots_of("u-alice", many, counted)
+  pf_must(r1.length() == 1 && r30.length() == 1 && r30.contains(personal_root_of(r)), "the retired root")
+  pf_must(visits[0] == once, "each copy folded once: " + visits[0].to_string() + " of " + once.to_string())
+}
+
+test "personal fast bench (PERSONAL_FAST_BENCH=1): 40 stations of 25-entry chains" {
+  if !pf_bench_on() {
+    return
+  }
+  let stations = 40
+  let n = 25
+  let reps = 5
+  // 1. Pinned, every station keeping it and another genesis beside it.
+  let w = pf_world("pf-bench-beside", n)
+  pf_said(w.core, stations, 1, fn(_ : Int) -> Array[Array[form::Json]] { [pf_copy(w.pinned), pf_copy(w.other)] })
+  let beside = pf_us(fn() -> Unit { w.core.personal_seen_beside(w.core.personal_fence(), pf_from()) }, reps)
+  cw_say("personal-fast bench beside stations=" + stations.to_string() + " entries=" + n.to_string() + " us=" + beside.to_string())
+  // 1b. No station keeps it now, every one another genesis (each folded, the last taken as seen).
+  pf_said(w.core, stations, 2, fn(_ : Int) -> Array[Array[form::Json]] { [pf_copy(w.other)] })
+  let replaced = pf_us(fn() -> Unit { w.core.personal_seen_beside(w.core.personal_fence(), pf_from()) }, reps)
+  cw_say("personal-fast bench replaced stations=" + stations.to_string() + " us=" + replaced.to_string() + " seen=" + pf_seen(w.core))
+  // 2. Pinned, every station a chain ahead of it or parted from it.
+  let ahead = pf_grow(w.pinned, lw_seed(501), n + 1, 700)
+  let parted = pf_grow(pf_first(w.pinned, n - 1), lw_seed(501), n + 1, 800)
+  let chains : Array[Array[form::Json]] = []
+  for i in 0..<stations {
+    chains.push(if i % 2 == 0 { pf_copy(parted) } else { pf_copy(ahead) })
+  }
+  let c = w.core.verified_person_crypto()
+  let more_n = [0]
+  let best = pf_us(fn() -> Unit {
+    let (_, more) = w.core.personal_best(chains, c)
+    more_n[0] = more.length()
+  }, reps)
+  cw_say("personal-fast bench best-pinned stations=" + stations.to_string() + " us=" + best.to_string() + " more=" + more_n[0].to_string())
+  let same : Array[Array[form::Json]] = []
+  for _ in 0..<stations {
+    same.push(pf_copy(w.pinned))
+  }
+  let best_same = pf_us(fn() -> Unit { let _ = w.core.personal_best(same, c) }, reps)
+  cw_say("personal-fast bench best-same stations=" + stations.to_string() + " us=" + best_same.to_string())
+  // 3. Nothing pinned: every station the same chain, one a retired genesis.
+  let u = pf_world("pf-bench-unpinned", n)
+  u.core.person_lock_entries = []
+  let rg = jr_recoverable(lw_seed(232), lw_pub_hex(lw_seed(233)))
+  let radd = lw_entry(lw_seed(232), "person:u-alice", 1, Some(lw_hash(rg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(231)))), ("id", lw_s(lw_pub_hex(lw_seed(234)))), ("label", lw_s("Phone")),
+  ]))
+  let retired = [rg, radd, jr_retire([rg, radd], lw_hash(u.pinned[0]))]
+  let unpinned : Array[Array[form::Json]] = []
+  for _ in 0..<stations {
+    unpinned.push(pf_copy(u.pinned))
+  }
+  unpinned.push(retired)
+  let uc = u.core.verified_person_crypto()
+  let rec = pf_us(fn() -> Unit { u.core.personal_record_candidates(unpinned, true) }, reps)
+  let last = [""]
+  let ubest = pf_us(fn() -> Unit {
+    let (b, _) = u.core.personal_best(unpinned, uc)
+    last[0] = pf_head(b)
+  }, reps)
+  let rn = [0]
+  let rr = pf_us(fn() -> Unit { rn[0] = personal_retired_roots_of("u-alice", unpinned, uc).length() }, reps)
+  cw_say("personal-fast bench unpinned stations=" + stations.to_string() + " record us=" + rec.to_string() + " best us=" + ubest.to_string() + " retired us=" + rr.to_string() + " candidates=" + u.core.lock_writes.personal.read.candidates.length().to_string() + " retired=" + rn[0].to_string() + " last=" + (last[0] == pf_head(u.pinned)).to_string())
+  // What the steps left are made of, one call each.
+  let p1 = pf_copy(w.pinned)
+  let root = pf_us(fn() -> Unit { let _ = personal_root_of(p1) }, 200)
+  let pinned = pf_us(fn() -> Unit { let _ = w.core.personal_pinned() }, 200)
+  let keys = pf_us(fn() -> Unit {
+    for i in 0..<p1.length() {
+      let _ = person_signed_entry_key(p1[i])
+    }
+  }, 50)
+  let check = pf_us(fn() -> Unit { let _ = personal_check(p1, "u-alice", c) }, 50)
+  let words = pf_us(fn() -> Unit { let _ = w.core.personal_words() }, 50)
+  cw_say("personal-fast bench parts us: root_of=" + root.to_string() + " pinned=" + pinned.to_string() + " chain_keys=" + keys.to_string() + " check=" + check.to_string() + " words=" + words.to_string())
+}

@@ -1,0 +1,232 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+test "longJobs SQLite: running ranges cover the query and agree with key probes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, sh, "jobs-running").db
+  let mut plan = ""
+  for row in mt_rows_p(db, "EXPLAIN QUERY PLAN " + store::sql_chat_running_listed(), [base_codec::json_str("[\"a\"]"), base_codec::json_int(9)]) {
+    plan = plan + sql::col_text(row, 3)
+  }
+  ts_must(plan.contains("SEARCH c USING COVERING INDEX chat_listed (station=? AND archived=? AND state=?)") && !plan.contains("sqlite_autoindex_chat_1") && !plan.contains("SCAN c"), plan)
+  mt_run(db, "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<199) INSERT INTO chat(station,id,archived,ord,state,json,made) SELECT s.value,cast(i AS TEXT),0,i,CASE WHEN s.value='a' OR i%2=0 THEN 'run' ELSE 'idle' END,'{}',8 FROM n CROSS JOIN json_each('[\"a\",\"b\"]') s")
+  mt_run(db, "INSERT INTO chat(station,id,archived,ord,state,json,made) VALUES('a','old',1,0,'run','{}',8)")
+  let at = sh.ran.length()
+  ts_must(pcb_ok(store::chat_running_of(db, [])).length() == 0 && at == sh.ran.length(), "no targets")
+  seed_empty_account(sh, "jobs-bare")
+  let bare = pcb_ok(sql::Sql::open(sh.sh, "jobs-bare"))
+  mt_run(bare, "INSERT INTO chat(station,id,archived,ord,state,json,made) VALUES('a','1',0,0,'run','{}',8),('b','1',0,0,'idle','{}',8),('a','old',1,0,'run','{}',8)")
+  let probes = [("a", "1"), ("b", "1"), ("a", "old"), ("a", "1"), ("other", "1")]
+  for handle in [db, bare] {
+    let start = sh.ran.length()
+    let result = pcb_ok(store::chat_running_of(handle, probes))
+    ts_must(result.length() == 1 && result.contains("a\u{1}1"), "duplicates, archive and station isolation")
+    ts_must(sh.ran[start] == (if handle.id == db.id { store::sql_chat_running_listed() } else { store::sql_chat_running_of() }), "verified and bare handles")
+  }
+  let duplicates = sh.ran.length()
+  let repeated = pcb_ok(store::chat_running_of(db, [("a", "1"), ("a", "1"), ("a", "1"), ("a", "1")]))
+  ts_must(repeated.length() == 1 && sh.ran.length() == duplicates + 1 && sh.ran[duplicates] == store::sql_chat_running_of(), "deduplicate before selecting a plan")
+  let limited = sh.ran.length()
+  ts_must(mt_rows_p(db, store::sql_chat_running_listed(), [base_codec::json_str("[\"a\"]"), base_codec::json_int(9)]).length() == 9, "one extra row detects overflow")
+  let dense = [("a", "1"), ("a", "99"), ("a", "198"), ("a", "absent")]
+  let start = sh.ran.length()
+  let capped = pcb_ok(store::chat_running_of(db, dense))
+  ts_must(sh.ran.length() == start + 2 && sh.ran[start] == store::sql_chat_running_listed() && sh.ran_steps[start] == sh.ran_steps[limited] && sh.ran[start + 1] == store::sql_chat_running_of(), "stop at row nine and retry by key")
+  db.indexes_later.set("chat_listed", true)
+  let direct = pcb_ok(store::chat_running_of(db, dense))
+  db.indexes_later.remove("chat_listed")
+  ts_must(capped.length() == 3 && direct.length() == 3, "dense result")
+  for key in direct.keys() { ts_must(capped.contains(key), "all keys after overflow") }
+  mt_run(db, "INSERT INTO chat(station,id,archived,ord,state,json,made) SELECT 'small',id,0,ord,'run','{}',8 FROM chat WHERE station='a' AND archived=0 AND ord<8")
+  for n in [1, 2, 3, 4, 40, 199, 200, 201, 400] {
+    let targets : Array[(String, String)] = []
+    for i in 0..<n { targets.push((if n <= 40 { "small" } else if i < 200 { "a" } else { "b" }, (i % 200).to_string())) }
+    let probe = sh.ran.length()
+    let found = pcb_ok(store::chat_running_of(db, targets))
+    let statement = if n < 4 { store::sql_chat_running_of() } else { store::sql_chat_running_listed() }
+    ts_must(sh.ran.length() == probe + 1 && sh.ran[probe] == statement, "one point probe or one covering range query")
+    db.indexes_later.set("chat_listed", true)
+    let before = sh.ran.length()
+    let fallback = pcb_ok(store::chat_running_of(db, targets))
+    db.indexes_later.remove("chat_listed")
+    ts_must(sh.ran[before] == store::sql_chat_running_of() && found.length() == fallback.length(), "deferred index")
+    let mut count = 0
+    for i in 0..<n {
+      let key = targets[i].0 + "\u{1}" + targets[i].1
+      let running = if n <= 40 { i < 8 } else { i < 200 || i % 2 == 0 }
+      if running { count += 1 }
+      ts_must(found.contains(key) == running && fallback.contains(key) == running, key)
+    }
+    ts_must(found.length() == count, "no unrequested running chat")
+  }
+  sh.dispose()
+}
+
+test "longJobs SQLite: chat parts follow the station and column across writes and trust changes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-parts")
+  let db = core.db
+  let a = CF_WS + "/a"
+  let b = CF_WS + "/b"
+  let briefs = [cf_brief(a, "A"), cf_brief(b, "B")]
+  let memo = core.overview_cache.station_rows
+  let mut doc = ljc_parse("{\"counts\":{\"running\":1}}")
+  for st in [a, b] { cg_upsert(db, st, doc, None) }
+  ts_must(core.chat_station_parts(briefs).length() == 2, "warm two parts")
+  let station_guard = store::DbGuard::new(["station"])
+  let _ = station_guard.settle(db)
+  let before_gen = station_guard.gens[0]
+  let ga = store::station_part_trig_gen_sync(db, a)
+  let gb = store::station_part_trig_gen_sync(db, b)
+  let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    match tx.run("INSERT INTO station(address,kind,json,confirmed) VALUES('a','usage_index','{}',1)") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    tx.run("INSERT INTO station(address,kind,json,confirmed) VALUES('b','usage_index','{}',1)")
+  }))
+  ts_must(station_guard.matches_gens(db, [before_gen + 2L]), "two station writes")
+  store::station_overview_row_preserved(db, before_gen)
+  ts_must(store::station_part_trig_gen_sync(db, a) == ga && store::station_part_trig_gen_sync(db, b) == gb, "usage batch keeps both stamps")
+  db.row_caches.remove("station_part_hot_val")
+  let at = sh.ran.length()
+  let parsed = core.overview_parses
+  ts_must(core.chat_station_parts(briefs).length() == 2 && sh.ran.length() == at && core.overview_parses == parsed, "usage batch keeps both parts")
+  mt_run(db, "UPDATE station SET json='[]' WHERE kind='usage_index'")
+  ts_must(store::station_part_trig_gen_sync(db, a) != ga && store::station_part_trig_gen_sync(db, b) != gb, "untracked station update invalidates both stamps")
+  let reread = sh.ran.length()
+  ts_must(core.chat_station_parts(briefs).length() == 2 && sh.ran.length() > reread && core.overview_parses == parsed + 2L, "untracked write reloads both parts")
+  for edit in [("disk", "{\"free\":1}"), ("profiles", "[{\"id\":\"p\"}]"), ("updates", "{}"), ("counts", "{\"running\":2}"), ("connects", "[{\"id\":\"c\"}]"), ("slackUsers", "[\"U1\"]")] {
+    let next = j_set_field(doc, edit.0, ljc_parse(edit.1))
+    // A whole replacement (cg_upsert) passes no edit set and may rewrite every hot column.
+    let changed : Map[String, Option[base_codec::Json]] = Map::new()
+    changed.set(edit.0, base_codec::json_get(next, edit.0))
+    let prior = chat_part_stamp(db, a)
+    let _ = pcb_ok(sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+      let (before, _) = store::station_part_revisions(tx, a)
+      store::upsert_overview_with_parts(tx, a, next, base_codec::json_stringify(next), before, Some(changed), Some(cg_fields(doc)), sql_station_overview_upsert())
+    }))
+    doc = next
+    db.row_caches.remove("station_part_hot_val")
+    let start = sh.ran.length()
+    let parses = core.overview_parses
+    let moved = ["counts", "connects", "slackUsers"].contains(edit.0)
+    let expected = if moved { 1 } else { 0 }
+    ts_must(core.chat_row_part(b).is_some() && start == sh.ran.length() && parses == core.overview_parses, "other station " + edit.0)
+    let current = chat_part_stamp(db, a)
+    let shown = core.chat_station_parts(briefs)
+    let detail = edit.0 + " trig " + prior.0.to_string() + " -> " + current.0.to_string() + " col " + prior.1.to_string() + " -> " + current.1.to_string() + " queries " + (sh.ran.length() - start).to_string() + " parses " + (core.overview_parses - parses).to_string()
+    ts_must(shown.length() == 2, detail)
+    ts_must((prior != current) == moved, detail)
+    ts_must(sh.ran.length() == start + expected, detail)
+    ts_must(core.overview_parses == parses + expected.to_int64(), detail)
+  }
+  let running = fn() -> Int { j_int(core.chat_row_part(a).unwrap_or(base_codec::Json::Null), "running", fallback=-1) }
+  mt_run(db, "UPDATE station_part SET part='{\"running\":7}' WHERE address=?", params=[base_codec::json_str(a)])
+  ts_must(running() == 7, "raw update")
+  sh.fail_commits = 1
+  let rolled = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE station_part SET part='{\"running\":9}'")
+  })
+  ts_must(rolled is sql::SqlResult::Err(_) && running() == 7, "rollback")
+  mt_run(db, "DELETE FROM station_part WHERE address=?", params=[base_codec::json_str(a)])
+  ts_must(running() == 2 && !memo.chat_parts_stamps.contains(a), "overview fallback never kept")
+  core.membership.revoked.set(CF_WS, true)
+  ts_must(core.chat_station_parts(briefs, replace=false).length() == 0 && memo.chat_parts_stamps.length() == 0, "revoked")
+  core.membership.revoked.remove(CF_WS)
+  db.set_read_only(true)
+  let _ = core.chat_station_parts(briefs)
+  ts_must(memo.chat_parts_db_id == -1 && memo.chat_parts.length() == 0, "read only")
+  db.set_read_only(false)
+  ts_must(core.chat_row_part(b).is_some(), "writable")
+  core.db = cf_core(rt, sh, "jobs-other").db
+  ts_must(core.chat_row_part(b).is_none() && !memo.chat_parts.contains(b), "another database")
+  sh.dispose()
+}
+
+test "longJobs SQLite: keep the other eighteen visible stations and read the remote owner" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = ljf_core(rt, sh, "jobs-subset", 20)
+  let rest : Array[views::StationBrief] = []
+  for i in 2..<20 { rest.push(cf_brief(ch_st("st" + i.to_string()), "S")) }
+  ts_must(core.chat_station_parts(rest).length() == 18, "visible")
+  let start = rt.now() - 2L * LJF_HR
+  ljf_jobs(core, core.station, [ljf_job("local", "c", start), ljf_job("remote", "remote:" + CH_WS + ":st1:far", start)])
+  let memo = core.overview_cache.station_rows
+  let at = sh.ran.length()
+  let _ = ljm_read(core)
+  ts_must(memo.chat_parts.length() == 20 && memo.chat_parts.contains(ch_st("st1")) && memo.chat_parts.contains(core.station), "executing station and remote owner")
+  ts_must(csp_ran(sh, at, "SELECT j.value, p.part IS NOT NULL") == 1, "one batch")
+  core.db.row_caches.remove("station_part_hot_val")
+  let warm = sh.ran.length()
+  let parsed = core.overview_parses
+  ts_must(core.chat_station_parts(rest).length() == 18 && warm == sh.ran.length() && parsed == core.overview_parses, "no eviction")
+  memo.clear_chat_parts()
+  ljf_jobs(core, ch_st("st1"), [ljf_job("second", "far", start)])
+  let _ = ljm_cold(core)
+  ts_must(memo.chat_parts.length() == 2 && memo.chat_parts.contains(ch_st("st1")) && memo.chat_parts.contains(core.station), "only the two job stations")
+  sh.dispose()
+}
+
+test "longJobs SQLite: document batches skip overview joins unless requested" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "jobs-docs")
+  let db = core.db
+  or_patch(core, [("builtAt", base_codec::json_int(17))])
+  let pairs = [(OR_ST, "terminals"), (OR_ST, "screens")]
+  for p in pairs { let _ = pcb_ok(store::upsert_station_doc(db, p.0, p.1, "[1]", confirmed=Some(7L))) }
+  let start = sh.ran.length()
+  let plain = pcb_ok(store::get_station_docs_many(db, pairs))
+  ts_must(sh.ran.length() == start + 1 && !sh.ran[start].contains("station_overview_field") && !sh.ran[start].contains("station_profile"), "plain documents")
+  pairs.push((OR_ST, "overview"))
+  let mixed = pcb_ok(store::get_station_docs_many(db, pairs))
+  for p in pairs {
+    let key = store::station_doc_key(p.0, p.1)
+    let row = match mixed.get(key) { Some(r) => r; None => panic(key) }
+    let single = match pcb_ok(store::get_station_doc(db, p.0, kind=p.1)) { Some(r) => r; None => panic(key) }
+    ts_must(row.json == single.json && row.confirmed == single.confirmed, key)
+    if p.1 == "overview" {
+      let value = ljc_parse(row.json)
+      ts_must(j_int(value, "builtAt") == 17 && present::cj_arr(value, "profiles").length() == ps.length() && split_rows(core) == ps.length(), "overlay and split profiles")
+    } else {
+      let fast = match plain.get(key) { Some(r) => r; None => panic(key) }
+      ts_must(fast.json == row.json && fast.confirmed == row.confirmed && fast.address == p.0 && fast.kind == p.1, key)
+    }
+  }
+  sh.dispose()
+}
+
+test "longJobs SQLite: refreshing a subset preserves a visible list larger than the merge limit" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "jobs-large")
+  let visible : Array[views::StationBrief] = []
+  for i in 0..<70 {
+    let st = CF_WS + "/s" + i.to_string()
+    visible.push(cf_brief(st, st))
+    let _ = pcb_ok(store::upsert_station_doc(core.db, st, "overview", "{}", confirmed=Some(1L)))
+  }
+  let extra = cf_brief(CF_WS + "/new", "new")
+  let _ = pcb_ok(store::upsert_station_doc(core.db, extra.address, "overview", "{}", confirmed=Some(1L)))
+  ts_must(core.chat_station_parts(visible).length() == 70, "visible list")
+  let memo = core.overview_cache.station_rows
+  for subset in [[visible[0], visible[1], extra], [extra, visible[1], visible[0]]] {
+    ts_must(core.chat_station_parts(subset, replace=false).length() == 3, "return even the new station")
+    ts_must(memo.chat_parts.length() == 70 && !memo.has_chat_part(extra.address), "keep all existing stations only")
+    core.db.row_caches.remove("station_part_hot_val")
+    let at = sh.ran.length()
+    let parses = core.overview_parses
+    ts_must(core.chat_station_parts(visible).length() == 70 && at == sh.ran.length() && parses == core.overview_parses, "no eviction even with the new station first")
+  }
+  sh.dispose()
+}

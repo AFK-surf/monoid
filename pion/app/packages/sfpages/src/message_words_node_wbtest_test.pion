@@ -3,10 +3,12 @@ import "collections"
 import "dmath"
 import "glass"
 import "halt"
+import "hostapi"
 import "sf"
 import "sfbase"
 import "sffixture"
 import "signals"
+import "text"
 import "ui"
 import "utf16"
 import "view"
@@ -145,28 +147,31 @@ fn said_new_row(w : Double, m : () -> sfbase::Message, platform? : Int, width_no
 }
 
 ///|
-/// The contrast faults `t.audit()` says of a chat's reference's `@` in what a person wrote: words drawn there in the
-/// theme's accent made fainter (sfbase's ref_at_alpha). As the old view draws it, the same colours (on the bubble's
-/// ground 2.43:1, on the pane's 2.64:1, under 4.5); its title in the accent itself passes. Kept as it is: its colour is
-/// the product's, the owner's to change or not (the coordinator keeps it, 2026-11-11).
-fn said_ref_at_faint(t : ui::Tester) -> Array[String] {
-  let accent = sf::theme().p.accent
-  let at = collections::arr_filter(t
-    .drawn_glyphs(), fn(g) { (g.2 >> 8) == (accent >> 8) && (g.2 & 0xFFL) < (accent & 0xFFL) })
-
-  collections::arr_filter(t
-    .audit(), fn(f) { f.contains(":1, under ") && collections::arr_iter(at).any(fn(g) { f.contains(" at \{dmath::format_double_shortest(dmath::round_half_up(g.0))},\{dmath::format_double_shortest(dmath::round_half_up(g.1))} ") }) })
-
+/// `c`'s colour as the audit writes it (`#rrggbb`).
+fn said_hex(c : Int64) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  sb.write_string("#")
+  for i in 0..<6 {
+    let d = ((c >> (28 - i * 4)) & 0xFL).to_int()
+    sb.write_string(digits.slice(d, d + 1))
+  }
+  sb.to_string()
 }
 
 ///|
-/// What `t.audit()` says of these rows, but a chat's reference's `@` too faint (said_ref_at_faint), said exactly
-/// `refs` times (one a reference drawn): one more or one fewer is a fault, so that its colour mended, this is taken out.
-fn said_audit(t : ui::Tester, refs : Int) -> Array[String] {
-  let known = said_ref_at_faint(t)
-  let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !known.contains(f) })
-  if known.length() != refs {
-    faults.push("a chat's reference's @ too faint \{known.length()} times, \{refs} known: " + known.join(" | "))
+/// What `t.audit()` says of these rows, but a chat's reference's title in the accent on the viewer's own grey bubble, said
+/// exactly `mine_refs` times (one more or one fewer a fault)
+/// (4.10:1 there, under 4.5, as it always was: the fainter `@` before it hid it, the audit saying a paragraph's worst
+/// pair alone). Its colour is the product's, the owner's to change or not; its marks and its title drawn in the accent
+/// itself, nothing fainter.
+fn said_audit(t : ui::Tester, mine_refs : Int) -> Array[String] {
+  let on_bubble = said_hex(sf::theme().p.accent) + " on #eae8e4 "
+  let all = audit_but_card_marks(t)
+  let known = collections::arr_filter(all, fn(f) { f.contains(on_bubble) })
+  let faults = collections::arr_filter(all, fn(f) { !f.contains(on_bubble) })
+  if known.length() != mine_refs {
+    faults.push("a chat's reference's title on the viewer's bubble under 4.5 \{known.length()} times, \{mine_refs} known: " + known.join(" | "))
   }
   faults
 }
@@ -184,7 +189,7 @@ test "what a person wrote, made once as nodes: the viewer's and another's, short
       let at = "\{c.0} at \{dmath::format_double_shortest(w)}"
       let t = said_new_row(w, fn() { c.1 })
       t.run_for(ui::move_most_ms)
-      let faults = said_audit(t, if c.0.contains("long") { 1 } else { 0 })
+      let faults = said_audit(t, if c.0 == "mine long" { 1 } else { 0 })
       if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:228: " + at + ": " + faults.join(" | ")) }
     }
   }
@@ -203,7 +208,7 @@ test "what a person wrote, made once as nodes: the viewer's and another's, short
     let t = said_new_row(390.0, fn() { said_msg(mine=mine, long=true) })
     t.set_font_scale(1.3)
     t.run_for(ui::move_most_ms)
-    let faults = said_audit(t, 1)
+    let faults = said_audit(t, if mine { 1 } else { 0 })
     if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:247: " + faults.join(" | ")) }
   }
 }
@@ -311,7 +316,7 @@ test "a link in what a person wrote opens where it leads tapped; right clicked, 
     t.right_click(x, y)
     t.draw()
     if sf::presenting() { panic("assertion failed at message_words_node_wbtest.mbt:360: mine \{mine}: the words beside it") }
-    let faults = said_audit(t, 1)
+    let faults = said_audit(t, if mine { 1 } else { 0 })
     if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:362: mine \{mine}: " + faults.join(" | ")) }
   }
   sf::presenters_reset()
@@ -333,7 +338,7 @@ test "someone else's: their picture out in the margin before the name, the time 
 
       if !((row.key)() == "m:ts5") { panic("assert_eq failed at message_words_node_wbtest.mbt:379") }
       if !(row.node.alive()) { panic("assertion failed at message_words_node_wbtest.mbt:380: expected true") }
-      let faults = said_audit(t, 1)
+      let faults = said_audit(t, 0)
       if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:382: " + faults.join(" | ")) }
     }
     _ => { { panic("abort: fail at message_words_node_wbtest.mbt:378: no row") } }
@@ -366,7 +371,7 @@ test "someone else's offering itself: its ⋯ at the head's end shown under the 
       t.move_to(wx, wy)
       t.run_for(ui::move_most_ms)
       if !(said_more(t) is Some(_)) { panic("assertion failed at message_words_node_wbtest.mbt:411: " + at + ": its ⋯ under the pointer") }
-      let faults = said_audit(t, if long { 1 } else { 0 })
+      let faults = said_audit(t, 0)
       if !(faults.is_empty()) { panic("assertion failed at message_words_node_wbtest.mbt:413: " + at + ": " + faults.join(" | ")) }
     }
   }
@@ -445,7 +450,7 @@ test "right clicked, someone else's offers itself to the window's menu, at the c
 
 ///|
 /// A right click on its name or its time (each pressed, neither with a menu of its own) asks outward to the first that
-/// holds it and says on_menu (mbui's Tree::asked_at): the row, as the old view's row offered it there.
+/// holds it and says on_menu (Invar's Tree::asked_at): the row, as the old view's row offered it there.
 test "right clicked on its name or its time, the row's offer: the window's tree asks out to the first that holds it and has one" {
   for words in ["Ana", "2 分钟前"] {
     sfbase::pick_reset()
@@ -694,7 +699,7 @@ test "mine_said_node embedded quote and file resize cleanly from 760 to 390" {
 }
 
 ///|
-test "mine_said_node bubble stays one tailed opaque rect on every glass material and under MBUI_GLASS=solid" {
+test "mine_said_node bubble stays one tailed opaque rect on every glass material and under INVAR_GLASS=solid" {
   let t = said_new_row(760.0, fn() { said_msg(mine=true) })
   t.run_for(ui::move_most_ms)
   let at_rest = mine_grounds(t)
@@ -707,7 +712,7 @@ test "mine_said_node bubble stays one tailed opaque rect on every glass material
   ui::set_glass_material(.Liquid)
   ui::set_glass_solid(Some(true))
   t.draw()
-  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: MBUI_GLASS=solid: the same bubble") }
+  if !(mine_grounds(t) == at_rest) { panic("assert_eq failed at message_words_node_wbtest.mbt:773: INVAR_GLASS=solid: the same bubble") }
   if !(at_rest.length() == 1) { panic("assert_eq failed at message_words_node_wbtest.mbt:774") }
   if !(at_rest[0].4 == -1.0) { panic("assert_eq failed at message_words_node_wbtest.mbt:775: outgoing tail slot 23 == -1.0") }
   let faults = said_audit(t, 0)
@@ -828,9 +833,9 @@ test "comma look: chat link and web link inside viewer bubble keep readable on-p
     // (Comma's own `.comma-chat-user-bubble .comma-inline-task` uses 20% white over #205BFF -> #4d7cff,
     // which puts white text at 3.73:1; the audit reports one worst-pair fault per words node, so exempt
     // only the exact fault for the paragraph that holds the chip and assert it appears once per theme.)
-    let known_fault = "words \"安装包签名已经核对完了，发布说明在 https://example.com/re…\" 15/400 (a node of the window's tree's) at 564,54 (made at stillfail/src/sfpages/message_words_node.pion): #ffffff on #4d7cff 3.73:1, under 4.5"
+    // (where its first glyph on the chip stands follows the marks before its title: the paragraph and the pair alone)
     let all_faults = audit_but_card_marks(t)
-    let known = collections::arr_filter(all_faults, fn(f) { f == known_fault })
+    let known = collections::arr_filter(all_faults, fn(f) { f.starts_with("words \"安装包签名已经核对完了，发布说明在 https://example.com/re…\" 15/400 (a node of the window's tree's) at ") && f.ends_with("(made at stillfail/src/sfpages/message_words_node.pion): #ffffff on #4d7cff 3.73:1, under 4.5") })
     let faults = collections::arr_filter(all_faults, fn(f) { !known.contains(f) })
     if known.length() != 1 {
       panic("expected 1 known chip-paragraph contrast fault (dark=\{dark}), got \{known.length()}: " + all_faults.join(" | "))
@@ -902,41 +907,82 @@ test "comma look: outgoing primary bubble uses on_primary for find underline, qu
 }
 
 ///|
-test "comma look: outgoing bubble 4-channel spring model matches Comma motionMessageSend" {
-  let w_end = comma_channel_end_ms(0.34, 0.86, 3.4, 0.0)
-  let p_end = comma_channel_end_ms(0.44, 0.99, 0.0, 20.0)
-  let h_end = comma_channel_end_ms(0.38, 0.96, 0.0, 0.0)
-  let pulse_end = comma_channel_end_ms(0.76, 0.93, 0.0, 0.0)
+test "comma look: outgoing send staged spring & curved J-path model matches tuned parameters" {
+  let w_end = comma_channel_end_ms(0.32, 0.88, 2.8, 0.0)
+  let px_end = comma_channel_end_ms(0.44, 0.96, 0.0, 20.0)
+  let py_end = comma_channel_end_ms(0.44, 0.96, 0.0, 75.0)
+  let b_exp_end = comma_channel_end_ms(0.38, 0.72, 0.0, 145.0)
+  let i_exp_end = comma_channel_end_ms(0.40, 0.78, 0.0, 140.0)
+  let f_exp_end = comma_channel_end_ms(0.36, 0.78, 0.0, 120.0)
   if (w_end - comma_send_w_end_ms).abs() > 0.01 {
     panic("width end mismatch: \{w_end} vs \{comma_send_w_end_ms}")
   }
-  if (p_end - comma_send_p_end_ms).abs() > 0.01 {
-    panic("position end mismatch: \{p_end} vs \{comma_send_p_end_ms}")
+  if (px_end - comma_send_px_end_ms).abs() > 0.01 {
+    panic("posX end mismatch: \{px_end} vs \{comma_send_px_end_ms}")
   }
-  if (h_end - comma_send_h_end_ms).abs() > 0.01 {
-    panic("height end mismatch: \{h_end} vs \{comma_send_h_end_ms}")
+  if (py_end - comma_send_py_end_ms).abs() > 0.01 {
+    panic("posY end mismatch: \{py_end} vs \{comma_send_py_end_ms}")
   }
-  if (pulse_end - comma_send_pulse_end_ms).abs() > 0.01 {
-    panic("surfacePulse end mismatch: \{pulse_end} vs \{comma_send_pulse_end_ms}")
+  if (b_exp_end - comma_send_b_exp_end_ms).abs() > 0.01 {
+    panic("bubble expand end mismatch: \{b_exp_end} vs \{comma_send_b_exp_end_ms}")
+  }
+  if (i_exp_end - comma_send_i_exp_end_ms).abs() > 0.01 {
+    panic("image expand end mismatch: \{i_exp_end} vs \{comma_send_i_exp_end_ms}")
+  }
+  if (f_exp_end - comma_send_f_exp_end_ms).abs() > 0.01 {
+    panic("file expand end mismatch: \{f_exp_end} vs \{comma_send_f_exp_end_ms}")
   }
   if comma_send_pos_at(20.0, 240.0) != 0.0 {
-    panic("position channel must hold at 0 through 20ms delay")
+    panic("position X must hold at 0 through 20ms delay")
   }
-  if comma_send_width_at(20.0, -400.0) <= 0.05 {
-    panic("width channel must start immediately at t=0 with v0=3.4")
+  if comma_send_pos_y_at(75.0, 240.0) != 0.0 {
+    panic("position Y must hold at 0 through 75ms delay (20ms + 55ms yLag)")
+  }
+  if comma_send_width_at(20.0, -400.0) <= 0.04 {
+    panic("width channel must start immediately at t=0 with v0=2.8")
   }
   if comma_send_width_at(260.0, -400.0) > 1.0 {
     panic("width channel maxOvershootPx=0 must not overshoot 1.0")
   }
-  if comma_send_pos_at(comma_send_p_end_ms, 240.0) != 1.0 {
-    panic("position channel must settle to 1.0 at p_end")
+  if comma_send_pos_at(comma_send_px_end_ms, 240.0) != 1.0 {
+    panic("position X must settle to 1.0 at px_end")
   }
-  let s_mid = comma_send_pulse_scale(120.0)
-  if !(s_mid < 0.8 && s_mid >= 0.69) {
-    panic("surfacePulse scale must squeeze around peak velocity, got \{s_mid}")
+  // Bubble staged scale: dips to ~0.86 around 95..145ms, overshoots > 1.0 during expand, settles to 1.0
+  let b_dip = comma_send_bubble_scale_at(110.0)
+  if (b_dip - 0.86).abs() > 0.005 {
+    panic("bubble scale must hold at 0.86 dip between 95ms and 145ms, got \{b_dip}")
   }
-  if comma_send_pulse_scale(comma_send_pulse_end_ms) != 1.0 {
-    panic("surfacePulse scale must return to 1.0 at end")
+  let b_pop = comma_send_bubble_scale_at(420.0)
+  if b_pop <= 1.0 {
+    panic("bubble scale with damping=0.72 must gently overshoot > 1.0 during expand, got \{b_pop}")
+  }
+  if comma_send_bubble_scale_at(comma_send_b_exp_end_ms) != 1.0 {
+    panic("bubble scale must return to 1.0 at end")
+  }
+  // Image delayed expand & slight dip
+  if comma_send_image_expand_at(140.0) != 0.0 {
+    panic("image expand must stay 0.0 until 140ms delay")
+  }
+  if comma_send_image_expand_at(460.0) <= 1.0 {
+    panic("image expand with damping=0.78 must gently overshoot > 1.0")
+  }
+  let i_dip = comma_send_image_scale_at(100.0)
+  if (i_dip - 0.90).abs() > 0.005 {
+    panic("image dip scale must hold at 0.90 between 80ms and 140ms, got \{i_dip}")
+  }
+  // File staged scale
+  let f_dip = comma_send_file_scale_at(90.0)
+  if (f_dip - 0.92).abs() > 0.005 {
+    panic("file dip scale must hold at 0.92 between 75ms and 120ms, got \{f_dip}")
+  }
+  // Curved J-path: across ahead of the shared rise and bowed right mid-flight (the rise is the flight's own)
+  let (ox, oy) = comma_send_curve_offset(300.0, -180.0, 140.0)
+  if ox <= 0.0 || oy != 0.0 {
+    panic("curved J-path must sweep right ahead of the rise mid-flight, got (\{ox}, \{oy})")
+  }
+  let (ex, ey) = comma_send_curve_offset(300.0, -180.0, comma_send_py_end_ms)
+  if ex != 0.0 || ey != 0.0 {
+    panic("curved J-path offset must return to (0, 0) at py_end")
   }
 }
 
@@ -1000,7 +1046,8 @@ test "comma look: under-bubble status row clears the hanging tail only when the 
     }
   }
   let measure_waiting = fn(comma : Bool) -> Double {
-    let t = said_new(760.0, fn(v, src, here) {
+    // (a phone's column: no room beside the bubble, its agents yet to take it said under it)
+    let t = said_new(390.0, platform=2, fn(v, src, here) {
       sf::set_comma_look(comma)
       mine_said_node(v, src, here, fn() { "m:wait" }, fn() { 0.0 }, fn() { 0.0 }, fn() { said_msg(mine=true, waiting=true) })
       |> ignore
@@ -1039,7 +1086,7 @@ test "comma look: under-bubble status row clears the hanging tail only when the 
 }
 
 ///|
-test "comma look: primary chat mention chip stays one pill across draft-to-linked takeover without extra gap after @" {
+test "comma look: primary chat mention chip stays one pill across draft-to-linked takeover: its `@` while a draft's, its mark once linked, as high and where it was" {
   let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
   let draft_words = Some(codec::Json::Array([
     codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("发布清单")), ("ref", codec::Json::True)])),
@@ -1066,7 +1113,7 @@ test "comma look: primary chat mention chip stays one pill across draft-to-linke
     sf::set_comma_look(false)
     panic("expected 1 chip rect in draft state, got \{draft_chips.length()}")
   }
-  let draft_w = draft_chips[0].2
+  let draft = draft_chips[0]
   msg.set(sfbase::Message::{ ..said_msg(mine=true), text: "[发布清单](\{page})\n请核对这一步", words: linked_words })
   t.draw()
   let linked_chips = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == want_chip_bg })
@@ -1074,9 +1121,1251 @@ test "comma look: primary chat mention chip stays one pill across draft-to-linke
     sf::set_comma_look(false)
     panic("expected 1 chip rect after link takeover, got \{linked_chips.length()}")
   }
-  if (linked_chips[0].2 - draft_w).abs() > 0.5 {
+  let linked = linked_chips[0]
+  if (linked.1 - draft.1).abs() > 0.5 || (linked.3 - draft.3).abs() > 0.5 || (linked.0 - draft.0).abs() > 0.5 {
     sf::set_comma_look(false)
-    panic("chip width changed across draft-to-linked takeover: draft=\{draft_w} linked=\{linked_chips[0].2}")
+    panic("chip moved or changed height across draft-to-linked takeover: draft=\{draft.0},\{draft.1} \{draft.3} linked=\{linked.0},\{linked.1} \{linked.3}")
+  }
+  // (linked: its mark drawn on it, in the bubble's ink)
+  let on_chip = collections::arr_filter(t.drawn_shapes(), fn(sh) { sh.5 == sf::theme().p.on_primary && sh.0 >= linked.0 && sh.0 + sh.2 <= linked.0 + linked.2 })
+  if on_chip.is_empty() {
+    sf::set_comma_look(false)
+    panic("no mark drawn on the linked chip")
   }
   sf::set_comma_look(false)
+}
+
+///|
+test "comma look: a send's stacked parts ride what is under them, so the room between them holds while each scales" {
+  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()) }
+  // (bubble at the foot, a file pill over it, a picture over that: rest tops 300, 250, 100)
+  fly.stack_note(sent_words_part, 300.0, fn(t) { 44.0 * (1.0 - comma_send_bubble_scale_at(t)) })
+  fly.stack_note("f:0", 250.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  fly.stack_note("i:0", 100.0, fn(t) { 140.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3)) })
+  // (told again: replaces, never adds)
+  fly.stack_note("f:0", 250.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  for t in [0.0, 60.0, 110.0, 200.0, 300.0, 420.0, 600.0, comma_send_duration_ms] {
+    // file bottom (scaling about its bottom) rides what the bubble's top moves by: the gap to the bubble holds
+    let bubble_top_drop = 44.0 * (1.0 - comma_send_bubble_scale_at(t))
+    if (fly.stack_ride(250.0, t) - bubble_top_drop).abs() > 0.000001 {
+      panic("file must ride the bubble's top at \{t}: \{fly.stack_ride(250.0, t)} vs \{bubble_top_drop}")
+    }
+    let file_top_drop = 32.0 * (1.0 - comma_send_file_scale_at(t))
+    if (fly.stack_ride(100.0, t) - (bubble_top_drop + file_top_drop)).abs() > 0.000001 {
+      panic("picture must ride the file's top at \{t}")
+    }
+    if fly.stack_ride(300.0, t) != 0.0 {
+      panic("the bubble at the foot rides nothing")
+    }
+  }
+  if sent_fly_alone.stack_ride(0.0, 100.0) != 0.0 {
+    panic("what flies alone rides nothing")
+  }
+}
+
+///|
+test "comma look: a sent part's curved way never dips back past where it set out" {
+  let (dx, dy) = (300.0, -180.0)
+  let mut t = 0.0
+  let mut last = 0.0
+  while t <= comma_send_duration_ms {
+    // (how far up it has gone: the shared rise, never below the start and never back)
+    let risen = comma_send_rise_at(t, (dx * dx + dy * dy).sqrt())
+    if risen < -0.000001 || risen < last - 0.000001 {
+      panic("the rise went back to \{risen} at \{t}")
+    }
+    last = risen
+    t = t + 1000.0 / 120.0
+  }
+}
+
+///|
+/// The Comma bubble drawn in `t` (its primary ground).
+fn comma_side_bubble(t : ui::Tester) -> (Double, Double, Double, Double) {
+  let primary = sf::theme().p.primary
+  match collections::arr_search_by(t.drawn_rects(), fn(r) { r.4 == primary }) {
+    Some(i) => {
+      let r = t.drawn_rects()[i]
+      (r.0, r.1, r.2, r.3)
+    }
+    Option::None => {
+      sf::set_comma_look(false)
+      panic("expected primary Comma bubble rect")
+    }
+  }
+}
+
+///|
+/// Where `words` are drawn and how opaque, if they are: made once only, never a copy unseen beside the one seen.
+fn comma_side_words(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double, Double)] {
+  let mut found : Option[(Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0 == words {
+      if found is Some(_) {
+        sf::set_comma_look(false)
+        panic("\{words} made twice")
+      }
+      found = Some((w.1, w.2, w.3, w.4, w.5))
+    }
+  }
+  found
+}
+
+///|
+test "comma look: its agents yet to take it said beside a wide column's bubble, under a phone's, never narrowing it" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  for long in [false, true] {
+    // (a wide column: beside the bubble, at its left, as tall as it goes, the bubble as wide as with its time alone)
+    let state = signals::signal(true)
+    let t = said_new(760.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, long=long, waiting=state.get()) })
+      |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    match comma_side_words(t, waiting) {
+      Some((x, y, w, h, a)) =>
+      if !(a > 0.99 && x + w <= b.0 + 0.5 && x >= 0.0 && y < b.1 + b.3 && y + h > b.1) {
+        sf::set_comma_look(false)
+        panic("long \{long}: waiting not beside the bubble: \{x},\{y} \{w}x\{h} a=\{a}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+      }
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("long \{long}: waiting not drawn")
+      }
+    }
+    // (the long one's words are white on Comma's primary, under the audit's 4.5:1 whatever is beside them: its
+    // short one's held)
+    let faults = if long { [] } else { said_audit(t, 0) }
+    if !faults.is_empty() {
+      sf::set_comma_look(false)
+      panic("long \{long}: " + faults.join(" | "))
+    }
+    // (taken: its time in its place, shown under a pointer alone; the bubble neither wider nor narrower)
+    state.set(false)
+    t.run_for(ui::move_most_ms)
+    let b2 = comma_side_bubble(t)
+    let still = match comma_side_words(t, waiting) {
+      Some(w) => w.4 > 0.01
+      Option::None => false
+    }
+    let time_seen = match comma_side_words(t, "2 分钟前") {
+      Some(w) => w.4 > 0.01
+      Option::None => false
+    }
+    if still || time_seen || b2.2 != b.2 || b2.0 != b.0 || b2.3 != b.3 {
+      sf::set_comma_look(false)
+      panic("long \{long}: taken, the bubble went \{b.0},\{b.2}x\{b.3} to \{b2.0},\{b2.2}x\{b2.3}, waiting still \{still}, time seen \{time_seen}")
+    }
+    // (a pointer on the bubble: its time where 等待 agent 接收 was, at its left)
+    t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+    match comma_side_words(t, "2 分钟前") {
+      Some((x, _, w, _, a)) =>
+      if !(a > 0.99 && x + w <= b.0 + 0.5) {
+        sf::set_comma_look(false)
+        panic("long \{long}: its time under a pointer not beside the bubble: \{x} \{w} a=\{a}, bubble \{b.0}")
+      }
+      Option::None => {
+        sf::set_comma_look(false)
+        panic("long \{long}: its time not made")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+  // (a file sent with no words, a wide column's: nothing to be beside, said under it as ever)
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("notes.txt")), ("path", codec::Json::String("/w/uploads/notes.txt")), ("size", codec::Json::Number(1200.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  let t = said_new(760.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=true), text: "", words: Option::None, attachments: [file] } })
+    |> ignore
+  })
+  t.run_for(ui::move_most_ms)
+  match comma_side_words(t, waiting) {
+    Some((x, _, _, _, a)) if a > 0.99 && x >= 0.0 => ()
+    _ => {
+      sf::set_comma_look(false)
+      panic("a file with no words: waiting not said under it")
+    }
+  }
+  sf::set_comma_look(false)
+  // (a phone's column, 390 and 320 wide: under the bubble, on the screen, its time too)
+  for w in [390.0, 320.0] {
+    for long in [false, true] {
+      let t = said_new(w, platform=2, fn(v, src, here) {
+        sf::set_comma_look(true)
+        mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, long=long, waiting=true) })
+        |> ignore
+      })
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      match comma_side_words(t, waiting) {
+        Some((x, y, _, _, a)) =>
+        if !(a > 0.99 && x >= 0.0 && y >= b.1 + b.3) {
+          sf::set_comma_look(false)
+          panic("\{w} wide, long \{long}: waiting not under the bubble: \{x},\{y} a=\{a}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => {
+          sf::set_comma_look(false)
+          panic("\{w} wide, long \{long}: waiting not drawn")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+/// The viewer's message `m` in Comma's look as mine_said_node draws it in its row, `w` wide (as `width` says where it
+/// is given) on `platform`: on its way while `out` says so, sent at `since`; the row made told to `made`.
+fn comma_under_new(w : Double, m : () -> sfbase::Message, platform? : Int, width? : signals::Signal[Double], out? : () -> Option[sfbase::Outgoing], since? : () -> Double, made? : signals::Ref[Option[MessageRowNode]], h? : Double) -> ui::Tester {
+  let platform = platform.unwrap_or(0)
+  let out = match out { Some(x) => x, None => fn() { Option::None } }
+  let since = match since { Some(x) => x, None => fn() { 0.0 } }
+  let made = match made { Some(x) => x, None => signals::ref_new(Option::None) }
+  said_new(w, platform=platform, width_now?=width, h=h.unwrap_or(400.0), fn(v, src, here) {
+    sf::set_comma_look(true)
+    made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, m, out=out, since=since))
+  })
+}
+
+///|
+/// How tall the row `made` is laid out.
+fn comma_under_row_h(made : signals::Ref[Option[MessageRowNode]]) -> Double {
+  match made.v {
+    Some(r) => r.node.rect().3
+    Option::None => {
+      sf::set_comma_look(false)
+      panic("no row made")
+    }
+  }
+}
+
+///|
+/// Fails, the look put back first.
+fn comma_under_fail(s : String) -> Unit {
+  sf::set_comma_look(false)
+  panic(s)
+}
+
+///|
+/// Whether `words` are drawn seen (more than 0.99 opaque) where they are drawn: their place, or none.
+fn comma_under_seen(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double)] {
+  match comma_side_words(t, words) {
+    Some((x, y, w, h, a)) if a > 0.99 => Some((x, y, w, h))
+    _ => Option::None
+  }
+}
+
+///|
+test "comma look: what is said of the viewer's message is off the flow at every width: beside the bubble past chat_narrow_w, under it at or below, the row as tall either way" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  // (720: once between 701 and 739, where the room counted both side margins and it fell under the bubble)
+  for case in [(1280.0, 0), (760.0, 0), (720.0, 0), (701.0, 0), (700.0, 0), (660.0, 0), (420.0, 0), (390.0, 2), (320.0, 2)] {
+    let (w, platform) = case
+    for long in [false, true] {
+      let state = signals::signal(true)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, fn() { said_msg(mine=true, long=long, waiting=state.get()) })
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      let h_wait = comma_under_row_h(made)
+      match comma_under_seen(t, waiting) {
+        Some((x, y, ww, _)) =>
+        if w > chat_narrow_w {
+          if !(x + ww <= b.0 + 0.5 && x >= 16.0 && y < b.1 + b.3) {
+            comma_under_fail("\{w} wide, long \{long}: waiting not beside the bubble on the screen: \{x},\{y} \{ww}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+          }
+        } else if !(y >= b.1 + b.3 && x >= 0.0 && x + ww <= w + 0.5) {
+          comma_under_fail("\{w} wide, long \{long}: waiting not under the bubble on the screen: \{x},\{y} \{ww}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+        }
+        Option::None => comma_under_fail("\{w} wide, long \{long}: waiting not seen")
+      }
+      // (as tall as the bubble alone: nothing of it in the column's flow)
+      if (h_wait - b.3).abs() > 0.5 {
+        comma_under_fail("\{w} wide, long \{long}: the row \{h_wait} tall, its bubble \{b.3}: what is said of it takes room")
+      }
+      state.set(false)
+      t.run_for(ui::move_most_ms)
+      let b2 = comma_side_bubble(t)
+      if comma_under_row_h(made) != h_wait || b2 != b {
+        comma_under_fail("\{w} wide, long \{long}: taken, the row went \{h_wait} to \{comma_under_row_h(made)}, the bubble \{b.0},\{b.1} \{b.2}x\{b.3} to \{b2.0},\{b2.1} \{b2.2}x\{b2.3}")
+      }
+      if platform == 0 {
+        // (its time at rest unseen, taking no pointer; shown under a pointer on the bubble, gone as it leaves)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, long \{long}: its time seen at rest")
+        }
+        // The time beside the bubble is inside the row. The time below it is outside.
+        let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
+        t.move_to(px, py)
+        t.run_for(ui::move_most_ms)
+        if (comma_under_seen(t, "2 分钟前") is Some(_)) != (w > chat_narrow_w) {
+          comma_under_fail("\{w} wide, long \{long}: wrong time visibility at \{px},\{py}")
+        }
+        t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, long \{long}: its time not shown under a pointer on the bubble")
+        }
+        if comma_under_row_h(made) != h_wait {
+          comma_under_fail("\{w} wide, long \{long}: its time shown made the row \{comma_under_row_h(made)} tall")
+        }
+        t.leave()
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, long \{long}: its time still seen with the pointer gone")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: a file or a picture sent with no words: what is said of it under it, off the flow, wide and on a phone" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let file = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("notes.txt")), ("path", codec::Json::String("/w/uploads/notes.txt")), ("size", codec::Json::Number(1200.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  let picture = sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("here.png")), ("path", codec::Json::String("/w/uploads/here.png")), ("size", codec::Json::Number(54000.0, Option::None)), ("width", codec::Json::Number(800.0, Option::None)), ("height", codec::Json::Number(600.0, Option::None)), ("owner", codec::Json::String("ag"))])))
+  for case in [(1280.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    for a in [file, picture] {
+      let state = signals::signal(true)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=state.get()), text: "", words: Option::None, attachments: [a] } })
+      t.run_for(ui::move_most_ms)
+      let h_wait = comma_under_row_h(made)
+      if comma_under_seen(t, waiting) is Option::None {
+        comma_under_fail("\{w} wide, \{a.name}: waiting not seen")
+      }
+      state.set(false)
+      t.run_for(ui::move_most_ms)
+      if comma_under_row_h(made) != h_wait {
+        comma_under_fail("\{w} wide, \{a.name}: taken, the row went \{h_wait} to \{comma_under_row_h(made)}")
+      }
+      if platform == 0 {
+        // The pointer over the left margin shows the time for the attachment.
+        if comma_under_seen(t, "2 分钟前") is Some(_) {
+          comma_under_fail("\{w} wide, \{a.name}: its time seen at rest")
+        }
+        t.move_to(40.0, 20.0)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, \{a.name}: missing time beside the attachment")
+        }
+        // (on the file or the picture itself: its time shown under it)
+        let (px, py) = match t.rect_of(a.name) {
+          Some(r) if a.name == "notes.txt" => (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+          _ =>
+          match made.v {
+            Some(r) => {
+              let (x, y, rw, rh) = r.node.rect()
+              (x + rw - row_side(w) - 40.0, y + rh / 2.0)
+            }
+            Option::None => (0.0, 0.0)
+          }
+        }
+        t.move_to(px, py)
+        t.run_for(ui::move_most_ms)
+        if comma_under_seen(t, "2 分钟前") is Option::None {
+          comma_under_fail("\{w} wide, \{a.name}: its time not shown with the pointer on it, \{px},\{py}; row \{collections::opt_map(made.v, fn(r) { let (x, y, rw, rh) = r.node.rect(); "\{x},\{y} \{rw}x\{rh}" }).unwrap_or("")}")
+        }
+        if comma_under_row_h(made) != h_wait {
+          comma_under_fail("\{w} wide, \{a.name}: its time shown made the row \{comma_under_row_h(made)} tall")
+        }
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: on its way, 正在发送, its agents yet to take it, its time, followed: the row and its bubble never move, at a narrow pane's width and a phone's" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let sending = sf::t("web-main.chat.sending")
+  for case in [(660.0, 0), (390.0, 2)] {
+    let (w, platform) = case
+    let entry = out_entry("sending")
+    let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(entry))
+    let said : signals::Signal[sfbase::Message] = signals::signal(outgoing_row(entry))
+    let since = signals::signal(1.0e15)
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, since=fn() { since.get() }, fn() { said.get() })
+    since.set(t.time())
+    t.run_for(sending_shows_ms / 2.0)
+    let b0 = comma_side_bubble(t)
+    let h0 = comma_under_row_h(made)
+    let check = fn(step : String) {
+      let b = comma_side_bubble(t)
+      let h = comma_under_row_h(made)
+      if h != h0 || b != b0 {
+        comma_under_fail("\{w} wide, \{step}: the row went \{h0} to \{h}, the bubble \{b0.0},\{b0.1} \{b0.2}x\{b0.3} to \{b.0},\{b.1} \{b.2}x\{b.3}")
+      }
+    }
+    // (on its way under sending_shows_ms: nothing said, nothing turning unseen)
+    if comma_side_words(t, sending) is Some(_) {
+      comma_under_fail("\{w} wide: 正在发送 made before sending_shows_ms")
+    }
+    t.run_for(sending_shows_ms)
+    check("正在发送")
+    if comma_under_seen(t, sending) is Option::None {
+      comma_under_fail("\{w} wide: 正在发送 not seen past sending_shows_ms")
+    }
+    // (the core's: its agents yet to take it)
+    out.set(Option::None)
+    said.set(sfbase::Message::{ ..outgoing_row(entry), said: true, waiting: true, time: said_msg().time })
+    t.run_for(ui::move_most_ms)
+    check("waiting")
+    if comma_under_seen(t, waiting) is Option::None || comma_side_words(t, sending) is Some(_) {
+      comma_under_fail("\{w} wide: waiting not seen in 正在发送's place")
+    }
+    // (taken: its time; unseen at rest under a mouse, said under it where there is no pointer to rest on it)
+    said.set(sfbase::Message::{ ..said.get(), waiting: false })
+    t.run_for(ui::move_most_ms)
+    check("its time")
+    let time_seen = comma_under_seen(t, "2 分钟前") is Some(_)
+    if time_seen != sf::more_held() {
+      comma_under_fail("\{w} wide: its time seen \{time_seen} at rest, a finger's \{sf::more_held()}")
+    }
+    // (followed by the viewer's next: nothing under it, nothing moved)
+    said.set(sfbase::Message::{ ..said.get(), followed: true })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    if comma_under_row_h(made) != h0 || b.0 != b0.0 || b.1 != b0.1 || b.2 != b0.2 {
+      comma_under_fail("\{w} wide, followed: the row went \{h0} to \{comma_under_row_h(made)}, the bubble \{b0.0},\{b0.1} \{b0.2} to \{b.0},\{b.1} \{b.2}")
+    }
+    if comma_under_seen(t, "2 分钟前") is Some(_) || comma_side_words(t, waiting) is Some(_) {
+      comma_under_fail("\{w} wide, followed: something still said under it")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: across chat_narrow_w as the pane narrows and widens, what is said moves between beside and under the bubble, the row never taller" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  for pair in [(760.0, 660.0), (720.0, 660.0)] {
+    let (wide, narrow) = pair
+    let width = signals::signal(wide)
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(wide, width=width, made=made, fn() { said_msg(mine=true, waiting=true) })
+    t.run_for(ui::move_most_ms)
+    let h = comma_under_row_h(made)
+    for step in [narrow, wide, narrow] {
+      width.set(step)
+      t.run_for(ui::move_most_ms)
+      let b = comma_side_bubble(t)
+      match comma_under_seen(t, waiting) {
+        Some((x, y, ww, _)) => {
+          let beside = x + ww <= b.0 + 0.5 && y < b.1 + b.3
+          let under = y >= b.1 + b.3
+          if step > chat_narrow_w && !beside || step <= chat_narrow_w && !under {
+            comma_under_fail("\{wide}↔\{narrow} at \{step}: waiting at \{x},\{y}, bubble \{b.0},\{b.1} \{b.2}x\{b.3}")
+          }
+        }
+        Option::None => comma_under_fail("\{wide}↔\{narrow} at \{step}: waiting not seen")
+      }
+      if comma_under_row_h(made) != h {
+        comma_under_fail("\{wide}↔\{narrow} at \{step}: the row went \{h} to \{comma_under_row_h(made)}")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: what asks something of the viewer (the runtime it waits for, a hold, what did not go) stays in the column under it, taking its room" {
+  sf::set_words(sfbase::fill)
+  for w in [660.0, 1280.0] {
+    let plain_made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t0 = comma_under_new(w, made=plain_made, fn() { said_msg(mine=true) })
+    t0.run_for(ui::move_most_ms)
+    let plain = comma_under_row_h(plain_made)
+    sf::set_comma_look(false)
+    let blocked_made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t1 = comma_under_new(w, made=blocked_made, fn() { said_msg(mine=true, blocked="missing") })
+    t1.run_for(ui::move_most_ms)
+    if !(comma_under_row_h(blocked_made) > plain + 10.0) {
+      comma_under_fail("\{w} wide: the runtime it waits for not in the column (\{comma_under_row_h(blocked_made)} vs \{plain})")
+    }
+    sf::set_comma_look(false)
+    for e in [out_entry("failed"), sfbase::Outgoing::{ ..out_entry("sending"), held: true }] {
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, made=made, out=fn() { Some(e) }, fn() { outgoing_row(e) })
+      t.run_for(ui::move_most_ms + sending_shows_ms)
+      let b = comma_side_bubble(t)
+      if !(comma_under_row_h(made) > b.3 + 10.0) {
+        comma_under_fail("\{w} wide, \{e.state} held \{e.held}: what is said of it not in the column (row \{comma_under_row_h(made)}, bubble \{b.3})")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: English words at 1.3 just past chat_narrow_w go under the bubble rather than off the pane's left; beside it where there is room" {
+  for w in [701.0, 720.0, 1280.0] {
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = said_new(w, h=400.0, fn(v, src, here) {
+      sf::set_language(Some("en"))
+      sf::set_comma_look(true)
+      made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true, waiting=true) }))
+    })
+    t.set_font_scale(1.3)
+    t.run_for(ui::move_most_ms)
+    let waiting = sf::t("web-main.chat.waitingAgent")
+    let b = comma_side_bubble(t)
+    match comma_under_seen(t, waiting) {
+      Some((x, y, ww, _)) => {
+        if x < 0.0 || x + ww > w + 0.5 {
+          sf::set_language(Option::None)
+          comma_under_fail("\{w} wide at 1.3: \{waiting} off the pane at \{x}, \{ww} wide")
+        }
+        if w >= 1280.0 && !(x + ww <= b.0 + 0.5 && y < b.1 + b.3) {
+          sf::set_language(Option::None)
+          comma_under_fail("\{w} wide at 1.3: \{waiting} not beside the bubble where there is room: \{x},\{y}")
+        }
+      }
+      Option::None => {
+        sf::set_language(Option::None)
+        comma_under_fail("\{w} wide at 1.3: \{waiting} not seen")
+      }
+    }
+    sf::set_language(Option::None)
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: what is said of it unseen at rest takes no press: the row covers the space beside the bubble and leaves the space below it free" {
+  sf::set_words(sfbase::fill)
+  for w in [1280.0, 660.0] {
+    let pressed = signals::ref_new(0)
+    let t = said_new(w, h=400.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      v.min_height(.Is(Some(300.0)), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail") |> ignore
+      v.box(fn(under) {
+        under.over(.Is(true), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail").on_press(fn() { pressed.v = pressed.v + 1 }) |> ignore
+      }, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+      |> ignore
+      mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { said_msg(mine=true) }) |> ignore
+    })
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    let (px, py) = if w > chat_narrow_w { (b.0 - 30.0, b.1 + b.3 - 8.0) } else { (b.0 + b.2 - 30.0, b.1 + b.3 + 18.0) }
+    t.tap(px, py)
+    t.run_for(ui::move_most_ms)
+    if pressed.v != (if w > chat_narrow_w { 0 } else { 1 }) {
+      comma_under_fail("\{w} wide: a press at \{px},\{py} where its time would be reached what is under it \{pressed.v} times")
+    }
+    if (comma_under_seen(t, "2 分钟前") is Some(_)) != (w > chat_narrow_w) {
+      comma_under_fail("\{w} wide: time should show only for a pointer inside the row")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: in a share's picture of the chat its time under a phone's or a narrow pane's bubble is said in the column, over what was hidden, never across it" {
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  for case in [(390.0, 2, 1.0), (390.0, 2, 1.3), (660.0, 0, 1.0)] {
+    let (w, platform, scale) = case
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      sf::set_comma_look(true)
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      let here = publish_here(sfbase::ChatRef::{ station: "ws1/st1", session: "s1", title: "发布", station_name: "Willow" }, fn() { w }, false, Some(tips))
+      let m = said_msg(mine=true)
+      let hidden : collections::OrderedMap[Double, String] = collections::ordered_map_from_array([(m.seq, "已隐藏 1 处")])
+      root.box(fn(f) {
+        // (in from the window's edges as the share's page has it: its band across the paper runs out past the column)
+        f.padding(.Is((publish_edge(w), 24.0, publish_edge(w), 24.0)), loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail") |> ignore
+        signals::untracked(fn() { publish_message_block(f, sffixture::fixture("history"), here, fn() { w }, m, hidden, true) })
+      }, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+      |> ignore
+    }, w=w, h=400.0, platform=platform, loc="src/sfpages/message_words_node_wbtest_test.pion:0@stillfail")
+    t.set_font_scale(scale)
+    t.run_for(ui::move_most_ms)
+    let b = comma_side_bubble(t)
+    if platform == 0 {
+      t.move_to(b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)
+      t.run_for(ui::move_most_ms)
+    }
+    let note = match t.rect_of("已隐藏 1 处") {
+      Some(r) => r
+      Option::None => {
+        comma_under_fail("\{w} wide at \{scale}: what was hidden not said")
+        (0.0, 0.0, 0.0, 0.0)
+      }
+    }
+    match comma_under_seen(t, "2 分钟前") {
+      Some((_, y, _, h)) =>
+      if y + h > note.1 + 0.5 || y < b.1 + b.3 {
+        comma_under_fail("\{w} wide at \{scale}: its time at \{y}..\{y + h}, the bubble's foot \{b.1 + b.3}, what was hidden at \{note.1}")
+      }
+      Option::None => comma_under_fail("\{w} wide at \{scale}: its time not said")
+    }
+    let faults = t.audit()
+    if !faults.is_empty() {
+      comma_under_fail("\{w} wide at \{scale}: " + faults.join(" | "))
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a chat's mention in the primary bubble one 20 pt capsule of its makers' marks (the still.fail mark for none, +N past three) and title, centred on its glyphs' ink within its line, in Android's tall CJK face" {
+  let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let makers = [("anthropic", "claude"), ("openai", "codex"), ("gemini", "agy"), ("xai", "grok")]
+  for case in [("中文标题", 0), ("sample", 0), ("发布清单", 1), ("多模型联审", 2), ("三方复盘", 3), ("四方会审", 4)] {
+    let (title, n) = case
+    let agents : Array[(String, String)] = []
+    for i in 0..<n {
+      agents.push(makers[i])
+    }
+    let words = Some(codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("text", codec::Json::String(title)),
+        ("link", codec::Json::String(page)),
+        ("ref", codec::Json::True),
+        ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)]))),
+      ])),
+      codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" 请核对这一步"))])),
+    ]))
+    let chats = [sfbase::LinkedChat::{ href: page, title, archived: false, note: "", thread: Option::None, agents }]
+    let msg = sfbase::Message::{ ..said_msg(mine=true), text: "[\{title}](\{page}) 请核对这一步", words: words, chats: chats }
+    let t = said_new(390.0, platform=2, fn(v, src, here) {
+      sf::set_comma_look(true)
+      mine_said_node(v, src, here, fn() { "m:comma-chip-mid" }, fn() { 0.0 }, fn() { 0.0 }, fn() { msg }) |> ignore
+    })
+    // (Noto Sans CJK's figures, as Android measures lines by them: an ascent of 1.16 em, a descent of 0.288 em, lines
+    // 1.448 em; a cap height of 0.7 em under 700, 0.75 em at it; lines set as on a phone, not as a browser sets them;
+    // every glyph's picture 7 points high, its top 10 over the baseline, so its ink's middle is 6.5 over it)
+    let host = hostapi::host()
+    let metrics_was = host.font_metrics
+    let cap_was = host.font_cap_height
+    let glyph_was = host.glyph
+    let web_was = ui::web_lines_on()
+    host.font_metrics = fn(sz, _, _, out) {
+      out[0] = sz * 1.16
+      out[1] = sz * 0.288
+      out[2] = sz * 1.448
+      out[3] = sz * 1.16
+      out[4] = sz * 0.288
+      out[5] = 0.0
+    }
+    host.font_cap_height = Some(fn(sz, weight, _) { if weight >= 700 { sz * 0.75 } else { sz * 0.7 } })
+    host.glyph = fn(key, out) {
+      glyph_was(key, out)
+      out[2] = 6.0
+      out[3] = 7.0
+      out[5] = -10.0
+    }
+    ui::set_web_lines(false)
+    ui::reset_glyph_atlas()
+    t.run_for(ui::move_most_ms)
+    let put_back = fn() -> Unit {
+      host.font_metrics = metrics_was
+      host.font_cap_height = cap_was
+      host.glyph = glyph_was
+      ui::set_web_lines(web_was)
+      ui::reset_glyph_atlas()
+      sf::set_comma_look(false)
+    }
+    let failed = fn(what : String) -> Unit {
+      put_back()
+      panic("\{title} (\{n} makers): " + what)
+    }
+    let p = sf::theme().p
+    let chip_bg = sf::alpha(p.on_primary, 0.20)
+    let chips = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == chip_bg })
+    if chips.length() != 1 {
+      failed("one chip drawn, got \{chips.length()}")
+    }
+    let (gx, gy, gw, gh, _) = chips[0]
+    // (its marks drawn in the words' ink on it, as many as its makers up to three, the still.fail mark for none; the
+    // rest said in words, `+1`)
+    let marks = collections::arr_filter(t.drawn_shapes(), fn(sh) { sh.5 == p.on_primary && sh.0 >= gx - 0.5 && sh.0 + sh.2 <= gx + gw + 0.5 })
+    let want_marks = if n == 0 { 1 } else if n > 3 { 3 } else { n }
+    if marks.length() < want_marks {
+      failed("\{want_marks} marks on its capsule, got \{marks.length()}")
+    }
+    for m in marks {
+      if !(m.1 >= gy - 0.01 && m.1 + m.3 <= gy + gh + 0.01) {
+        failed("a mark \{m.1}..\{m.1 + m.3} out of its capsule \{gy}..\{gy + gh}")
+      }
+    }
+    if (t.rich_of("+1") is Some(_)) != (n > 3) {
+      failed("+1 said only past three makers")
+    }
+    match t.rich_of(title) {
+      Some((rl, _, oy)) => {
+        // (the title's run: the one before the words after it, its marks and +N before it)
+        let k = rl.run_count() - 2
+        if k < 0 {
+          failed("no run laid out")
+        }
+        let l = rl.cluster_line_of(rl.run_c0_at(k))
+        let top = oy + rl.line_y_at(l)
+        let lh = rl.line_h_at(l)
+        let base = top + rl.line_base_at(l)
+        let size = rl.run_size_at(k)
+        // (as high as its words' ink_middle lets it be within its line, 20/14 em at most; its middle on its glyphs'
+        // drawn ink as far as its line lets it go)
+        let rule_y = base - ui::ink_middle(title, size, weight=500)
+        let room = [10.0 * size / 14.0, rule_y - top, top + lh - rule_y]
+        let mut half = room[0]
+        for r in room {
+          if r < half {
+            half = r
+          }
+        }
+        let ink_y = base - 6.5
+        if !(ink_y > top + half + 0.1 && ink_y < top + lh - half - 0.1) {
+          failed("the glyphs' ink middle \{ink_y} should leave the chip room within its line \{top}..\{top + lh}")
+        }
+        let mid = gy + gh / 2.0
+        if !((gh - 2.0 * half).abs() < 0.01) {
+          failed("chip \{gh} high, not \{2.0 * half} (its ink_middle's room within its line)")
+        }
+        if !((mid - ink_y).abs() < 0.01) {
+          failed("chip centred at \{mid}, not on its glyphs' ink middle \{ink_y} (ink_middle \{rule_y}, the face's (a - d) / 2 \{base - (rl.run_a_at(k) - rl.run_d_at(k)) / 2.0}; baseline \{base}, size \{size})")
+        }
+        if !(gy >= top - 0.01 && gy + gh <= top + lh + 0.01) {
+          failed("chip \{gy}..\{gy + gh} out of its line \{top}..\{top + lh}")
+        }
+      }
+      Option::None => failed("no paragraph holding it")
+    }
+    put_back()
+  }
+}
+
+///|
+test "a chat's mention leads with one mark for each maker drawn, their real drawables: one maker by its id or runtime once, Hermes's strokes its own, past three +N struck as its title" {
+  let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let accent = sf::theme().p.accent
+  let marks = fn(agents : Array[(String, String)], strike : Bool) -> (Array[text::Run], Array[text::InlineDrawing]) {
+    let out : Array[text::Run] = []
+    sfbase::ref_mention_runs(out, "发布清单", page, accent, agents=agents, strike=strike)
+    (out, collections::arr_filter_map(out, fn(r) { r.drawing }))
+  }
+  let monoid = match sf::mention_monoid_drawing() { Some(d) => d; Option::None => panic("no still.fail mark registered") }
+  // (Anthropic's said by its id and by Claude's runtime: one mark)
+  let (_, same) = marks([("anthropic", "claude"), ("", "claude")], false)
+  if same.length() != 1 || same[0] == monoid { panic("one maker by its id or runtime: one mark of its own, got \{same.length()}") }
+  // (Hermes's mark, a stroke, drawn as its own; a runtime not known the still.fail mark)
+  let (_, hermes) = marks([("", "hermes"), ("", "future-rt")], false)
+  if hermes.length() != 2 || hermes[0] == monoid || hermes[1] != monoid { panic("Hermes's own mark, then the still.fail mark for one not known") }
+  // (four makers: three marks, then +1 struck through as its title is)
+  let (runs, four) = marks([("anthropic", "claude"), ("openai", "codex"), ("gemini", "agy"), ("xai", "grok")], true)
+  let more = collections::arr_filter(runs, fn(r) { r.text.starts_with("+1") })
+  if four.length() != 3 || more.length() != 1 || !more[0].strike || !runs[runs.length() - 1].strike { panic("three marks and +1, struck through as its title") }
+}
+
+///|
+/// A file of a message for Comma's every kind (cmt_*): `name`, `w`×`h` where it is a picture or a film.
+fn cmt_file(name : String, w? : Double, h? : Double) -> sfbase::Attachment {
+  let fields : Array[(String, codec::Json)] = [("name", codec::Json::String(name)), ("path", codec::Json::String("/w/uploads/" + name)), ("size", codec::Json::Number(54000.0, Option::None)), ("owner", codec::Json::String("ag"))]
+  match (w, h) {
+    (Some(w), Some(h)) => {
+      fields.push(("width", codec::Json::Number(w, Option::None)))
+      fields.push(("height", codec::Json::Number(h, Option::None)))
+    }
+    _ => ()
+  }
+  sfbase::attachment_of(codec::Json::Object(collections::ordered_map_from_array(fields)))
+}
+
+///|
+fn cmt_quote(text : String, comment? : String, file? : String) -> sfbase::Quote {
+  sfbase::Quote::{ author: "Ana", text, comment: comment.unwrap_or(""), ts: "1700.5", role: "person", file: file.unwrap_or("") }
+}
+
+///|
+/// One of Comma's kinds of message of one's own (cmt_cases): its words, files, quotes, files still going up (each
+/// landing as its file of the same name: cmt_landed), and what is said of it stands beside at a wide column's.
+struct CmtCase {
+  name : String
+  text : String
+  files : Array[sfbase::Attachment]
+  quotes : Array[sfbase::Quote]
+  uploads : Array[String]
+  side : CommaSideSlot
+}
+
+///|
+fn cmt_cases() -> Array[CmtCase] {
+  let pic = cmt_file("here.png", w=800.0, h=600.0)
+  let pic2 = cmt_file("there.png", w=600.0, h=800.0)
+  let film = cmt_file("clip.mp4", w=1280.0, h=720.0)
+  let doc = cmt_file("notes.txt")
+  let doc2 = cmt_file("plan.pdf")
+  let q1 = cmt_quote("先把签名核对一遍")
+  let q2 = cmt_quote("发布说明在共享盘里")
+  let words = "好，就这么办"
+  [
+    CmtCase::{ name: "纯文", text: words, files: [], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "单图", text: "", files: [pic], quotes: [], uploads: [], side: .SideMedia },
+    CmtCase::{ name: "多图", text: "", files: [pic, pic2], quotes: [], uploads: [], side: .SideNone },
+    CmtCase::{ name: "单视频", text: "", files: [film], quotes: [], uploads: [], side: .SideMedia },
+    CmtCase::{ name: "单文件", text: "", files: [doc], quotes: [], uploads: [], side: .SideFile },
+    CmtCase::{ name: "多文件", text: "", files: [doc, doc2], quotes: [], uploads: [], side: .SideNone },
+    CmtCase::{ name: "上传中单文件", text: "", files: [], quotes: [], uploads: ["notes.txt"], side: .SideUpload },
+    CmtCase::{ name: "上传中多文件", text: "", files: [], quotes: [], uploads: ["notes.txt", "plan.pdf"], side: .SideNone },
+    CmtCase::{ name: "纯引用", text: "", files: [], quotes: [q1], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "带图引用", text: "", files: [pic], quotes: [cmt_quote("here.png", file="here.png")], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "单引用附言", text: "", files: [], quotes: [cmt_quote("先把签名核对一遍", comment="这句再看看")], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "多引用", text: "", files: [], quotes: [q1, q2], uploads: [], side: .SideQuote },
+    CmtCase::{ name: "图文", text: words, files: [pic], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "视频+文", text: words, files: [film], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "文件+文", text: words, files: [doc], quotes: [], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "上传中文件+文", text: words, files: [], quotes: [], uploads: ["notes.txt"], side: .SideBubble },
+    CmtCase::{ name: "已传文件+上传中文件", text: "", files: [doc], quotes: [], uploads: ["plan.pdf"], side: .SideNone },
+    CmtCase::{ name: "已传文件+上传中文件+文", text: words, files: [doc], quotes: [], uploads: ["plan.pdf"], side: .SideBubble },
+    CmtCase::{ name: "引用+文", text: words, files: [], quotes: [q1], uploads: [], side: .SideBubble },
+    CmtCase::{ name: "多图+多文件+引用+文", text: words, files: [pic, pic2, doc, doc2], quotes: [q1], uploads: [], side: .SideBubble },
+  ]
+}
+
+///|
+/// What case `c` holds once its files going up have landed: each its file.
+fn cmt_landed(c : CmtCase) -> Array[sfbase::Attachment] {
+  collections::arr_concat(c.files, collections::arr_map(c.uploads, fn(n) { cmt_file(n) }))
+}
+
+///|
+/// Case `c` on its way: 上传中 with how far, its files going up as said.
+fn cmt_out(c : CmtCase, going : Bool) -> sfbase::Outgoing {
+  let e = out_entry("sending", waits=if going && !c.uploads.is_empty() { sf::t("common.uploading") } else { "" }, progress?=if going && !c.uploads.is_empty() { Some(0.4) } else { Option::None })
+  sfbase::Outgoing::{
+    ..e,
+    text: c.text,
+    words: Option::None,
+    attachments: if going { c.files } else { cmt_landed(c) },
+    quotes: c.quotes,
+    uploads: if going { collections::arr_map(c.uploads, fn(n) { (n, 54000, 21600) }) } else { [] },
+  }
+}
+
+///|
+/// Where `words` are seen (more than 0.99 opaque), made once.
+fn cmt_seen(t : ui::Tester, words : String) -> Option[(Double, Double, Double, Double)] {
+  comma_under_seen(t, words)
+}
+
+///|
+/// Whether what is said at `r` stands beside what the row `row` holds (within its height, left of what it holds at
+/// its foot) or under it (past its foot, off its flow).
+fn cmt_beside(r : (Double, Double, Double, Double), row : (Double, Double, Double, Double)) -> Bool {
+  r.1 + r.3 <= row.1 + row.3 + 0.5 && r.1 >= row.1 - 0.5
+}
+
+///|
+/// Fails, the look put back first, naming case `c` at width `w`.
+fn cmt_fail(c : CmtCase, w : Double, s : String) -> Unit {
+  comma_under_fail("\{c.name} at \{w}: " + s)
+}
+
+///|
+test "comma look, every kind of message of one's own and every mix: going up (上传中, how far), landed, its agents yet to take it, its time, followed: never a point taller or shorter, nothing over anything, said once, beside its one foot at a wide column's, under it otherwise" {
+  sf::set_words(sfbase::fill)
+  let waiting = sf::t("web-main.chat.waitingAgent")
+  let uploading = sf::t("common.uploading")
+  for c in cmt_cases() {
+    for case in [(1280.0, 0), (660.0, 0), (390.0, 2), (320.0, 2)] {
+      let (w, platform) = case
+      let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+      let said : signals::Signal[sfbase::Message] = signals::signal(outgoing_row(cmt_out(c, true)))
+      let since = signals::signal(1.0e15)
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, since=fn() { since.get() }, h=1000.0, fn() { said.get() })
+      since.set(t.time())
+      t.run_for(ui::move_most_ms)
+      let h0 = comma_under_row_h(made)
+      let row = match made.v {
+        Some(r) => r.node.rect()
+        Option::None => (0.0, 0.0, 0.0, 0.0)
+      }
+      let expect_side = if w > chat_narrow_w { c.side } else { .SideNone }
+      let check = fn(step : String, said_now : Option[String]) {
+        let h = comma_under_row_h(made)
+        if (h - h0).abs() > 0.01 {
+          cmt_fail(c, w, "\{step}: the row went \{h0} to \{h}")
+        }
+        // (tiles and pills of one message line up at their right, each as wide as it needs, as Comma's own: their left
+        // edges never one: rule 5's)
+        let ragged = c.quotes.length() + cmt_landed(c).length() > 1
+        let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(ragged && f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+        if !faults.is_empty() {
+          cmt_fail(c, w, "\{step}: " + faults.join(" | "))
+        }
+        match said_now {
+          Some(s) =>
+          match cmt_seen(t, s) {
+            Some(r) => {
+              let beside = cmt_beside(r, row)
+              if expect_side != .SideNone && !beside || expect_side == .SideNone && beside {
+                cmt_fail(c, w, "\{step}: 「\{s}」 at \{r.0},\{r.1} \{r.2}x\{r.3}, the row \{row.0},\{row.1} \{row.2}x\{row.3}, beside \{beside}")
+              }
+              if r.0 < 0.0 || r.0 + r.2 > w + 0.5 {
+                cmt_fail(c, w, "\{step}: 「\{s}」 off the pane at \{r.0}")
+              }
+            }
+            Option::None => cmt_fail(c, w, "\{step}: 「\{s}」 not seen")
+          }
+          Option::None => ()
+        }
+      }
+      // (going up, a while on its way: 上传中 with its ring, off the flow; else 正在发送)
+      t.run_for(sending_shows_ms)
+      check("going up", Some(if c.uploads.is_empty() { sf::t("web-main.chat.sending") } else { uploading }))
+      // (landed: its files up, the same pills)
+      out.set(Some(cmt_out(c, false)))
+      said.set(outgoing_row(cmt_out(c, false)))
+      t.run_for(ui::move_most_ms)
+      check("landed", Option::None)
+      // (the core's: its agents yet to take it)
+      out.set(Option::None)
+      said.set(sfbase::Message::{ ..outgoing_row(cmt_out(c, false)), said: true, waiting: true, time: said_msg().time })
+      t.run_for(ui::move_most_ms)
+      check("waiting", Some(waiting))
+      if comma_side_words(t, uploading) is Some(_) {
+        cmt_fail(c, w, "上传中 still said with its agents yet to take it")
+      }
+      said.set(sfbase::Message::{ ..said.get(), waiting: false })
+      t.run_for(ui::move_most_ms)
+      check("its time", Option::None)
+      said.set(sfbase::Message::{ ..said.get(), followed: true })
+      t.run_for(ui::move_most_ms)
+      check("followed", Option::None)
+      if comma_under_seen(t, "2 分钟前") is Some(_) || comma_side_words(t, waiting) is Some(_) {
+        cmt_fail(c, w, "followed: something still said of it")
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look, at 1.3 in English: what is said of every kind of message of one's own stays on the pane, beside its foot where there is room" {
+  for c in cmt_cases() {
+    for w in [701.0, 1280.0] {
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = said_new(w, h=1000.0, fn(v, src, here) {
+        sf::set_language(Some("en"))
+        sf::set_comma_look(true)
+        made.v = Some(mine_said_node(v, src, here, fn() { "m:ts5" }, fn() { row_side((here.width)()) }, fn() { 0.0 }, fn() { sfbase::Message::{ ..said_msg(mine=true, waiting=true), text: c.text, words: Option::None, attachments: cmt_landed(c), quotes: c.quotes } }))
+      })
+      t.set_font_scale(1.3)
+      t.run_for(ui::move_most_ms)
+      let waiting = sf::t("web-main.chat.waitingAgent")
+      let row = match made.v {
+        Some(r) => r.node.rect()
+        Option::None => (0.0, 0.0, 0.0, 0.0)
+      }
+      match comma_under_seen(t, waiting) {
+        Some(r) => {
+          if r.0 < 0.0 || r.0 + r.2 > w + 0.5 {
+            sf::set_language(Option::None)
+            cmt_fail(c, w, "at 1.3 off the pane at \{r.0}, \{r.2} wide")
+          }
+          if w >= 1280.0 && c.side != .SideNone && !cmt_beside(r, row) {
+            sf::set_language(Option::None)
+            cmt_fail(c, w, "at 1.3 not beside its foot where there is room: \{r.0},\{r.1}")
+          }
+        }
+        Option::None => {
+          sf::set_language(Option::None)
+          cmt_fail(c, w, "at 1.3 not seen")
+        }
+      }
+      sf::set_language(Option::None)
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look, a message of one's own of words and more: a pointer on any of it (its picture, film, quote, file, bubble) shows its time, including the room left of it" {
+  sf::set_words(sfbase::fill)
+  for c in cmt_cases() {
+    if c.text == "" && c.quotes.length() != 1 {
+      continue
+    }
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = comma_under_new(1280.0, made=made, h=1000.0, fn() { sfbase::Message::{ ..said_msg(mine=true), text: c.text, words: Option::None, attachments: cmt_landed(c), quotes: c.quotes } })
+    t.run_for(ui::move_most_ms)
+    let row = match made.v {
+      Some(r) => r.node.rect()
+      Option::None => (0.0, 0.0, 0.0, 0.0)
+    }
+    let points : Array[(String, (Double, Double))] = []
+    for a in cmt_landed(c) {
+      let k = file_kind(a.name)
+      if k == "image" || k == "video" {
+        for p in t.locate("img:" + a.name) {
+          points.push((a.name, p))
+        }
+      } else {
+        match t.rect_of(a.name) {
+          Some(r) => points.push((a.name, (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)))
+          Option::None => ()
+        }
+      }
+    }
+    for q in c.quotes {
+      if q.file == "" {
+        match collections::arr_iter(t.words()).find_first(fn(x) { x.0.contains(q.text) }) {
+          Some(x) => points.push((q.text, (x.1 + x.3 / 2.0, x.2 + x.4 / 2.0)))
+          Option::None => ()
+        }
+      }
+    }
+    if c.text != "" {
+      let b = comma_side_bubble(t)
+      points.push(("bubble", (b.0 + b.2 / 2.0, b.1 + b.3 / 2.0)))
+    }
+    if points.length() < (if c.text != "" { 1 } else { 0 }) + c.quotes.length() {
+      cmt_fail(c, 1280.0, "found \{points.length()} parts of it to point at")
+    }
+    for p in points {
+      t.move_to(40.0, (p.1).1)
+      t.run_for(ui::move_most_ms)
+      if comma_under_seen(t, "2 分钟前") is Option::None {
+        cmt_fail(c, 1280.0, "its time missing with the pointer on the room left of \{p.0}")
+      }
+      t.move_to((p.1).0, (p.1).1)
+      t.run_for(ui::move_most_ms)
+      match comma_under_seen(t, "2 分钟前") {
+        Some(r) =>
+        if !cmt_beside(r, row) {
+          cmt_fail(c, 1280.0, "its time under a pointer on \{p.0} not beside its foot: \{r.0},\{r.1}")
+        }
+        Option::None => cmt_fail(c, 1280.0, "its time not shown with the pointer on \{p.0} at \{(p.1).0},\{(p.1).1}")
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a file going up is a pill as tall and as wide as once it is up, in the same place, its ring in its mark's" {
+  sf::set_words(sfbase::fill)
+  for text in ["", "好，就这么办"] {
+    let c = CmtCase::{ name: "up", text, files: [], quotes: [], uploads: ["notes.txt"], side: .SideUpload }
+    let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+    let t = comma_under_new(1280.0, out=fn() { out.get() }, fn() { outgoing_row(out.get().unwrap_or(cmt_out(c, false))) })
+    t.run_for(ui::move_most_ms)
+    let going = t.rect_of("notes.txt")
+    let rings = collections::arr_filter(t.drawn_instances(), fn(i) { i[5] == 10.0 }).length()
+    out.set(Some(cmt_out(c, false)))
+    t.run_for(ui::move_most_ms)
+    let landed = t.rect_of("notes.txt")
+    if going is Option::None || going != landed {
+      comma_under_fail("words \{text != ""}: its name going up at \{going.unwrap_or((0.0, 0.0, 0.0, 0.0)).0},\{going.unwrap_or((0.0, 0.0, 0.0, 0.0)).1}, landed at \{landed.unwrap_or((0.0, 0.0, 0.0, 0.0)).0},\{landed.unwrap_or((0.0, 0.0, 0.0, 0.0)).1}")
+    }
+    if rings == 0 {
+      comma_under_fail("words \{text != ""}: no ring going up")
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "comma look: a file up and one going up are pills of one wrap, side by side where they fit, the one landing moving neither nor the row" {
+  sf::set_words(sfbase::fill)
+  for text in ["", "好，就这么办"] {
+    for case in [(1280.0, 0), (390.0, 2)] {
+      let (w, platform) = case
+      let c = CmtCase::{ name: "up+done", text, files: [cmt_file("notes.txt")], quotes: [], uploads: ["plan.pdf"], side: .SideNone }
+      let out : signals::Signal[Option[sfbase::Outgoing]] = signals::signal(Some(cmt_out(c, true)))
+      let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+      let t = comma_under_new(w, platform=platform, made=made, out=fn() { out.get() }, h=1000.0, fn() { outgoing_row(out.get().unwrap_or(cmt_out(c, false))) })
+      t.run_for(ui::move_most_ms)
+      let h0 = comma_under_row_h(made)
+      let done0 = t.rect_of("notes.txt")
+      let going0 = t.rect_of("plan.pdf")
+      match (done0, going0) {
+        (Some(d), Some(g)) =>
+        if w >= 1280.0 && (d.1 - g.1).abs() > 0.5 {
+          cmt_fail(c, w, "words \{text != ""}: going up on another line than the file up: \{d.1} and \{g.1}")
+        }
+        _ => cmt_fail(c, w, "words \{text != ""}: a pill not drawn")
+      }
+      let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+      if !faults.is_empty() {
+        cmt_fail(c, w, "going up: " + faults.join(" | "))
+      }
+      out.set(Some(cmt_out(c, false)))
+      t.run_for(ui::move_most_ms)
+      let h1 = comma_under_row_h(made)
+      if (h1 - h0).abs() > 0.01 {
+        cmt_fail(c, w, "words \{text != ""}: the row went \{h0} to \{h1} as it landed")
+      }
+      if t.rect_of("notes.txt") != done0 || t.rect_of("plan.pdf") != going0 {
+        cmt_fail(c, w, "words \{text != ""}: a pill moved as it landed")
+      }
+      let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) { !(f.starts_with("rule 5: ") && f.contains(" at its left of the others' edge")) })
+      if !faults.is_empty() {
+        cmt_fail(c, w, "landed: " + faults.join(" | "))
+      }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "comma look: parts sent side by side (two pictures, two files on a line) ride as one row, never lowered twice" {
+  let fly = SentFly::{ flight: sent_part_flight, delay: 0.0, lead: sent_words_part, led: fn(_) { }, dy_told: fn(_) { }, stack: Some(sent_stack_new()) }
+  // (the bubble at the foot; two files side by side over it; two pictures side by side over those)
+  fly.stack_note(sent_words_part, 400.0, fn(t) { 44.0 * (1.0 - comma_send_bubble_scale_at(t)) })
+  fly.stack_note("f:0", 360.0, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  fly.stack_note("f:1", 360.4, fn(t) { 32.0 * (1.0 - comma_send_file_scale_at(t)) })
+  fly.stack_note("i:0", 200.0, fn(t) { 140.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3)) })
+  fly.stack_note("i:1", 200.0, fn(t) { 120.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3)) })
+  for t in [0.0, 60.0, 110.0, 200.0, 300.0, 420.0, 600.0, comma_send_duration_ms] {
+    let bubble = 44.0 * (1.0 - comma_send_bubble_scale_at(t))
+    let file = 32.0 * (1.0 - comma_send_file_scale_at(t))
+    if (fly.stack_ride(360.0, t) - bubble).abs() > 0.000001 || (fly.stack_ride(360.4, t) - bubble).abs() > 0.000001 {
+      panic("a file beside a file rode it at \{t}")
+    }
+    let pictures = fly.stack_ride(200.0, t)
+    if (pictures - (bubble + file)).abs() > 0.000001 {
+      panic("the pictures rode \{pictures} at \{t}, the files' row and the bubble \{bubble + file}")
+    }
+    // (over the pictures: the larger of the two's drop, once)
+    let big = 140.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3))
+    let small = 120.0 * (1.0 - comma_send_image_total_scale_at(t, 0.3))
+    if (fly.stack_ride(100.0, t) - (bubble + file + sf::dmax(big, small))).abs() > 0.000001 {
+      panic("what is over two pictures side by side rode them twice at \{t}")
+    }
+  }
+}
+
+///|
+test "comma look: what is over a sent bubble rides its drawn top as its scale lowers it alone: none as it sets out, its shell however tall, none landed" {
+  // (set out as a shell 120 tall for a bubble 44 tall, flying up and across)
+  let (th, sh, dx, dy) = (44.0, 120.0, -60.0, -300.0)
+  // (as it sets out, what is over it stays where it stood in the composer: its shell's top under it)
+  if comma_bubble_top_drop(0.0, th, sh, dx, dy).abs() > 0.000001 {
+    panic("as it sets out it lowers what is over it: \{comma_bubble_top_drop(0.0, th, sh, dx, dy)}")
+  }
+  if comma_bubble_top_drop(comma_send_duration_ms, th, sh, dx, dy).abs() > 0.000001 {
+    panic("landed its top is its own")
+  }
+  // (in its dip, what is over it lowered with its top, never raised)
+  let dip = 95.0
+  if !(comma_send_bubble_scale_at(dip) < 1.0) || !(comma_bubble_top_drop(dip, th, sh, dx, dy) > 0.0) {
+    panic("in its dip it lowers what is over it: \{comma_bubble_top_drop(dip, th, sh, dx, dy)}")
+  }
+  for t in [0.0, 16.0, 40.0, 80.0, 95.0, 200.0, 500.0, 795.0] {
+    // (its shell's height as drawn, scaled: only its scale's, over or under 1)
+    let cur_h = sf::dmax(1.0, th + (sh - th) * (1.0 - comma_send_height_at(t, dx, dy)))
+    if (comma_bubble_top_drop(t, th, sh, dx, dy) - cur_h * (1.0 - comma_send_bubble_scale_at(t))).abs() > 0.000001 {
+      panic("its drop at \{t} not its scale's alone")
+    }
+    // (a shell as tall as the bubble: its scale's dip alone)
+    if (comma_bubble_top_drop(t, th, th, dx, dy) - th * (1.0 - comma_send_bubble_scale_at(t))).abs() > 0.000001 {
+      panic("a shell as tall as its bubble: \{t}")
+    }
+  }
+}
+
+///|
+test "comma look: words said of one quote alone are what is copied of its message, as its bubble says them" {
+  let m = sfbase::Message::{ ..said_msg(mine=true), text: "", words: Option::None, quotes: [cmt_quote("先把签名核对一遍", comment="这句再看看")] }
+  sf::set_comma_look(true)
+  let lifted = comma_lifted_message(m).text
+  sf::set_comma_look(false)
+  if lifted != "这句再看看" {
+    panic("lifted \{lifted}")
+  }
+}
+
+///|
+test "a sent station mention leads with its device icon in primary and non-primary bubbles" {
+  let url = "https://app.still.fail/w/ws1/s/st2"
+  let raw = "[Maple](" + url + ")"
+  let words = Some(sfbase::serialized_words_runs(raw))
+  let accent = sf::theme().p.accent
+  if sf::mention_monoid_drawing() is None { panic("missing chat mark in the test host") }
+  for primary in [true, false] {
+    let runs = sfbase::person_runs(raw, words, accent, on_primary=primary, station_mark=fn(_) { ("💻", "glyph:laptop:teal", false) })
+    if runs.length() != 2 || runs[0].drawing != sf::station_glyph_drawing("laptop") || runs[0].text != "" || runs[1].text != "Maple" {
+      panic("sent station mention must lead with its station device icon")
+    }
+    for run in runs {
+      if run.link != url || run.ground.is_some() != primary {
+        panic("station must keep its link and bubble styling")
+      }
+    }
+    let fallback = sfbase::person_runs(raw, words, accent, on_primary=primary)
+    if fallback.length() != 2 || fallback[0].drawing != sf::icon_inline_drawing("server") || fallback[1].text != "Maple" {
+      panic("station without custom mark must fall back to its server icon")
+    }
+    let chat = "[Maple](" + url + "/chats/s-c2)"
+    let other = sfbase::person_runs(chat, Some(sfbase::serialized_words_runs(chat)), accent, on_primary=primary)
+    if other.is_empty() || other[0].drawing.is_none() { panic("a chat still needs its mark") }
+  }
+}
+
+///|
+test "the full message row offers its menu on both margins, but excludes the gap and the next row" {
+  sf::set_words(sfbase::fill)
+  for kind in ["mine", "person", "agent", "continuation"] {
+    let m = if kind == "mine" || kind == "person" { said_msg(mine=kind == "mine") } else { ag_msg("links") }
+    let made : signals::Ref[Option[MessageRowNode]] = signals::ref_new(Option::None)
+    let t = said_new(1280.0, fn(v, src, here) {
+      sf::set_comma_look(true)
+      let side = fn() { row_side((here.width)()) }
+      let top = fn() { 16.0 }
+      let offer = said_share(m, signals::ref_new(0))
+      let share = Some(offer)
+      made.v = Some(match kind {
+        "mine" => mine_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share)
+        "person" => person_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share)
+        _ => {
+          let from = if kind == "agent" { 0 } else { 1 }
+          let pc = sf::MdPiece::{ from: from, upto: from + 1, rows: Option::None, table: false, last: from == 1, kind: 0 }
+          agent_said_node(v, src, here, offer.key, side, top, fn() { m }, share=share, piece=fn() { Some(pc) })
+        }
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    let row = collections::opt_unwrap(made.v).node.rect()
+    let y = row.1 + row.3 - 6.0
+    for x in [2.0, 1278.0, 640.0] {
+      sfbase::pick_reset()
+      t.move_to(x, y)
+      t.run_for(ui::move_most_ms)
+      if t.cursor() != .Arrow { panic("\{kind} at \{x}: expected arrow") }
+      if kind == "mine" && comma_under_seen(t, "2 分钟前") is Option::None { panic("missing time at \{x}") }
+      if (kind == "person" || kind == "agent") && said_more(t) is Option::None { panic("\{kind}: missing menu button at \{x}") }
+      t.right_click(x, y)
+      t.draw()
+      guard sfbase::share_offered.get() is Some((ox, oy, _, _, words, key)) else { panic("\{kind}: no menu at \{x}") }
+      if (ox, oy, words, key) != (x, y, m.text, "m:ts5") { panic("\{kind}: wrong menu") }
+    }
+    sfbase::pick_reset()
+    for py in [row.1 + 4.0, row.1 + row.3 + 4.0] {
+      if kind == "continuation" && py < y { continue }
+      t.move_to(2.0, py)
+      t.run_for(ui::move_most_ms)
+      t.right_click(2.0, py)
+      t.draw()
+      if sfbase::share_offered.get() is Some(_) || said_more(t) is Some(_) || comma_under_seen(t, "2 分钟前") is Some(_) { panic("\{kind}: active outside row") }
+    }
+    sf::set_comma_look(false)
+  }
 }

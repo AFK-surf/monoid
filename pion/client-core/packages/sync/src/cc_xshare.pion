@@ -13,6 +13,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 import "words"
 
 /// One of the workspaces the account is in, as its `/v1/me` says (`xshare.ts` `Place`).
@@ -22,12 +23,20 @@ pub struct XsharePlace {
   pub role : Option[String]
   pub emoji : Option[String]
   pub icon : Option[String]
+  /// The org it belongs to (`org.id`), `""` for a workspace of none.
+  pub org : String
+  /// Whether its org lets its chats be shared outside the org (`org.allow_external_xshare`; true where unsaid).
+  pub outside : Bool
+  /// Whether its org hid sharing chats from the viewer (`ui_config.hidden` naming `chat_share`): none of its chats
+  /// is newly shared from here.
+  pub share_hidden : Bool
 }
 
 /// What `chat.xshare` asked: the workspaces to share with, and whether their agents may send (`Asked`).
 pub struct XshareAsked {
   pub to : Array[String]
   pub write : Bool
+  pub idle_ms : Option[Int64]
   /// Which asking this is: an answer lets go only of its own, never of one asked after it.
   pub seq : Int
 }
@@ -251,15 +260,15 @@ fn xshare_place(all : Array[XsharePlace], id : String) -> Option[XsharePlace] {
   None
 }
 
-/// What a thread says it is shared with (`held`): the workspaces and their names, and whether to write.
-fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], Bool) {
+/// What a thread says it is shared with (`held`): the workspaces and their names, whether to write, and idleMs.
+fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], Bool, Option[Int64]) {
   let to : Array[(String, String)] = []
   let x = match thread {
     Some(t) => match base_codec::json_get(t, "xshare") {
       Some(base_codec::Json::Obj(f)) => base_codec::Json::Obj(f)
-      _ => return (to, false)
+      _ => return (to, false, None)
     }
-    None => return (to, false)
+    None => return (to, false, None)
   }
   match base_codec::json_get(x, "to") {
     Some(base_codec::Json::Arr(ws)) => {
@@ -276,7 +285,11 @@ fn xshare_held(thread : Option[base_codec::Json]) -> (Array[(String, String)], B
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  (to, write)
+  let idle_ms = match base_codec::json_get(x, "idleMs") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n.floor() && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+  (to, write, idle_ms)
 }
 
 /// The session a chat's sharing is kept by on its station: its thread's own (`home`), else its first (`sessionOf`).
@@ -320,7 +333,7 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   if others.length() == 0 {
     return None
   }
-  let (now_to, now_write) = xshare_held(Some(thread))
+  let (now_to, now_write, now_idle) = xshare_held(Some(thread))
   let name_of = fn(id : String) -> String {
     match xshare_place(others, id) {
       Some(p) => p.name
@@ -345,10 +358,8 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
       xs
     }
   }
-  let write = match asked {
-    Some(a) => a.write
-    None => now_write
-  }
+  let write = match asked { Some(a) => a.write; None => now_write }
+  let idle_ms = if ids.length() == 0 { None } else { match asked { Some(a) => match a.idle_ms { Some(ms) => Some(ms); None => now_idle }; None => now_idle } }
   let to : Array[base_codec::Json] = []
   let names : Array[String] = []
   for i in 0..<ids.length() {
@@ -391,29 +402,31 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
     }
     sb.to_string() + " · " + (if write { i18n::tr(lang, "core-views.xshare.write") } else { i18n::tr(lang, "core-views.xshare.read") })
   }
-  let may = starter || role == Some("owner") || role == Some("admin")
+  // (an org keeping its chats in: a workspace outside it is offered only where the chat is shared with it already,
+  // to be unticked; with nothing left to offer and nothing shared, there is nothing to ask)
+  let offer = xshare_offerable(places, ws_here, others, ids)
+  let may = (starter || role == Some("owner") || role == Some("admin")) && (offer.length() > 0 || ids.length() > 0)
   let offered : Array[base_codec::Json] = []
-  for i in 0..<others.length() {
-    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(others[i].id)), ("name", base_codec::json_str(others[i].name))]
-    let marks = xshare_mark_of(Some(others[i]))
+  for i in 0..<offer.length() {
+    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(offer[i].id)), ("name", base_codec::json_str(offer[i].name))]
+    let marks = xshare_mark_of(Some(offer[i]))
     for m in 0..<marks.length() {
       fields.push(marks[m])
     }
-    fields.push(("on", base_codec::json_bool(ids.contains(others[i].id))))
+    fields.push(("on", base_codec::json_bool(ids.contains(offer[i].id))))
     offered.push(base_codec::json_obj(fields))
   }
-  Some(base_codec::json_obj([
-    ("session", base_codec::json_str(session)),
-    ("text", base_codec::json_str(text)),
-    ("to", base_codec::json_arr(to)),
-    ("write", base_codec::json_bool(write)),
-    ("may", base_codec::json_bool(may)),
-    ("places", base_codec::json_arr(offered)),
-  ]))
+  let out_fields : Array[(String, base_codec::Json)] = [
+    ("session", base_codec::json_str(session)), ("text", base_codec::json_str(text)),
+    ("to", base_codec::json_arr(to)), ("write", base_codec::json_bool(write)),
+    ("may", base_codec::json_bool(may)), ("places", base_codec::json_arr(offered)),
+  ]
+  match idle_ms { Some(ms) => out_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
+  Some(base_codec::json_obj(out_fields))
 }
 
 /// A chat's view with its sharing put in (`views.ts` `chatView`: `v.xshare`), as its thread is kept here.
-fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station : String, me : String, lang : String) -> base_codec::Json {
+fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station : String, me : String, lang : String, held : Option[ChatOpenHeld] = None) -> base_codec::Json {
   let th = match base_codec::json_get(view, "thread") {
     Some(t) => match base_codec::json_get(t, "id") {
       Some(base_codec::Json::Num(n, _)) => n.to_int()
@@ -421,7 +434,7 @@ fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station :
     }
     None => return view
   }
-  let thread = match self.xshare_thread(station, th) {
+  let thread = match self.xshare_thread(station, th, held~) {
     Some(t) => t
     None => return view
   }
@@ -432,14 +445,10 @@ fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station :
 }
 
 /// A thread as it is kept here (`data.thread`), or `None`.
-fn ClientCore::xshare_thread(self : ClientCore, station : String, thread : Int) -> Option[base_codec::Json] {
-  match store::get_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(Some(rec)) =>
-    match base_codec::json_parse(rec.json) {
-      base_codec::JsonParseResult::Ok(j) => Some(j)
-      base_codec::JsonParseResult::Err(_) => None
-    }
-    _ => None
+fn ClientCore::xshare_thread(self : ClientCore, station : String, thread : Int, held : Option[ChatOpenHeld] = None) -> Option[base_codec::Json] {
+  match self.page_thread(station, thread, held~) {
+    Some((_, parsed)) => parsed
+    None => None
   }
 }
 
@@ -461,7 +470,7 @@ fn ClientCore::xshare_put_thread(self : ClientCore, station : String, thread : I
     }
   }
   let view = xs_with(xs_with(xs_with(xs_with(held, "last", opt(rec.last)), "read", opt(rec.read)), "unread", opt(rec.unread)), "xshare", xshare)
-  let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let _ = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     put_thread_in_burst(b, station, view, None)
   })
 }
@@ -608,6 +617,7 @@ struct XshareAskingOf {
   thread : Option[Int]
   to : Array[String]
   write : Bool
+  idle_ms : Option[Int64]
   before : Option[(Array[(String, String)], Bool)]
   prefer : Option[String]
   // one workspace more, the rest as its station keeps them (`chat.xshareAdd`)
@@ -622,15 +632,11 @@ struct XshareTarget {
 }
 
 fn ClientCore::xshare_workspace_has_stations(self : ClientCore, ws : String) -> Bool {
-  match store::get_workspace(self.core_of_workspace(ws).db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) =>
-      match base_codec::json_get(j, "stations") {
-        Some(base_codec::Json::Arr(_)) => true
-        _ => false
-      }
-      base_codec::JsonParseResult::Err(_) => false
+  match self.core_of_workspace(ws).workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) =>
+    match base_codec::json_get(j, "stations") {
+      Some(base_codec::Json::Arr(_)) => true
+      _ => false
     }
     _ => false
   }
@@ -717,9 +723,13 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
     Some(t) => self.xshare_thread(station, t)
     None => None
   }
-  let (before_to, _) = match a.before {
-    Some(b) => b
-    None => xshare_held(kept)
+  let (before_to, _) = match a.before { Some(b) => b; None => { let (t, w, _) = xshare_held(kept); (t, w) } }
+  match xshare_outside_refused(lang, all, addr_ws, a.to, before_to) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
   }
   // Those it is shared with that the viewer is not in stay: they are not ticked or unticked here.
   let to : Array[String] = []
@@ -751,14 +761,8 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
       }
       Some(place) => {
         let not_read = protocol::CoreError::{ code: "not_ready", message: i18n::tr(lang, "core-misc.xshare.notRead", [("name", place.name)]) }
-        let doc = match store::get_workspace(self.core_of_workspace(id).db, id) {
-          sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-            base_codec::JsonParseResult::Ok(j) => j
-            base_codec::JsonParseResult::Err(_) => {
-              k(Err(not_read))
-              return
-            }
-          }
+        let doc = match self.core_of_workspace(id).workspace_doc(id) {
+          sql::SqlResult::Ok(Some(j)) => j
           _ => {
             k(Err(not_read))
             return
@@ -830,7 +834,7 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
   self.xshare.seq += 1
   let seq = self.xshare.seq
   self.xshare.last_seq.set(key, seq)
-  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, seq })
+  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, idle_ms: a.idle_ms, seq })
   self.xshare_told(station, thread)
   let held_releases : Array[() -> Unit] = []
   let release_holds = fn() -> Unit {
@@ -865,32 +869,18 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
     ]))
   }
   // (the conversation shared, so a station refuses where the session's key would give another: 409)
-  let body = match thread {
-    Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
-    None => base_codec::json_obj([("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
+  let body_fields : Array[(String, base_codec::Json)] = match thread {
+    Some(th) => [("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))]
+    None => [("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))]
   }
+  match a.idle_ms { Some(ms) => body_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
+  let body = base_codec::json_obj(body_fields)
   let on_answer = fn(r : XshareAnswer) -> Unit {
     let answer = match r {
       XshareAnswer::Answered(j) => j
       // (a station from before sharing; its own 404, no chat going by the key there, is said as it said it)
       XshareAnswer::NoRoute(_) => {
         done(Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-misc.xshare.oldStation") }))
-        return
-      }
-      XshareAnswer::Refused(409, e) => {
-        // (only a station from before says one of these three English sentences: it is said in this core's words. Any
-        // other answer, a coded one already in the reader's words or not, is the station's own: kept as it is)
-        let key = if e.message == "another chat of this agent is shared: stop sharing that one first" {
-          "core-misc.xshare.otherShared"
-        } else if e.message == "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" {
-          "core-misc.xshare.notItself"
-        } else if e.message == "this chat's agent goes by more than one conversation: update the app to share it" {
-          "station.refused.xshare.updateApp"
-        } else {
-          done(Err(e))
-          return
-        }
-        done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, key) }))
         return
       }
       XshareAnswer::Refused(_, e) | XshareAnswer::Unreached(e) | XshareAnswer::Fenced(e) => {
@@ -974,18 +964,7 @@ fn ClientCore::xshare_share_ready(self : ClientCore, a : XshareAskingOf, k : (Re
         Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("add", t)])
         None => base_codec::json_obj([("add", t)])
       }
-      // (a station from before, asking for `to`, is to be updated first: never sent a list guessed here)
-      self.xshare_request_k(station, "PUT", path, add_body, fn(r : XshareAnswer) -> Unit {
-        match r {
-          XshareAnswer::Refused(400, e) =>
-          if e.message.starts_with("to:") {
-            on_answer(XshareAnswer::NoRoute(e))
-          } else {
-            on_answer(r)
-          }
-          _ => on_answer(r)
-        }
-      })
+      self.xshare_request_k(station, "PUT", path, add_body, on_answer)
     }
     None =>
     // (an add whose workspace is none to add, the chat's own, writes nothing: never the whole list)
@@ -1065,7 +1044,7 @@ fn ClientCore::xshare_tell_one(self : ClientCore, owner : ClientCore, owner_epoc
   let both = fn() -> Option[protocol::CoreError] {
     if self.account_epoch != epoch || owner.account_epoch != owner_epoch {
       Some(signed_out_error(self.lang))
-    } else if owner.membership.has_pending_auth_confirm(target.workspace) {
+    } else if owner.workspace_cloud_confirm_pending(target.workspace) {
       Some(ClientCore::pending_confirm_err())
     } else if owner.auth.workspace_auth_gen(target.workspace) != owner_gen {
       Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
@@ -1182,13 +1161,17 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     xs.push((chat_st, chat_id))
   }
   if serialized {
-    for pair in words::mention_links_in(text) {
+    for pair in words::mention_links_in(text, origin=self.cloud_origin) {
       add_target(pair.0, pair.1.station, pair.1.id)
+    }
+    // (a bare link pasted and sent before its chat was read into a mention)
+    for item in words::bare_chat_links_in(text, origin=self.cloud_origin) {
+      add_target(item.2, item.3.station, item.3.id)
     }
   } else {
     let links = self.refs_marked(station, text)
     for i in 0..<links.length() {
-      match words::chat_link_id(links[i]) {
+      match words::chat_link_id(links[i], origin=self.cloud_origin) {
         Some(cid) => add_target(links[i], cid.station, cid.id)
         None => match ref_linked_chat(links[i]) {
           Some((chat_st, chat_id)) => add_target(links[i], chat_st, chat_id)
@@ -1246,13 +1229,16 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
       }
       _ => false
     }
+    // (a row read: the title its list shows, a new chat's where no one named it; one not read yet: its link)
     let title = match row {
-      Some(r) => xs_str(r, "title").unwrap_or(link)
+      Some(r) => views::chat_row_title(r, self.lang)
       None => link
     }
     let may = match place {
       None => false
-      Some(p) => row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")
+      // (its org keeping its chats in: never offered to a workspace outside it, cc_xshare_org.pion)
+      // (nor where its org hid sharing chats from the viewer)
+      Some(p) => !p.share_hidden && (row.is_none() || starter || p.role == Some("owner") || p.role == Some("admin")) && xshare_may_reach(place, xshare_place(all, here))
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(chat_st)),
@@ -1292,6 +1278,7 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
     param("thread", ParamKind::U64, ParamMode::Opt),
     param("to", ParamKind::Strings, ParamMode::Req),
     param("write", ParamKind::Bool, ParamMode::Default),
+    param("idleMs", ParamKind::U64, ParamMode::Opt),
   ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
@@ -1319,14 +1306,9 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
     None => None
   }
   self.xshare_share(XshareAskingOf::{
-    station,
-    session: param_str(p, "session"),
-    thread,
-    to,
-    write: param_bool(p, "write"),
-    before: None,
-    prefer: None,
-    add: None,
+    station, session: param_str(p, "session"), thread, to,
+    write: param_bool(p, "write"), idle_ms: param_opt_int(p, "idleMs"),
+    before: None, prefer: None, add: None,
   }, self.xshare_reply(id))
   None
 }
@@ -1362,6 +1344,10 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
   }
+  match self.moving_share_refusal(station, session, row) {
+    Some(e) => { k(Err(e)); return }
+    None => ()
+  }
   let names = self.xshare_places()
   let before : Array[(String, String)] = []
   for i in 0..<was_to.length() {
@@ -1378,7 +1364,7 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
   if !to.contains(workspace) {
     to.push(workspace)
   }
-  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
+  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, idle_ms: None, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
 }
 
 /// `chat.xshareAdd {station, id, workspace, prefer?}`.
@@ -1414,37 +1400,17 @@ fn ClientCore::call_chat_outside_refs(self : ClientCore, id : Int64, params : ba
   Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("chats", base_codec::json_arr(chats))]), None))
 }
 
-/// `chat.outsideShare {station, text, serialized?, draftKey?, draftId?, contentRev?}`: those of them the viewer may
+/// `chat.outsideShare {station, text, serialized?}`: those of them the viewer may
 /// share, shared with the workspace it is written in (its station trusted first), all at once (`{shared}`); one failing
-/// fails it, answered as it fails. When `draftKey` with `draftId`/`contentRev` is supplied, verifies the draft's
-/// identity and content revision before starting any share side effect.
+/// fails it, answered as it fails.
 fn ClientCore::call_chat_outside_share(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [
     param("station", ParamKind::Str, ParamMode::Req),
     param("text", ParamKind::Str, ParamMode::Req),
     param("serialized", ParamKind::Bool, ParamMode::Opt),
-    param("draftKey", ParamKind::Str, ParamMode::Opt),
-    param("draftId", ParamKind::Str, ParamMode::Opt),
-    param("contentRev", ParamKind::U32, ParamMode::Opt),
   ]) {
     Ok(p) => p
     Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-  }
-  match param_opt_str(p, "draftKey") {
-    Some(dk) => {
-      let exp_id = param_opt_str(p, "draftId")
-      let exp_rev = match base_codec::json_get(params, "contentRev") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
-      if exp_id.is_some() || exp_rev.is_some() {
-        match self.composers.check_revision(dk, expected_draft_id=exp_id, expected_content_rev=exp_rev) {
-          Ok(_) => ()
-          Err(e) => return Some(protocol::CoreEvent::Err(id, e))
-        }
-      }
-    }
-    None => ()
   }
   let serialized = match base_codec::json_get(params, "serialized") {
     Some(base_codec::Json::Bool(true)) => true

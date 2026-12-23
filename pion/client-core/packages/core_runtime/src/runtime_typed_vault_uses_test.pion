@@ -1,0 +1,74 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rtv_frames() -> String {
+  let out = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != 42L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultUses(v)) => out.write_string(v.uses[0].session)
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(rtv_value("c"))) { panic("partial value") }
+        out.write_string("whole")
+      }
+      _ => panic("unexpected vault frame")
+    }
+  }
+  out.to_string()
+}
+
+fn rtv_value(name : String) -> base_codec::Json {
+  rtv_value_with(name, "x")
+}
+
+/// A value whose use also says `command` (only whether it says one shows).
+fn rtv_value_with(name : String, command : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("item", base_codec::json_str("i")),
+    ("uses", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_str(name)), ("command", base_codec::json_str(command))])])),
+  ])
+}
+
+test "runtime: vault uses go whole, skip identical rows and leave no base after unsubscribe or a database switch" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let names = ["a"]
+  let commands = ["x"]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "vaultUses" { Some(protocol::CoreEvent::Value(id, rtv_value_with(names[0], commands[0]), None)) } else { None }
+  })
+  let ask = fn() {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":42,\"subscribe\":{\"topic\":\"vaultUses\",\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v\",\"item\":\"i\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(name : String) {
+    names[0] = name
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "vaultUses")
+    rtv_frames()
+  }
+  let _ = core_bus::enable(typed=true)
+  ask()
+  if rtv_frames() != "a" || sess.router_typed.views.length() != 1 { panic("first vault value: " + emitted_text()) }
+  if refresh("a") != "" || refresh("b") != "b" { panic("vault refresh") }
+  // a change of what the page never shows (which command, not whether one) goes as a value the router says, held here
+  commands[0] = "y"
+  if refresh("b") != "" || sess.router_typed.views.length() != 1 { panic("hidden field") }
+  commands[0] = "x"
+  let _ = core_bus::enable(typed=false)
+  if refresh("c") != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if refresh("d") != "d" || sess.router_typed.views.length() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":42,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
+  ask()
+  if rtv_frames() != "d" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
+  core_bus::disable()
+  let _ = refresh("e")
+  if emitted("\"uses\":[") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
+}

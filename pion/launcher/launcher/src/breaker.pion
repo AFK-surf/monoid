@@ -1,0 +1,55 @@
+fn recent(history : Array[Crash], t : Int64) -> Array[Crash] {
+  let kept : Array[Crash] = []
+  for crash in history {
+    if t - crash.at <= 900000L { kept.push(crash) }
+  }
+  kept
+}
+
+fn abnormal(status : Int) -> Bool { status != 0 && status != 257 && status != 258 && status != 271 }
+
+fn crash(w : World, s : State, a : Child, t : Int64, status : Int) -> Bool {
+  let e = a.engine
+  if !listed("pion,pion-prev", e.kind) || (!a.killed && !abnormal(status)) { return false }
+  let identity = e.kind + ":" + e.version + ":" + e.key
+  if s.identity != identity {
+    s.history = []
+    s.identity = identity
+  }
+  s.history = recent(s.history, t)
+  let at = clock_now_ms(w).to_string()
+  s.history.push(Crash::{
+    at : t,
+    detail : "{\"atMs\":" + at + ",\"pid\":" + a.id.to_string() + ",\"how\":" + quote(how(status)) + "}"
+  })
+  if s.history.length() < 3 { return false }
+  let prev = if e.kind == "pion" { previous(w, s.c, e.key, "", "", role(parse(read(w, s.c.data + "/mesh/cloud.json")))) } else { empty_engine() }
+  let old = parse(s.c.latch)
+  let mut version = if e.kind == "pion" { e.version } else { str(old, "pionVersion") }
+  let mut key = if e.kind == "pion" { e.key } else { str(old, "pionStamp") }
+  if e.kind != "pion" && version == "" {
+    let installed = env(w, "STATION_PION", s.c.app + "/station/" + pion_file)
+    let build_ver = release_version(w, installed)
+    version = if build_ver != "" { build_ver } else if e.version != "" { e.version } else { "unknown" }
+    let installed_key = stamp(installed).split("/")[0]
+    key = if installed_key != "" { installed_key } else { e.key }
+  }
+  let mut fields = "\"trippedAtMs\":" + at + ",\"reason\":\"three crashes within 900 seconds\",\"pionVersion\":" + quote(version) + ",\"pionStamp\":" + quote(key) + ",\"crashes\":[" + s.history[0].detail + "," + s.history[1].detail + "," + s.history[2].detail + "]"
+  if prev.kind != "" {
+    fields = fields + ",\"fallbackEngine\":\"pion-prev\",\"fallbackPionVersion\":" + quote(prev.version) + ",\"fallbackPionStamp\":" + quote(prev.key)
+    info("falling back to a cold start of the last known good Pion " + prev.version)
+  } else if node_available(w, s.c) {
+    fields = fields + ",\"fallbackEngine\":\"node\""
+  } else {
+    fields = fields + ",\"fallbackEngine\":\"none\""
+    if e.kind == "pion-prev" { fields = fields + ",\"fallbackPionVersion\":" + quote(e.version) }
+    info("no fallback engine available; entering self-heal backoff")
+  }
+  s.c.latch = "{" + fields + "}\n"
+  s.c.durable = put(s.c.run + "engine-circuit-breaker.json", s.c.latch)
+  event(w, s, "engine_circuit_breaker_tripped", fields)
+  s.history = []
+  s.failures = 0
+  s.delay = s.times.backoff
+  true
+}

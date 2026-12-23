@@ -1,0 +1,390 @@
+// Real-SQLite regression tests for `subscribe:history` hot path (RC1, RC2, RC3):
+// 1. RC1: `history_detail_value` uses `session_detail_session_and_threads` + `DbKeyedCache`:
+//    0 `session_job`/`session_detail_jobs` reads, byte-exact match with full `session_detail`,
+//    0 SQL on warm streaming refresh, and fail-closed invalidation on writes to all 4 tables
+//    (`session`, `session_detail`, `thread`, `thread_member`) and `run_soon` rollback.
+// 2. RC2: `read_history` preloads `md_kept` in 1 batch query and parses via `md_of_exact`:
+//    cold reopen has `fresh_chars() == 0`, 1 batched `md_kept` SELECT, byte-exact output vs
+//    uncached fresh parse, and `md_of_exact` never returns a stale older-version tree.
+// 3. RC3 LRU: `transcripts.histories` keeps 32 entries with LRU eviction (not 8-slot FIFO).
+// 4. RC3 link dedup: repeated sub-chat links within one `read_history` hit `chat` SQL once.
+
+import "base_codec"
+import "effect"
+import "present"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn hhp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_hot_path_test failed: " + msg)
+  }
+}
+
+fn hhp_count_matching(ran : Array[String], from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<ran.length() {
+    if ran[i].contains(needle) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn hhp_make_detail(key : String, model : String, job_count : Int, thread_ids : Array[Int]) -> base_codec::Json {
+  let jobs : Array[base_codec::Json] = []
+  for j in 0..<job_count {
+    jobs.push(base_codec::json_obj([
+      ("id", base_codec::json_str("job-" + key + "-" + j.to_string())),
+      ("status", base_codec::json_str("done")),
+      ("title", base_codec::json_str("Job " + j.to_string())),
+    ]))
+  }
+  let threads : Array[base_codec::Json] = []
+  for tid in thread_ids {
+    threads.push(base_codec::json_obj([("id", base_codec::json_int(tid))]))
+  }
+  base_codec::json_obj([
+    ("session", base_codec::json_obj([
+      ("key", base_codec::json_str(key)),
+      ("runtime", base_codec::json_str("claude")),
+      ("model", base_codec::json_str(model)),
+      ("process", base_codec::json_str("idle")),
+      ("title", base_codec::json_str("Session " + key)),
+    ])),
+    ("jobs", base_codec::json_arr(jobs)),
+    ("threads", base_codec::json_arr(threads)),
+  ])
+}
+
+fn hhp_text_entry(i : Int, text : String) -> (Int, base_codec::Json) {
+  (i, base_codec::json_obj([
+    ("kind", base_codec::json_str("text")),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1_790_000_000_000L + i.to_int64() * 1000L)),
+  ]))
+}
+
+fn hhp_thinking_entry(i : Int, text : String) -> (Int, base_codec::Json) {
+  (i, base_codec::json_obj([
+    ("kind", base_codec::json_str("thinking")),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1_790_000_000_000L + i.to_int64() * 1000L)),
+  ]))
+}
+
+fn hhp_history_topic(st : String, key : String) -> protocol::Topic {
+  protocol::Topic::{
+    name: "history",
+    params: [("station", base_codec::json_str(st)), ("key", base_codec::json_str(key))],
+  }
+}
+
+fn hhp_eval_history(core : ClientCore, st : String, key : String) -> base_codec::Json {
+  match core.evaluate_history_topic(1L, hhp_history_topic(st, key)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("evaluate_history_topic returned unexpected event")
+  }
+}
+
+test "history_hot_path RC1: skips session_job, caches warm refreshes, invalidates on 4 tables and rollback" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_100_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "hhp-rc1", 0)
+  let db = core.db
+  let key = "sess-rc1"
+  hhp_must(store::session_detail_put(db, CO_ST, key, hhp_make_detail(key, "claude-opus-5-5", 15, [7])), "put session_detail")
+  mt_run(db, "INSERT OR REPLACE INTO thread_member (station, session, thread) VALUES ('" + CO_ST + "', '" + key + "', 7)")
+  let _ = dns_ok(store::transcript_put(db, CO_ST, key, [
+    hhp_text_entry(0, "Hello **world** from RC1"),
+    hhp_thinking_entry(1, "Checking `session_detail` cache"),
+  ], None))
+
+  // Cold subscribe:history must not touch session_job or session_detail_jobs.
+  let at0 = sh.ran.length()
+  let got = hhp_eval_history(core, CO_ST, key)
+  hhp_must(hhp_count_matching(sh.ran, at0, "session_job") == 0, "cold history must not query session_job")
+  hhp_must(hhp_count_matching(sh.ran, at0, "session_detail_jobs") == 0, "cold history must not query session_detail_jobs")
+
+  // Verify byte-for-byte parity with baseline using full store::session_detail.
+  let full_detail = store::session_detail(db, CO_ST, key).unwrap_or(base_codec::Json::Null)
+  let cached_tl = core.live_timeline_of(CO_ST, key)
+  let baseline_memo = present::HistoryMemo::new(fixed_markdown=true)
+  let baseline_val = present::history_topic_value(
+    core.live_fields(CO_ST, key, cached_tl, include_activity=false),
+    full_detail,
+    core.chat_overview_warm(CO_ST).unwrap_or(base_codec::Json::Null),
+    core.live_members_index(present::choose_scope_of(CO_ST)),
+    core.station_names(present::choose_scope_of(CO_ST)),
+    core.choose_now().to_double(),
+    core.utc_offset_min,
+    core.lang,
+    core.host_brand(),
+    fn(link : String) -> Option[String] { core.chat_title_of_link(link, CO_ST) },
+    fn(path : String) -> Option[String] { core.agy_text_of(CO_ST, path) },
+    fn(text : String) -> (base_codec::Json, String) {
+      let raw = views::parse_md_ast(text)
+      let tree = views::md_for_origin(raw, core.cloud_origin)
+      (tree, present::md_line_of(tree, text))
+    },
+    slack_names=core.slack_names_of(CO_ST),
+    memo=Some(baseline_memo),
+    log=Some(cached_tl.log),
+  )
+  let baseline_shaped = baseline_memo.shaped_history(baseline_val)
+  hhp_must(
+    base_codec::json_stringify(got) == base_codec::json_stringify(baseline_shaped),
+    "history output must match full session_detail baseline byte-for-byte",
+  )
+
+  // Warm streaming refresh after appending a transcript entry: 0 SQL on detail tables.
+  let _ = dns_ok(store::transcript_put(db, CO_ST, key, [hhp_text_entry(2, "Appended streaming chunk")], None))
+  let at1 = sh.ran.length()
+  let _ = hhp_eval_history(core, CO_ST, key)
+  hhp_must(hhp_count_matching(sh.ran, at1, "FROM session") == 0, "warm refresh must not query session")
+  hhp_must(hhp_count_matching(sh.ran, at1, "session_detail") == 0, "warm refresh must not query session_detail")
+  hhp_must(hhp_count_matching(sh.ran, at1, "FROM thread") == 0, "warm refresh must not query thread")
+  hhp_must(hhp_count_matching(sh.ran, at1, "thread_member") == 0, "warm refresh must not query thread_member")
+
+  // Invalidation on each of the 4 source tables:
+  // 1) session_detail
+  hhp_must(store::session_detail_put(db, CO_ST, key, hhp_make_detail(key, "model-v2", 2, [7])), "update session_detail")
+  let d1 = core.history_detail_value(CO_ST, key)
+  hhp_must(base_codec::json_stringify(d1).contains("model-v2"), "invalidated on session_detail write")
+
+  // 2) session
+  mt_run(db, "UPDATE session SET process = 'running' WHERE station = '" + CO_ST + "' AND key = '" + key + "'")
+  let at_s = sh.ran.length()
+  let _ = core.history_detail_value(CO_ST, key)
+  hhp_must(hhp_count_matching(sh.ran, at_s, "session_detail") > 0, "invalidated on session write")
+
+  // 3) thread
+  mt_run(db, "UPDATE thread SET last = 99 WHERE station = '" + CO_ST + "' AND id = 7")
+  let at_t = sh.ran.length()
+  let _ = core.history_detail_value(CO_ST, key)
+  hhp_must(hhp_count_matching(sh.ran, at_t, "session_detail") > 0, "invalidated on thread write")
+
+  // 4) thread_member
+  mt_run(db, "INSERT OR REPLACE INTO thread_member (station, session, thread) VALUES ('" + CO_ST + "', '" + key + "', 8)")
+  let at_tm = sh.ran.length()
+  let _ = core.history_detail_value(CO_ST, key)
+  hhp_must(hhp_count_matching(sh.ran, at_tm, "session_detail") > 0, "invalidated on thread_member write")
+
+  // 5) run_soon + rollback fails closed: never serves uncommitted rolled-back value.
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let pending_json = base_codec::json_stringify(base_codec::json_obj([
+    ("session", base_codec::json_obj([("key", base_codec::json_str(key)), ("model", base_codec::json_str("rolled-back-model"))])),
+    ("threadIds", base_codec::json_arr([base_codec::json_int(7)])),
+  ]))
+  let _ = dns_ok(db.run_soon(
+    "UPDATE session_detail SET detail = ? WHERE station = ? AND key = ?",
+    [base_codec::json_str(pending_json), base_codec::json_str(CO_ST), base_codec::json_str(key)],
+    schedule,
+  ))
+  let during_soon = core.history_detail_value(CO_ST, key)
+  hhp_must(base_codec::json_stringify(during_soon).contains("rolled-back-model"), "sees uncommitted soon write")
+  let losses = db.soon_rollback_count()
+  sh.fail_commits = 1
+  hhp_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "soon commit rolled back")
+  let after_rb = core.history_detail_value(CO_ST, key)
+  let after_rb_s = base_codec::json_stringify(after_rb)
+  hhp_must(!after_rb_s.contains("rolled-back-model") && after_rb_s.contains("model-v2"), "fail-closed after soon rollback")
+
+  core.stop()
+  sh.dispose()
+}
+
+test "history_hot_path RC2: MdStore batch preload, 0 fresh parse on cold reopen, ignores stale older reading" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_200_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "hhp-rc2", 0)
+  let db = core.db
+  let key = "sess-rc2"
+  let _ = store::session_detail_put(db, CO_ST, key, hhp_make_detail(key, "claude-opus-5-5", 3, [7]))
+  let items : Array[(Int, base_codec::Json)] = []
+  for i in 0..<24 {
+    let md_body = "## Section " + i.to_string() + "\n\n- **Bold item** with `code_" + i.to_string() + "`\n- See [docs](https://example.com/" + i.to_string() + ")\n\n```ts\nconst x" + i.to_string() + " = " + i.to_string() + ";\n```"
+    if i % 2 == 0 {
+      items.push(hhp_text_entry(i, md_body))
+    } else {
+      items.push(hhp_thinking_entry(i, md_body))
+    }
+  }
+  let _ = dns_ok(store::transcript_put(db, CO_ST, key, items, None))
+
+  // First open populates MdStore and flushes trees to md_kept.
+  let warm_out = hhp_eval_history(core, CO_ST, key)
+  hhp_must(core.md_store_for(CO_ST).fresh_chars() > 0L, "first open must parse markdown")
+  core.flush_all_md_stores()
+
+  // Simulate cold reopen with a brand-new ClientCore sharing the same SQLite DB (empty histories & MdTrees).
+  let cold = ClientCore::new(CO_WS, CO_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  cold.membership.set_unauthenticated(false)
+  let _ = cold.membership.bind_station(CO_WS, CO_ST)
+  let at_cold = sh.ran.length()
+  let cold_out = hhp_eval_history(cold, CO_ST, key)
+  hhp_must(cold.md_store_for(CO_ST).fresh_chars() == 0L, "cold reopen must have 0 fresh markdown parses")
+  let md_selects = hhp_count_matching(sh.ran, at_cold, "FROM md_kept") + hhp_count_matching(sh.ran, at_cold, "JOIN md_kept")
+  hhp_must(md_selects == 1 && hhp_count_matching(sh.ran, at_cold, store::sql_md_many()) == 1, "cold reopen must preload md_kept in 1 batched SELECT, got " + md_selects.to_string())
+
+  // Compare byte-for-byte with a completely fresh uncached DB (no md_kept rows).
+  let sh_fresh = sqlite_shell::SqliteShell::new(rt)
+  let fresh = co_open(rt, sh_fresh, "hhp-rc2-fresh", 0)
+  let _ = store::session_detail_put(fresh.db, CO_ST, key, hhp_make_detail(key, "claude-opus-5-5", 3, [7]))
+  let _ = dns_ok(store::transcript_put(fresh.db, CO_ST, key, items, None))
+  let fresh_out = hhp_eval_history(fresh, CO_ST, key)
+  let cold_s = base_codec::json_stringify(cold_out)
+  hhp_must(cold_s == base_codec::json_stringify(fresh_out), "cold reopen output must match fresh uncached parse byte-for-byte")
+  hhp_must(cold_s == base_codec::json_stringify(warm_out), "cold reopen output must match first open byte-for-byte")
+
+  // Verify md_of_exact never returns a stale older-version tree even when on_stale is set.
+  let stale_text = "Exact **markdown** check for `md_of_exact`"
+  let cur_key = store::md_key(stale_text)
+  let older_keys = store::older_md_keys(cur_key)
+  hhp_must(older_keys.length() > 0, "expected at least one older md reading key")
+  let stale_ast = "[[\"p\",[\"STALE_OLDER_TREE\"]]]"
+  mt_run(
+    db,
+    "INSERT OR REPLACE INTO md_kept (station, key, of, size, used, json) VALUES ('" + CO_ST + "', '" + older_keys[0] + "', 's:stale', " + stale_ast.length().to_string() + ", 1, '" + stale_ast + "')",
+  )
+  let mut stale_called = false
+  let md_probe = store::MdStore::new(db, CO_ST, on_stale=Some(fn(_st : String, _th : Int, _k : String, _ok : String, _t : String) -> Unit { stale_called = true }))
+  views::md_preload_texts(md_probe, [stale_text], older=false)
+  let exact_tree = views::md_of_exact(md_probe, stale_text, "s:stale", 1_790_000_200_000L)
+  let exact_s = base_codec::json_stringify(exact_tree)
+  hhp_must(!stale_called, "md_of_exact must not trigger on_stale")
+  hhp_must(!exact_s.contains("STALE_OLDER_TREE"), "md_of_exact must never return older provisional tree")
+  hhp_must(exact_s == base_codec::json_stringify(views::parse_md_ast(stale_text)), "md_of_exact must match exact parse_md_ast")
+
+  fresh.stop()
+  sh_fresh.dispose()
+  cold.stop()
+  core.stop()
+  sh.dispose()
+}
+
+test "history_hot_path RC3: histories cache is 32-slot LRU and evicts least recently used" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_300_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "hhp-rc3-lru", 0)
+  let db = core.db
+  for i in 0..<35 {
+    let k = "lru-" + i.to_string()
+    let _ = dns_ok(store::transcript_put(db, CO_ST, k, [hhp_text_entry(0, "Entry " + i.to_string())], None))
+  }
+  // Open 0..9 (10 histories), then revisit 0 so 0 becomes MRU and 1, 2, 3 are LRU.
+  for i in 0..<10 {
+    let _ = hhp_eval_history(core, CO_ST, "lru-" + i.to_string())
+  }
+  let _ = hhp_eval_history(core, CO_ST, "lru-0")
+  // Open 10..34 (25 more -> 35 distinct total, exceeding 32 by 3).
+  for i in 10..<35 {
+    let _ = hhp_eval_history(core, CO_ST, "lru-" + i.to_string())
+  }
+  let kept = core.transcripts.histories
+  hhp_must(kept.length() == 32, "histories cache must hold 32 entries, got " + kept.length().to_string())
+  hhp_must(kept.contains(tk(CO_ST, "lru-0")), "revisited lru-0 must survive eviction")
+  hhp_must(!kept.contains(tk(CO_ST, "lru-1")), "lru-1 must be evicted as oldest")
+  hhp_must(!kept.contains(tk(CO_ST, "lru-2")), "lru-2 must be evicted as 2nd oldest")
+  hhp_must(!kept.contains(tk(CO_ST, "lru-3")), "lru-3 must be evicted as 3rd oldest")
+  hhp_must(kept.contains(tk(CO_ST, "lru-4")), "lru-4 must remain in 32-slot LRU")
+  hhp_must(kept.contains(tk(CO_ST, "lru-34")), "lru-34 must remain in 32-slot LRU")
+
+  core.stop()
+  sh.dispose()
+}
+
+test "history_hot_path RC3: repeated sub-chat link in one read_history queries chat SQL once" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_400_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "hhp-rc3-links", 0)
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CO_WS, "WS", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("commit_cloud_me failed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let _ = core.membership.bind_station(CO_WS, CO_ST)
+  let db = core.db
+  let key = "sess-links"
+  let link = "https://app.still.fail/o/" + CO_WS + "/a/sub-0"
+  let items : Array[(Int, base_codec::Json)] = []
+  for i in 0..<8 {
+    let call_id = "call-" + i.to_string()
+    let args = base_codec::json_stringify(base_codec::json_obj([
+      ("to", base_codec::json_str(link)),
+      ("text", base_codec::json_str("ping " + i.to_string())),
+    ]))
+    items.push((i * 2, base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_call")),
+      ("callId", base_codec::json_str(call_id)),
+      ("tool", base_codec::json_str("session_send")),
+      ("text", base_codec::json_str(args)),
+      ("at", base_codec::json_int64(1_790_000_400_000L + (i * 2).to_int64() * 1000L)),
+    ])))
+    items.push((i * 2 + 1, base_codec::json_obj([
+      ("kind", base_codec::json_str("tool_result")),
+      ("callId", base_codec::json_str(call_id)),
+      ("text", base_codec::json_str("ok")),
+      ("at", base_codec::json_int64(1_790_000_400_000L + (i * 2 + 1).to_int64() * 1000L)),
+    ])))
+  }
+  let _ = dns_ok(store::transcript_put(db, CO_ST, key, items, None))
+
+  let at = sh.ran.length()
+  let out = hhp_eval_history(core, CO_ST, key)
+  let chat_queries = hhp_count_matching(sh.ran, at, "chat_opened_named")
+  let direct_chat = hhp_count_matching(sh.ran, at, "FROM chat")
+  hhp_must(chat_queries == 1 && direct_chat <= 1, "8 identical sub-chat links must trigger 1 chat lookup SQL, got opened_named=" + chat_queries.to_string() + " direct=" + direct_chat.to_string())
+  hhp_must(base_codec::json_stringify(out).contains("\u{5b50}\u{4f1a}\u{8bdd} 0"), "resolved chat title present")
+
+  core.stop()
+  sh.dispose()
+}
+
+test "history raw Markdown batches posts and isolates the shaped memo across bus modes" {
+  let rt = effect::Runtime::new_at(None, 1_790_000_200_000L)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, sh, "posts", 0)
+  let key = "posts"
+  let _ = store::session_detail_put(core.db, CO_ST, key, hhp_make_detail(key, "model", 0, []))
+  let items : Array[(Int, base_codec::Json)] = []
+  for i in 0..<5 {
+    let s = base_codec::json_str
+    let args = base_codec::json_obj([("text", s("Post **" + i.to_string() + "**"))])
+    let wrapped = i == 4
+    let input = if wrapped { base_codec::json_obj([("ServerName", s("test")), ("ToolName", s("chat_post")), ("Arguments", args)]) } else { args }
+    items.push((i, base_codec::json_obj([
+      ("kind", s("tool_call")), ("tool", s(if wrapped { "MCP Tool test" } else { "chat_post" })),
+      ("id", s(i.to_string())), ("text", s(base_codec::json_stringify(input))),
+    ])))
+  }
+  let _ = dns_ok(store::transcript_put(core.db, CO_ST, key, items, None))
+  let first = base_codec::json_stringify(hhp_eval_history(core, CO_ST, key))
+  hhp_must(first.contains("\"md\":[[") && first.contains("Post **4**"), "posts shown: " + first)
+  core.flush_all_md_stores()
+  let cold = ClientCore::new(CO_WS, CO_ST, rt, core.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  cold.membership.set_unauthenticated(false)
+  let _ = cold.membership.bind_station(CO_WS, CO_ST)
+  let typed = [true]
+  cold.router.set_typed_whole(fn(_, _) { typed[0] }, fn(_) {})
+  let at = sh.ran.length()
+  let raw = hhp_eval_history(cold, CO_ST, key)
+  hhp_must(
+    hhp_count_matching(sh.ran, at, "FROM md_kept") + hhp_count_matching(sh.ran, at, "JOIN md_kept") == 1 &&
+    hhp_count_matching(sh.ran, at, store::sql_md_many()) == 1,
+    "posts preloaded together",
+  )
+  hhp_must(base_codec::json_stringify(raw).contains("\"md\":\"[["), "typed markers")
+  typed[0] = false
+  hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == first, "no raw in JSON")
+  typed[0] = true
+  hhp_must(base_codec::json_stringify(hhp_eval_history(cold, CO_ST, key)) == base_codec::json_stringify(raw), "typed again")
+  hhp_must(!base_codec::json_stringify(cold.history_value(CO_ST, key)).contains("\"md\":\"[["), "public projection")
+  cold.stop()
+  core.stop()
+  sh.dispose()
+}

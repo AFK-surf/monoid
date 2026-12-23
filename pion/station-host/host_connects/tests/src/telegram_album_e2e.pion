@@ -1,0 +1,205 @@
+import "base_codec"
+import "host_connects"
+import "host_runtime"
+import "station_sys"
+
+// A Telegram album is one message, and no offset is kept past it until it is: the real Telegram worker (`run_telegram_worker`) runs over a loopback
+// stand-in for the Bot API (`STILLFAIL_TELEGRAM_API_URL`) that, like Telegram, keeps every update from the offset asked for
+// on (nothing is forgotten until an offset passes it). A batch of a message and a 3-item album: the message is taken, the
+// album held, and the next `getUpdates` asks for the album's first item with the state file's offset the same; the album comes
+// again whole and is taken as one message of 3 files, and the offset goes past its last item. A second batch ends in an album
+// again, and a stop while it is held ends the worker at once with nothing of the album taken and no offset past its first item.
+// Event-driven: every step waits for the stand-in's word or the connect's event; the half second the worker waits for a
+// quiet moment is the worker's own.
+
+struct TgAlbumCtx {
+  dir : String
+  key : String
+  stop : host_runtime::CancelToken
+  // The updates Telegram holds, each as its update id, a space and its JSON: given from the offset asked for on.
+  held : Mutex[Array[String]]
+  // Updates the stand-in is given while a `getUpdates` waits for some.
+  // A whole batch (its updates one a line), put among the held at once.
+  feed : Channel[String]
+  // The stand-in answers the `getUpdates` for the album's first item only once the test lets it.
+  gate : Channel[Bool]
+  // The stand-in's words: "poll:<offset>" as a `getUpdates` came.
+  ev : Channel[String]
+  out : Channel[host_connects::ConnectInboundEvent]
+}
+
+// An update of person 42 in their own chat: a text, or a photo of album `g1` (the first one with the caption).
+fn tgal_update(id : Int64, photo : Bool) -> String {
+  let said = if !photo {
+    ",\"text\":\"hi\""
+  } else {
+    ",\"photo\":[{\"file_id\":\"f" + id.to_string() + "\",\"file_unique_id\":\"u" + id.to_string() + "\",\"width\":10,\"height\":10,\"file_size\":100}],\"media_group_id\":\"g1\""
+  }
+  let caption = if photo && (id == 101L || id == 110L) { ",\"caption\":\"cap\"" } else { "" }
+  id.to_string() + " {\"update_id\":" + id.to_string() + ",\"message\":{\"message_id\":" + id.to_string() + ",\"date\":1,\"from\":{\"id\":42,\"is_bot\":false,\"first_name\":\"Ann\"},\"chat\":{\"id\":42,\"type\":\"private\"}" + said + caption + "}}"
+}
+
+fn tgal_reply(w : World, fd : Int, body : String) -> Unit {
+  let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+}
+
+// The offset a `getUpdates` asks for (none: 0).
+fn tgal_offset(body : Bytes) -> Int64 {
+  match base_codec::json_parse(body.to_string()) {
+    Ok(j) => match base_codec::json_get(j, "offset") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+    _ => 0L
+  }
+}
+
+// One connection of the stand-in: a `getUpdates` is answered with every update held from its offset on, or waits for some
+// (until the connect stops); any other method is answered as done.
+fn tgal_serve(w : World, fd : Int, ctx : TgAlbumCtx) -> Unit {
+  let (path, _, body) = slack_e2e_read_http_req(w, fd)
+  if !path.contains("/getUpdates") {
+    tgal_reply(w, fd, "{\"ok\":true,\"result\":true}")
+    tcp_close(w, fd)
+    return
+  }
+  let offset = tgal_offset(body)
+  let _ = ctx.ev.send("poll:" + offset.to_string())
+  if offset == 101L {
+    while !host_runtime::cancelled(ctx.stop) && ctx.gate.recv_timeout(50L) != Ok(Some(true)) {}
+  }
+  while !host_runtime::cancelled(ctx.stop) {
+    let found : Array[String] = []
+    ctx.held.with_lock(fn(xs : Array[String]) -> Unit {
+      for x in xs {
+        let at = x.index_of(" ")
+        if base_codec::parse_int64_str(x.slice(0, at)).unwrap_or(0L) >= offset { found.push(x.slice(at + 1, x.length())) }
+      }
+    })
+    if found.length() > 0 {
+      tgal_reply(w, fd, "{\"ok\":true,\"result\":[" + found.join(",") + "]}")
+      break
+    }
+    match ctx.feed.recv_timeout(50L) {
+      Ok(Some(more)) => ctx.held.with_lock(fn(xs : Array[String]) -> Unit { for u in more.split("\n") { xs.push(u) } })
+      _ => ()
+    }
+  }
+  tcp_close(w, fd)
+}
+
+fn tgal_expect_poll(ctx : TgAlbumCtx, offset : Int64) -> Result[Unit, String] {
+  let got = ctx.ev.recv_timeout(10000L).unwrap_or(None).unwrap_or("none")
+  if got != "poll:" + offset.to_string() { return Err("the stand-in was asked " + got + ", not poll:" + offset.to_string()) }
+  Ok(())
+}
+
+fn tgal_expect_event(ctx : TgAlbumCtx, ts : String) -> Result[host_connects::ConnectInboundEvent, String] {
+  match ctx.out.recv_timeout(10000L) {
+    Ok(Some(ev)) => {
+      if ev.message_ts != ts { return Err("the event was of message " + ev.message_ts + ", not " + ts) }
+      Ok(ev)
+    }
+    _ => Err("no event of message " + ts)
+  }
+}
+
+fn tgal_state(ctx : TgAlbumCtx) -> Option[Int64] { host_connects::telegram_state_offset(ctx.dir, ctx.key) }
+
+fn tgal_cases(ctx : TgAlbumCtx, ended : Channel[Bool]) -> Result[Unit, String] {
+  // the message of the first batch is taken; its album is held, so nothing is kept past it
+  tgal_expect_poll(ctx, 0L)?
+  let _ = tgal_expect_event(ctx, "100")?
+  // (asked again from the album's first item, and the file says the same)
+  tgal_expect_poll(ctx, 101L)?
+  if tgal_state(ctx) != Some(101L) { return Err("the state file's offset is not the album's first item") }
+  if ctx.out.recv_timeout(0L) is Ok(Some(_)) { return Err("a part of the album was taken while it was held") }
+  // (the stand-in answers only now, so nothing of the album could have been taken before this check)
+  let _ = ctx.gate.send(true)
+  // the album comes again whole, and is taken as one message of its first item's id with its three files
+  let album = tgal_expect_event(ctx, "101")?
+  if album.text != "cap" { return Err("the album's words: " + album.text) }
+  let files = match base_codec::json_parse(album.files_json) {
+    Ok(base_codec::Json::Arr(xs)) => xs.length()
+    _ => 0
+  }
+  if files != 3 { return Err("the album's files: " + files.to_string()) }
+  tgal_expect_poll(ctx, 104L)?
+  if tgal_state(ctx) != Some(104L) { return Err("the state file's offset is not past the album") }
+  // a second batch of a message and an album: once the message is taken the worker holds the album, and a stop then ends it at
+  // once, with nothing of the album taken and no offset past its first item
+  let _ = ctx.feed.send([tgal_update(109L, false), tgal_update(110L, true), tgal_update(111L, true)].join("\n"))
+  let _ = tgal_expect_event(ctx, "109")?
+  let deadline = clock_monotonic_us() + 10_000_000L
+  while tgal_state(ctx) != Some(110L) {
+    if ended.recv_timeout(0L) is Ok(Some(_)) { return Err("the worker ended before keeping offset 110") }
+    if clock_monotonic_us() > deadline { return Err("timed out waiting for state file offset 110") }
+    if ctx.ev.recv_timeout(1L) is Ok(Some(_)) { return Err("Telegram was asked again before the stop") }
+  }
+  let at = clock_monotonic_us()
+  host_runtime::cancel(ctx.stop)
+  if ended.recv_timeout(10000L) != Ok(Some(true)) { return Err("the worker did not end at the stop") }
+  let ms = (clock_monotonic_us() - at) / 1000L
+  if ms > 250L { return Err("the worker ended " + ms.to_string() + " ms after the stop, the limit is 250 ms") }
+  if ctx.out.recv_timeout(0L) is Ok(Some(_)) { return Err("a held album was taken at the stop") }
+  if ctx.ev.recv_timeout(0L) is Ok(Some(_)) { return Err("Telegram was asked again after the stop") }
+  if tgal_state(ctx) != Some(110L) { return Err("the state file's offset is not the held album's first item") }
+  Ok(())
+}
+
+fn test_telegram_album_e2e(w : World, base : String) -> Result[Unit, String] {
+  let dir = base + "/tg-album"
+  if !station_sys::mkdir_p(dir) { return Err("mkdir " + dir) }
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let _ = station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"origin\":\"https://cloud.test\",\"station\":\"st\",\"workspace\":\"ws\",\"workspace_name\":\"Team\",\"name\":\"s0\"}".to_bytes())
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"tg1\",\"kind\":\"telegram\",\"enabled\":true,\"telegram\":{\"botToken\":\"1:tokA\",\"botId\":\"1\",\"username\":\"b1_bot\",\"botName\":\"B1\",\"users\":[{\"id\":\"42\",\"name\":\"Ann\"}]}}]}".to_bytes())
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen failed") }
+  let port = tcp_local_port(w, listener)
+  let _ = setenv("STILLFAIL_TELEGRAM_API_URL".as_cstr(), ("http://127.0.0.1:" + port.to_string()).as_cstr(), 1)
+  let stop = host_runtime::CancelToken::new()
+  let ctx = TgAlbumCtx::{
+    dir: dir,
+    key: host_connects::telegram_state_key("", "1", "tg1"),
+    stop: stop,
+    held: Mutex::new([tgal_update(100L, false), tgal_update(101L, true), tgal_update(102L, true), tgal_update(103L, true)]),
+    feed: Channel::new(4),
+    gate: Channel::new(1),
+    ev: Channel::new(64),
+    out: Channel::new(32),
+  }
+  let mut result : Result[Unit, String] = Err("the connects did not start")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(stop) {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if host_runtime::cancelled(stop) {
+          tcp_close(w, fd)
+          break
+        }
+        spawn(s, fn() -> Unit { tgal_serve(w, fd, ctx) })
+      }
+    })
+    let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+      let on_change : Channel[Bool] = Channel::new(16)
+      let ended : Channel[Bool] = Channel::new(1)
+      let wh = h.clone()
+      let inbound = taken_by_actor(s, ctx.out, stop)
+      spawn(s, fn() -> Unit {
+        let cfgs = host_connects::read_connects_config(w, dir)
+        host_connects::run_telegram_worker(w, dir, cfgs[0], move wh, inbound, on_change, stop)
+        let _ = ended.send(true)
+      })
+      result = tgal_cases(ctx, ended)
+      host_runtime::cancel(stop)
+    })
+    if ran is Err(e) { result = Err("the connects: " + e) }
+    host_runtime::cancel(stop)
+    let sentinel = tcp_connect(w, "127.0.0.1", port)
+    if sentinel >= 0 { tcp_close(w, sentinel) }
+  })
+  tcp_close(w, listener)
+  let _ = unsetenv("STILLFAIL_TELEGRAM_API_URL".as_cstr())
+  result
+}

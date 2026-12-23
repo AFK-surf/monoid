@@ -1,0 +1,46 @@
+import "grant_proto"
+import "station_rig"
+import "station_sys"
+
+test "external card outbox: phone and rig decisions leave heads for sessions and coalesce wakes" (w : World) {
+  station_sys::set_world(w)
+  let store = match DevicesStore::open(":memory:", "work") { Ok(s) => s; Err(e) => panic(e) }
+  let th = d3_seed_outbox_rig(store)
+  store.external_card_outbox = true
+  let q = DeviceEventsQueue::new()
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  handle_decide_phone_grant(store, 1800000000000L, 1800000000L, grant_proto::PhoneDecideRequest::{
+    request_id: "p1", email: "person@example.com", workspace: "work",
+    grant_scope: None, thread: Some(th), card_n: Some(201L),
+  }, reply, event_subs=[q])
+  if let Err(e) = reply.recv().unwrap_or(Err("closed")) { panic("phone decision: " + e) }
+  let _ = q.drain()
+  if !q.take_card_outbox_wake() || q.take_card_outbox_wake() || store.card_outcome_heads_count().unwrap_or(0) != 1 { panic("phone head") }
+  if !store.db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(1,900,'message','rig-ts','agent','parent','rig',1,'{\"rig\":{\"request\":\"r1\"}}')").is_ok() { panic("rig post") }
+  let r = station_rig::RigRequest::{
+    id: "r1", ws: "work", session: "agent", chat: "CHAT", rig: "rig1", rig_name: "Rig", owner: "u1",
+    owner_email: "u1@example.com", reason: "test", timeout: station_rig::timeout_default(), at: 1700000000L,
+    status: station_rig::RequestStatus::Denied, why: None, title: "T", by: "u1@example.com", signed: None,
+    signed_json: None, chain: None, delivered: false, until: None, told_away: false, device: None,
+    device_name: None, card_session: Some("parent"), target_station: None,
+  }
+  if !store.db.exec("CREATE TRIGGER refuse_rig BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT, 'refused'); END").is_ok() { panic("trigger") }
+  update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if q.take_card_outbox_wake() || rn_count(store, "SELECT COUNT(*) FROM closed_cards WHERE n=900") != 0L ||
+  rn_count(store, "SELECT COUNT(*) FROM rig_requests WHERE id='r1'") != 0L { panic("failed enqueue must roll back") }
+  if !store.db.exec("DROP TRIGGER refuse_rig").is_ok() { panic("drop trigger") }
+  update_and_close_rig_card_host(store, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if !q.take_card_outbox_wake() || store.card_outcome_heads_count().unwrap_or(0) != 2 { panic("rig head") }
+  if rn_count(store, "SELECT COUNT(*) FROM card_outbox WHERE field='rig' AND agent='parent' AND close_card=1 AND ts='rig-ts' AND outcome LIKE '%denied%'") != 1L { panic("rig author and outcome") }
+  store.external_card_outbox = false
+  store.flush_card_outbox([q], 1800000000000L)
+  if store.card_outcome_heads_count().unwrap_or(-1) != 0 ||
+  rn_count(store, "SELECT COUNT(*) FROM entries WHERE kind='edit' AND target=900 AND card LIKE '%rig%denied%' AND author='parent'") != 1L { panic("standalone rig edit") }
+  let bare = match DevicesStore::open(":memory:", "work") { Ok(s) => s; Err(e) => panic(e) }
+  update_and_close_rig_card_host(bare, r, Some((th, 900L, "rig-ts")), r.owner, 1800000000000L, [q])
+  if rn_count(bare, "SELECT COUNT(*) FROM rig_requests WHERE id='r1' AND status='denied'") != 1L ||
+  bare.card_outcome_heads_count().unwrap_or(-1) != 0 || q.take_card_outbox_wake() { panic("standalone request without entries") }
+  bare.close()
+  q.close()
+  store.close()
+}

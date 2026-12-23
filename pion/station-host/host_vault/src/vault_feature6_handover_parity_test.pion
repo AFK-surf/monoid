@@ -32,7 +32,7 @@ fn f6_actor(db_path : String, previous_gone : Bool = true) -> VaultActor {
     stop: host_runtime::CancelToken::new(),
     held: Mutex::new(Map::new()),
     unsaved: Mutex::new(Map::new()),
-    browser_changes: Mutex::new(Map::new()),
+    browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0),
     handover: VaultHandover::new(previous_gone=previous_gone),
   }
 }
@@ -48,7 +48,6 @@ fn f6_setup_vault_db(path : String) -> sql_db::Db {
     "CREATE TABLE IF NOT EXISTS sessions(key TEXT PRIMARY KEY, ws TEXT, token TEXT, started_at INTEGER, archived_at INTEGER, created_by TEXT);" +
     "CREATE TABLE IF NOT EXISTS vaults(ws TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws,id));" +
     "CREATE TABLE IF NOT EXISTS vault_items(ws TEXT NOT NULL, vault TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws,vault,id));" +
-    "CREATE TABLE IF NOT EXISTS vault_boxes(ws TEXT NOT NULL, device TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws,device));" +
     "CREATE TABLE IF NOT EXISTS vault_box_signers(ws TEXT NOT NULL, device TEXT NOT NULL, signer TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws,device,signer));" +
     "CREATE TABLE IF NOT EXISTS vault_requests(ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY(ws,id));" +
     "CREATE TABLE IF NOT EXISTS vault_grants(ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws,id));" +
@@ -58,8 +57,9 @@ fn f6_setup_vault_db(path : String) -> sql_db::Db {
   db
 }
 
-test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/colliding legacy grants fail-closed, recovers unique verified local & cross-workspace signers, and enforces live revocation" {
-  let dir = "/tmp/f6_carry_legacy_" + ulid(1700001000000L)
+test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/colliding legacy grants fail-closed, recovers unique verified local & cross-workspace signers, and enforces live revocation" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_carry_legacy_" + ulid(1700001000000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -233,7 +233,8 @@ test "parity(vault-box-version-race): Secrets.carry drops unattributed/forged/co
   db.close()
 }
 
-test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal via boxed_in_db in O(1) vm_steps across 40/400 other rows and deterministic sorted order" {
+test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal via boxed_in_db in O(1) vm_steps across 40/400 other rows and deterministic sorted order" (w : World) {
+  station_sys::set_world(w)
   let seed_a = test_seed32(42)
   let box_priv = test_seed32(43)
   let st_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -250,7 +251,7 @@ test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal vi
   // 1. O(1) vm_steps bound for unscoped carried save across 40 vs 400 other-owner rows!
   let steps : Array[Int] = []
   for others in [40, 400] {
-    let dir = "/tmp/f6_boxed_carry_" + others.to_string() + "_" + ulid(1700001001000L + others.to_int64())
+    let dir = station_sys::tmpdir() + "/f6_boxed_carry_" + others.to_string() + "_" + ulid(1700001001000L + others.to_int64())
     let _ = station_sys::mkdir_p(dir)
     let db_path = dir + "/stillfail.db"
     let db = f6_setup_vault_db(db_path)
@@ -287,7 +288,7 @@ test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal vi
     // Reconcile before alice registers her box: recovers scoped (ws, owner) for all carried pending saves
     // and removes resolved unscoped entries so bob's 40/400 saves never leak into alice's boxed_in_db!
     let _ = actor.reconcile_carried_saves_in_db(db, fn(ws : String) -> Option[lock::LockState] { if ws == "w" { Some(lock_state) } else { None } })
-    let _ = f6_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w',?1,?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
+    let _ = f6_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
 
     let total_steps = AtomicInt::new(0)
     db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
@@ -316,11 +317,11 @@ test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal vi
   debug_assert(steps[0] > 0 && steps[1] <= steps[0] + 64, "boxed_in_db O(1) across 40 vs 400 other rows")
 
   // 2. Scoped carried saves ["z", "a"] told in deterministic sorted order ["a", "z"].
-  let dir2 = "/tmp/f6_boxed_order_" + ulid(1700001002000L)
+  let dir2 = station_sys::tmpdir() + "/f6_boxed_order_" + ulid(1700001002000L)
   let _ = station_sys::mkdir_p(dir2)
   let db_path2 = dir2 + "/stillfail.db"
   let db2 = f6_setup_vault_db(db_path2)
-  let _ = f6_ok(db2.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w',?1,?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box2")
+  let _ = f6_ok(db2.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box2")
   for id in ["z", "a"] {
     let body = base_codec::json_obj([
       ("ws", text("w")), ("id", text(id)), ("session", text("s")), ("vault", text("v")),
@@ -347,8 +348,9 @@ test "parity(vault-boxed-bounded): Secrets.carry unscoped & scoped saves seal vi
   db2.close()
 }
 
-test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes expired grants, keeps O(1) per-session lookup, and retains exhausted one-use until end_session" {
-  let dir = "/tmp/f6_held_carry_" + ulid(1700001003000L)
+test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes expired grants, keeps O(1) per-session lookup, and retains exhausted one-use until end_session" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_held_carry_" + ulid(1700001003000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -371,14 +373,12 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
     Lease::{
       vault: "v", item: "i", cross_ws: "", cross_owner: "", scope_name: if once { "once" } else { "chat" },
       session: sess, mode: "env", hosts: empty_imm_strings(), signer: "alice", device: dev_a, sign_key: key_a,
-      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L,
+      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
     }
   }
   let put_mem = fn(a : VaultActor, id : String, sess : String, exp : Int64, once : Bool, uses : Int) -> Unit {
     let k = held_key("w", id)
-    let entries = a.held.lock()
-    entries.set(k, Held::Granted(mk_lease(sess, once), exp, uses))
-    a.held.unlock()
+    a.held.with_lock(fn(entries) { entries.set(k, Held::Granted(mk_lease(sess, once), exp, uses)) })
     a.index_held_grant(k, sess)
   }
 
@@ -410,8 +410,9 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
   db.close()
 }
 
-test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_in_db recover scoped/unscoped saves via REBOX_READY_SQL PK plan and discard stale boxes" {
-  let dir = "/tmp/f6_rebox_carry_" + ulid(1700001004000L)
+test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_in_db recover scoped/unscoped saves via REBOX_READY_SQL PK plan and discard stale boxes" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_rebox_carry_" + ulid(1700001004000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -425,7 +426,7 @@ test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_i
     ("v", base_codec::json_int(1)), ("ws", text("w")), ("device", text(dev_a)),
     ("box", text(box_pub)), ("at", base_codec::json_int64(1000L)),
   ]), station_vault::TAG_BOX)
-  let _ = f6_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w',?1,?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
+  let _ = f6_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
 
   let put_save = fn(id : String, status : String) -> Unit {
     let body = base_codec::json_obj([
@@ -485,9 +486,7 @@ test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_i
   debug_assert(told == ["r_a", "r_z"], "reconciled in sorted order: r_a then r_z")
 
   // Stale box & unsaved entry for r_gone were discarded.
-  let entries = actor.held.lock()
-  let stale_box_kept = entries.contains(held_key("w", "r_gone"))
-  actor.held.unlock()
+  let stale_box_kept = actor.held.with_lock(fn(entries) { entries.contains(held_key("w", "r_gone")) })
   debug_assert(!stale_box_kept, "stale box for decided r_gone discarded")
 
   // Decrypt r_a sealed payload to prove end-to-end sealing worked!
@@ -499,8 +498,9 @@ test "parity(vault-reboxed-bounded): Secrets.carry and reconcile_carried_saves_i
   db.close()
 }
 
-test "parity(vault-once-handover): previousGone barrier waits on channel, unlocks on mark_previous_gone, and claim_plain_checked enforces single spend" {
-  let dir = "/tmp/f6_once_unit_" + ulid(1700001005000L)
+test "parity(vault-once-handover): previousGone barrier waits on channel, unlocks on mark_previous_gone, and claim_plain_checked enforces single spend" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_once_unit_" + ulid(1700001005000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -546,8 +546,9 @@ test "parity(vault-keeper): RunGrant incoming validation, scrubber raw+base64 re
   debug_assert(nul_boundary_error("echo hi\x00", empty_env).is_some(), "NUL in command refused")
 }
 
-test "parity(vault-elsewhere): locked claim_locked preserves runOn across approve and Secrets.carry, and cross-workspace request_locked persists runOn" {
-  let dir = "/tmp/f6_locked_runon_" + ulid(1700001006000L)
+test "parity(vault-elsewhere): locked claim_locked preserves runOn across approve and Secrets.carry, and cross-workspace request_locked persists runOn" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_locked_runon_" + ulid(1700001006000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -618,8 +619,9 @@ test "parity(vault-elsewhere): locked claim_locked preserves runOn across approv
   db.close()
 }
 
-test "parity(vault-box-version-race): recover_legacy_signer strictly rejects empty, null, or non-string sourceWs on local legacy grants" {
-  let dir = "/tmp/f6_strict_srcws_" + ulid(1700001007000L)
+test "parity(vault-box-version-race): recover_legacy_signer strictly rejects empty, null, or non-string sourceWs on local legacy grants" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_strict_srcws_" + ulid(1700001007000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -670,8 +672,9 @@ test "parity(vault-box-version-race): recover_legacy_signer strictly rejects emp
   db.close()
 }
 
-test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error and late-written request never drop carried in-memory secrets or retry queue" {
-  let dir = "/tmp/f6_late_retry_" + ulid(1700001008000L)
+test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error and late-written request never drop carried in-memory secrets or retry queue" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_late_retry_" + ulid(1700001008000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -685,7 +688,7 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
     ("v", base_codec::json_int(1)), ("ws", text("w")), ("device", text(dev_a)),
     ("box", text(box_pub)), ("at", base_codec::json_int64(1000L)),
   ]), station_vault::TAG_BOX)
-  let _ = f6_ok(db.run("INSERT INTO vault_boxes(ws,device,body) VALUES('w',?1,?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
+  let _ = f6_ok(db.run("INSERT INTO vault_box_signers(ws,device,signer,body) VALUES('w',?,json_extract(?2, '$.sig.key'),?2)", [text(dev_a), text(base_codec::json_stringify(cert))]), "ins box")
   let lock_fn = fn(ws : String) -> Option[lock::LockState] { if ws == "w" { Some(lock_state) } else { None } }
 
   // 1) Late-write handover order: carry_json runs FIRST (even with previous_gone=true!) BEFORE request row is written,
@@ -699,9 +702,7 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   ])
   actor.carry_json(late_carry, lock_fn, 1000L)
   // Staged secret & retry queue MUST still be retained!
-  let staged_check = actor.unsaved.lock()
-  let still_staged = staged_check.contains(unsaved_key("", "r_late"))
-  actor.unsaved.unlock()
+  let still_staged = actor.unsaved.with_lock(fn(staged_check) { staged_check.contains(unsaved_key("", "r_late")) })
   debug_assert(still_staged, "late-written unscoped carried save was NOT prematurely dropped")
 
   // Now write the pending request row and seal via boxed_in_db!
@@ -748,25 +749,23 @@ test "parity(vault-reboxed-bounded & vault-boxed-bounded): transient SQL error a
   let mut retry_callbacks = 0
   let count_auto = actor2.reconcile_carried_saves_with_retry(db, lock_fn, fn(attempt : Int) -> Unit {
     retry_callbacks += 1
-    let still_in_queue = actor2.handover.carried_saves.lock().contains("r_retry")
-    actor2.handover.carried_saves.unlock()
+    let still_in_queue = actor2.handover.carried_saves.with_lock(fn(entries) { entries.contains("r_retry") })
     debug_assert(still_in_queue, "r_retry retained in carried_saves retry queue after SQL error")
-    let still_box = actor2.held.lock().contains(held_key("w", "r_retry"))
-    actor2.held.unlock()
+    let still_box = actor2.held.with_lock(fn(entries) { entries.contains(held_key("w", "r_retry")) })
     debug_assert(still_box, "Pending box retained after transient SQL error")
     if attempt == 1 {
       let _ = f6_ok(db.exec("DROP TRIGGER f6_transient_fail;"), "drop trigger before retry")
     }
   })
   debug_assert(retry_callbacks == 1 && count_auto == 1, "automatic retry reconciled r_retry on retry 1")
-  let queue_after = actor2.handover.carried_saves.lock().length()
-  actor2.handover.carried_saves.unlock()
+  let queue_after = actor2.handover.carried_saves.with_lock(fn(entries) { entries.length() })
   debug_assert(queue_after == 0, "carried_saves queue drained after automatic retry")
   db.close()
 }
 
-test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preserves max(uses) on once grant and list_locked uses O(1) per-session index" {
-  let dir = "/tmp/f6_repeat_list_" + ulid(1700001009000L)
+test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preserves max(uses) on once grant and list_locked uses O(1) per-session index" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/f6_repeat_list_" + ulid(1700001009000L)
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = f6_setup_vault_db(db_path)
@@ -827,10 +826,9 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
       vault: vault_id, item: item_id, cross_ws: "", cross_owner: "", scope_name: "hour",
       session: "other-sess-" + i.to_string(), mode: "env", hosts: empty_imm_strings(),
       signer: "alice", device: dev_a, sign_key: key_a, filename: "", secret: "x", username: "",
-      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L,
+      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L, mine_end: 0L, amend_at: 0L,
     }
-    actor.held.lock().set(ok_key, Held::Granted(other_lease, now_sec + 3600L, 0))
-    actor.held.unlock()
+    actor.held.with_lock(fn(entries) { entries.set(ok_key, Held::Granted(other_lease, now_sec + 3600L, 0)) })
     actor.index_held_grant(ok_key, "other-sess-" + i.to_string())
   }
   let listed_raw = f6_ok(list_locked(actor, caller, "w", "", now_sec, lock_state), "list_locked")
@@ -901,9 +899,10 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
   db.close()
 }
 
-test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_carried_saves_in_db is O(1) vm_steps across 40/400 decided rows with zero SCAN" {
+test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_carried_saves_in_db is O(1) vm_steps across 40/400 decided rows with zero SCAN" (w : World) {
+  station_sys::set_world(w)
   let measure = fn(decided_count : Int) -> Int {
-    let dir = "/tmp/f6_rebox_o1_" + decided_count.to_string() + "_" + ulid(1700001012000L)
+    let dir = station_sys::tmpdir() + "/f6_rebox_o1_" + decided_count.to_string() + "_" + ulid(1700001012000L)
     let _ = station_sys::mkdir_p(dir)
     let db_path = dir + "/stillfail.db"
     let db = f6_setup_vault_db(db_path)
@@ -944,9 +943,7 @@ test "parity(vault-reboxed-bounded): unscoped late-written save in reconcile_car
     db.set_query_observer(None)
     debug_assert(n == 0, "unwritten late save not reconciled yet")
     debug_assert(!saw_requests_scan, "zero unscoped vault_requests WHERE id= table scan")
-    let staged = actor.unsaved.lock()
-    let kept = staged.contains(unsaved_key("", "r_unwritten_late"))
-    actor.unsaved.unlock()
+    let kept = actor.unsaved.with_lock(fn(staged) { staged.contains(unsaved_key("", "r_unwritten_late")) })
     debug_assert(kept, "unwritten late save retained in memory")
     db.close()
     steps

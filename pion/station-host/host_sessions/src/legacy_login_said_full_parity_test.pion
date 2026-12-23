@@ -38,7 +38,8 @@ fn lls_rm(dir : String) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback" {
+test "parity(legacy-login-startup & lookup & trigger & build): bounded install, PK lookup vs LIKE, nested trigger matrix, and rollback" (w : World) {
+  station_sys::set_world(w)
   // 1. Startup 63 vs 64 threshold: <64 builds entries_login_cards; >=64 defers native index and installs login_card_meta
   for n_rows in [63, 64] {
     let dir = lls_tmp("login-st-" + n_rows.to_string())
@@ -135,7 +136,8 @@ test "parity(legacy-login-startup & lookup & trigger & build): bounded install, 
   }
 }
 
-test "parity(legacy-said-startup & build & write-bounded): 63 vs 64 startup, recursive_triggers ON/OFF nested replacements, and >64 dirty write bounds" {
+test "parity(legacy-said-startup & build & write-bounded): 63 vs 64 startup, recursive_triggers ON/OFF nested replacements, and >64 dirty write bounds" (w : World) {
+  station_sys::set_world(w)
   // 1. Startup 63 vs 64 threshold
   for n_rows in [63, 64] {
     let dir = lls_tmp("said-st-" + n_rows.to_string())

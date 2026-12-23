@@ -9,57 +9,6 @@ import "vault"
 //   POST /vault/described  (secrets.ts `described`)
 //   POST /vault/removed    (secrets.ts `removed`)
 
-fn close_vault_card_in_tx(tx : sql_db::Db, now_ms : Int64, session : String, req_id : String, outcome_status : String) -> Result[Unit, GrantError] {
-  let rows = match tx.all(
-    "SELECT e.thread, e.n, e.card FROM entries e JOIN thread_sessions m ON m.thread=e.thread WHERE m.session=?1 AND e.kind='message' AND e.card IS NOT NULL AND (json_extract(e.card,'$.vault.id')=?2 OR json_extract(e.card,'$.vault.request')=?2)",
-    [text(session), text(req_id)],
-  ) {
-    Ok(rs) => rs
-    Err(_) => return Err(Storage)
-  }
-  for r in rows {
-    let tid = match r.get("thread") {
-      Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
-      _ => continue
-    }
-    let n = match r.get("n") {
-      Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
-      _ => continue
-    }
-    match tx.run(
-      "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'',?3)",
-      [base_codec::json_int64(tid), base_codec::json_int64(n), base_codec::json_int64(now_ms)],
-    ) {
-      Ok(_) => ()
-      Err(_) => return Err(Storage)
-    }
-    match base_codec::json_parse(row_text(r, "card")) {
-      Ok(Obj(cfs)) => {
-        let card_copy : Array[(String, base_codec::Json)] = []
-        for kv in cfs { card_copy.push(kv) }
-        match base_codec::json_get(base_codec::json_obj(card_copy), "vault") {
-          Some(Obj(vfs)) => {
-            let vcopy : Array[(String, base_codec::Json)] = []
-            for kv in vfs { vcopy.push(kv) }
-            base_codec::json_obj_set(vcopy, "outcome", base_codec::json_obj([("status", text(outcome_status))]))
-            base_codec::json_obj_set(card_copy, "vault", base_codec::json_obj(vcopy))
-            match tx.run(
-              "UPDATE entries SET card=?1 WHERE thread=?2 AND n=?3",
-              [text(base_codec::json_stringify(base_codec::json_obj(card_copy))), base_codec::json_int64(tid), base_codec::json_int64(n)],
-            ) {
-              Ok(_) => ()
-              Err(_) => return Err(Storage)
-            }
-          }
-          _ => ()
-        }
-      }
-      _ => ()
-    }
-  }
-  Ok(())
-}
-
 fn json_with_vault(r : base_codec::Json, vault_id : String) -> base_codec::Json {
   match r {
     Obj(fs) => {
@@ -170,6 +119,7 @@ pub fn VaultActor::settle_locked_save(
                       fixed_sec: 0L,
                       mine_rev: -1L,
                       mine_end: 0L,
+                      amend_at: 0L,
                     }
                     built_lease = Some((lease, checked.expires_sec))
                   }
@@ -190,7 +140,7 @@ pub fn VaultActor::settle_locked_save(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+      enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, req_id, session, base_codec::json_obj([("status", text("granted"))]))?
       Ok((iid, built_lease))
     }, storage)?
     match maybe_lease {
@@ -259,7 +209,7 @@ pub fn VaultActor::settle_locked_describe(
       Ok(1) => ()
       _ => return Err(Storage)
     }
-    close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+    enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, req_id, session, base_codec::json_obj([("status", text("granted"))]))?
     Ok("{\"ok\":true}")
   }, storage)
   db.close()
@@ -331,7 +281,7 @@ pub fn VaultActor::settle_locked_remove(
         Ok(1) => ()
         _ => return Err(Storage)
       }
-      close_vault_card_in_tx(tx, now * 1000L, session, req_id, "granted")?
+      enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, req_id, session, base_codec::json_obj([("status", text("granted"))]))?
       Ok((vid, iid))
     }, storage)?
     let prefix = ws + ":"

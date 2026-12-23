@@ -1,0 +1,114 @@
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn rwx_row(kind : String, id : String, body : base_codec::Json, at : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("kind", base_codec::json_str(kind)), ("scope", base_codec::json_str("team")), ("id", base_codec::json_str(id)),
+    ("rank", base_codec::json_str("a")), ("body", body), ("updatedAt", base_codec::json_int(at)),
+  ])
+}
+
+/// A value of 远程's records: one folder and its bookmark titled `title`, last changed at `at` (which no page shows).
+fn rwx_value(title : String, at : Int, viewer : String) -> base_codec::Json {
+  let target = base_codec::json_obj([("kind", base_codec::json_str("terminal")), ("station", base_codec::json_str("st")), ("cwd", base_codec::json_str("~"))])
+  base_codec::json_obj([
+    ("viewer", base_codec::json_str(viewer)),
+    ("rows", base_codec::json_arr([
+      rwx_row("remote_folder", "f", base_codec::json_obj([("name", base_codec::json_str("F"))]), at),
+      rwx_row("remote_item", "i", base_codec::json_obj([("folderId", base_codec::json_str("f")), ("title", base_codec::json_str(title)), ("target", target)]), at),
+    ])),
+  ])
+}
+
+/// The frames `fs` said of subscription `id`: each typed one as its bookmark's title (`!` where its viewer is `v2`), `whole`
+/// for one said as JSON.
+fn rwx_frames(fs : Array[core_bus::CoreBusFrame], id : Int64, whole : base_codec::Json) -> String {
+  let out = StringBuilder::new()
+  for f in fs {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WsRecords(v)) => {
+        if v.folders.length() != 1 || v.items.length() != 1 || v.folders[0].name != "F" { panic("rows") }
+        let v2 = core_bus::bus_json_equal(v.head, core_bus::from_base(base_codec::json_obj([("viewer", base_codec::json_str("v2"))])))
+        if !v2 && !core_bus::bus_json_equal(v.head, core_bus::from_base(base_codec::json_obj([("viewer", base_codec::json_str("v1"))]))) { panic("head") }
+        out.write_string(v.items[0].title + (if v2 { "!" } else { "" }))
+      }
+      core_bus::CoreFrameKind::Value(_, v) => {
+        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        out.write_string("whole")
+      }
+      core_bus::CoreFrameKind::Typed(_, _) => panic("another typed view")
+      _ => out.write_string("other")
+    }
+  }
+  out.to_string()
+}
+
+test "runtime: 远程's records go whole and typed, nothing where only what no page shows changed, other kinds as JSON" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let now = [rwx_value("t1", 1, "v1")]
+  sess.core.router.set_topic_evaluator(fn(id, topic) {
+    if topic.name == "wsRecords" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+  })
+  let ask = fn(id : Int, kinds : String) {
+    pion_rt_test_emitted_clear()
+    send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"wsRecords\",\"workspace\":\"" + IT_WS1 + "\",\"kinds\":\"" + kinds + "\"},\"keyed\":true}")
+    let _ = drain_and_emit(sess)
+  }
+  let refresh = fn(v : base_codec::Json) {
+    now[0] = v
+    pion_rt_test_emitted_clear()
+    emit_topic_refresh(sess, "wsRecords")
+    rtc_frames()
+  }
+  let typed = fn(v : base_codec::Json) { rwx_frames(refresh(v), 43L, v) }
+  let _ = core_bus::enable(typed=true)
+  let remote = now[0]
+  now[0] = base_codec::json_obj([("rows", base_codec::json_arr([
+    rwx_row("station_folder", "sf", base_codec::json_obj([("name", base_codec::json_str("GPU"))]), 1),
+  ]))])
+  ask(45, "station_folder,station_item")
+  let mut station_seen = false
+  for f in rtc_frames() {
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(45L, core_bus::TypedView::StationRecords(v)) => station_seen = v.folders.length() == 1 && v.folders[0].name == "GPU"
+      _ => ()
+    }
+  }
+  if !station_seen { panic("station folders not delivered") }
+  send(h, sess, "{\"id\":45,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  now[0] = remote
+  ask(43, "remote_folder,remote_item")
+  if rwx_frames(rtc_frames(), 43L, now[0]) != "t1" || sess.router_typed.views.length() != 1 { panic("first value: " + emitted_text()) }
+  if typed(rwx_value("t1", 1, "v1")) != "" { panic("unchanged") }
+  if typed(rwx_value("t1", 2, "v1")) != "" { panic("updatedAt changed alone") }
+  if typed(rwx_value("t2", 2, "v1")) != "t2" { panic("title changed") }
+  if typed(rwx_value("t2", 2, "v2")) != "t2!" { panic("viewer changed") }
+  // (another kind asked: its values go as JSON, nothing of them held here)
+  ask(44, "other_kind")
+  if rwx_frames(rtc_frames(), 44L, now[0]) != "whole" || sess.router_typed.views.length() != 1 { panic("other kinds: " + emitted_text()) }
+  let t3 = rwx_value("t3", 2, "v2")
+  let fs = refresh(t3)
+  let other = rwx_frames(fs, 44L, t3)
+  if rwx_frames(fs, 43L, t3) != "t3!" || (other != "whole" && other != "other") || sess.router_typed.views.length() != 1 { panic("other kinds refreshed: " + other) }
+  send(h, sess, "{\"id\":44,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  let _ = core_bus::enable(typed=false)
+  if typed(rwx_value("t4", 2, "v2")) != "whole" || sess.router_typed.views.length() != 0 { panic("typed off") }
+  let _ = core_bus::enable(typed=true)
+  if typed(rwx_value("t5", 2, "v1")) != "t5" || sess.router_typed.views.length() != 1 { panic("typed on") }
+  send(h, sess, "{\"id\":43,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  if sess.router_typed.views.length() != 0 { panic("unsubscribe") }
+  ask(43, "remote_folder,remote_item")
+  if rwx_frames(rtc_frames(), 43L, now[0]) != "t5" || sess.router_typed.views.length() != 1 { panic("resubscribe") }
+  sess.core.router.switch_db(sess.core.db)
+  if sess.router_typed.views.length() != 0 { panic("switch db") }
+  if typed(rwx_value("refill", 2, "v1")) != "refill" || sess.router_typed.views.length() != 1 { panic("refill") }
+  core_bus::disable()
+  let _ = refresh(rwx_value("t6", 2, "v1"))
+  if emitted("\"rows\":[") != 1 || emitted("\"t6\"") != 1 || sess.router_typed.views.length() != 0 { panic("bus off: " + emitted_text()) }
+}

@@ -1,5 +1,6 @@
 // the Rust station's store/tests.rs ported (same names, same checks), and what else the write side promises: cards closed
 // and withdrawn, turns, jobs, bindings and usage.
+import { withoutSidebarProjection } from "./legacy-message-fixture.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,13 +9,10 @@ import { constants, DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdDecompressSync } from "node:zlib";
 import {
-  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LATEST_DECISIONS, LATEST_DECISIONS_SCOPED_NO_TIME, LEGACY_LATEST_DECISIONS, LEGACY_LATEST_DECISIONS_SCOPED, LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
-  MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, decisionScopedWithSession, newMessage,
+  ANY_RUNNING, AUTO, type AuthorKind, CARD_BEFORE, CLOSED_CARD_AFTER_POSTS, CLOSED_THREAD_SINCE, DELIVERY_INSERT_IF_ABSENT, DELIVERY_INSERT_IF_MEMBER, type EntryRow, HEARD_IN, IN_USE_SESSION_PATHS, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, type JobRow, LIVE_SESSIONS, LOGIN_CARDS, MODELS_USED_BY,
+  MANUAL, MEMBER_JOIN_IF_NEEDED, MESSAGE_COUNT, type NewMessage, OPTIONS_BEFORE, PEOPLE_SAID_AFTER, POST_AFTER_FIRST, POST_AFTER_INDEXED, POST_BLOCKS_READY, ROUTER_WORKSPACE_MISMATCH, RUNNING_SESSIONS, SAID_SINCE, SCHEMA_VERSION, SESSION_JOBS, SESSION_OF_RUNTIME, SESSION_THREAD_BY_ID, STATS_OF, Store, type StoreChange, THREAD_INSERT_IF_ABSENT, UNREAD_COUNT, newMessage,
 } from "../src/store/store.ts";
 import { addClientColumn, addListState, firstDelivery, MERGED, SCHEMA } from "../src/store/schema.ts";
-import { ARCHIVE_POLICY, LEGACY_ARCHIVE_POLICY, installArchivePolicyIndex } from "../src/store/archive-policy-index.ts";
-import { installDecisionTimeIndex } from "../src/store/legacy-decision-time.ts";
-import { LEGACY_LAST_DECISION_REPAIR, installDecisionSessionIndex } from "../src/store/legacy-decision-session.ts";
 import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-edits-build.ts";
 import { installLegacySaid, LEGACY_SAID_BOUNDARY_TAIL, LEGACY_SAID_DRAIN, LEGACY_SAID_DRAIN_THREAD,
   LEGACY_SAID_HEAD_FIRST, LEGACY_SAID_HEAD_TAIL, LEGACY_SAID_NEEDS_DRAIN } from "../src/store/legacy-said-build.ts";
@@ -67,7 +65,7 @@ import { CARRIED_SAVE_PENDING, Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { enableSandboxIndex, runnerChoiceFromKeys, RUNNER_SESSION_CANDIDATES, RUNNER_TAKEUP_NAMES, RUNNER_TAKEUP_SESSIONS, SANDBOX_DIRTY_BATCH, SANDBOX_PRUNE_FIRST, SANDBOX_PRUNE_NEXT, SANDBOX_SCAN_FIRST,
   SANDBOX_SCAN_NEXT, SANDBOX_SESSION } from "./reference/backfill/sandbox-index.ts";
-import { installSessionDirectories, sessionDirectoryCandidate, sessionDirectoryChoice, SESSION_DIR_ARGUMENTS, SESSION_DIR_DIRTY, SESSION_DIR_FIRST, SESSION_DIR_INITIAL, SESSION_DIR_LIVE_FEW, SESSION_DIR_LIVE_MANY, SESSION_DIR_NEXT } from "./reference/backfill/session-directory.ts";
+import { installSessionDirectories, sessionDirectoryCandidate, sessionDirectoryChoice, SESSION_DIR_ARGUMENTS, SESSION_DIR_DIRTY, SESSION_DIR_FIRST, SESSION_DIR_INITIAL, SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1, SESSION_DIR_LIVE_FEW, SESSION_DIR_LIVE_MANY, SESSION_DIR_NEXT } from "./reference/backfill/session-directory.ts";
 import { installChatShareIndex, SHARE_DIRTY, SHARE_DUE, SHARE_FIRST, SHARE_LAPSED_WORKSPACE, SHARE_LIVE, SHARE_NEXT, SHARE_NEXT_TIME } from "./reference/backfill/chat-share-index.ts";
 import { installProcessJobs, PROCESS_JOBS, PROCESS_JOB_CONFLICT, PROCESS_JOB_END, PROCESS_JOB_FIRST, PROCESS_JOB_NEXT, PROCESS_JOB_NULL_ID } from "./reference/backfill/process-jobs.ts";
 
@@ -216,6 +214,11 @@ function assertSessionDirectoryPlans() {
   assert.match(plan(SESSION_DIR_LIVE_FEW), /SCAN sessions USING INDEX sessions_live/);
   assert.match(SESSION_DIR_LIVE_FEW, /LIMIT 32$/);
   assert.match(plan(SESSION_DIR_INITIAL, "/", "0"), /SEARCH session_dir_rows USING COVERING INDEX session_dir_root .*root>\?/);
+  for (const sql of [SESSION_DIR_PREFIXES, SESSION_DIR_PREFIXES_D1]) {
+    const prefixes = plan(sql, 18);
+    assert.match(prefixes, /SEARCH session_dir_rows USING COVERING INDEX session_dir_root .*root>\?/);
+    assert.doesNotMatch(prefixes, /SCAN (session_dir_rows|sessions)\b|TEMP B-TREE/);
+  }
   const argumentsPlan = plan(SESSION_DIR_ARGUMENTS, '["/a"]', "/home", '["a"]');
   assert.match(argumentsPlan, /SEARCH d USING COVERING INDEX session_dir_root .*root=\?/);
   assert.match(argumentsPlan, /SEARCH s USING INDEX sqlite_autoindex_sessions_1 .*key=\?/);
@@ -425,6 +428,42 @@ test("a write waits its turn while another of the station's writers writes, not 
   other.close();
 });
 
+test("a message's deferred files are told after the message is committed, once, and not at all when the message rolls back", () => {
+  const path = join(tempdir(), "deferred.db");
+  const store = open(path);
+  session(store, "k");
+  const thread = store.openThread("chat", "CHAT", "1.0", null, null).id;
+  const files = [{ id: "F1", name: "a.png", size: 3, url: "https://files.example/a.png" }];
+  // (another connection reads what is committed: a listener told inside the transaction sees none of it)
+  const reader = new DatabaseSync(path, { readOnly: true });
+  const committed = () => Number(reader.prepare("SELECT count(*) AS n FROM deferred_files WHERE thread = ?").get(thread)!.n);
+  const seen: number[] = [];
+  const stop = store.subscribe((c) => {
+    if (c.type === "thread" && c.id === thread) seen.push(committed());
+  });
+  const [n, fresh] = store.insertMessage(newMessage(thread, "1.1", "person", "u", "see"), undefined, undefined, files);
+  assert.equal(fresh, true);
+  assert.deepEqual(store.deferredFiles(thread, [n]).get(n)?.map((f) => f.name), ["a.png"], "recorded with the message");
+  assert.ok(seen.length > 0 && seen.every((c) => c === 1), `every change is told once it is committed: ${seen}`);
+  // the message already there (a redelivery) is the same message: its files are not recorded twice
+  const before = seen.length;
+  store.insertMessage(newMessage(thread, "1.1", "person", "u", "see"), undefined, undefined, files);
+  assert.equal(committed(), 1);
+  assert.equal(seen.length, before, "nothing is told of what did not change");
+  // a message that rolls back after its files were written (the second file's row fails, as a full disk or a busy
+  // database in a handover would, as a trigger says it) leaves no file, and tells nothing of it
+  seen.length = 0;
+  const db = (store as unknown as { db: { exec(sql: string): void } }).db;
+  db.exec("CREATE TEMP TRIGGER deferred_boom AFTER INSERT ON main.deferred_files WHEN NEW.file_id = 'F3' BEGIN SELECT RAISE(ABORT, 'no'); END");
+  const two = [{ id: "F2", name: "b.png", size: 3, url: "https://files.example/b.png" }, { id: "F3", name: "c.png", size: 3, url: "https://files.example/c.png" }];
+  assert.throws(() => store.insertMessage(newMessage(thread, "1.2", "person", "u", "again"), undefined, undefined, two), /no/);
+  assert.equal(committed(), 1, "no file of the rolled back message, though the first of its files was written");
+  assert.deepEqual(seen.filter((c) => c !== 1), [], "nothing told of it either");
+  assert.equal(store.messageNumberAt(thread, "1.2"), null);
+  stop();
+  reader.close();
+});
+
 test("a database of another schema version is refused", () => {
   const path = join(tempdir(), "ember.db");
   const db = new DatabaseSync(path);
@@ -471,6 +510,26 @@ test("a database from before the index on turns gets it as it is opened", () => 
   // Each session's turns are found by it (sessionStats), not by reading every turn.
   const plan = db.prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM turns WHERE session_key = ?").all("k") as { detail: string }[];
   assert.ok(plan.some((p) => p.detail.includes("turns_by_session")), JSON.stringify(plan));
+  db.close();
+});
+
+test("a notice finds the last turn with a thread on new and upgraded stores", () => {
+  const path = join(tempdir(), "notice.db");
+  open(path).close();
+  const before = new DatabaseSync(path);
+  before.exec(`
+    DROP INDEX turns_by_session_thread;
+    INSERT INTO turns(id, session_key, kind, started_at, thread)
+      VALUES ('a', 'k', 'run', 1, 99), ('b', 'k', 'run', 1, 42), ('c', 'k', 'run', 2, NULL);
+  `);
+  before.close();
+  open(path).close();
+  const db = new DatabaseSync(path, { readOnly: true });
+  const sql = "SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1";
+  const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all("k").map((row) => row.detail).join(" | ");
+  assert.ok(plan.includes("SEARCH turns USING INDEX turns_by_session_thread (session_key=?)"), plan);
+  assert.doesNotMatch(plan, /SCAN|TEMP B-TREE/);
+  assert.equal(db.prepare(sql).get("k")?.thread, 42);
   db.close();
 });
 
@@ -899,6 +958,7 @@ test("letters from before they were marked are marked as the column comes, by th
   store.close();
   // As a station from before letters left it (from before the lists' kept state too, whose trigger reads the column).
   const db = new DatabaseSync(path);
+  withoutSidebarProjection(db);
   db.exec("DROP TRIGGER said_state_before_insert; DROP TRIGGER said_state_before_delete; DROP TRIGGER said_state_before_update; DROP TABLE said_state_guard");
   db.exec("DROP TRIGGER thread_state_add; DROP TRIGGER thread_state_drop; DROP TRIGGER session_first_add; DROP TRIGGER session_first_drop");
   db.exec("DROP TABLE thread_state; DROP TABLE thread_people; DROP TABLE session_first");
@@ -1106,6 +1166,66 @@ test("a session's own chat is archived with it, a chat of its own alone; anythin
   store.setArchived("b", true, AUTO);
   say(store, other.id, "2.5", "agent", "b", "news");
   assert.deepEqual([row().archivedAt, store.getSession("b")!.archivedAt], [null, null]);
+});
+
+test("a store kept with the archive review's tables opens as it is: none of them made, read, written or dropped", () => {
+  // A v13 store from before the review went: its four tables, their lookups and the triggers on them, with rows.
+  const path = join(tempdir(), "s.db");
+  Store.open(path).close();
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE archive_suggestions (thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE archive_policy (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL, ws TEXT);
+    CREATE TABLE archive_verdicts (thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL);
+    CREATE TABLE decision_checks (id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL);
+    CREATE INDEX decision_checks_lately ON decision_checks (created_at, session);
+    CREATE INDEX decision_checks_session ON decision_checks (session, id);
+    CREATE INDEX archive_policy_by_ws ON archive_policy (ws);
+    CREATE TABLE legacy_decision_time (id INTEGER PRIMARY KEY, created_at INTEGER NOT NULL, session TEXT NOT NULL);
+    CREATE TRIGGER legacy_decision_time_insert AFTER INSERT ON decision_checks BEGIN
+      INSERT INTO legacy_decision_time (id, created_at, session) VALUES (NEW.id, NEW.created_at, NEW.session); END;
+    INSERT INTO archive_suggestions VALUES (1, 2, 3);
+    INSERT INTO archive_policy (at, policy, author, summary, ws) VALUES (1, '{}', '{}', '', NULL);
+    INSERT INTO archive_verdicts VALUES (1, 2, 3, '{}');
+    INSERT INTO decision_checks (session, created_at, result) VALUES ('a', 1, '{}');`);
+  const tables = (db = old) => (db.prepare(`SELECT type, name FROM sqlite_master WHERE name LIKE 'archive_%' OR name LIKE '%decision%'
+    ORDER BY type, name`).all() as { type: string; name: string }[]).map((r) => `${r.type} ${r.name}`);
+  const before = tables();
+  const version = (old.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  const schema = (old.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version;
+  old.close();
+  const store = Store.open(path);
+  try {
+    session(store, "a");
+    const thread = store.openThread("chat", "CHAT", "1.0", null, null).id;
+    say(store, thread, "1.1", "person", "a@x", "hi");
+  } finally { store.close(); }
+  const after = new DatabaseSync(path);
+  try {
+    assert.deepEqual(tables(after), before);
+    assert.equal((after.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, version);
+    assert.equal((after.prepare("PRAGMA schema_version").get() as { schema_version: number }).schema_version, schema, "nothing made or dropped as it opened");
+    for (const table of ["archive_suggestions", "archive_policy", "archive_verdicts", "decision_checks", "legacy_decision_time"]) {
+      assert.equal((after.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 1, table);
+    }
+  } finally { after.close(); }
+});
+
+test("a new database has the current columns and usage defaults before upgrades", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(SCHEMA);
+  db.exec(`SELECT told_notes, ws, came_from, began_on, cloud_evicted_at FROM sessions;
+           SELECT session FROM session_read_back;
+           SELECT cloud_evicted_at FROM threads;
+           SELECT profile, person, thread FROM turns;
+           SELECT counter_cutoff, counter_anchor, speed FROM usage_files;
+           SELECT opener_title, led FROM opened_chats;
+           INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output)
+           VALUES ('u', 1, 's', 'claude', 0, 0, 0, 0, 0)`);
+  assert.deepEqual(
+    { ...db.prepare("SELECT rollup_counted, gen_ms, gen_output FROM usage").get() },
+    { rollup_counted: 0, gen_ms: 0, gen_output: 0 },
+  );
 });
 
 test("a database made before archiving gains its columns and each session's first chat is its own", () => {
@@ -1638,21 +1758,15 @@ test("jobs: a session's detail as a device asks it lists its latest and those st
   }
 });
 
-test("what is written of a chat beside what is said in it is told as written: archive review, shares, chats opened from it", () => {
+test("what is written of a chat beside what is said in it is told as written: shares, chats opened from it", () => {
   const store = memory();
   session(store, "a");
   const h = heard(store);
-  store.suggestArchive("a", 7, 12);
-  store.setArchiveVerdict("a", 7, 12, { picked: "archive" });
-  store.clearArchiveSuggestion("a", 7);
   store.setChatShare("a", [{ workspace: "w2", name: "Two" }], true, "a@x");
   store.insertOpened({ childStation: "", child: "b", parentStation: "", parent: "a", key: "k", title: "子对话", link: null, openerTitle: null, led: true });
   h.stop();
   const marks = h.changes.filter((c) => c.type === "chatMark").map(({ type: _, ...m }: any) => m);
   assert.deepEqual(marks.map((m: any) => m.opened ? { ...m, opened: { ...m.opened, createdAt: 0 } } : m), [
-    { thread: 7, session: "a", archive: { suggested: 12 } },
-    { thread: 7, session: "a", archive: { verdict: { picked: "archive" } } },
-    { thread: 7, session: "a", archive: { suggested: null } },
     { thread: null, session: "a", share: { to: [{ workspace: "w2", name: "Two" }], write: true } },
     { thread: null, session: "a", opened: { childStation: "", child: "b", parent: "a", title: "子对话", openerTitle: null, createdAt: 0 } },
   ]);
@@ -1766,8 +1880,34 @@ test("usage: the sessions at work are found by when their turns ended, once each
   store.startTurn("t3", "b", "input");
   store.endTurn("t3", "completed", null, null, null);
   store.startTurn("t4", "b", "job");
+  store.setRunning("a", true);
+  store.setRunning("b", true);
   assert.deepEqual(store.usageActiveSessions(0).sort(), ["a", "b"]);
   assert.deepEqual(store.usageActiveSessions(Number.MAX_SAFE_INTEGER).sort(), ["a", "b"], "running ones whenever");
+});
+
+test("usage: a turn left open by a session no longer running is not read again, unless it began since", () => {
+  const store = memory();
+  const since = 1_000_000;
+  const open = (key: string, startedAt: number, running: boolean) => {
+    session(store, key);
+    store.startTurn(`t-${key}`, key, "input");
+    store.db.prepare("UPDATE turns SET started_at = ? WHERE id = ?").run(startedAt, `t-${key}`);
+    store.setRunning(key, running);
+  };
+  // Left open by a crash or an older station, its session stopped (or archived) long ago.
+  for (let i = 0; i < 200; i++) open(`zombie-${i}`, since - 86_400_000 - i, false);
+  // Running for days, still running.
+  open("long-1", since - 3 * 86_400_000, true);
+  open("long-2", since - 1, true);
+  // Begun since, not yet marked running.
+  open("fresh", since, false);
+  // Ended since.
+  session(store, "ended");
+  store.startTurn("t-ended", "ended", "input");
+  store.endTurn("t-ended", "completed", null, null, null);
+  store.db.prepare("UPDATE turns SET started_at = ?, ended_at = ? WHERE id = 't-ended'").run(since - 86_400_000, since + 5);
+  assert.deepEqual(store.usageActiveSessions(since).sort(), ["ended", "fresh", "long-1", "long-2"]);
 });
 
 test("what the station asks again and again is planned by an index, never a scan of what grows with time", () => {
@@ -1887,7 +2027,7 @@ test("what the station asks again and again is planned by an index, never a scan
   // turn, job or entry, never.
   const planned: [string, unknown[]][] = [
     [read.ORIGINAL_RUNTIME, ["a"]],
-    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [IN_USE_SESSION_PATHS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a"]],
+    [ACTIVE_SESSIONS, [0]], [LIVE_SESSIONS, []], [ANY_RUNNING, []], [RUNNING_SESSIONS, []], [IN_USE_SESSION_PATHS, []], [JOBS_RUNNING, []], [JOBS_UP, []], [JOB_AT_PORT, [5100]], [SESSION_JOBS, ["a", 100]],
     [HAS_SESSION_ACTIVE_WATCH, ["a"]], [RUNNING_WAIT_JOBS, ["a"]], [SESSION_THREAD_BY_ID, [1, "a"]],
     [LATEST_THREAD_ATTEMPT, ["a"]], [LATEST_THREAD_SCOPE, ["a"]],
     [THREAD_INSERT_IF_ABSENT, ["slack", "C", "1", null, null, 1, null]],
@@ -1901,7 +2041,7 @@ test("what the station asks again and again is planned by an index, never a scan
     [SESSION_UP_JOBS_END, ["a"]],
     [SESSION_UP_JOBS_FIRST, ["a", "100", 64]], [SESSION_UP_JOBS_NEXT, ["a", "1", "100", 64]],
     [WIDGET_SOURCE_POSITIONS_FIRST, [1, "100", 64]], [WIDGET_SOURCE_POSITIONS_NEXT, [1, "1", "100", 64]],
-    [LATEST_DECISIONS, [0]], [ARCHIVE_POLICY, ["ws"]], [CLOSED_THREAD_SINCE, [1, 0]], [LOGIN_CARDS, ["%l1%"]], [CARD_BEFORE, [1, 9]], [OPTIONS_BEFORE, [1, 9]],
+    [CLOSED_THREAD_SINCE, [1, 0]], [LOGIN_CARDS, ["%l1%"]], [CARD_BEFORE, [1, 9]], [OPTIONS_BEFORE, [1, 9]],
     [TURNS_FROM, ["a", 0]], [TURNS_BETWEEN, ["a", 0, 9]], [TAKEN_SINCE, ["a", "chat", 0]], [SESSION_OF_RUNTIME, ["claude", "r1"]], [SAID_SINCE, [1, 0]],
     [HEARD_IN, ["a", 1]], [MODELS_USED_BY, ["a@x", 0]], [REMOTE_RUNS_OF, ["ws", 0, 100, 480]], [REMOTE_RUNS_ALL, [0, 100, 480]],
     [HISTORY_DAYS, ["ws", 0n, 100n, 480n]], [HISTORY_AFTER, ["ws", 100n]], [HISTORY_TOTAL, ["ws"]],
@@ -1984,52 +2124,6 @@ test("what the station asks again and again is planned by an index, never a scan
   assert.ok(plans.get(OPTIONS_BEFORE)!.some((d) => d.includes("entries_options")), plans.get(OPTIONS_BEFORE)!.join(" | "));
   assert.ok(plans.get(SAID_SINCE)!.some((d) => d.includes("entries_people_since (thread=? AND at>?)")), plans.get(SAID_SINCE)!.join(" | "));
   assert.ok(plans.get(CLOSED_THREAD_SINCE)!.some((d) => d.includes("closed_cards_thread_at (thread=? AND at>?)")), plans.get(CLOSED_THREAD_SINCE)!.join(" | "));
-  // Each session's latest check of the last days: from the index of their times alone.
-  assert.ok(plans.get(LATEST_DECISIONS)!.some((d) => d.includes("COVERING INDEX decision_checks_lately")), plans.get(LATEST_DECISIONS)!.join(" | "));
-  // An old store's ready branch also reads times and sessions from a covering index; the small workspace path seeks
-  // its sessions and their checks. The no-time fallback uses those same seeks if a time index disappears.
-  const decisionOld = memory();
-  decisionOld.db.exec("CREATE INDEX decision_checks_at ON decision_checks(created_at)");
-  const putDecision = decisionOld.db.prepare("INSERT INTO decision_checks(session,created_at,result) VALUES('old',1,'{}')");
-  for (let n = 0; n < 64; n++) putDecision.run();
-  decisionOld.db.exec("DROP INDEX decision_checks_lately");
-  installDecisionTimeIndex(decisionOld.db);
-  for (const [sql, args] of [[LEGACY_LATEST_DECISIONS, [0]], [LEGACY_LATEST_DECISIONS_SCOPED, [0, "ws", 0]],
-    [LEGACY_LATEST_DECISIONS_SCOPED_FALLBACK, [0, "ws", 1]]] as [string, unknown[]][]) {
-    const oldPlan = (decisionOld.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as never[])) as { detail: string }[]).map((r) => r.detail);
-    assert.ok(oldPlan.some((d) => d.includes("COVERING INDEX legacy_decision_time_at (created_at>?)")), oldPlan.join(" | "));
-    if (sql === LEGACY_LATEST_DECISIONS_SCOPED) {
-      assert.ok(oldPlan.some((d) => d.includes("sessions_by_connect") && d.includes("connect=?") && d.includes("ws=?")), oldPlan.join(" | "));
-      assert.ok(oldPlan.some((d) => d.includes("decision_checks_session") && d.includes("session=?")), oldPlan.join(" | "));
-    }
-  }
-  const noTimePlan = (decisionOld.db.prepare(`EXPLAIN QUERY PLAN ${LATEST_DECISIONS_SCOPED_NO_TIME}`).all(0, "ws", 0) as { detail: string }[]).map((r) => r.detail);
-  assert.ok(noTimePlan.some((d) => d.includes("sessions_by_connect") && d.includes("connect=?") && d.includes("ws=?")), noTimePlan.join(" | "));
-  assert.ok(noTimePlan.some((d) => d.includes("decision_checks_session") && d.includes("session=?")), noTimePlan.join(" | "));
-  const decisionRepair = memory();
-  const putRepair = decisionRepair.db.prepare("INSERT INTO decision_checks(session,created_at,result) VALUES('old',1,'{}')");
-  for (let n = 0; n < 64; n++) putRepair.run();
-  decisionRepair.db.exec("DROP INDEX decision_checks_session");
-  installDecisionSessionIndex(decisionRepair.db);
-  decisionRepair.db.exec("DROP INDEX legacy_decision_session_by_session");
-  installDecisionSessionIndex(decisionRepair.db);
-  const repairLast = (decisionRepair.db.prepare(`EXPLAIN QUERY PLAN ${LEGACY_LAST_DECISION_REPAIR}`).all("old") as { detail: string }[]).map((r) => r.detail);
-  assert.ok(repairLast.some((d) => d.includes("legacy_decision_session_repair_by_session") && d.includes("session=?")), repairLast.join(" | "));
-  assert.ok(repairLast.some((d) => d.includes("INTEGER PRIMARY KEY (rowid=?)")), repairLast.join(" | "));
-  const repairScope = (decisionRepair.db.prepare(`EXPLAIN QUERY PLAN ${decisionScopedWithSession(false, false, "repair")}`)
-    .all(0, "ws", 0) as { detail: string }[]).map((r) => r.detail);
-  assert.ok(repairScope.some((d) => d.includes("legacy_decision_session_repair_by_session") && d.includes("session=?")), repairScope.join(" | "));
-  // Current policy: seek this workspace's most recent change. An old store keeps the original scan only until its
-  // background lookup is prepared; its ready branch must seek the workspace, then the chosen row by primary key.
-  assert.ok(plans.get(ARCHIVE_POLICY)!.some((d) => d.includes("archive_policy_by_ws (ws=?)")), plans.get(ARCHIVE_POLICY)!.join(" | "));
-  const policyOld = memory();
-  policyOld.db.exec("DROP INDEX archive_policy_by_ws");
-  const putPolicy = policyOld.db.prepare("INSERT INTO archive_policy(at,policy,author,summary,ws) VALUES(0,'{}','{}','','ws')");
-  for (let n=0;n<64;n++) putPolicy.run();
-  installArchivePolicyIndex(policyOld.db);
-  const oldPolicyPlan = (policyOld.db.prepare(`EXPLAIN QUERY PLAN ${LEGACY_ARCHIVE_POLICY}`).all("ws") as { detail: string }[]).map((r) => r.detail);
-  assert.ok(oldPolicyPlan.some((d) => d.includes("archive_policy_lookup_ws (ws=?)")), oldPolicyPlan.join(" | "));
-  assert.ok(oldPolicyPlan.some((d) => d.includes("INTEGER PRIMARY KEY (rowid=?)")), oldPolicyPlan.join(" | "));
   // The turns the usage counter reads at each part of a transcript: those of its calls' time alone.
   assert.ok(plans.get(TURNS_BETWEEN)!.some((d) => d.includes("turns_by_session (session_key=? AND started_at>? AND started_at<?)")), plans.get(TURNS_BETWEEN)!.join(" | "));
   assert.ok(plans.get(TAKEN_SINCE)!.some((d) => d.includes("deliveries_taken (session=? AND delivered_at>?)")), plans.get(TAKEN_SINCE)!.join(" | "));
@@ -2501,9 +2595,15 @@ const endsRow = (id: string, state: string, endedAt: number | null) => ({
 
 test("jobsEnds reads state and endedAt from job_ends alone, by its key, leaving the caller's ids as they were", () => {
   const store = memory();
-  const plan = (store.db.prepare(`EXPLAIN QUERY PLAN ${JOBS_ENDS}`).all('["j1"]') as { detail: string }[]).map((r) => r.detail).join(" | ");
-  assert.match(plan, /SEARCH job_ends USING PRIMARY KEY \(id=\?\)/);
-  assert.doesNotMatch(plan, /SCAN (jobs|job_ends)\b/);
+  for (const [sql, key] of [
+    [JOBS_ENDS, "SEARCH job_ends USING PRIMARY KEY (id=?)"],
+    // jobs has a rowid, so SQLite names the index that backs its TEXT PRIMARY KEY.
+    [JOBS_ENDS_BEFORE_BACKFILL, "SEARCH jobs USING INDEX sqlite_autoindex_jobs_1 (id=?)"],
+  ] as const) {
+    const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all('["j1"]').map((r) => r.detail).join(" | ");
+    assert.ok(plan.includes(key), plan);
+    assert.doesNotMatch(plan, /LIST SUBQUERY|TEMP B-TREE|SCAN (jobs|job_ends)\b/);
+  }
 
   assert.deepEqual(store.jobsEnds([]), {});
   store.insertJob(endsRow("run1", "running", null));
@@ -2555,4 +2655,170 @@ test("unreadCount and messageCount use covering index entries_said and skip lett
   assert.equal(store.unreadCount("me@x", thread.id), 2, "skips the viewer's own, edits, and letters");
   assert.equal(store.unreadCount("me@x", thread.id), oldUnreadMe, "matches the previous unreadCount query on the same data");
   assert.equal(store.unreadCount("you@x", thread.id), 2);
+
+  // Unread count is capped at 100 while messageCount continues returning the true total.
+  for (let i = 0; i < 120; i++) say(store, thread.id, `10.${i}`, "agent", "a", `bulk ${i}`);
+  assert.equal(store.unreadCount("me@x", thread.id), 100, "unreadCount caps at 100");
+  assert.equal(store.messageCount(thread.id), 123, "messageCount remains uncapped");
+});
+
+test("a context rotated to go on afresh keeps read_back beside its row until its next conversation, a clear none", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  assert.equal(store.getSession("a")!.readBack, undefined, "a conversation: nothing to read back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.getSession("a")!.readBack, true, "rotated afresh: kept for the process after");
+  store.setRuntimeSessionId("a", "r2");
+  assert.equal(store.getSession("a")!.readBack, undefined, "the next conversation lets it go");
+  store.setRuntimeSessionId("a", null, true);
+  store.setRuntimeSessionId("a", null);
+  assert.equal(store.getSession("a")!.readBack, undefined, "a clear reads nothing back");
+  store.setRuntimeSessionId("a", null, true);
+  assert.equal(store.sessionsOf(["a"])[0]!.readBack, true, "read in a batch too");
+  store.deleteSession("a");
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM session_read_back").get() as { n: number }).n, 0, "gone with its session");
+});
+
+test("a rotation whose read-back cannot be kept is rolled back whole, told nothing, and goes through once it can", () => {
+  const store = memory();
+  session(store, "a");
+  store.setRuntimeSessionId("a", "r1");
+  store.db.prepare("INSERT INTO session_compactions (session, times) VALUES ('a', '[1]')").run();
+  store.db.prepare("UPDATE sessions SET compactions = 1 WHERE key = 'a'").run();
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  const told: unknown[] = [];
+  const stop = store.subscribe((c) => told.push(c));
+  assert.throws(() => store.setRuntimeSessionId("a", null, true), /injected/);
+  const row = () => store.db.prepare("SELECT runtime_session_id AS id, compactions FROM sessions WHERE key = 'a'").get() as { id: string | null; compactions: number | null };
+  const times = () => store.db.prepare("SELECT COUNT(*) AS n FROM session_compactions WHERE session = 'a'").get() as { n: number };
+  assert.deepEqual({ ...row() }, { id: "r1", compactions: 1 }, "its old context as it was");
+  assert.equal(times().n, 1, "its compaction times kept");
+  assert.equal(store.getSession("a")!.readBack, undefined);
+  assert.deepEqual(told, [], "nothing told");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.setRuntimeSessionId("a", null, true);
+  stop();
+  assert.deepEqual({ ...row() }, { id: null, compactions: null }, "rotated once it can");
+  assert.equal(times().n, 0);
+  assert.equal(store.getSession("a")!.readBack, true, "and reads its work back");
+  assert.ok(told.length > 0, "told as it went through");
+});
+
+test("a rotation inside a transaction its caller holds is a savepoint of it: a failed one rolls back alone", () => {
+  const store = memory();
+  session(store, "a");
+  session(store, "b");
+  store.setRuntimeSessionId("a", "r1");
+  store.setRuntimeSessionId("b", "r2");
+  const id = (key: string) => (store.db.prepare("SELECT runtime_session_id AS id FROM sessions WHERE key = ?").get(key) as { id: string | null }).id;
+  store.db.exec("BEGIN");
+  store.setRuntimeSessionId("a", null, true);
+  assert.ok(store.db.isTransaction, "the caller's transaction still open");
+  store.db.exec("CREATE TRIGGER no_read_back BEFORE INSERT ON session_read_back BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  assert.throws(() => store.setRuntimeSessionId("b", null, true), /injected/);
+  assert.ok(store.db.isTransaction, "and still open after one that failed");
+  assert.equal(id("b"), "r2", "the failed one rolled back to its savepoint");
+  assert.equal(id("a"), null, "what the caller did before it kept");
+  store.db.exec("DROP TRIGGER no_read_back");
+  store.db.exec("COMMIT");
+  assert.equal(id("a"), null);
+  assert.equal(store.getSession("a")!.readBack, true);
+  assert.equal(id("b"), "r2");
+  assert.equal(store.getSession("b")!.readBack, undefined);
+});
+
+test("a database from before session_read_back gains it on open, its sessions never widened", () => {
+  const path = join(tempdir(), "before-read-back.db");
+  const db = new DatabaseSync(path);
+  const side = "CREATE TABLE IF NOT EXISTS session_read_back (session TEXT PRIMARY KEY) WITHOUT ROWID;";
+  assert.ok(SCHEMA.includes(side));
+  db.exec(SCHEMA.replace(side, ""));
+  db.exec("PRAGMA user_version = 13");
+  const colsOf = (d: DatabaseSync) => (d.prepare("SELECT name FROM pragma_table_info('sessions')").all() as { name: string }[]).map((r) => r.name);
+  const before = colsOf(db);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get(), undefined);
+  db.close();
+  const store = Store.open(path, null);
+  store.close();
+  const again = new DatabaseSync(path);
+  const made = again.prepare("SELECT 1 FROM sqlite_master WHERE name = 'session_read_back'").get();
+  const after = colsOf(again);
+  again.close();
+  assert.ok(made, "the side table is made");
+  assert.deepEqual(after, before, "sessions keeps its columns");
+});
+
+test("opening a store builds notice and unpriced indexes through row 64 and skips them at 65", () => {
+  for (const count of [64, 65]) {
+    const path = join(tempdir(), "bounded-" + count + ".db");
+    const seed = open(path);
+    seed.db.exec("DROP INDEX turns_by_session_thread; DROP INDEX session_usage_unpriced");
+    const turn = seed.db.prepare("INSERT INTO turns(id, session_key, kind, started_at, thread) VALUES (?, 'k', 'run', ?, ?)");
+    const usage = seed.db.prepare("INSERT INTO session_usage(session, usage) VALUES (?, ?)");
+    for (let i = 1; i <= count; i++) {
+      turn.run(String(i), i, i === count ? null : i);
+      usage.run(String(i), JSON.stringify({ unpricedCalls: i === count ? 1 : 0 }));
+    }
+    seed.close();
+
+    const store = open(path);
+    try {
+      const index = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?");
+      for (const name of ["turns_by_session_thread", "session_usage_unpriced"]) {
+        assert.equal(index.get(name) !== undefined, count === 64, name);
+      }
+      assert.equal(store.hasUnpricedUsageIndex(), count === 64);
+      assert.deepEqual(store.unpricedUsageSessions(), [String(count)]);
+      const route = store.db.prepare("SELECT thread FROM turns WHERE session_key=? AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1");
+      assert.equal(route.get("k")?.thread, count - 1);
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test("opening a store builds sessions_archived_key through row 64 and skips it at 65", () => {
+  for (const count of [64, 65]) {
+    const path = join(tempdir(), "bounded-archived-key-" + count + ".db");
+    const seed = open(path);
+    seed.db.exec("DROP INDEX sessions_archived_key");
+    const ins = seed.db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at) VALUES (?, 'c', 'thread', 'claude', 'cc', '/w', ?, ?, ?, ?)");
+    for (let i = 1; i <= count; i++) {
+      ins.run(`s-${i}`, `t-${i}`, i, i, i === count ? i : null);
+    }
+    seed.close();
+
+    const store = open(path);
+    try {
+      const has = store.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'sessions_archived_key'").get() !== undefined;
+      assert.equal(has, count === 64, `count=${count}`);
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test("unpriced pages seek past 64 examined summaries even when none match", (t) => {
+  const path = join(tempdir(), "usage-pages.db");
+  const seed = open(path);
+  seed.db.exec("DROP INDEX session_usage_unpriced");
+  const insert = seed.db.prepare("INSERT INTO session_usage VALUES (?, ?)");
+  for (let i = 0; i < 140; i++) {
+    insert.run(String(100 + i), i === 3 ? "bad" : JSON.stringify({ unpricedCalls: Number(i === 64 || i === 139) }));
+  }
+  seed.close();
+  const store = open(path);
+  t.after(() => store.close());
+  assert.equal(store.hasUnpricedUsageIndex(), false);
+  const prepare = t.mock.method(store.db, "prepare");
+  assert.deepEqual(store.unpricedUsageSessionsPage(""), { keys: [], next: "163" });
+  assert.deepEqual(store.unpricedUsageSessionsPage("163"), { keys: ["164"], next: "227" });
+  assert.deepEqual(store.unpricedUsageSessionsPage("227"), { keys: ["239"], next: null });
+  assert.deepEqual(store.unpricedUsageSessions(), ["164", "239"]);
+  const sql = prepare.mock.calls.find(({ arguments: [query] }) => query.includes("FROM session_usage"))?.arguments[0];
+  prepare.mock.restore();
+  assert.ok(sql);
+  const plan = store.db.prepare("EXPLAIN QUERY PLAN " + sql).all("", 64);
+  assert.match(String(plan[0]?.detail), /SEARCH session_usage USING .* \(session>\?\)/);
 });

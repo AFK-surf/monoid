@@ -2,9 +2,10 @@
 // a write a few lines here, every one of them read off the operation's own params (`client/core-ts/src/ops.ts`), so
 // what is shown is what is sent. A write whose params ask something else (a secret, a field this cannot say before the
 // station does, a value of another shape) is no write here: it goes as every other operation does. Each operation of
-// `ops.ts` is classed in `pion/client-core/write-classes.json`, held by `scripts/check-structure.mjs`.
+// `ops.ts` is classed in `pion/client-core/scripts/write-classes.json`, held by `scripts/check-structure.mjs`.
 
 import "base_codec"
+import "i18n"
 import "present"
 
 /// Where in what a station says what a write sets is: in its overview, a field of it (`Root("search")`), an item of one
@@ -51,6 +52,25 @@ let PUT_HAS : Int = 3
 /// The station says a list of objects whose `path`s are these, in this order.
 let PUT_PATHS : Int = 4
 
+/// The station says the thing under way: its field (`state`) as the value's own (`updating`). Till then the thing is
+/// shown as the value says, what it said of the run before (how far, its words, why it failed: `PUT_BEGUN_CLEARS`)
+/// taken out; once it says so, as it says it (its own progress shown).
+let PUT_BEGUN : Int = 5
+
+/// The station says no item of that `id` in its list (the item deleted): till then the item is shown as none, wherever
+/// its list is read. Its one field is `PUT_ITEM_GONE`, written into no object.
+let PUT_REMOVED : Int = 6
+
+/// `PUT_REMOVED`'s one field: no field of any object a station says.
+let PUT_ITEM_GONE : String = "\u{4}removed"
+
+/// The station says a list of objects with no item whose `id` is this string (the field's name after `PUT_HAS_AT` names
+/// it, so two taken out of one list are each a field of their own): till then the list is shown without it.
+let PUT_OMIT_ID : Int = 7
+
+/// What a thing said of its run before, never shown beside a run begun here.
+let PUT_BEGUN_CLEARS : Array[String] = ["percent", "progress", "message"]
+
 /// Between a list's field and the string `PUT_HAS` asks it to have.
 let PUT_HAS_AT : String = "\u{3}"
 
@@ -70,7 +90,8 @@ struct PutPlan {
   sets : Array[PutSet]
 }
 
-/// Whether `profile.put` asks only what is shown at once: its name (a string) or whether it is on (true or false).
+/// Whether `profile.put` asks only what is shown whatever is shown of its profile: its name (a string) or whether it is
+/// on (true or false). Its run settings are shown only as `put_profile_sets` reads them of the profile shown.
 pub fn is_profile_put_shown(name : String, params : base_codec::Json) -> Bool {
   if name != "profile.put" {
     return false
@@ -94,6 +115,92 @@ pub fn is_profile_put_shown(name : String, params : base_codec::Json) -> Bool {
     }
     _ => false
   }
+}
+
+/// Whether `v` is a whole number above none (as a station takes a count or a context: `Number.isInteger(v) && v > 0`).
+fn put_count(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Num(n, _) => n >= 1.0 && n <= 9007199254740991.0 && n == n.floor()
+    _ => false
+  }
+}
+
+/// Match the station's profile default. Only profiles that include Claude require 100K.
+fn put_context(cur : base_codec::Json, v : base_codec::Json) -> Bool {
+  let mut least = 32000.0
+  for rt in present::cj_arr(cur,"runtimes") {
+    if rt is base_codec::Json::Str("claude") { least = 100000.0 }
+  }
+  match v {
+    base_codec::Json::Num(n, _) => n >= least && n <= 2147483647.0 && n == n.floor()
+    _ => false
+  }
+}
+
+/// Whether profile `cur` has field `f` as true or false (its station says it of this kind of profile).
+fn put_has_bool(cur : base_codec::Json, f : String) -> Bool {
+  match present::cj_get(cur, f) {
+    Some(base_codec::Json::Bool(_)) => true
+    _ => false
+  }
+}
+
+/// Whether profile `cur` is a copy of another station's (`sharedFrom`, or shared with this one): its station keeps of
+/// it only the run settings a pool lets it (`accounts/index.ts` `putPoolLocalSettings`).
+fn put_profile_copy(cur : base_codec::Json) -> Bool {
+  let shared = match present::cj_get(cur, "sharedFrom") {
+    None | Some(base_codec::Json::Null) => false
+    _ => true
+  }
+  shared || present::cj_text(present::cj_at(cur, "share"), "role") == Some("user")
+}
+
+/// What `profile.put` of `input` sets of profile `cur` (as shown now), as its station's overview says it after
+/// (`accounts/index.ts` `put` and its view): none where it asks anything else, or anything its station would say
+/// otherwise than asked. A count of sessions given (or taken off) takes its new-account protection off too.
+fn put_profile_sets(input : base_codec::Json, cur : base_codec::Json) -> Option[Array[PutSet]] {
+  let fs = match input {
+    base_codec::Json::Obj(fs) if fs.length() > 0 => fs
+    _ => return None
+  }
+  let copy = present::cj_is_obj(cur) && put_profile_copy(cur)
+  let at_once = fn(f : String) -> Bool { present::cj_is_obj(cur) && put_has_bool(cur, f) }
+  let max_given = present::cj_get(input, "maxConcurrentSessions").is_some()
+  let out : Array[PutSet] = []
+  for f in fs {
+    match (f.0, f.1) {
+      ("name", base_codec::Json::Str(s)) if s.length() > 0 => out.push(put_set("name", f.1))
+      ("enabled", base_codec::Json::Bool(_)) => out.push(put_set("enabled", f.1))
+      // (said only where its station offers it: `fast` null where the profile cannot run fast)
+      ("fast", base_codec::Json::Bool(_)) if !copy && at_once("fast") => out.push(put_set("fast", f.1))
+      ("backgroundOnMessage", base_codec::Json::Bool(_)) if at_once("backgroundOnMessage") => out.push(put_set("backgroundOnMessage", f.1))
+      (k, base_codec::Json::Bool(_)) if (k == "claudeArtifacts" || k == "directQuota") && !copy && at_once(k) => out.push(put_set(k, f.1))
+      // (a context said only where its runtimes take one; none asked said as 0, the model's whole window)
+      ("contextDefault", v) if present::cj_is_obj(cur) && present::cj_get(cur, "contextDefault") is Some(base_codec::Json::Num(_, _)) =>
+      match v {
+        base_codec::Json::Num(_, _) if put_context(cur,v) => out.push(put_set("contextDefault", v))
+        base_codec::Json::Null if !copy => out.push(put_set("contextDefault", base_codec::json_int(0)))
+        _ => return None
+      }
+      ("maxConcurrentSessions", v) if present::cj_is_obj(cur) =>
+      match v {
+        base_codec::Json::Num(_, _) if put_count(v) => out.push(put_set("maxConcurrentSessions", v))
+        base_codec::Json::Null if !copy => out.push(PutSet::{ field: "maxConcurrentSessions", value: base_codec::Json::Null, how: PUT_GONE })
+        _ => return None
+      }
+      // (off, its station says none; on, only beside a count it keeps and given none now)
+      ("newAccountProtection", base_codec::Json::Bool(false)) if present::cj_is_obj(cur) && !copy => ()
+      ("newAccountProtection", base_codec::Json::Bool(true)) if present::cj_is_obj(cur) && !copy && !max_given && put_count(present::cj_at(cur, "maxConcurrentSessions")) =>
+      out.push(put_set("newAccountProtection", base_codec::json_bool(true)))
+      _ => return None
+    }
+  }
+  match present::cj_get(input, "newAccountProtection") {
+    Some(base_codec::Json::Bool(false)) => out.push(PutSet::{ field: "newAccountProtection", value: base_codec::Json::Null, how: PUT_GONE })
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => if max_given && !copy { out.push(PutSet::{ field: "newAccountProtection", value: base_codec::Json::Null, how: PUT_GONE }) }
+  }
+  Some(out)
 }
 
 /// Whether objects `xs` have one whose `id` is `id`.
@@ -162,7 +269,8 @@ fn put_root(name : String, params : base_codec::Json, fields : Array[(String, St
 let PUT_OPS : Array[String] = [
   "profile.put", "profile.share", "connect.put", "runtime.setEnabled", "search.setPersonal", "diagnostics.setLogs",
   "autoChats.save", "archiving.save", "context.setAfresh", "network.setCongestion", "software.channel", "software.auto",
-  "automaticDecisions.save", "slack.identity", "profile.addModel", "drive.setRoots", "skill.share",
+  "slack.identity", "profile.addModel", "drive.setRoots", "skill.share", "profile.delete", "connect.delete", "slack.dropApp",
+  "memory.delete", "telegram.unbind", "mcpServers.save",
 ]
 
 /// Field `f` of a thing, given the strings `PUT_HAS` asks it to have, each apart: `models` and `gpt-x` make
@@ -190,18 +298,228 @@ fn put_share_plan(at : PutAt, params : base_codec::Json, shown : (PutAt) -> base
       if present::cj_text(share, "role") != Some("host") || present::cj_true(share, "allowAuto") {
         return None
       }
-      // (each a station's id, each once: a list of anything else is the station's to read)
-      let names : Array[base_codec::Json] = []
-      for x in allow {
-        match x {
-          base_codec::Json::Str(n) if n.length() > 0 => if !put_names(names, n) { names.push(base_codec::json_str(n)) }
-          _ => return None
-        }
+      let names = match put_station_names(allow) {
+        Some(ns) => ns
+        None => return None
       }
-      Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(names), how: PUT_SET }] })
+      match present::cj_get(params, "among") {
+        None => Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(names), how: PUT_SET }] })
+        // (chosen among some stations, as its station takes it, `share/index.ts` `allowAmong`: those it had but them,
+        // itself, and those of them asked; only of a list of its own it had)
+        Some(base_codec::Json::Arr(among_xs)) => {
+          let among = match put_station_names(among_xs) {
+            Some(ns) => ns
+            None => return None
+          }
+          let before = match present::cj_get(share, "allow") {
+            Some(base_codec::Json::Arr(xs)) => xs
+            _ => return None
+          }
+          let me = match present::cj_text(share, "host") {
+            Some(h) if h.length() > 0 => h
+            _ =>
+            match present::cj_text(params, "station") {
+              Some(st) if st.index_of("/") >= 0 => st.slice(st.index_of("/") + 1, st.length())
+              Some(st) if st.length() > 0 => st
+              _ => return None
+            }
+          }
+          let next : Array[base_codec::Json] = []
+          let add = fn(n : String) { if !put_names(next, n) { next.push(base_codec::json_str(n)) } }
+          for x in before {
+            match present::cj_text_of(x) {
+              Some(n) if !put_names(among, n) => add(n)
+              _ => ()
+            }
+          }
+          add(me)
+          for x in among {
+            match present::cj_text_of(x) {
+              Some(n) if put_names(names, n) => add(n)
+              _ => ()
+            }
+          }
+          Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(next), how: PUT_SET }] })
+        }
+        _ => None
+      }
     }
     _ => None
   }
+}
+
+/// Strings each a station's id, each once: none where one is anything else (the station's to read).
+fn put_station_names(xs : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  let names : Array[base_codec::Json] = []
+  for x in xs {
+    match x {
+      base_codec::Json::Str(n) if n.length() > 0 => if !put_names(names, n) { names.push(base_codec::json_str(n)) }
+      _ => return None
+    }
+  }
+  Some(names)
+}
+
+/// The operations a write here may be begun by (`write-classes.json`'s `overlay`, each `TrackInFlight` on `doing`): a
+/// run on the station (an install, an update, a removal) shown under way from the press, as its station shows it
+/// under way once it has begun (`cc_puts_begun.pion`). It goes as any write; only what is shown is of here.
+let BEGUN_OPS : Array[String] = ["software.update", "software.uninstall"]
+
+/// What a write of `BEGUN_OPS` shows under way of its station's overview at once: the software item it names, where it
+/// is shown and not under way yet (one under way is the station's to refuse). `lang` says a removal's words, as its
+/// station says them.
+fn begun_plan(name : String, params : base_codec::Json, lang : String, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
+  if !BEGUN_OPS.contains(name) {
+    return None
+  }
+  let id = match present::cj_text(params, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => return None
+  }
+  let at = PutAt::Item("updates", id)
+  let item = shown(at)
+  if !present::cj_is_obj(item) || present::cj_text(item, "state") == Some("updating") {
+    return None
+  }
+  // (a removal says so as its station does, `station.updates.uninstalling`; an install or update says its own words
+  // of none, `present_software`'s `updatingText`)
+  let fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str("updating"))]
+  if name == "software.uninstall" {
+    if !present::cj_true(item, "installed") {
+      return None
+    }
+    fields.push(("progress", base_codec::json_str(i18n::tr(lang, "station.updates.uninstalling"))))
+  }
+  Some(PutPlan::{ at, sets: [PutSet::{ field: "state", value: base_codec::json_obj(fields), how: PUT_BEGUN }] })
+}
+
+/// The item of its station's overview write `name` (of `PUT_OPS`) with `params` writes, whatever it shows of it: a write
+/// that shows nothing still goes behind the writes of that item on their way (`call_put`). None where it names none.
+fn put_op_target(name : String, params : base_codec::Json) -> Option[PutAt] {
+  let (list, key) = match name {
+    "profile.put" | "profile.delete" | "profile.share" | "profile.addModel" => ("profiles", "id")
+    "connect.put" | "connect.delete" | "telegram.unbind" => ("connects", "id")
+    "slack.dropApp" => ("slackApps", "appId")
+    "mcpServers.save" =>
+    return match put_mcp_one(params) {
+      Some(one) => Some(PutAt::Item("mcpServers", one.0))
+      None => None
+    }
+    "skill.share" =>
+    return match present::cj_text(params, "name") {
+      Some(n) if n.length() > 0 => Some(PutAt::Skill(n))
+      _ => None
+    }
+    // (a skill deleted whole goes behind its sharing on its way, one write of it at a time)
+    "memory.delete" =>
+    return match put_skill_path(params) {
+      Some(n) => Some(PutAt::Skill(n))
+      None => None
+    }
+    _ => return None
+  }
+  match present::cj_text(params, key) {
+    Some(id) if id.length() > 0 => Some(PutAt::Item(list, id))
+    _ => None
+  }
+}
+
+/// The skill `memory.delete`'s `path` names whole (`skills/<name>`): none where it names a file or a copy beside one.
+fn put_skill_path(params : base_codec::Json) -> Option[String] {
+  match present::cj_text(params, "path") {
+    Some(p) if p.starts_with("skills/") => {
+      let n = p.slice(7, p.length())
+      if n.length() == 0 || n.index_of("/") >= 0 || n.index_of("\\") >= 0 || n == "." || n == ".." { None } else { Some(n) }
+    }
+    _ => None
+  }
+}
+
+/// The one server `mcpServers.save` names and what it asks of it (its entry, or null to remove it): none where it names
+/// none or more than one.
+fn put_mcp_one(params : base_codec::Json) -> Option[(String, base_codec::Json)] {
+  match present::cj_get(params, "servers") {
+    Some(base_codec::Json::Obj(fs)) if fs.length() == 1 && fs[0].0.length() > 0 => Some(fs[0])
+    _ => None
+  }
+}
+
+/// A map of strings an MCP server says (`env`, `headers`, masked as its station shows them): none and empty the same.
+fn put_mcp_map_same(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
+  let of = fn(x : Option[base_codec::Json]) -> base_codec::Json {
+    match x {
+      Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => base_codec::Json::Obj(fs)
+      _ => base_codec::json_obj([])
+    }
+  }
+  put_eq(of(a), of(b))
+}
+
+/// What `mcpServers.save` of server `cur` (as shown) with `entry` sets: whether it is on and shared, where all else it
+/// asks is the server as its station shows it (`managed-mcp-config.ts` `mergeManagedMcpPatch`, `maskServerView`, masked
+/// values kept); none where it asks anything of its command, address or what it is given.
+fn put_mcp_flags(cur : base_codec::Json, entry : base_codec::Json) -> Option[Array[PutSet]] {
+  let remote = match present::cj_text(cur, "transport") {
+    Some("http") | Some("sse") => true
+    Some("stdio") => false
+    _ => return None
+  }
+  let allowed = if remote { ["type", "url", "headers", "enabled", "shared"] } else { ["command", "args", "env", "enabled", "shared"] }
+  if !put_only(entry, allowed) {
+    return None
+  }
+  // (of the kinds its station takes, `managed-mcp-config.ts` `checkServerEntry`: a map of strings, true or false)
+  for k in ["env", "headers"] {
+    match present::cj_get(entry, k) {
+      None => ()
+      Some(base_codec::Json::Obj(fs)) => {
+        for kv in fs {
+          if !(kv.1 is base_codec::Json::Str(_)) { return None }
+        }
+      }
+      _ => return None
+    }
+  }
+  for k in ["enabled", "shared"] {
+    match present::cj_get(entry, k) {
+      None | Some(base_codec::Json::Bool(_)) => ()
+      _ => return None
+    }
+  }
+  if remote {
+    if present::cj_text(entry, "type") != present::cj_text(cur, "transport") || present::cj_text(entry, "url") != present::cj_text(cur, "url") || !put_mcp_map_same(present::cj_get(entry, "headers"), present::cj_get(cur, "headers")) {
+      return None
+    }
+  } else {
+    let args = fn(x : base_codec::Json) -> base_codec::Json { base_codec::json_arr(present::cj_arr(x, "args")) }
+    match present::cj_get(entry, "command") {
+      Some(base_codec::Json::Str(c)) if Some(c) == present::cj_text(cur, "command") => ()
+      _ => return None
+    }
+    match present::cj_get(entry, "args") {
+      None | Some(base_codec::Json::Arr(_)) => ()
+      _ => return None
+    }
+    if !put_eq(args(entry), args(cur)) || !put_mcp_map_same(present::cj_get(entry, "env"), present::cj_get(cur, "env")) {
+      return None
+    }
+  }
+  let enabled = !(present::cj_get(entry, "enabled") is Some(base_codec::Json::Bool(false)))
+  let shared = present::cj_get(entry, "shared") is Some(base_codec::Json::Bool(true))
+  let sets = [put_set("enabled", base_codec::json_bool(enabled)), put_set("shared", base_codec::json_bool(shared))]
+  // (one turned off says so at once, as its station does; one turned on is connecting till its station says more)
+  if enabled != present::cj_true(cur, "enabled") {
+    sets.push(put_set("status", base_codec::json_str(if enabled { "connecting" } else { "disabled" })))
+  }
+  Some(sets)
+}
+
+/// An item of list `list` deleted, where it is shown (`PUT_REMOVED`): none where it is not, for its station to refuse.
+fn put_removed_plan(at : PutAt, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
+  if !present::cj_is_obj(shown(at)) {
+    return None
+  }
+  Some(PutPlan::{ at, sets: [PutSet::{ field: PUT_ITEM_GONE, value: base_codec::Json::Null, how: PUT_REMOVED }] })
 }
 
 /// What write `name` with `params` sets of its station's overview, where it is shown at once; `shown` reads a thing as
@@ -209,19 +527,41 @@ fn put_share_plan(at : PutAt, params : base_codec::Json, shown : (PutAt) -> base
 fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_codec::Json) -> Option[PutPlan] {
   match name {
     "profile.put" => {
-      if !is_profile_put_shown(name, params) {
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      let at = PutAt::Item("profiles", id)
+      // (its name or whether it is on: shown whatever is shown of it; a run setting only of the profile shown)
+      let cur = if is_profile_put_shown(name, params) { base_codec::Json::Null } else { shown(at) }
+      match put_profile_sets(present::cj_at(params, "input"), cur) {
+        Some(sets) => Some(PutPlan::{ at, sets })
+        None => None
+      }
+    }
+    // (a profile of the station's own deleted: one shown, neither a copy shared from another station nor one gone
+    // already; any other is the station's to refuse)
+    "profile.delete" => {
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      let at = PutAt::Item("profiles", id)
+      let cur = shown(at)
+      let copy = match present::cj_get(cur, "sharedFrom") {
+        None | Some(base_codec::Json::Null) => false
+        _ => true
+      }
+      if !present::cj_is_obj(cur) || copy || present::cj_text(present::cj_at(cur, "share"), "role") == Some("user") {
         return None
       }
-      match (present::cj_text(params, "id"), put_fields(present::cj_at(params, "input"), [("name", "s"), ("enabled", "b")])) {
-        (Some(id), Some(sets)) if id.length() > 0 => Some(PutPlan::{ at: PutAt::Item("profiles", id), sets })
-        _ => None
-      }
+      Some(PutPlan::{ at, sets: [PutSet::{ field: PUT_ITEM_GONE, value: base_codec::Json::Null, how: PUT_REMOVED }] })
     }
     "search.setPersonal" => put_root("search", params, [("personal", "b")], true)
     "diagnostics.setLogs" => put_root("diagnostics", params, [("logs", "b")], true)
     "autoChats.save" => put_root("autoChats", params, [("enabled", "b")], true)
-    "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n"), ("reviewed", "b")], true)
-    "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b")], false)
+    "archiving.save" => put_root("archiving", params, [("days", "n"), ("slackDays", "n")], true)
+    "context.setAfresh" => put_root("context", params, [("afreshWhenCold", "b"), ("afreshAbove", "n"), ("agyColdAfterHour", "b"), ("afreshAfterCompactions", "n")], false)
     "network.setCongestion" => put_root("network", params, [("congestion", "s")], true)
     "runtime.setEnabled" =>
     match (present::cj_text(params, "runtime"), present::cj_get(params, "enabled")) {
@@ -232,12 +572,105 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
     "connect.put" => {
       // (turning it on or off, whether it must be mentioned, its mode: what its overview says as asked; a token, a
       // binding, an owner, where it starts are the station's to say)
+      // (whether its new conversations show, `show` or none said as none: `connects.ts`; a Feishu connect's direct
+      // threads, where its overview says them)
       let input = present::cj_at(params, "input")
-      if !put_only(input, ["enabled", "requireMention", "mode"]) {
+      if !put_only(input, ["enabled", "requireMention", "mode", "defaultVisibility", "feishu"]) {
         return None
       }
-      match (present::cj_text(params, "id"), put_fields(input, [("enabled", "b"), ("requireMention", "b"), ("mode", "s")])) {
-        (Some(id), Some(sets)) if id.length() > 0 => Some(PutPlan::{ at: PutAt::Item("connects", id), sets })
+      let id = match present::cj_text(params, "id") {
+        Some(id) if id.length() > 0 => id
+        _ => return None
+      }
+      let at = PutAt::Item("connects", id)
+      let sets = match put_fields(input, [("enabled", "b"), ("requireMention", "b"), ("mode", "s")]) {
+        Some(sets) => sets
+        None => if put_only(input, ["defaultVisibility", "feishu"]) { [] } else { return None }
+      }
+      match present::cj_get(input, "defaultVisibility") {
+        None => ()
+        Some(base_codec::Json::Str(v)) if v == "hide" || v == "auto" => sets.push(put_set("defaultVisibility", base_codec::json_str(v)))
+        Some(base_codec::Json::Str("show")) | Some(base_codec::Json::Null) => sets.push(PutSet::{ field: "defaultVisibility", value: base_codec::Json::Null, how: PUT_GONE })
+        _ => return None
+      }
+      match present::cj_get(input, "feishu") {
+        None => ()
+        Some(f) =>
+        match (present::cj_get(f, "directThreads"), present::cj_get(present::cj_at(shown(at), "feishu"), "directThreads")) {
+          (Some(base_codec::Json::Bool(b)), Some(base_codec::Json::Bool(_))) if put_only(f, ["directThreads"]) => sets.push(put_set("feishu.directThreads", base_codec::json_bool(b)))
+          _ => return None
+        }
+      }
+      if sets.length() == 0 { None } else { Some(PutPlan::{ at, sets }) }
+    }
+    // (a connect deleted, a Slack app made here dropped: gone wherever their lists are read)
+    "connect.delete" =>
+    match present::cj_text(params, "id") {
+      Some(id) if id.length() > 0 => put_removed_plan(PutAt::Item("connects", id), shown)
+      _ => None
+    }
+    "slack.dropApp" =>
+    match present::cj_text(params, "appId") {
+      Some(id) if id.length() > 0 => put_removed_plan(PutAt::Item("slackApps", id), shown)
+      _ => None
+    }
+    // (a Telegram user unbound: taken off its connect's users)
+    "telegram.unbind" =>
+    match (present::cj_text(params, "id"), present::cj_text(params, "user")) {
+      (Some(id), Some(user)) if id.length() > 0 && user.length() > 0 => {
+        let at = PutAt::Item("connects", id)
+        let cur = shown(at)
+        let mut has = false
+        for u in present::cj_arr(present::cj_at(cur, "telegram"), "users") {
+          if present::cj_text(u, "id") == Some(user) {
+            has = true
+          }
+        }
+        if !has {
+          return None
+        }
+        Some(PutPlan::{ at, sets: [PutSet::{ field: put_has_field("telegram.users", user), value: base_codec::json_str(user), how: PUT_OMIT_ID }] })
+      }
+      _ => None
+    }
+    // (a team skill deleted whole, none given of its version: neither built in nor borrowed, each the station's to
+    // refuse; a copy beside one, or a file, deleted as any operation)
+    "memory.delete" => {
+      match present::cj_get(params, "baseHash") {
+        None | Some(base_codec::Json::Null) => ()
+        Some(base_codec::Json::Str(b)) if b.length() == 0 => ()
+        _ => return None
+      }
+      let n = match put_skill_path(params) {
+        Some(n) => n
+        None => return None
+      }
+      let at = PutAt::Skill(n)
+      let cur = shown(at)
+      let borrowed = present::cj_text(present::cj_at(cur, "share"), "role") == Some("user") || !(present::cj_at(cur, "sharedFrom") is base_codec::Json::Null)
+      if !present::cj_is_obj(cur) || present::cj_true(cur, "builtin") || borrowed {
+        return None
+      }
+      put_removed_plan(at, shown)
+    }
+    // (one MCP server turned on or off, shared or not, or removed: anything else asked of it is the station's to take)
+    "mcpServers.save" => {
+      let (n, entry) = match put_mcp_one(params) {
+        Some(one) => one
+        None => return None
+      }
+      let at = PutAt::Item("mcpServers", n)
+      let cur = shown(at)
+      if !present::cj_is_obj(cur) {
+        return None
+      }
+      match entry {
+        base_codec::Json::Null => put_removed_plan(at, shown)
+        base_codec::Json::Obj(_) =>
+        match put_mcp_flags(cur, entry) {
+          Some(sets) => Some(PutPlan::{ at, sets })
+          None => None
+        }
         _ => None
       }
     }
@@ -246,7 +679,7 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
         Some(id) if id.length() > 0 => id
         _ => return None
       }
-      if !put_only(params, ["station", "id", "on", "allow"]) {
+      if !put_only(params, ["station", "id", "on", "allow", "among"]) {
         return None
       }
       put_share_plan(PutAt::Item("profiles", id), params, shown)
@@ -272,33 +705,6 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
     match present::cj_get(params, "on") {
       Some(base_codec::Json::Bool(on)) => put_station_software("auto", "auto", base_codec::json_bool(on), shown)
       _ => None
-    }
-    // (its rule as asked, a model among those it offers where it is on: one of another is the station's to refuse)
-    "automaticDecisions.save" => {
-      let input = present::cj_at(params, "input")
-      if !put_only(input, ["completion"]) {
-        return None
-      }
-      let rule = present::cj_at(input, "completion")
-      if !put_only(rule, ["enabled", "model"]) {
-        return None
-      }
-      let at = PutAt::Root("automaticDecisions")
-      let on = match present::cj_get(rule, "enabled") {
-        Some(base_codec::Json::Bool(b)) => b
-        None => false
-        _ => return None
-      }
-      let model = match present::cj_get(rule, "model") {
-        Some(base_codec::Json::Str(m)) => base_codec::json_str(m)
-        None | Some(base_codec::Json::Null) => base_codec::Json::Null
-        _ => return None
-      }
-      let offered = present::cj_arr(shown(at), "models")
-      if on && !put_ids(offered, present::cj_text_of(model).unwrap_or("")) {
-        return None
-      }
-      Some(PutPlan::{ at, sets: [put_set("settings.completion", base_codec::json_obj([("enabled", base_codec::json_bool(on)), ("model", model)]))] })
     }
     // (this is me, or not: the viewer's Slack users as its station keeps them)
     "slack.identity" =>

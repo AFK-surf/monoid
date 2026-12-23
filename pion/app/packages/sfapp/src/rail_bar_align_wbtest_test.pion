@@ -1,0 +1,189 @@
+import "collections"
+import "dmath"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "ui"
+
+// The left rail's first and last places stand where they stood as the sidebar folds, peeks or leaves (a page with
+// none): the closed bar's and the open rail's places agree in x and y, in either look, on each platform and window
+// corner. At a window corner of 16 (macOS's older windows) only the top agrees: the open rail there stands in by
+// rail_window_in (6, not the bar's 8) to stay concentric with the window's corner (window_zoom_wbtest's rule), so its
+// x and its foot differ from the bar's by that much and are not compared. The Default look's frames are held to the
+// corner rule; Comma's are not, for the folded bar's foot corner at 16 which the baseline breaks as well.
+
+///|
+/// Where the rail's first place (its 38 box, the topmost at the window's left) stands, and the settings button (its x
+/// and its distance from the window's foot).
+fn rail_marks(t : ui::Tester, h : Double) -> Option[(Double, Double, Double, Double)] {
+  let first = collections::arr_iter(t.boxes_held())
+  .filter(fn(b) { b.kind != "text" && b.w == 38.0 && b.h == 38.0 && b.x < 70.0 })
+  .fold(init=Option::None, fn(acc : Option[ui::Laid], b) {
+    match acc {
+      Some(a) if a.y <= b.y => acc
+      _ => Some(b)
+    }
+  })
+  match (first, t.query(.Button, label=sf::t("web-pages.settings.title"))) {
+    (Some(f), Some(g)) => Some((f.x, f.y, g.rect.0, h - (g.rect.1 + g.rect.3)))
+    _ => Option::None
+  }
+}
+
+///|
+/// The closed bar's ground as drawn (the tree's tall node at the bar's x, its window points at the zoom `z`): its x and y.
+fn closed_bar_drawn(z : Double) -> Option[(Double, Double)] {
+  match collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn())
+  .find_first(fn(d) { d.x > 1.0 && d.x < 20.0 && d.h > 300.0 && (d.ground != 0L || d.glass is Some(_)) }) {
+    Some(d) => Some((d.x, d.y))
+    None => Option::None
+  }
+}
+
+///|
+/// One window's run through expanded, folded, peeking, and a page with no sidebar, the rail's places compared with the
+/// expanded ones' (`tops_only`: their tops alone), what stands under the Mac's window buttons checked at `zoom`.
+fn rail_align_run(look : String, platform : Int, inset : Bool, corner : Double, zoom : Double, tops_only : Bool, fails : Array[String]) -> Unit {
+  let h = 800.0
+  new_run()
+  let kept : Array[sfbase::Source] = []
+  let comma = look == "comma"
+  let made = fn() -> sfbase::Source {
+    if kept.length() == 0 {
+      if zoom == 1.0 {
+        kept.push(sffixture::fixture(if comma { "chat" } else { "home" }))
+        sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      } else {
+        // (the home page at a zoom: a chat's rows and a composer's lines move as it changes, a fault of every Tester)
+        kept.push(sffixture::fixture("home"))
+      }
+    }
+    kept[0]
+  }
+  let env = if comma { [("STILLFAIL_LOOK", "comma")] } else { [] }
+  let at = "\{look} platform \{platform} inset \{inset} corner \{dmath::format_double_shortest(corner)} zoom \{dmath::format_double_shortest(zoom)}"
+  let t = ui::Tester::new(fn(ctx) { view(ctx, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=h, platform=platform, window_corner=corner, window_inset=inset, corners_held=!comma, env=env, loc="src/sfapp/rail_bar_align_wbtest_test.pion:66@stillfail")
+  if zoom != 1.0 {
+    t.run_for(ui::move_most_ms)
+    // (⌘- and ⌘= one step at a time, a frame at the end of each move, as window_zoom_wbtest: the frames between draw a
+    // page's rows going to their places at the new zoom)
+    let mut steps = 0
+    while (ui::window_zoom() - zoom).abs() > 0.001 && steps < 12 {
+      t.key(ui::key_of_char(if ui::window_zoom() > zoom { '-' } else { '=' }), mods=ui::mod_cmd)
+      t.frame_at(t.time() + ui::move_most_ms)
+      steps += 1
+    }
+  }
+  if (ui::window_zoom() - zoom).abs() > 0.001 { fails.push("\{at}: zoom stayed \{dmath::format_double_shortest(ui::window_zoom())}") }
+  let z = ui::window_zoom()
+  t.run_for(ui::move_most_ms)
+  if comma != sf::comma_look_now() { fails.push("\{at}: wrong look") }
+  let mac_inset = platform == 0 && inset
+  match rail_marks(t, h) {
+    None => fails.push("\{at}: expanded: no rail marks")
+    Some(open) => {
+      let names = ["first x", "first y", "settings x", "settings foot"]
+      let a = [open.0, open.1, open.2, open.3]
+      let check = fn(state : String) {
+        match rail_marks(t, h) {
+          None => fails.push("\{at}: \{state}: no rail marks")
+          Some(m) => {
+            let b = [m.0, m.1, m.2, m.3]
+            for i in 0..<4 {
+              if tops_only && i != 1 { continue }
+              if (a[i] - b[i]).abs() >= 0.01 {
+                fails.push("\{at}: \{state}: \{names[i]} \{dmath::format_double_shortest(b[i])} != expanded \{dmath::format_double_shortest(a[i])}")
+              }
+            }
+            if mac_inset {
+              if m.1 * z < sfdesk::closed_bar_top - 0.01 { fails.push("\{at}: \{state}: first y \{dmath::format_double_shortest(m.1)} under the window's buttons") }
+              if comma && z >= 1.0 && (m.1 - (sf::wide_bar_h() + 6.0)).abs() >= 0.01 {
+                fails.push("\{at}: \{state}: first y \{dmath::format_double_shortest(m.1)} != bar + 6")
+              }
+            }
+          }
+        }
+      }
+      let ground_clear = fn(state : String) {
+        if mac_inset {
+          match closed_bar_drawn(z) {
+            Some((_, bar_y)) => if bar_y * z < sfdesk::closed_bar_top - 0.01 { fails.push("\{at}: \{state}: closed bar top \{dmath::format_double_shortest(bar_y)} under the window's buttons") }
+            None => fails.push("\{at}: \{state}: no closed bar")
+          }
+        }
+      }
+      check("expanded")
+      sfdesk::wide.folded.set(true)
+      t.run_for(ui::move_most_ms)
+      check("folded")
+      ground_clear("folded")
+      if mac_inset {
+        // the bar's top edge is where the peek begins: a pointer a point inside it peeks, two outside it does not
+        match closed_bar_drawn(z) {
+          Some((bar_x, bar_y)) => {
+            t.move_to(bar_x + 10.0, bar_y - 2.0)
+            t.run_for(sfdesk::peek_enter_ms + ui::move_most_ms)
+            if sfdesk::wide.peeking.get() { fails.push("\{at}: pointer 2 over the bar's top peeked") }
+            t.move_to(bar_x + 10.0, bar_y + 1.0)
+            t.run_for(sfdesk::peek_enter_ms + ui::move_most_ms)
+            if !sfdesk::wide.peeking.get() { fails.push("\{at}: pointer 1 inside the bar's top did not peek") }
+            t.move_to(1000.0, 400.0)
+            t.run_for(sfdesk::peek_leave_ms + ui::move_most_ms)
+          }
+          None => fails.push("\{at}: no closed bar to find its top")
+        }
+      }
+      match t.query(.Button, label=sf::t("web-pages.settings.title")) {
+        Some(g) => {
+          t.move_to(g.rect.0 + g.rect.2 / 2.0, g.rect.1 + g.rect.3 / 2.0)
+          t.run_for(sfdesk::peek_enter_ms + ui::move_most_ms)
+          if !sfdesk::wide.peeking.get() { fails.push("\{at}: hover did not peek") }
+          check("peeking")
+          ground_clear("peeking")
+        }
+        None => fails.push("\{at}: no settings button to peek from")
+      }
+      t.move_to(1000.0, 400.0)
+      sfdesk::wide.folded.set(false)
+      t.run_for(ui::move_most_ms)
+      if !sfbase::go_place("usage") { fails.push("\{at}: no usage page") }
+      t.run_for(ui::move_most_ms)
+      check("bare page")
+      ground_clear("bare page")
+    }
+  }
+  if zoom != 1.0 { ui::set_window_zoom(1.0) }
+}
+
+///|
+test "the rail's first and last places keep their x and y as the sidebar folds, peeks or leaves; at a corner of 16 on a Mac, their top alone" {
+  let fails : Array[String] = []
+  let mut cases = 0
+  for look in ["default", "comma"] {
+    for p in [(0, true), (0, false), (3, true), (5, true), (4, false)] {
+      let (platform, inset) = p
+      for corner in [0.0, 8.0, 16.0, 18.0, 22.0, 26.0] {
+        // (16 is held to the top alone, on the Mac it belongs to)
+        if corner == 16.0 && !(platform == 0 && inset) { continue }
+        cases += 1
+        rail_align_run(look, platform, inset, corner, 1.0, corner == 16.0, fails)
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if cases != 52 { fails.push("ran \{cases} cases, not 52") }
+  if fails.length() > 0 { panic("rail and bar places: " + fails.join("; ")) }
+}
+
+///|
+test "on a Mac the rail's first place keeps its top as the sidebar folds, peeks or leaves, and clears the window buttons, at every window zoom" {
+  let fails : Array[String] = []
+  for look in ["default", "comma"] {
+    for zoom in [0.5, 0.9, 1.5] {
+      rail_align_run(look, 0, true, 0.0, zoom, true, fails)
+    }
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 { panic("rail and bar tops zoomed: " + fails.join("; ")) }
+}

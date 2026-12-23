@@ -3,9 +3,13 @@ import { exportJWK, exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jos
 import { ulid } from "ulid";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import type { MailMessage } from "../src/mail.ts";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { after } from "node:test";
 import { brotliCompressSync } from "node:zlib";
 import { NOW_MS, workerScripts } from "./bundles.ts";
+
+const rulesWasmBytes = readFileSync(new URL("../../pion/rules/js/rules.wasm", import.meta.url));
 
 // workerd keeps a WebSocket's TCP connection open some ten seconds after a close the Worker began (Cloudflare does
 // not), and the ws client miniflare hands sockets through says "close" only once it ends: a test waiting on a close
@@ -27,6 +31,9 @@ export { NOW_MS };
 /** Where the test service account of `telemetry` gets its token. */
 const TELEMETRY_TOKEN_URI = "https://oauth.example/telemetry-token";
 
+/** What a stand-in answers an outbound request with (`push`): its own headers besides the JSON body's type. */
+export type PushAnswer = { status: number; body?: string; headers?: Record<string, string> };
+
 /** A request the Worker made to somewhere outside (a push service, say), as a stand-in sees it. */
 export interface OutboundRequest {
   url: string;
@@ -43,8 +50,137 @@ export const L4ES_CLIENT = { id: "cl_3f9a7c1e2b", secret: "s3cret:with/odd+chars
 /** The Cloudflare Access team the harness's `access` puts in front of the console. */
 const ACCESS_TEAM = "https://team.cloudflareaccess.example";
 
+// The mock providers keep their signing keys for the life of this test file. Each harness still exports
+// its own JWKs and owns its codes, session secret and Worker state.
+let providerKeys: ReturnType<typeof generateKeyPair> | undefined;
+let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
+let appleTeamKeys: ReturnType<typeof generateKeyPair> | undefined;
+let grantKeys: ReturnType<typeof generateKeyPair> | undefined;
+let telemetryPem: Promise<string> | undefined;
+
+const DEFAULT_ORIGIN = "https://relay.example";
+const DEFAULT_ADMIN_ORIGIN = "https://admin.relay.example";
+const DEFAULT_PREVIEW_ORIGIN = "https://preview.relay.example";
+const DEFAULT_BETA_ORIGIN = "https://app.beta-domain.example";
+const DEFAULT_OLD_ORIGIN = "https://old.relay.example";
+const DEFAULT_OLD_ADMIN_ORIGIN = "https://admin.old.relay.example";
+const DEFAULT_OLD_PREVIEW_ORIGIN = "https://preview.old.relay.example";
+
+// Every dynamic API binding key that harness(options) may set; reset clears keys absent from the next harness.
+const RESETTABLE_API_BINDINGS = [
+  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
+  "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
+  "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "ADMIN_EMAIL",
+  "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
+  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
+  "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
+  "GRANT_SIGNING_JWK", "RELAY_URL", "STATUS_PAGES", "STATUS_REPO_ID",
+  "CI_NATIVE_R2_ACCOUNT_ID", "CI_NATIVE_R2_SIGNER",
+  "VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
+  "FCM_SERVICE_ACCOUNT", "FCM_SERVICE_ACCOUNT_MORE", "APNS_KEY",
+  "GUESTS", "FORWARD_SECRET", "FORWARD_TO", "MOVING", "REVIEW_ACCOUNTS", "LOGIN_LIMIT_TIMES",
+  "TEST_MAIL", "GCP_TELEMETRY",
+] as const;
+
+type WarmSlot = {
+  mf: Miniflare;
+  busy: boolean;
+  gen: number;
+  outbound: ((request: any) => Promise<any>) | null;
+  assets: ((request: Request) => Promise<Response> | Response) | null;
+};
+const DISPOSE_WARM_SLOT_KEY = Symbol.for("stillfail.cloud.disposeWarmSlot");
+let warmSlot: WarmSlot | null = null;
+export async function disposeWarmSlot(): Promise<void> {
+  const slot = warmSlot;
+  warmSlot = null;
+  if (slot) await slot.mf.dispose();
+}
+(globalThis as Record<symbol, unknown>)[DISPOSE_WARM_SLOT_KEY] = disposeWarmSlot;
+if (process.env.NODE_TEST_CONTEXT || process.env.STILLFAIL_CLOUD_POOL_WORKER) {
+  after(disposeWarmSlot);
+}
+
+function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): Miniflare {
+  const doPrefix = `${gen}:`;
+  const r2Prefix = `${gen}/`;
+  const stripR2 = (key: string) => (key.startsWith(r2Prefix) ? key.slice(r2Prefix.length) : key);
+  const wrapR2Obj = (obj: any) =>
+    new Proxy(obj, {
+      get(target, prop, receiver) {
+        if (prop === "key") return stripR2(target.key);
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(mf, {
+    get(target, prop, receiver) {
+      if (prop === "dispose") return async () => { release(); };
+      if (prop === "getDurableObjectNamespace") {
+        return async (binding: string, scriptName?: string) => {
+          const ns: any = await target.getDurableObjectNamespace(binding, scriptName);
+          return new Proxy(ns, {
+            get(t, p, r) {
+              if (p === "idFromName") return (name: string) => t.idFromName(doPrefix + name);
+              if (p === "getByName") return (name: string, ...args: unknown[]) => t.getByName(doPrefix + name, ...args);
+              const v = Reflect.get(t, p, t);
+              return typeof v === "function" ? v.bind(t) : v;
+            },
+          });
+        };
+      }
+      if (prop === "getR2Bucket") {
+        return async (binding: string, scriptName?: string) => {
+          const bucket: any = await target.getR2Bucket(binding, scriptName);
+          return new Proxy(bucket, {
+            get(t, p, r) {
+              if (p === "get") {
+                return async (key: string, opts?: unknown) => {
+                  const obj = await t.get(r2Prefix + key, opts);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "head") {
+                return async (key: string) => {
+                  const obj = await t.head(r2Prefix + key);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "put") {
+                return async (key: string, val: unknown, opts?: unknown) => {
+                  const obj = await t.put(r2Prefix + key, val, opts);
+                  return obj ? wrapR2Obj(obj) : null;
+                };
+              }
+              if (p === "delete") {
+                return (keys: string | string[]) => t.delete(Array.isArray(keys) ? keys.map((k) => r2Prefix + k) : r2Prefix + keys);
+              }
+              if (p === "list") {
+                return async (opts?: { prefix?: string; [k: string]: unknown }) => {
+                  const listed = await t.list({ ...opts, prefix: r2Prefix + (opts?.prefix ?? "") });
+                  return {
+                    ...listed,
+                    objects: listed.objects.map(wrapR2Obj),
+                    delimitedPrefixes: listed.delimitedPrefixes.map(stripR2),
+                  };
+                };
+              }
+              const v = Reflect.get(t, p, t);
+              return typeof v === "function" ? v.bind(t) : v;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 export async function harness(
   options: {
+    openCore?: boolean;
     relay?: string;
     origin?: string;
     persist?: string;
@@ -53,7 +189,13 @@ export async function harness(
     noGoogle?: boolean;
     /** Sign in with Apple (apple.ts): its keys and endpoints mocked deterministically; `appleRevokeFail` makes /auth/revoke return 500. */
     apple?: boolean;
+    afk?: boolean;
+    /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
+    afkName?: string;
+    afkDiscovery?: () => number | "wrong-issuer";
     appleRevokeFail?: boolean;
+    /** L4ES_VOLUME_WAIT_MS: how long a serverless station's delete waits for L4ES to end its sandbox (env.ts). */
+    l4esVolumeWaitMs?: number;
     /** LOGIN_LIMIT_TIMES: the sign-ins an address may start, times this (env.ts). */
     loginLimitTimes?: number;
     /** REVIEW_ACCOUNTS: who signs in with a password (password.ts). */
@@ -120,20 +262,25 @@ export async function harness(
     /** A stand-in L4ES service at `origin` (L4ES_ORIGIN, https://l4es.afk.surf by default). */
     /** Its client there (L4ES_CLIENT_ID, L4ES_CLIENT_SECRET): `L4ES_CLIENT` unless said, none with `client: null`. */
     l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    /** A stand-in Monoid Garden service at `origin` (GARDEN_ORIGIN, https://monoid.garden by default). */
+    garden?: { origin?: string; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
     hubIdentity?: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
     /** Moved into another cloud (FORWARD_TO): where its requests go, answered by `push` as every other outbound one. */
     forwardTo?: string;
     /** MOVING: accounts moving between clouds (move.ts). */
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
-    push?: (request: OutboundRequest) => Promise<{ status: number; body?: string }> | { status: number; body?: string };
+    push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
   const adminOrigin = options.adminOrigin ?? "https://admin.relay.example";
   const previewOrigin = options.previewOrigin ?? "https://preview.relay.example";
   const betaOrigin = options.betaOrigin ?? "https://app.beta-domain.example";
+  const shortOrigin = "https://short.example";
   const oldOrigin = options.oldOrigin ?? "https://old.relay.example";
+  /** The organization console's host (ORG_ORIGIN): its /v1/ calls come to the API as on Cloudflare (wrangler.jsonc). */
+  const orgOrigin = "https://org.relay.example";
   const oldAdminOrigin = options.oldAdminOrigin ?? "https://admin.old.relay.example";
   const oldPreviewOrigin = options.oldPreviewOrigin ?? "https://preview.old.relay.example";
   /** still.fail cloud's time, in seconds: what a station signs with, say. */
@@ -141,7 +288,7 @@ export async function harness(
   const signingKey = options.signingKey ?? randomSecret(),
     adminToken = randomSecret(),
     feedbackToken = randomSecret();
-  const { publicKey, privateKey } = await generateKeyPair("RS256");
+  const { publicKey, privateKey } = await (providerKeys ??= generateKeyPair("RS256"));
   const publicJwk = {
     ...(await exportJWK(publicKey)),
     kid: "test-google",
@@ -152,9 +299,9 @@ export async function harness(
   const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown> }>();
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
-  const apple = options.apple ? await generateKeyPair("RS256") : null;
+  const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
   const applePublicJwk = apple ? { ...(await exportJWK(apple.publicKey)), kid: "test-apple", alg: "RS256", use: "sig" } : null;
-  const appleTeamKey = options.apple ? await generateKeyPair("ES256", { extractable: true }) : null;
+  const appleTeamKey = options.apple ? await (appleTeamKeys ??= generateKeyPair("ES256", { extractable: true })) : null;
   const appleTeamPem = appleTeamKey ? await exportPKCS8(appleTeamKey.privateKey) : null;
   const appleCodes = new Map<string, { nonce: string; sub: string; email?: string; refreshToken?: string | null; emailVerified?: boolean | string; invalid?: string }>();
   const appleRevoked: { token: string; tokenTypeHint: string | null; clientId: string | null }[] = [];
@@ -169,9 +316,9 @@ export async function harness(
   const telemetryAccount = options.telemetry === "real"
     ? process.env.GCP_TELEMETRY!
     : options.telemetry
-      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: "telemetry@stillfail-test.iam.gserviceaccount.com", private_key: await exportPKCS8((await generateKeyPair("RS256", { extractable: true })).privateKey), token_uri: TELEMETRY_TOKEN_URI })
+      ? JSON.stringify({ type: "service_account", project_id: "stillfail-test", client_email: `telemetry-${ulid()}@stillfail-test.iam.gserviceaccount.com`, private_key: await (telemetryPem ??= generateKeyPair("RS256", { extractable: true }).then(({ privateKey }) => exportPKCS8(privateKey))), token_uri: TELEMETRY_TOKEN_URI })
       : null;
-  const grantPair = options.grantJwk ? null : await generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true });
+  const grantPair = options.grantJwk ? null : await (grantKeys ??= generateKeyPair("EdDSA", { crv: "Ed25519", extractable: true }));
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
   const { d: _d, ...grantPublicFields } = grantJwk as JsonWebKey & { kid: string };
   const grantPublicJwk = options.grantJwk ? { ...grantPublicFields, kid: "test-grant" } : { ...(await exportJWK(grantPair!.publicKey)), kid: "test-grant" };
@@ -179,41 +326,20 @@ export async function harness(
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
   // and its old one.
-  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host;
+  const hosts = [origin, oldOrigin].map((o) => new URL(o).host), adminHosts = [adminOrigin, oldAdminOrigin].map((o) => new URL(o).host), betaHost = new URL(betaOrigin).host, orgHost = new URL(orgOrigin).host, shortHost = new URL(shortOrigin).host;
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
-  const mf = new Miniflare(
-    convertV4MiniflareOptions({
-      host: "127.0.0.1",
-      ...(options.port ? { port: options.port } : {}),
-      log: new Log(LogLevel.ERROR),
-      ...(options.persist ? { resourcePersistencePath: options.persist } : {}),
-      workers: [{
-        ...common,
-        name: "static",
-        script: scripts.static,
-        bindings: { PUBLIC_ORIGIN: origin, ADMIN_ORIGIN: adminOrigin, PREVIEW_ORIGIN: previewOrigin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_ORIGIN_ALIASES: oldAdminOrigin, PREVIEW_ORIGIN_ALIASES: oldPreviewOrigin, BETA_ORIGIN: betaOrigin },
-        serviceBindings: { ASSETS: (options.assets ?? standInAssets) as any },
-      }, {
-        ...common,
-        name: "relay",
-        script: scripts.relay,
-        routes: hosts.flatMap((host) => [`${host}/relay*`, `${host}/ping*`, `${host}/generate_204*`, `${host}/v1/admin/relay/*`]),
-        bindings: { PUBLIC_ORIGIN: origin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_TOKEN: adminToken },
-        serviceBindings: options.relay ? { TEST_RELAY: { external: { address: new URL(options.relay).host, http: {} } } } : {},
-        durableObjects: { RELAY: { className: "Relay", useSQLite: true }, RELAY_BUDGET: { className: "RelayBudget", useSQLite: true } },
-      }, {
-        ...common,
-        name: "api",
-        script: scripts.api,
-        routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...adminHosts.map((host) => `${host}/v1/*`)],
-        bindings: {
+  const apiBindings: Record<string, unknown> = {
+        ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
+        ORG_ORIGIN: orgOrigin,
         ADMIN_ORIGIN_ALIASES: oldAdminOrigin,
         BETA_ORIGIN: betaOrigin,
+        SHORT_ORIGINS: { [origin]: shortOrigin },
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
+        ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n", ...(options.afkName !== undefined ? { AFK_OIDC_NAME: options.afkName } : {}) } : {}),
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,
@@ -231,6 +357,7 @@ export async function harness(
             : {}),
         ...(options.l4es?.origin !== undefined ? { L4ES_ORIGIN: options.l4es.origin } : {}),
         ...(options.l4es && options.l4es.client !== null ? { L4ES_CLIENT_ID: (options.l4es.client ?? L4ES_CLIENT).id, L4ES_CLIENT_SECRET: (options.l4es.client ?? L4ES_CLIENT).secret } : {}),
+        ...(options.garden?.origin !== undefined ? { GARDEN_ORIGIN: options.garden.origin } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
         ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
         CHANGELOG_CACHE_SECONDS: String(options.changelogCacheSeconds ?? 0),
@@ -252,16 +379,11 @@ export async function harness(
         ...(options.moving ? { MOVING: "1" } : {}),
         ...(options.reviewAccounts ? { REVIEW_ACCOUNTS: options.reviewAccounts } : {}),
         ...(options.loginLimitTimes ? { LOGIN_LIMIT_TIMES: String(options.loginLimitTimes) } : {}),
+        ...(options.l4esVolumeWaitMs !== undefined ? { L4ES_VOLUME_WAIT_MS: String(options.l4esVolumeWaitMs) } : {}),
         ...(options.mail ? { TEST_MAIL: "1" } : {}),
         ...(telemetryAccount ? { GCP_TELEMETRY: telemetryAccount } : {}),
-      },
-      r2Buckets: ["RELEASES"],
-      durableObjects: {
-        ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS"][i], { className, useSQLite: true }])),
-        RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
-        RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
-      },
-      outboundService: async (request) => {
+  };
+  const outboundService = async (request: any) => {
         const url = new URL(request.url);
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
@@ -274,9 +396,31 @@ export async function harness(
           const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }
+        if (options.garden && (options.garden.origin ?? "https://monoid.garden") === url.origin) {
+          const answer = options.garden.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
+        }
         if (options.upstream && url.href.startsWith("https://upstream.test/releases/")) {
           const answer = options.upstream(url.pathname.slice("/releases/".length), { url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array() });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
+        }
+        if (options.afk && url.origin === "https://afk.example.test") {
+          if (url.pathname === "/.well-known/openid-configuration") {
+            const status = options.afkDiscovery?.() ?? 200;
+            const issuer = status === "wrong-issuer" ? "https://other.example.test" : url.origin;
+            return MFResponse.json({ issuer, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status: typeof status === "number" ? status : 200 });
+          }
+          if (url.pathname === "/keys") return MFResponse.json({ keys: [publicJwk] });
+          if (url.pathname === "/token") {
+            const body = new URLSearchParams(await request.text());
+            const code = codes.get(body.get("code") ?? "");
+            codes.delete(body.get("code") ?? "");
+            if (!code || body.get("client_secret") !== "afk-secret" || body.get("client_id") !== "afk-client" || await digest(body.get("code_verifier") ?? "") !== code.challenge ||
+                ![origin, ...(options.guests ?? []).map(g => (g as { origin: string }).origin)].some(o => body.get("redirect_uri") === o + "/v1/auth/afk/callback")) return new MFResponse(null, { status: 401 });
+            const claims = { iss: url.origin, aud: "afk-client", iat: now(), exp: now() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
+            const token = new SignJWT(claims).setProtectedHeader({ kid: "test-google", alg: code.invalid === "algorithm" ? "HS256" : "RS256", typ: code.invalid === "typ" ? "service+jwt" : "JWT" });
+            return MFResponse.json({ id_token: await token.sign(code.invalid === "algorithm" ? new Uint8Array(32) : privateKey) });
+          }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
           return MFResponse.json({ issuer: OIDC_ISSUER, authorization_endpoint: `${OIDC_ISSUER}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` });
@@ -388,18 +532,164 @@ export async function harness(
         }
         if (options.push) {
           const answer = await options.push({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
-          return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.body ? { "content-type": "application/json" } : {} });
+          return new MFResponse(answer.body ?? null, { status: answer.status, headers: { ...(answer.body ? { "content-type": "application/json" } : {}), ...answer.headers } });
         }
         throw new Error("unexpected outbound request: " + url.origin + url.pathname);
-      },
-      }],
-    }),
+      };
+  const makeMiniflare = (assetsFn: (request: Request) => Promise<Response> | Response, outboundFn: (request: any) => Promise<any>) =>
+    new Miniflare(
+      convertV4MiniflareOptions({
+        host: "127.0.0.1",
+        ...(options.port ? { port: options.port } : {}),
+        log: new Log(LogLevel.ERROR),
+        ...(options.persist ? { resourcePersistencePath: options.persist } : {}),
+        workers: [{
+          ...common,
+          name: "static",
+          script: scripts.static,
+          bindings: { PUBLIC_ORIGIN: origin, ADMIN_ORIGIN: adminOrigin, PREVIEW_ORIGIN: previewOrigin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_ORIGIN_ALIASES: oldAdminOrigin, PREVIEW_ORIGIN_ALIASES: oldPreviewOrigin, BETA_ORIGIN: betaOrigin },
+          serviceBindings: { ASSETS: assetsFn as any },
+        }, {
+          ...common,
+          name: "relay",
+          script: scripts.relay,
+          routes: hosts.flatMap((host) => [`${host}/relay*`, `${host}/ping*`, `${host}/generate_204*`, `${host}/v1/admin/relay/*`]),
+          bindings: { PUBLIC_ORIGIN: origin, PUBLIC_ORIGIN_ALIASES: oldOrigin, ADMIN_TOKEN: adminToken },
+          serviceBindings: options.relay ? { TEST_RELAY: { external: { address: new URL(options.relay).host, http: {} } } } : {},
+          durableObjects: { RELAY: { className: "Relay", useSQLite: true }, RELAY_BUDGET: { className: "RelayBudget", useSQLite: true } },
+        }, {
+          ...common,
+          name: "api",
+          modules: [
+            { type: "ESModule", path: "api.js", contents: scripts.api },
+            { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
+          ],
+          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/i`, `${host}/i/*`, `${host}/ps`, `${host}/ps/*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`), `${shortHost}/i`, `${shortHost}/i/*`, `${shortHost}/ps`, `${shortHost}/ps/*`],
+          bindings: apiBindings as any,
+          r2Buckets: ["RELEASES"],
+          durableObjects: {
+            ...Object.fromEntries(["Account", "LoginAttempt", "LoginLimiter", "Directory", "TelemetryLimiter", "RelayLoad", "ServiceStatus", "Station", "Pairing"].map((className, i) => [["ACCOUNTS", "LOGINS", "LOGIN_LIMITS", "DIRECTORY", "TELEMETRY_LIMITS", "RELAY_LOAD", "SERVICE_STATUS", "STATIONS", "PAIRINGS"][i], { className, useSQLite: true }])),
+            ...(options.openCore
+              ? { DIRECTORY: { className: "OpenDirectory", useSQLite: true } }
+              : { ORG_AUDIT: { className: "OrgAudit", useSQLite: true } }),
+            RELAY: { className: "Relay", scriptName: "relay", useSQLite: true },
+            RELAY_BUDGET: { className: "RelayBudget", scriptName: "relay", useSQLite: true },
+          },
+          outboundService: outboundFn,
+        }],
+      }),
+    );
+
+  const reusable = Boolean(
+    (process.env.NODE_TEST_CONTEXT || process.env.STILLFAIL_CLOUD_POOL_WORKER) &&
+    !options.openCore &&
+    !warmSlot?.busy &&
+    !options.persist &&
+    !options.port &&
+    options.clock !== "real" &&
+    !options.relay &&
+    origin === DEFAULT_ORIGIN &&
+    adminOrigin === DEFAULT_ADMIN_ORIGIN &&
+    previewOrigin === DEFAULT_PREVIEW_ORIGIN &&
+    betaOrigin === DEFAULT_BETA_ORIGIN &&
+    oldOrigin === DEFAULT_OLD_ORIGIN &&
+    oldAdminOrigin === DEFAULT_OLD_ADMIN_ORIGIN &&
+    oldPreviewOrigin === DEFAULT_OLD_PREVIEW_ORIGIN &&
+    !options.afkDiscovery &&
+    options.telemetry !== "real" &&
+    !options.fcm &&
+    !options.fcmMore &&
+    !options.statusRepoId,
   );
-  try {
-    await mf.ready;
-  } catch (error) {
-    await mf.dispose();
-    throw error;
+
+  // Cap generations per warm workerd so accumulated SQLite DOs stay bounded in RAM across multi-file shards.
+  const MAX_WARM_GENS = 36;
+  let mf: Miniflare;
+  let closeHarness: () => Promise<void>;
+  if (reusable) {
+    if (warmSlot && warmSlot.gen >= MAX_WARM_GENS) {
+      const stale = warmSlot;
+      warmSlot = null;
+      await stale.mf.dispose();
+    }
+    if (!warmSlot) {
+      const slot: WarmSlot = {
+        mf: null as unknown as Miniflare,
+        busy: true,
+        gen: 0,
+        outbound: outboundService,
+        assets: options.assets ?? standInAssets,
+      };
+      slot.mf = makeMiniflare(
+        (req) => (slot.assets ?? standInAssets)(req),
+        (req) => {
+          if (!slot.outbound) throw new Error("outbound request after harness closed");
+          return slot.outbound(req);
+        },
+      );
+      try {
+        await slot.mf.ready;
+      } catch (error) {
+        await slot.mf.dispose();
+        throw error;
+      }
+      warmSlot = slot;
+    } else {
+      warmSlot.busy = true;
+    }
+    const slot = warmSlot;
+    const gen = `g${++slot.gen}`;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      slot.outbound = null;
+      slot.assets = null;
+      slot.busy = false;
+    };
+    const clear = RESETTABLE_API_BINDINGS.filter((k) => !(k in apiBindings));
+    try {
+      const resetApi = await slot.mf.dispatchFetch(origin + "/__test/reset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ gen, env: apiBindings, clear }),
+      });
+      if (!resetApi.ok) throw new Error(`harness reset api: ${resetApi.status}`);
+      await resetApi.body?.cancel();
+      const relayWorker = (await slot.mf.getWorker("relay")) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> };
+      const resetRelay = await relayWorker.fetch(origin + "/__test/relay-reset", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ gen, adminToken }),
+      });
+      if (!resetRelay.ok) throw new Error(`harness reset relay: ${resetRelay.status}`);
+      await resetRelay.body?.cancel();
+      slot.outbound = outboundService;
+      slot.assets = options.assets ?? standInAssets;
+    } catch (error) {
+      release();
+      throw error;
+    }
+    mf = wrapMiniflareForGen(slot.mf, gen, release);
+    closeHarness = async () => {
+      try {
+        const w = await slot.mf.dispatchFetch(origin + "/__test/waited");
+        await w.body?.cancel();
+      } catch {
+        // ignore if already disposing
+      } finally {
+        release();
+      }
+    };
+  } else {
+    mf = makeMiniflare(options.assets ?? standInAssets, outboundService);
+    try {
+      await mf.ready;
+    } catch (error) {
+      await mf.dispose();
+      throw error;
+    }
+    closeHarness = () => mf.dispose();
   }
   const fetch = (path: string, init?: RequestInit) => mf.dispatchFetch(origin + path, init as any);
   /** Dynamically toggles MOVING on the API Worker for move/export tests after live setup. */
@@ -415,6 +705,8 @@ export async function harness(
   /** A request to the console's host. */
   const fetchAdmin = (path: string, init?: RequestInit) => mf.dispatchFetch(adminOrigin + path, init as any);
   const fetchPreview = (path: string, init?: RequestInit) => mf.dispatchFetch(previewOrigin + path, init as any);
+  /** A request to the organization console's host. */
+  const fetchOrg = (path: string, init?: RequestInit) => mf.dispatchFetch(orgOrigin + path, init as any);
   /** A request to the test channel's host. */
   const fetchBeta = (path: string, init?: RequestInit) => mf.dispatchFetch(betaOrigin + path, init as any);
   /** A request to a host's old name (before the rename): "main", "admin" or "preview". */
@@ -423,7 +715,7 @@ export async function harness(
   const fetchWorker = async (name: string, url: string, init?: RequestInit) => ((await mf.getWorker(name)) as unknown as { fetch(url: string, init?: RequestInit): Promise<Response> }).fetch(url, init);
   /** One of the API's Durable Objects, by its binding and name, with the test hooks test/worker.ts gives it. */
   // deno-lint-ignore no-explicit-any
-  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD", name: string): Promise<any> => {
+  const object = async (binding: "DIRECTORY" | "ACCOUNTS" | "STATIONS" | "TELEMETRY_LIMITS" | "RELAY_LOAD" | "ORG_AUDIT" | "PAIRINGS", name: string): Promise<any> => {
     const namespace: any = await mf.getDurableObjectNamespace(binding, "api");
     return namespace.get(namespace.idFromName(name));
   };
@@ -469,7 +761,7 @@ export async function harness(
     });
     let response = await fetch("/v1/auth/google/start?" + start, { redirect: "manual" });
     // With signing in by email or Apple offered, the page that asks how comes first: Google, as a browser chooses it.
-    if (response.status === 200 && (options.mail || options.apple)) {
+    if (response.status === 200 && (options.mail || options.apple || options.afk)) {
       const id = /action="\/v1\/auth\/login\/([A-Za-z0-9_-]{43})"/.exec(await response.text())?.[1];
       const cookie = response.headers.get("set-cookie")?.split(";")[0] ?? "";
       response = await fetch(`/v1/auth/login/${id}`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin, cookie }, body: new URLSearchParams({ csrf: cookie.split("=")[1] ?? "", via: "google" }).toString() });
@@ -536,11 +828,16 @@ export async function harness(
       ...(value === undefined ? {} : { body: JSON.stringify(value) }),
     });
   // The relays' list, as its operator puts it (ADMIN_TOKEN).
-  const listed = (options.relayUrls ?? "").split(",").map((u) => u.trim()).filter(Boolean);
-  for (const url of [...Object.keys(options.relayNames ?? {}).filter((u) => !listed.includes(u)), ...listed]) {
-    if (!listed.includes(url) && url !== (options.relayUrl ?? origin)) continue;
-    const put = await fetch("/v1/admin/relays/put", { method: "POST", headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ url, name: options.relayNames?.[url] ?? "" }) });
-    if (put.status !== 200) throw new Error(`relay ${url} not put: ${put.status}`);
+  try {
+    const listed = (options.relayUrls ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+    for (const url of [...Object.keys(options.relayNames ?? {}).filter((u) => !listed.includes(u)), ...listed]) {
+      if (!listed.includes(url) && url !== (options.relayUrl ?? origin)) continue;
+      const put = await fetch("/v1/admin/relays/put", { method: "POST", headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" }, body: JSON.stringify({ url, name: options.relayNames?.[url] ?? "" }) });
+      if (put.status !== 200) throw new Error(`relay ${url} not put: ${put.status}`);
+    }
+  } catch (error) {
+    await closeHarness();
+    throw error;
   }
   return {
     mf,
@@ -568,6 +865,7 @@ export async function harness(
     fetchAdmin,
     fetchPreview,
     fetchBeta,
+    fetchOrg,
     fetchOld,
     fetchWorker,
     object,
@@ -578,7 +876,7 @@ export async function harness(
     complete,
     exchange,
     login,
-    close: () => mf.dispose(),
+    close: closeHarness,
   };
 }
 
@@ -586,10 +884,12 @@ export async function harness(
 export const STAND_IN_FILES: Record<string, string> = {
   "/web/index.html": "<title>still.fail</title>",
   "/web/web.html": "<title>still.fail · web</title>",
+  "/web/build.json": JSON.stringify({ version: "0.1.123", build: 123, revision: "0".repeat(40), appVersion: "123" }),
   "/web/assets/app.js": "// the web app",
   "/web/sw.js": "// the notifications' worker",
-  "/web/mbui/app.js": "// the app, as mbui-web built it",
-  "/web/mbui/host.js": "// mbui's web host",
+  "/web/mbui/app.js": "// the app, as app-web built it",
+  "/web/mbui/host.js": "// the app's web host",
+  "/web/mbui/host_webgpu.js": "// the app's webgpu host",
   "/admin/index.html": "<title>still.fail 管理后台</title>",
   "/admin/assets/console.js": "// the console",
   "/preview/_stillfail/frame.html": "<title>still.fail preview</title>",
@@ -597,14 +897,17 @@ export const STAND_IN_FILES: Record<string, string> = {
   "/preview/404.html": "这是 still.fail 的预览地址",
 };
 
-/** The files the build brotlis beside them (pion/app/scripts/web-app.sh): app.js's, not host.js's (a build without one). */
-const STAND_IN_PACKED: Record<string, string> = { "/web/mbui/app.js.br": "/web/mbui/app.js" };
+/** Model cloud/pack-web.ts with a Brotli copy of app.js and host_webgpu.js, and a missing copy of host.js. */
+const STAND_IN_PACKED: Record<string, string> = {
+  "/web/mbui/app.js.br": "/web/mbui/app.js",
+  "/web/mbui/host_webgpu.js.br": "/web/mbui/host_webgpu.js",
+};
 
 function standInAssets(request: Request): Response {
   const path = new URL(request.url).pathname;
   const packed = STAND_IN_PACKED[path];
   if (packed) return new MFResponse(brotliCompressSync(STAND_IN_FILES[packed]!)) as unknown as Response;
   const body = STAND_IN_FILES[path];
-  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : {};
+  const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
 }

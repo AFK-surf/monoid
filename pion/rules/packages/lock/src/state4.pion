@@ -2,11 +2,11 @@
 
 pub let web_skew_secs : Double = 600.0
 
-let state4_calls : Array[Int] = [0]
+let state4_calls : AtomicInt = AtomicInt::new(0)
 
 /// Number of effective moved states computed by the rules in this process.
 pub fn state4_count() -> Int {
-  state4_calls[0]
+  state4_calls.load()
 }
 
 pub struct State4 {
@@ -15,6 +15,9 @@ pub struct State4 {
   root_in : Bool
   /// Genesis of the deciding personal log and hash of its effective signed off entry.
   off_statement : Option[(String, String)]
+  /// `(from, successor)` of each owner's `succeed` in force (`Roster.successors`), only while the workspace is rooted
+  /// and not turned off: an `off` is never reopened by a succession.
+  successors : Array[(String, String)]
 }
 
 struct Carry {
@@ -268,7 +271,7 @@ fn state4_of(
   carried : Option[Carried],
   c : Crypto,
 ) -> State4 {
-  state4_calls[0] += 1
+  let _ = state4_calls.fetch_add(1)
   let (r, logs, offs, bodies_by) = roster_of(ws, root, chains, bodies, [], carried, c)
   let base = LockState::{
     ws: ws,
@@ -293,11 +296,11 @@ fn state4_of(
   let rp = match logs.get(root) {
     Some((p, _)) => {
       if !r.rooted {
-        return State4::{ on: "no root", lock: base, root_in: false, off_statement: None }
+        return State4::{ on: "no root", lock: base, root_in: false, off_statement: None, successors: [] }
       }
       p
     }
-    None => return State4::{ on: "no root", lock: base, root_in: false, off_statement: None }
+    None => return State4::{ on: "no root", lock: base, root_in: false, off_statement: None, successors: [] }
   }
   let set = r.settings
   let by_chain : Option[LockState] = match (r.settings, carried) {
@@ -543,5 +546,49 @@ fn state4_of(
     }
     rmi = rmi + 1
   }
-  State4::{ on: on, lock: s, root_in: root_in, off_statement: r.off_statement }
+  let successors = if r.rooted && !s.disabled { r.successors } else { [] }
+  State4::{ on: on, lock: s, root_in: root_in, off_statement: r.off_statement, successors: successors }
+}
+
+/// The linear chain `new_chain` follows the moved chain `old_chain` of workspace `ws` (Wave B's way back from people's
+/// logs): `old_chain` folds to a moved, not turned off state of `ws`; `new_chain` folds from its own other genesis to a
+/// linear state of `ws` neither moved nor turned off; and read with `chains` and `bodies` at `now` (`state4_moved`),
+/// the moved workspace is on and an owner as it stands now said `succeed` from the old genesis to the new one.
+/// Nothing else of the new chain is trusted here: it is a lock of its own, its genesis signed by its owner.
+pub fn moved_return_ok(
+  ws : String,
+  old_chain : Array[form::Json],
+  new_chain : Array[form::Json],
+  chains : Array[Array[form::Json]],
+  bodies : Array[form::Json],
+  now : Double,
+  c : Crypto,
+) -> Result[LockState, LockError] {
+  let old_state = match fold(old_chain, None, c) {
+    Ok(st) => st
+    Err(e) => return Err(LockError::Refused("the moved chain does not hold: " + error_msg(e)))
+  }
+  if old_state.ws != ws || old_state.moved.is_none() || old_state.disabled {
+    return Err(LockError::Refused("the chain it leaves is not this workspace's moved chain"))
+  }
+  let new_state = match fold(new_chain, None, c) {
+    Ok(st) => st
+    Err(e) => return Err(LockError::Refused("the chain that follows does not hold: " + error_msg(e)))
+  }
+  if new_state.ws != ws || new_state.genesis == old_state.genesis || new_state.moved.is_some() || new_state.disabled {
+    return Err(LockError::Refused("the chain that follows is not a new linear chain of this workspace"))
+  }
+  let s4 = state4_moved(ws, old_chain, chains, bodies, now, c)
+  if s4.on != "on" || s4.lock.disabled {
+    return Err(LockError::Refused("the moved workspace is not on"))
+  }
+  let mut i = 0
+  while i < s4.successors.length() {
+    let (f, n) = s4.successors[i]
+    if f == old_state.genesis && n == new_state.genesis {
+      return Ok(new_state)
+    }
+    i = i + 1
+  }
+  Err(LockError::Refused("no owner said this chain follows the moved one"))
 }

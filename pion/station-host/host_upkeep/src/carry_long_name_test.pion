@@ -1,0 +1,285 @@
+// Adversarial tests for D12: `carry_gather` + `carry_place` with near-NAME_MAX (255 B) filenames.
+// Verifies that using a fixed short temporary filename (`.sf-carry-<rand>.tmp`) avoids
+// `ENAMETOOLONG (os error 36)` on both fresh placement and `aside`-backed overwrites,
+// preserves content/mode/mtime, leaves no `.sf-carry-*.tmp` leftovers, and ignores
+// `.sf-carry-*.tmp` during `carry_gather`.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn cln_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic(msg)
+  }
+}
+
+fn cln_repeat(s : String, n : Int) -> String {
+  let parts : Array[String] = []
+  for _ in 0..<n {
+    parts.push(s)
+  }
+  parts.join("")
+}
+
+fn cln_jstr(v : js_json::JValue, key : String) -> String {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 {
+            js_json::JValue::Str(units) => return js_json::text(units)
+            _ => return ""
+          }
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
+fn cln_jnum(v : js_json::JValue, key : String) -> Double {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 {
+            js_json::JValue::Num(n) => return n
+            _ => return 0.0
+          }
+        }
+      }
+      0.0
+    }
+    _ => 0.0
+  }
+}
+
+fn cln_jarr(v : js_json::JValue, key : String) -> Array[js_json::JValue] {
+  match v {
+    js_json::JValue::Obj(fs) => {
+      for kv in fs {
+        if js_json::text(kv.0) == key {
+          match kv.1 {
+            js_json::JValue::Arr(xs) => return xs
+            _ => return []
+          }
+        }
+      }
+      []
+    }
+    _ => []
+  }
+}
+
+fn cln_write_file(files : builders_replica::Files, path : String, content : String, mode : Int, mtime_ms : Double) -> Unit {
+  cln_check(station_sys::write_file_mode(path, content.to_bytes(), mode, false), "write_file_mode " + path)
+  match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(path)), ("mode", base_codec::json_int(mode))])) {
+    Ok(_) => ()
+    Err(e) => panic("chmod " + path + ": " + e)
+  }
+  let _ = files.call("fs.utimes", base_codec::json_obj([("path", base_codec::json_str(path)), ("mtimeMs", base_codec::json_num(mtime_ms))]))
+}
+
+fn cln_stage_from_index(files : builders_replica::Files, idx_path : String, from_dir : String) -> Unit {
+  cln_check(station_sys::mkdir_p(from_dir), "mkdir from_dir")
+  let idx_text = match files.read(idx_path) {
+    Ok(Some(t)) => t
+    Ok(None) => panic("missing index: " + idx_path)
+    Err(e) => panic("read index: " + e)
+  }
+  let idx = match js_json::parse(idx_text) {
+    Ok(v) => v
+    Err(e) => panic("parse index: " + e)
+  }
+  let sessions = cln_jarr(idx, "sessions")
+  for i in 0..<sessions.length() {
+    let s = sessions[i]
+    let at_p = cln_jstr(s, "at")
+    let list_h = cln_jstr(s, "list")
+    match files.copy(at_p, files.join([from_dir, list_h])) {
+      Ok(()) => ()
+      Err(e) => panic("stage list: " + e)
+    }
+    match files.each_line(at_p, fn(line : String) -> Result[Unit, String] {
+      match js_json::parse(line) {
+        Ok(rec) => {
+          let h = cln_jstr(rec, "hash")
+          let p = cln_jstr(rec, "path")
+          if h != "" && p != "" {
+            files.copy(p, files.join([from_dir, h]))?
+          }
+          Ok(())
+        }
+        Err(_) => Ok(())
+      }
+    }) {
+      Ok(()) => ()
+      Err(e) => panic("stage blobs: " + e)
+    }
+  }
+}
+
+fn cln_is_carry_tmp(name : String) -> Bool {
+  name.starts_with(".sf-carry-") && name.ends_with(".tmp")
+}
+
+test "D12 carry_gather and carry_place handle near-255-byte ASCII and UTF-8 filenames across fresh place and aside overwrite" (w : World) {
+  host_shim::set_world(w)
+  let base_tmp = station_sys::tmpdir()
+  let canon_tmp = match station_sys::realpath(base_tmp) {
+    Some(r) => r
+    None => base_tmp
+  }
+  let root = canon_tmp + "/sf-d12-longname-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let src_data = root + "/src"
+  let dst_data = root + "/dst"
+  let scratch = root + "/scratch"
+  let from_dir = root + "/from"
+  let aside_dir = root + "/aside"
+  let made_log = root + "/made.txt"
+  let placed_log = root + "/placed.txt"
+
+  let key = "chat-long-names"
+  let src_ws = src_data + "/sessions/chat/" + key + "/workspace"
+  let dst_ws = dst_data + "/sessions/chat/" + key + "/workspace"
+  cln_check(station_sys::mkdir_p(src_ws), "mkdir src_ws")
+  cln_check(station_sys::mkdir_p(dst_data), "mkdir dst_data")
+  cln_check(station_sys::mkdir_p(scratch), "mkdir scratch")
+  cln_check(host_native::acquire_shell(src_data), "acquire_shell")
+
+  let client = builders_core::ShellClient::new()
+  let files = builders_replica::Files::new(client, "/")
+
+  // 245-byte ASCII filename and 252-byte UTF-8 Chinese filename (both would exceed 255 B with `.<rand>.carrying`).
+  let ascii_name = cln_repeat("a", 241) + ".txt"
+  let utf8_name = cln_repeat("文", 83) + ".md"
+  cln_check(ascii_name.to_bytes().length() == 245, "ascii basename length == 245")
+  cln_check(utf8_name.to_bytes().length() == 252, "utf8 basename length == 252")
+
+  let ascii_src = src_ws + "/" + ascii_name
+  let utf8_src = src_ws + "/" + utf8_name
+  let stale_tmp_src = src_ws + "/.sf-carry-deadbeef.tmp"
+  let mtime_a_ms = 1700000123000.0
+  let mtime_u_ms = 1700000456000.0
+  cln_write_file(files, ascii_src, "ascii-long-payload-v1", 493, mtime_a_ms) // 0755
+  cln_write_file(files, utf8_src, "utf8-long-payload-v1", 420, mtime_u_ms) // 0644
+  cln_write_file(files, stale_tmp_src, "should-be-ignored-by-gather", 420, mtime_a_ms)
+
+  let src_ascii_mtime_s = match files.lstat(ascii_src) {
+    Some(("file", _, _, mt)) => (mt / 1000.0).to_int64()
+    _ => panic("lstat ascii_src")
+  }
+  let src_utf8_mtime_s = match files.lstat(utf8_src) {
+    Some(("file", _, _, mt)) => (mt / 1000.0).to_int64()
+    _ => panic("lstat utf8_src")
+  }
+
+  let db_path = src_data + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  cln_check(station_store::init_schema(db, wait_ms=1).is_ok(), "init_schema")
+  cln_check(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc',?2,'tok-l',1000,1000,'w1')",
+      [base_codec::json_str(key), base_codec::json_str(src_ws)],
+    ).is_ok(),
+    "insert session",
+  )
+  db.close()
+
+  let gathered = match builders_replica::carry_gather(files, src_data, db_path, "w1", false, scratch, None, Some([key]), []) {
+    Ok(v) => v
+    Err(e) => panic("carry_gather failed: " + e)
+  }
+  let idx_path = cln_jstr(gathered, "index")
+  cln_check(idx_path != "", "index path non-empty")
+  cln_stage_from_index(files, idx_path, from_dir)
+
+  // 1) Fresh placement into dst_data.
+  let placed1 = match builders_replica::carry_place(files, dst_data, idx_path, from_dir, Some(made_log), Some(aside_dir), Some(placed_log), false) {
+    Ok(v) => v
+    Err(e) => panic("carry_place (fresh) failed: " + e)
+  }
+  cln_check(cln_jnum(placed1, "missing") == 0.0, "fresh missing == 0")
+  cln_check(cln_jnum(placed1, "placed") == 2.0, "fresh placed == 2 (ignoring .sf-carry-*.tmp), got " + cln_jnum(placed1, "placed").to_string())
+
+  let ascii_dst = dst_ws + "/" + ascii_name
+  let utf8_dst = dst_ws + "/" + utf8_name
+  cln_check(files.read(ascii_dst) == Ok(Some("ascii-long-payload-v1")), "ascii content preserved")
+  cln_check(files.read(utf8_dst) == Ok(Some("utf8-long-payload-v1")), "utf8 content preserved")
+  cln_check(!files.exists(dst_ws + "/.sf-carry-deadbeef.tmp"), "source .sf-carry-*.tmp must not be gathered")
+
+  match files.lstat(ascii_dst) {
+    Some(("file", _, mode, mtime_ms)) => {
+      cln_check((mode.to_int() & 511) == 493, "ascii mode 0755 preserved")
+      cln_check((mtime_ms / 1000.0).to_int64() == src_ascii_mtime_s, "ascii mtime preserved")
+    }
+    _ => panic("lstat ascii_dst failed")
+  }
+  match files.lstat(utf8_dst) {
+    Some(("file", _, mode, mtime_ms)) => {
+      cln_check((mode.to_int() & 511) == 420, "utf8 mode 0644 preserved")
+      cln_check((mtime_ms / 1000.0).to_int64() == src_utf8_mtime_s, "utf8 mtime preserved")
+    }
+    _ => panic("lstat utf8_dst failed")
+  }
+
+  // Verify no `.sf-carry-*.tmp` leftovers in dst_ws.
+  match files.listing(dst_ws) {
+    Some(es) => {
+      for e in es {
+        cln_check(!cln_is_carry_tmp(e.0), "leftover tmp file after fresh place: " + e.0)
+      }
+    }
+    None => panic("listing dst_ws failed")
+  }
+
+  // 2) Overwrite existing target files with different content -> triggers `p.away(safe_path)` -> `placing_away_in` into `aside`.
+  let dst2_data = root + "/dst2"
+  let dst2_ws = dst2_data + "/sessions/chat/" + key + "/workspace"
+  let aside2 = root + "/aside2"
+  let made2 = root + "/made2.txt"
+  let placed2 = root + "/placed2.txt"
+  cln_check(station_sys::mkdir_p(dst2_ws), "mkdir dst2_ws")
+  let ascii_dst2 = dst2_ws + "/" + ascii_name
+  let utf8_dst2 = dst2_ws + "/" + utf8_name
+  cln_write_file(files, ascii_dst2, "old-ascii-content", 420, 1699999000000.0)
+  cln_write_file(files, utf8_dst2, "old-utf8-content", 420, 1699999000000.0)
+
+  let placed_ow = match builders_replica::carry_place(files, dst2_data, idx_path, from_dir, Some(made2), Some(aside2), Some(placed2), false) {
+    Ok(v) => v
+    Err(e) => panic("carry_place (overwrite with aside) failed: " + e)
+  }
+  cln_check(cln_jnum(placed_ow, "missing") == 0.0, "overwrite missing == 0")
+  cln_check(cln_jnum(placed_ow, "placed") == 2.0, "overwrite placed == 2")
+  cln_check(files.read(ascii_dst2) == Ok(Some("ascii-long-payload-v1")), "ascii overwritten content")
+  cln_check(files.read(utf8_dst2) == Ok(Some("utf8-long-payload-v1")), "utf8 overwritten content")
+
+  // Verify aside2/list.txt recorded both displaced long-named files under short hashed names.
+  let aside_list = match files.read(aside2 + "/list.txt") {
+    Ok(Some(t)) => t
+    _ => panic("aside2/list.txt missing")
+  }
+  cln_check(aside_list.contains(ascii_name) && aside_list.contains(utf8_name), "aside2/list.txt records both long-named files")
+  match files.listing(dst2_ws) {
+    Some(es) => {
+      for e in es {
+        cln_check(!cln_is_carry_tmp(e.0), "leftover tmp file after overwrite place: " + e.0)
+      }
+    }
+    None => panic("listing dst2_ws failed")
+  }
+
+  host_native::release_shell()
+  let _ = remove_tree_under_root(canon_tmp, root)
+}

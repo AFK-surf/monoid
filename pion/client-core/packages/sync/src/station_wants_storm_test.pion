@@ -450,7 +450,7 @@ test "wants storm: a healthy replacement carries pending demand after the previo
   let ordinary = st.event_stream()
   core.events.set_event_stream(Some(StationEventStream::{
     open_k: ordinary.open_k,
-    open_live_k: Some(fn(path, h, head, chunk, hub, done) {
+    open_live_k: Some(fn(path, h, head, chunk, hub, _fb, done) {
       if st.streams.length() > 0 { hub() }
       (ordinary.open_k)(path, h, head, chunk, done)
     }),

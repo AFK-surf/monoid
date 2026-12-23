@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -556,7 +557,7 @@ test "mb-reader-messages: pendingDeliveries, reviewPendingCard, and stateQuestio
   db.close()
 }
 
-test "mb-reader-background: sessionsAtWork, policyChecks, and recentConnectPeople work with and without lookup tables" {
+test "mb-reader-background: sessionsAtWork and recentConnectPeople work with and without lookup tables" {
   let db = mb_core_db()
   let add_sess = fn(key : String, at : Int, ws : Option[String]) {
     let wsv = match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }
@@ -574,25 +575,6 @@ test "mb-reader-background: sessionsAtWork, policyChecks, and recentConnectPeopl
   debug_assert(db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,started_at,restarts,log,watch) VALUES('service-job','service','svc','true','/',9000,'t1','running',1,0,'/dev/null',0),('watch-job','watcher','w','true','/',NULL,'t2','running',1,0,'/dev/null',1),('ended-job','ended','e','true','/',NULL,'t3','exited',1,0,'/dev/null',0)").is_ok(), "jobs")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES('t','waiting','user',0,1,'completed','waiting')").is_ok(), "waiting turn")
   debug_assert(db.exec("UPDATE sessions SET archived_at = 1 WHERE key = 'archived'").is_ok(), "archived")
-
-  let now = 1796000000000L
-  let since = now - 7L * 86400000L
-  for i in 0..<30 {
-    let k = "c" + i.to_string()
-    let ws : Option[String] = if i % 7 == 0 { Some("elsewhere") } else if i % 11 == 0 { None } else { Some("mine") }
-    add_sess(k, 100 + i, ws)
-    let res = if i % 5 == 0 {
-      "not json"
-    } else if i % 6 == 0 {
-      "{\"error\":\"x\"}"
-    } else if i % 2 == 0 {
-      "{\"result\":{\"selected\":\"complete\"},\"accepted\":" + (if i % 4 == 0 { "true" } else { "false" }) + "}"
-    } else {
-      "{\"result\":{\"selected\":\"human_needed\"},\"accepted\":false}"
-    }
-    debug_assert(db.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [base_codec::json_str(k), base_codec::json_int64(now - 86400000L + i.to_int64()), base_codec::json_str(res)]).is_ok(), "check")
-  }
-  debug_assert(db.run("INSERT INTO decision_checks(session,created_at,result) VALUES('gone',?1,'{\"result\":{\"selected\":\"complete\"}}')", [base_codec::json_int64(now - 1000L)]).is_ok(), "gone check")
 
   // Threads & recentConnectPeople
   for n in 0..<12 {
@@ -624,28 +606,6 @@ test "mb-reader-background: sessionsAtWork, policyChecks, and recentConnectPeopl
     let work_quoted = mb_core_ok(db, "sessionsAtWork", base_codec::json_obj([("processes", base_codec::json_arr([base_codec::json_str("idle\"quoted")]))]))
     debug_assert(!work_quoted.contains("\"key\":\"idle\""), label + ": quoted process key handled safely")
 
-    let pc = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-      ("since", base_codec::json_int64(since)),
-      ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(true))])),
-    ]))
-    debug_assert(pc.contains("\"human_needed\""), label + ": human_needed in " + pc)
-    debug_assert(pc.contains("\"recommended\":true"), label + ": recommended in " + pc)
-    let pc_no_home = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-      ("since", base_codec::json_int64(since)),
-      ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(false))])),
-    ]))
-    debug_assert(pc_no_home.contains("\"human_needed\"") && !pc_no_home.contains("\"c11\""), label + ": home=false excludes null-ws c11")
-    let pc_else = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-      ("since", base_codec::json_int64(since)),
-      ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("elsewhere")), ("home", base_codec::json_bool(false))])),
-    ]))
-    debug_assert(pc_else.contains("\"c7\"") && !pc_else.contains("\"c1\""), label + ": elsewhere workspace isolated")
-    let pc_none = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-      ("since", base_codec::json_int64(since)),
-      ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("none")), ("home", base_codec::json_bool(false))])),
-    ]))
-    debug_assert(!pc_none.contains("\"c1\"") && !pc_none.contains("\"c7\""), label + ": unknown workspace empty")
-
     let people = mb_core_ok(db, "recentConnectPeople", base_codec::json_obj([
       ("connect", base_codec::json_str("team")),
       ("limit", base_codec::json_int(200)),
@@ -669,43 +629,17 @@ test "mb-reader-background: sessionsAtWork, policyChecks, and recentConnectPeopl
   }
 
   check_all("with lookups")
-  // Before lookups are prepared: jobs falls back to jobs table; policyChecks returns null without decision_checks_lately
-  debug_assert(db.exec("DROP TABLE active_watch_jobs; DROP TABLE active_other_jobs; DROP INDEX decision_checks_lately").is_ok(), "drop lookups")
+  // Before lookups are prepared: jobs falls back to jobs table
+  debug_assert(db.exec("DROP TABLE active_watch_jobs; DROP TABLE active_other_jobs").is_ok(), "drop lookups")
   let work_no = mb_core_ok(db, "sessionsAtWork", base_codec::json_obj([
     ("processes", base_codec::json_arr([base_codec::json_str("process"), base_codec::json_str("nobody")])),
   ]))
   debug_assert(work_no.contains("\"key\":\"watcher\"") && work_no.contains("\"key\":\"process\""), "without lookups: watcher & process")
-  let pc_no = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-    ("since", base_codec::json_int64(since)),
-    ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(true))])),
-  ]))
-  debug_assert(pc_no == "null", "without decision_checks_lately: policyChecks returns null, got " + pc_no)
   db.close()
-
-  // P1-1 regression: existing v13 DB (0 decision_checks rows, both indexes missing) self-heals via read_indexes()
-  let old_v13 = mb_core_db()
-  debug_assert(old_v13.exec("DROP INDEX decision_checks_lately; DROP INDEX decision_checks_session; PRAGMA user_version = 13").is_ok(), "simulate old v13")
-  match read_indexes(old_v13) { Ok(_) => (); Err(e) => panic("read_indexes on old v13: " + e) }
-  let healed = match old_v13.first("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name IN ('decision_checks_lately','decision_checks_session')", []) {
-    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => 0 }
-    _ => 0
-  }
-  debug_assert(healed == 2, "old v13 reopen heals both decision_checks indexes, got " + healed.to_string())
-  // Large-table guard: >=64 rows must NOT synchronously build indexes on reopen
-  debug_assert(old_v13.exec("DROP INDEX decision_checks_lately; DROP INDEX decision_checks_session").is_ok(), "drop again")
-  for i in 0..<64 {
-    debug_assert(old_v13.run("INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,'{}')", [base_codec::json_str("s" + i.to_string()), base_codec::json_int(i)]).is_ok(), "seed 64")
-  }
-  match read_indexes(old_v13) { Ok(_) => (); Err(e) => panic("read_indexes on >=64 rows: " + e) }
-  let skipped_large = match old_v13.first("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name IN ('decision_checks_lately','decision_checks_session')", []) {
-    Ok(Some(r)) => match r.get("n") { Some(Num(v, _)) => v.to_int(); _ => -1 }
-    _ => -1
-  }
-  debug_assert(skipped_large == 0, ">=64 rows must not build indexes synchronously")
-  old_v13.close()
 }
 
-test "mb-read-indexes-legacy-readonly: read_indexes stays read-only under BEGIN IMMEDIATE when native or legacy_decision_*_meta covers both sides" {
+test "mb-read-indexes-readonly: read_indexes stays read-only under BEGIN IMMEDIATE once its indexes are made" (w : World) {
+  station_sys::set_world(w)
   let path = scratch("mb-read-indexes-legacy-readonly") + "/stillfail.db"
   let db = match sql_db::Db::create(path, wait_ms=0) { Ok(x) => x; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 0) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -714,17 +648,6 @@ test "mb-read-indexes-legacy-readonly: read_indexes stays read-only under BEGIN 
   debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer1")
   match read_indexes(db) { Ok(_) => (); Err(e) => panic("native indexes under writer: " + e) }
   debug_assert(writer.exec("ROLLBACK").is_ok(), "rollback1")
-  match db.exec("DROP INDEX decision_checks_lately; CREATE TABLE legacy_decision_time(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,session TEXT NOT NULL); CREATE INDEX legacy_decision_time_at ON legacy_decision_time(created_at,session); CREATE TABLE legacy_decision_time_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,complete INTEGER NOT NULL,cursor INTEGER,end_id INTEGER) WITHOUT ROWID; INSERT INTO legacy_decision_time_meta VALUES(1,1,1,NULL,NULL)") { Ok(_) => (); Err(e) => panic(e.message) }
-  match read_indexes(db) { Ok(_) => (); Err(e) => panic("without writer: " + e) }
-  debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer2")
-  let got_time = read_indexes(db)
-  let _ = writer.exec("ROLLBACK")
-  match got_time { Ok(_) => (); Err(e) => panic("complete legacy time + native session under writer: " + e) }
-  match db.exec("DROP INDEX decision_checks_session; CREATE TABLE legacy_decision_session_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,complete INTEGER NOT NULL,cursor INTEGER,end_id INTEGER) WITHOUT ROWID; INSERT INTO legacy_decision_session_meta VALUES(1,1,1,NULL,NULL)") { Ok(_) => (); Err(e) => panic(e.message) }
-  debug_assert(writer.exec("BEGIN IMMEDIATE").is_ok(), "writer3")
-  let got_both = read_indexes(db)
-  let _ = writer.exec("ROLLBACK")
   writer.close()
   db.close()
-  match got_both { Ok(_) => (); Err(e) => panic("both legacy metas under writer: " + e) }
 }

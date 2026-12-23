@@ -1,0 +1,628 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "os"
+import "sqlite_ffi"
+import "station_sys"
+
+// The station's own memory over time, across its hand-overs and updates: one line a self-memory sample (30 s,
+// memory.pion `run_self_memory_governor`, no thread or timer of its own) appended to `<data>/run/memory-trend.jsonl`,
+// cut to its newest half past its bound, and summed up (`summarize_memory_trend`) for `stillfail heap` and
+// `memory.trend`: per process a least-squares slope after its warm-up, per release what each stage of uptime holds.
+
+let TREND_FILE : String = "memory-trend.jsonl"
+// At 30 s per sample, cut the log from 72 h to the newest 36 h when it exceeds 8640 lines or 14 MiB.
+// Both limits (14 MiB before the cut, 7 MiB after it) allow 1699 bytes per line including the newline.
+let TREND_MOST_LINES : Int = 8640
+let TREND_MOST_BYTES : Int64 = 14680064L
+let TREND_KEEP_LINES : Int = 4320
+let TREND_KEEP_BYTES : Int64 = 7340032L
+let TREND_WARMUP_MS : Int64 = 900000L
+let TREND_MIB : Double = 1048576.0
+let TREND_HOUR_MS : Double = 3600000.0
+
+// One writer and its readers at a time (a cut renames the file over).
+let g_trend_lock : Mutex[Int] = Mutex::new(0)
+
+/// `VmData`, `RssAnon` (bytes) and `Threads` of a Linux `/proc/<pid>/status`; zeros for what it does not say (another
+/// system, a read that failed).
+fn parse_proc_status_memory(text : String) -> (Int64, Int64, Int) {
+  let mut vm_data = 0L
+  let mut rss_anon = 0L
+  let mut threads = 0
+  for line in text.split("\n") {
+    let kb = fn(prefix : String) -> Int64 {
+      let rest = line.slice(prefix.length(), line.length()).trim()
+      let num = if rest.ends_with(" kB") { rest.slice(0, rest.length() - 3).trim() } else { rest }
+      match base_codec::parse_int64_str(num) { Some(n) if n >= 0L => n * 1024L; _ => 0L }
+    }
+    if line.starts_with("VmData:") {
+      vm_data = kb("VmData:")
+    } else if line.starts_with("RssAnon:") {
+      rss_anon = kb("RssAnon:")
+    } else if line.starts_with("Threads:") {
+      threads = match base_codec::parse_int64_str(line.slice(8, line.length()).trim()) { Some(n) if n >= 0L => n.to_int(); _ => 0 }
+    }
+  }
+  (vm_data, rss_anon, threads)
+}
+
+/// What SQLite holds in this process (sqlite_ffi): its allocator's bytes now and the most, and the handle tables'
+/// connections and statements now and the most at once. Read from any thread, no connection's.
+struct SqliteMemory {
+  used : Int64
+  highwater : Int64
+  conns : Int64
+  conns_most : Int64
+  stmts : Int64
+  stmts_most : Int64
+}
+
+fn sqlite_memory_now() -> SqliteMemory {
+  let (conns, conns_most, stmts, stmts_most) = sqlite_ffi::table_use()
+  SqliteMemory::{ used: sqlite_ffi::memory_used(), highwater: sqlite_ffi::memory_highwater(), conns, conns_most, stmts, stmts_most }
+}
+
+fn zero_sqlite_memory() -> SqliteMemory {
+  SqliteMemory::{ used: 0L, highwater: 0L, conns: 0L, conns_most: 0L, stmts: 0L, stmts_most: 0L }
+}
+
+/// None of the C heap said (no glibc `mallinfo2` here, or nothing sampled).
+fn zero_malloc_stats() -> host_shim::MallocStats {
+  host_shim::MallocStats::{ ok: false, arena: 0L, used: 0L, free: 0L, mmap: 0L }
+}
+
+/// One sample as its line holds it.
+struct TrendSample {
+  ts_ms : Int64
+  pid : Int
+  boot_ms : Int64
+  version : String
+  commit : String
+  rss : Int64
+  vm_data : Int64
+  rss_anon : Int64
+  // What the system charges this process where RSS says less (macOS' physical footprint, Windows' private bytes); 0
+  // on Linux, where `rss_anon` says it.
+  phys_footprint : Int64
+  threads : Int
+  open_fds : Int
+  alloc : os::AllocatorStats
+  pressure : String
+  // SQLite's part of the heap (`SqliteMemory`): its allocator's bytes now and the most, and its connections open.
+  sqlite_used : Int64
+  sqlite_highwater : Int64
+  sqlite_conns : Int64
+  // The C heap as glibc counts it (`host_shim::malloc_stats`): its arenas, in use, free in them, mmap'd; zeros where
+  // it says none. What of `vm_data` is C's rather than Pion's slabs, and how much of it is freed but kept.
+  c_heap : host_shim::MallocStats
+  // What the station holds at once as it is sampled (host_runtime `Live`): turns under way, runners kept warm, jobs
+  // kept in memory, so a slope can be read against the load it came with.
+  turns_active : Int
+  runners_warm : Int
+  jobs_in_memory : Int
+  // Supervise event-loop lag accumulated across this 30 s trend interval (drained from HealthMonitor).
+  loop_lag_samples : Int
+  loop_lag_over_50ms : Int
+  loop_lag_max_ms : Int64
+}
+
+fn trend_line(s : TrendSample) -> String {
+  let i = fn(n : Int64) -> base_codec::Json { base_codec::json_int64(n) }
+  let up = s.ts_ms - s.boot_ms
+  base_codec::json_stringify(base_codec::json_obj([
+    ("tsMs", i(s.ts_ms)), ("pid", i(s.pid.to_int64())), ("bootMs", i(s.boot_ms)), ("uptimeMs", i(if up < 0L { 0L } else { up })),
+    ("version", base_codec::json_str(s.version)), ("commit", base_codec::json_str(s.commit)),
+    ("rssBytes", i(s.rss)), ("vmDataBytes", i(s.vm_data)), ("rssAnonBytes", i(s.rss_anon)),
+    ("physFootprintBytes", i(s.phys_footprint)), ("threads", i(s.threads.to_int64())), ("openFds", i(s.open_fds.to_int64())),
+    ("slabMappedPages", i(s.alloc.slab_mapped_pages)), ("slabChunkBytes", i(s.alloc.slab_chunk_bytes)),
+    ("slabSharedPartialPages", i(s.alloc.slab_shared_partial_pages)), ("slabSharedRemoteLists", i(s.alloc.slab_shared_remote_lists)),
+    ("medCachedBytes", i(s.alloc.med_cached_bytes)), ("tlsThreadCount", i(s.alloc.tls_thread_count)),
+    ("trimEpoch", i(s.alloc.trim_epoch)), ("slabAdvisedBytes", i(s.alloc.slab_advised_bytes)),
+    ("slabLiveBytes", i(s.alloc.slab_live_bytes)), ("slabLiveObjects", i(s.alloc.slab_live_objects)),
+    ("medLiveBytes", i(s.alloc.med_live_bytes)), ("largeLiveBytes", i(s.alloc.large_live_bytes)),
+    ("largeCachedBytes", i(s.alloc.large_cached_bytes)), ("trimPendingThreads", i(s.alloc.trim_pending_threads)),
+    ("pressure", base_codec::json_str(s.pressure)),
+    ("sqliteBytes", i(s.sqlite_used)), ("sqliteHighwaterBytes", i(s.sqlite_highwater)), ("sqliteConns", i(s.sqlite_conns)),
+    ("cHeapArenaBytes", i(s.c_heap.arena)), ("cHeapUsedBytes", i(s.c_heap.used)), ("cHeapFreeBytes", i(s.c_heap.free)),
+    ("cHeapMmapBytes", i(s.c_heap.mmap)),
+    ("turnsActive", i(s.turns_active.to_int64())), ("runnersWarm", i(s.runners_warm.to_int64())),
+    ("jobsInMemory", i(s.jobs_in_memory.to_int64())),
+    ("loopLagSamples", i(s.loop_lag_samples.to_int64())), ("loopLagOver50msCount", i(s.loop_lag_over_50ms.to_int64())),
+    ("loopLagMaxMs", i(s.loop_lag_max_ms)),
+  ]))
+}
+
+/// The newest whole lines of `text`, at most `keep` of them and `keep_bytes` with their newlines.
+fn trend_keep_latest(text : String, keep : Int, keep_bytes : Int64) -> String {
+  let lines : Array[String] = []
+  for l in text.split("\n") { if l != "" { lines.push(l) } }
+  let mut from = lines.length()
+  let mut bytes = 0L
+  while from > 0 && lines.length() - from < keep && bytes + lines[from - 1].length().to_int64() + 1L <= keep_bytes {
+    bytes += lines[from - 1].length().to_int64() + 1L
+    from -= 1
+  }
+  let sb = StringBuilder()
+  for k in from..<lines.length() { sb.write_string(lines[k]); sb.write_string("\n") }
+  sb.to_string()
+}
+
+fn trend_count(text : String) -> Int {
+  let mut n = 0
+  for l in text.split("\n") { if l != "" { n += 1 } }
+  n
+}
+
+/// The trend file of one process: its lines and bytes counted once, then as it appends.
+struct MemoryTrendLog {
+  file : String
+  mut lines : Int
+  mut bytes : Int64
+  mut counted : Bool
+}
+
+fn MemoryTrendLog::new(run_dir : String) -> MemoryTrendLog {
+  MemoryTrendLog::{ file: run_dir + "/" + TREND_FILE, lines: 0, bytes: 0L, counted: false }
+}
+
+/// Appends `line` (`append`: O_APPEND, so another process handing over appends beside it); past its bound the file is
+/// cut to its newest lines, written whole over it. A failure is said and gone without (Err), never thrown.
+fn MemoryTrendLog::append(self : MemoryTrendLog, line : String, append : (String, String) -> Bool) -> Result[Unit, String] {
+  let _ = g_trend_lock.lock()
+  let res = self.append_locked(line, append)
+  g_trend_lock.unlock()
+  res
+}
+
+fn MemoryTrendLog::append_locked(self : MemoryTrendLog, line : String, append : (String, String) -> Bool) -> Result[Unit, String] {
+  if !self.counted {
+    let text = match station_sys::read_file_strict(self.file) {
+      Ok(b) => b.to_string()
+      // (made owner-only before the first append, as heap snapshots are)
+      Err(_) => { let _ = station_sys::write_file_atomic(self.file, "".to_bytes(), mode=384); "" }
+    }
+    self.lines = trend_count(text)
+    self.bytes = text.length().to_int64()
+    self.counted = true
+  }
+  if !append(self.file, line + "\n") { return Err("memory trend not appended: " + self.file) }
+  self.lines += 1
+  self.bytes += line.length().to_int64() + 1L
+  if self.lines <= TREND_MOST_LINES && self.bytes <= TREND_MOST_BYTES { return Ok(()) }
+  let text = match station_sys::read_file_strict(self.file) { Ok(b) => b.to_string(); Err(_) => return Err("memory trend not read to cut: " + self.file) }
+  let kept = trend_keep_latest(text, TREND_KEEP_LINES, TREND_KEEP_BYTES)
+  if !station_sys::write_file_atomic(self.file, kept.to_bytes(), mode=384) { return Err("memory trend not cut: " + self.file) }
+  self.lines = trend_count(kept)
+  self.bytes = kept.length().to_int64()
+  Ok(())
+}
+
+/// The lines kept now (none where there is no file).
+fn read_memory_trend(run_dir : String) -> Array[String] {
+  let _ = g_trend_lock.lock()
+  let text = match station_sys::read_file_strict(run_dir + "/" + TREND_FILE) { Ok(b) => b.to_string(); Err(_) => "" }
+  g_trend_lock.unlock()
+  let out : Array[String] = []
+  for l in text.split("\n") { if l != "" { out.push(l) } }
+  out
+}
+
+// ── The summary ──
+
+struct TrendPoint {
+  ts : Int64
+  pid : Int64
+  up : Int64
+  version : String
+  commit : String
+  rss : Int64
+  vm_data : Int64
+  rss_anon : Int64
+  phys_footprint : Int64
+  slab_pages : Int64
+  // The runtime's slab chunk (`slabChunkBytes`: 64 KiB on most targets, 256 KiB on some): one mapped page is one chunk.
+  slab_chunk : Int64
+  // The slab granules handed back to the kernel, and the live slab objects and their bytes as the last trim counted
+  // them (`slabAdvisedBytes`, `slabLiveBytes`, `slabLiveObjects`; 0 on lines from before they were said).
+  slab_advised : Int64
+  slab_live : Int64
+  slab_live_objects : Int64
+  // Medium blocks allocated and not freed, large (over 256 KiB) blocks mapped and live, and freed large blocks kept
+  // for reuse (`medLiveBytes`, `largeLiveBytes`, `largeCachedBytes`; 0 on lines from before they were said).
+  med_live : Int64
+  large_live : Int64
+  large_cached : Int64
+}
+
+fn trend_num(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(Num(n, _)) if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 => Some(n.to_int64())
+    _ => None
+  }
+}
+
+fn trend_point(line : String) -> Option[TrendPoint] {
+  let j = match base_codec::json_parse(line) { Ok(j) => j; Err(_) => return None }
+  let str = fn(key : String) -> String { match base_codec::json_get(j, key) { Some(Str(s)) => s; _ => "" } }
+  Some(TrendPoint::{
+    ts: trend_num(j, "tsMs")?, pid: trend_num(j, "pid")?, up: trend_num(j, "uptimeMs").unwrap_or(0L),
+    version: str("version"), commit: str("commit"), rss: trend_num(j, "rssBytes").unwrap_or(0L),
+    vm_data: trend_num(j, "vmDataBytes").unwrap_or(0L), rss_anon: trend_num(j, "rssAnonBytes").unwrap_or(0L),
+    phys_footprint: trend_num(j, "physFootprintBytes").unwrap_or(0L),
+    slab_pages: trend_num(j, "slabMappedPages").unwrap_or(0L),
+    slab_chunk: match trend_num(j, "slabChunkBytes") { Some(n) if n > 0L => n; _ => 65536L },
+    slab_advised: trend_num(j, "slabAdvisedBytes").unwrap_or(0L),
+    slab_live: trend_num(j, "slabLiveBytes").unwrap_or(0L),
+    slab_live_objects: trend_num(j, "slabLiveObjects").unwrap_or(0L),
+    med_live: trend_num(j, "medLiveBytes").unwrap_or(0L),
+    large_live: trend_num(j, "largeLiveBytes").unwrap_or(0L),
+    large_cached: trend_num(j, "largeCachedBytes").unwrap_or(0L),
+  })
+}
+
+fn trend_round3(x : Double) -> Double {
+  (x * 1000.0 + (if x >= 0.0 { 0.5 } else { -0.5 })).to_int64().to_double() / 1000.0
+}
+
+/// The least-squares slope of `y` (bytes) over `ts`, in MiB an hour; null under two points or
+/// with no time between them.
+fn trend_slope(pts : Array[TrendPoint], y : (TrendPoint) -> Int64) -> base_codec::Json {
+  let n = pts.length()
+  if n < 2 { return base_codec::json_null() }
+  let t0 = pts[0].ts
+  let mut sx = 0.0
+  let mut sy = 0.0
+  for p in pts { sx += (p.ts - t0).to_double() / TREND_HOUR_MS; sy += y(p).to_double() / TREND_MIB }
+  let mx = sx / n.to_double()
+  let my = sy / n.to_double()
+  let mut sxy = 0.0
+  let mut sxx = 0.0
+  for p in pts {
+    let dx = (p.ts - t0).to_double() / TREND_HOUR_MS - mx
+    sxy += dx * (y(p).to_double() / TREND_MIB - my)
+    sxx += dx * dx
+  }
+  if sxx <= 0.0 { base_codec::json_null() } else { base_codec::json_num(trend_round3(sxy / sxx)) }
+}
+
+fn trend_median(xs : Array[Int64]) -> base_codec::Json {
+  if xs.length() == 0 { return base_codec::json_null() }
+  xs.sort()
+  base_codec::json_int64(xs[(xs.length() - 1) / 2])
+}
+
+fn trend_mean(xs : Array[Int64]) -> base_codec::Json {
+  if xs.length() == 0 { return base_codec::json_null() }
+  let mut sum = 0.0
+  for x in xs { sum += x.to_double() }
+  base_codec::json_int64((sum / xs.length().to_double() + 0.5).to_int64())
+}
+
+fn trend_hours(first : Int64, last : Int64) -> base_codec::Json {
+  base_codec::json_num(trend_round3((last - first).to_double() / TREND_HOUR_MS))
+}
+
+fn trend_same_pid(all : Array[TrendPoint], pid : Int64, warmup_ms : Int64) -> base_codec::Json {
+  let mine : Array[TrendPoint] = []
+  for p in all { if p.pid == pid { mine.push(p) } }
+  let warm : Array[TrendPoint] = []
+  for p in mine { if p.up >= warmup_ms { warm.push(p) } }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("pid", base_codec::json_int64(pid)),
+    ("sampleCount", base_codec::json_int(mine.length())),
+    ("postWarmupCount", base_codec::json_int(warm.length())),
+    ("spanHours", if mine.length() > 0 { trend_hours(mine[0].ts, mine[mine.length() - 1].ts) } else { base_codec::json_null() }),
+    ("vmDataMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.vm_data })),
+    ("rssAnonMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss_anon })),
+    ("physFootprintMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.phys_footprint })),
+    ("rssMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.rss })),
+    ("slabMappedMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_pages * p.slab_chunk })),
+    // (mapped less what was handed back to the kernel; a line saying more advised than mapped holds none)
+    ("slabResidentMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 {
+      let mapped = p.slab_pages * p.slab_chunk
+      if p.slab_advised >= mapped { 0L } else { mapped - p.slab_advised }
+    })),
+    ("slabLiveMiBPerHour", trend_slope(warm, fn(p : TrendPoint) -> Int64 { p.slab_live })),
+  ]
+  if mine.length() > 0 {
+    let last = mine[mine.length() - 1]
+    fields.push(("firstTsMs", base_codec::json_int64(mine[0].ts)))
+    fields.push(("lastTsMs", base_codec::json_int64(last.ts)))
+    fields.push(("latestVmDataBytes", base_codec::json_int64(last.vm_data)))
+    fields.push(("latestRssAnonBytes", base_codec::json_int64(last.rss_anon)))
+    fields.push(("latestPhysFootprintBytes", base_codec::json_int64(last.phys_footprint)))
+    fields.push(("latestSlabMappedPages", base_codec::json_int64(last.slab_pages)))
+    fields.push(("latestSlabAdvisedBytes", base_codec::json_int64(last.slab_advised)))
+    fields.push(("latestSlabLiveBytes", base_codec::json_int64(last.slab_live)))
+    fields.push(("latestSlabLiveObjects", base_codec::json_int64(last.slab_live_objects)))
+    fields.push(("latestMedLiveBytes", base_codec::json_int64(last.med_live)))
+    fields.push(("latestLargeLiveBytes", base_codec::json_int64(last.large_live)))
+    fields.push(("latestLargeCachedBytes", base_codec::json_int64(last.large_cached)))
+  }
+  base_codec::json_obj(fields)
+}
+
+fn trend_stages() -> Array[(String, Int64, Int64)] {
+  [("0-15m", 0L, 900000L), ("15-60m", 900000L, 3600000L), ("1-6h", 3600000L, 21600000L), ("6h+", 21600000L, 9223372036854775807L)]
+}
+
+fn trend_release(pts : Array[TrendPoint]) -> base_codec::Json {
+  let pids : Array[Int64] = []
+  let mut most_up = 0L
+  let anon : Array[Int64] = []
+  let vm : Array[Int64] = []
+  let slab : Array[Int64] = []
+  for p in pts {
+    if !pids.contains(p.pid) { pids.push(p.pid) }
+    if p.up > most_up { most_up = p.up }
+    anon.push(p.rss_anon)
+    vm.push(p.vm_data)
+    slab.push(p.slab_pages)
+  }
+  let pid_list : Array[base_codec::Json] = []
+  for x in pids { pid_list.push(base_codec::json_int64(x)) }
+  let stages : Array[(String, base_codec::Json)] = []
+  for st in trend_stages() {
+    let (name, from, to) = st
+    let a : Array[Int64] = []
+    let v : Array[Int64] = []
+    let s : Array[Int64] = []
+    for p in pts { if p.up >= from && p.up < to { a.push(p.rss_anon); v.push(p.vm_data); s.push(p.slab_pages) } }
+    stages.push((name, base_codec::json_obj([
+      ("samples", base_codec::json_int(a.length())),
+      ("meanRssAnonBytes", trend_mean(a)),
+      ("meanVmDataBytes", trend_mean(v)),
+      ("meanSlabMappedPages", trend_mean(s)),
+    ])))
+  }
+  base_codec::json_obj([
+    ("version", base_codec::json_str(pts[0].version)),
+    ("commit", base_codec::json_str(pts[0].commit)),
+    ("pids", base_codec::json_arr(pid_list)),
+    ("samples", base_codec::json_int(pts.length())),
+    ("maxUptimeMs", base_codec::json_int64(most_up)),
+    ("medianRssAnonBytes", trend_median(anon)),
+    ("medianVmDataBytes", trend_median(vm)),
+    ("medianSlabMappedPages", trend_median(slab)),
+    ("byUptime", base_codec::json_obj(stages)),
+  ])
+}
+
+/// The kept lines summed up: `samePid` (this process: its samples and, after `warmup_ms` of its uptime, the
+/// least-squares slope of each measure in MiB an hour) and `crossPid` (every process and release kept, each release's
+/// processes and what its stages of uptime hold, so a leak across hand-overs shows as each stage rising release on
+/// release). Lines that do not read are left out.
+fn summarize_memory_trend(lines : Array[String], current_pid : Int, warmup_ms : Int64 = TREND_WARMUP_MS) -> base_codec::Json {
+  let all : Array[TrendPoint] = []
+  for l in lines { match trend_point(l) { Some(p) => all.push(p); None => () } }
+  let keys : Array[String] = []
+  let groups : Map[String, Array[TrendPoint]] = Map::new()
+  let pids : Array[Int64] = []
+  for p in all {
+    if !pids.contains(p.pid) { pids.push(p.pid) }
+    let key = p.version + "\u{0}" + p.commit
+    match groups.get(key) {
+      Some(g) => g.push(p)
+      None => { keys.push(key); groups.set(key, [p]) }
+    }
+  }
+  let releases : Array[base_codec::Json] = []
+  for k in keys { match groups.get(k) { Some(g) => releases.push(trend_release(g)); None => () } }
+  let span = if all.length() > 0 { trend_hours(all[0].ts, all[all.length() - 1].ts) } else { base_codec::json_null() }
+  base_codec::json_obj([
+    ("samePid", trend_same_pid(all, current_pid.to_int64(), warmup_ms)),
+    ("crossPid", base_codec::json_obj([
+      ("distinctPids", base_codec::json_int(pids.length())),
+      ("totalSamples", base_codec::json_int(all.length())),
+      ("spanHours", span),
+      ("releases", base_codec::json_arr(releases)),
+    ])),
+  ])
+}
+
+/// What `stillfail heap` and `memory.trend` say of the trend in `run_dir`, as JSON text.
+fn memory_trend_summary_text(run_dir : String, pid : Int) -> String {
+  base_codec::json_stringify(summarize_memory_trend(read_memory_trend(run_dir), pid))
+}
+
+// Ten 30 s samples from the governor. Keep peaks between reports without retaining the samples.
+let MEMORY_HEARTBEAT_EVERY_TICKS : Int = 10
+let MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES : Int64 = 128L * 1048576L
+let MEMORY_HEARTBEAT_SLAB_JUMP_BYTES : Int64 = 16L * 1048576L
+let MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES : Int64 = 512L * 1048576L
+let MEMORY_HEARTBEAT_TOP_SLAB_CLASSES : Int = 6
+let MEMORY_HEARTBEAT_SAMPLE_CLASSES : Int = 4
+let MEMORY_HEARTBEAT_SAMPLE_MAX_SLOTS : Int = 4096
+let MEMORY_HEARTBEAT_SAMPLE_MAX_BUCKETS : Int = 6
+let MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE : Int = 4096
+
+fn memory_heartbeat_is_elevated(sample : TrendSample, slab_delta : Int64, has_prev : Bool) -> Bool {
+  sample.alloc.slab_live_bytes >= MEMORY_HEARTBEAT_ELEVATED_SLAB_BYTES ||
+  (has_prev && slab_delta >= MEMORY_HEARTBEAT_SLAB_JUMP_BYTES) ||
+  sample.rss_anon >= MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES ||
+  sample.phys_footprint >= MEMORY_HEARTBEAT_ELEVATED_MEM_BYTES ||
+  sample.pressure != "normal"
+}
+
+fn top_slab_classes(
+  classes : Array[os::SlabClassStats],
+  limit : Int,
+  require_live_objects : Bool = false,
+) -> Array[(Int, os::SlabClassStats)] {
+  if limit <= 0 { return [] }
+  // Keep only the largest classes in order while preserving each class's original index.
+  let top : Array[(Int, os::SlabClassStats)] = []
+  for idx in 0..<classes.length() {
+    let c = classes[idx]
+    if c.live_bytes <= 0L || (require_live_objects && c.live_objects <= 0L) { continue }
+    let mut i = top.length()
+    while i > 0 {
+      let prev = top[i - 1].1
+      if prev.live_bytes > c.live_bytes || (prev.live_bytes == c.live_bytes && prev.class_bytes <= c.class_bytes) { break }
+      i -= 1
+    }
+    if i >= limit { continue }
+    if top.length() < limit { top.push((idx, c)) }
+    let mut j = top.length() - 1
+    while j > i {
+      top[j] = top[j - 1]
+      j -= 1
+    }
+    top[i] = (idx, c)
+  }
+  top
+}
+
+fn format_top_slab_classes(classes : Array[os::SlabClassStats], limit : Int) -> String {
+  let parts : Array[String] = []
+  for entry in top_slab_classes(classes, limit) {
+    let c = entry.1
+    parts.push(c.class_bytes.to_string() + ":" + c.live_objects.to_string() + ":" + c.live_bytes.to_string())
+  }
+  parts.join(",")
+}
+
+fn slab_sample_stride(live_objects : Int64, max_slots : Int) -> Int {
+  if max_slots <= 0 || live_objects <= max_slots.to_int64() { return 1 }
+  let raw = live_objects / max_slots.to_int64()
+  let max_stride = MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE.to_int64()
+  if raw <= 1L { 1 } else if raw >= max_stride { MEMORY_HEARTBEAT_SAMPLE_MAX_STRIDE } else { raw.to_int() }
+}
+
+fn empty_slab_sample_report(class_index : Int) -> os::SlabSampleReport {
+  os::SlabSampleReport::{ class_index, class_bytes: 0L, anchor_addr: 0L, sampled_slots: 0L, live_slots: 0L, skipped_slots: 0L, buckets: [] }
+}
+
+fn format_top_slab_samples(
+  classes : Array[os::SlabClassStats],
+  sample_class : (Int, Int, Int) -> os::SlabSampleReport,
+  class_limit : Int = MEMORY_HEARTBEAT_SAMPLE_CLASSES,
+  bucket_limit : Int = MEMORY_HEARTBEAT_SAMPLE_MAX_BUCKETS,
+  max_slots : Int = MEMORY_HEARTBEAT_SAMPLE_MAX_SLOTS,
+) -> String {
+  if class_limit <= 0 || max_slots <= 0 { return "" }
+  let top = top_slab_classes(classes, class_limit, require_live_objects=true)
+  let parts : Array[String] = []
+  for entry in top {
+    let (class_index, stats) = entry
+    let stride = slab_sample_stride(stats.live_objects, max_slots)
+    let rep = sample_class(class_index, stride, max_slots)
+    let b_parts : Array[String] = []
+    let b_end = if bucket_limit <= 0 { 0 } else if bucket_limit < rep.buckets.length() { bucket_limit } else { rep.buckets.length() }
+    for bi in 0..<b_end {
+      let b = rep.buckets[bi]
+      b_parts.push(
+        b.type_name + ":" +
+        b.drop_kind.to_string() + ":" +
+        b.drop_key.to_string() + ":" +
+        b.closure_code_offset.to_string() + ":" +
+        b.sample_count.to_string() + ":" +
+        b.frozen_count.to_string() + ":" +
+        b.sample_payload0.to_string(),
+      )
+    }
+    parts.push(
+      rep.class_bytes.to_string() + "@" +
+      rep.live_slots.to_string() + "/" +
+      rep.sampled_slots.to_string() + "(skip=" +
+      rep.skipped_slots.to_string() + ",st=" +
+      stride.to_string() + "):" +
+      b_parts.join("|"),
+    )
+  }
+  parts.join(";")
+}
+
+fn format_live_containers(read_count : (host_runtime::Live) -> Int) -> String {
+  let parts : Array[String] = []
+  for k in host_runtime::LIVE_ALL {
+    let n = read_count(k)
+    if n > 0 { parts.push(host_runtime::live_name(k) + "=" + n.to_string()) }
+  }
+  parts.join(",")
+}
+
+struct MemoryHeartbeatState {
+  mut prev_slab_live : Int64
+  mut ticks : Int
+  mut window_max_rss_anon : Int64
+  mut window_max_phys_footprint : Int64
+  mut lag_over_50ms : Int
+  mut lag_max_ms : Int64
+}
+
+fn MemoryHeartbeatState::new() -> MemoryHeartbeatState {
+  MemoryHeartbeatState::{ prev_slab_live: -1L, ticks: 0, window_max_rss_anon: 0L, window_max_phys_footprint: 0L, lag_over_50ms: 0, lag_max_ms: 0L }
+}
+
+fn MemoryHeartbeatState::on_sample(
+  self : MemoryHeartbeatState,
+  sample : TrendSample,
+  sample_slab_classes : () -> Array[os::SlabClassStats] = fn() -> Array[os::SlabClassStats] { [] },
+  sample_slab_slots : (Int, Int, Int) -> os::SlabSampleReport = fn(class_index : Int, _stride : Int, _max_slots : Int) -> os::SlabSampleReport { empty_slab_sample_report(class_index) },
+  read_live_count : (host_runtime::Live) -> Int = fn(_ : host_runtime::Live) -> Int { 0 },
+) -> Option[Array[(String, base_codec::Json)]] {
+  self.ticks += 1
+  if sample.rss_anon > self.window_max_rss_anon { self.window_max_rss_anon = sample.rss_anon }
+  if sample.phys_footprint > self.window_max_phys_footprint { self.window_max_phys_footprint = sample.phys_footprint }
+  self.lag_over_50ms += sample.loop_lag_over_50ms
+  if sample.loop_lag_max_ms > self.lag_max_ms { self.lag_max_ms = sample.loop_lag_max_ms }
+  if self.ticks < MEMORY_HEARTBEAT_EVERY_TICKS { return None }
+  // Compare consecutive reports, including those that had no extra fields.
+  let has_prev = self.prev_slab_live >= 0L
+  let slab_delta = if has_prev { sample.alloc.slab_live_bytes - self.prev_slab_live } else { 0L }
+  self.prev_slab_live = sample.alloc.slab_live_bytes
+  let fields = memory_heartbeat_fields(sample, self.window_max_rss_anon, self.window_max_phys_footprint, self.lag_over_50ms, self.lag_max_ms)
+  if memory_heartbeat_is_elevated(sample, slab_delta, has_prev) {
+    fields.push(("slabLiveObjects", base_codec::json_int64(sample.alloc.slab_live_objects)))
+    fields.push(("slabMappedPages", base_codec::json_int64(sample.alloc.slab_mapped_pages)))
+    fields.push(("slabAdvisedBytes", base_codec::json_int64(sample.alloc.slab_advised_bytes)))
+    fields.push(("trimPendingThreads", base_codec::json_int64(sample.alloc.trim_pending_threads)))
+    fields.push(("slabDeltaBytes", base_codec::json_int64(slab_delta)))
+    let classes = sample_slab_classes()
+    fields.push(("topSlab", base_codec::json_str(format_top_slab_classes(classes, MEMORY_HEARTBEAT_TOP_SLAB_CLASSES))))
+    fields.push(("topSlabSamples", base_codec::json_str(format_top_slab_samples(classes, sample_slab_slots))))
+    fields.push(("liveContainers", base_codec::json_str(format_live_containers(read_live_count))))
+  }
+  self.ticks = 0
+  self.window_max_rss_anon = 0L
+  self.window_max_phys_footprint = 0L
+  self.lag_over_50ms = 0
+  self.lag_max_ms = 0L
+  Some(fields)
+}
+
+fn memory_heartbeat_fields(
+  sample : TrendSample,
+  window_max_rss_anon : Int64,
+  window_max_phys_footprint : Int64,
+  lag_over_50ms : Int,
+  lag_max_ms : Int64,
+) -> Array[(String, base_codec::Json)] {
+  let up = sample.ts_ms - sample.boot_ms
+  [
+    ("pid", base_codec::json_int(sample.pid)),
+    ("bootMs", base_codec::json_int64(sample.boot_ms)),
+    ("uptimeMs", base_codec::json_int64(if up < 0L { 0L } else { up })),
+    ("rssBytes", base_codec::json_int64(sample.rss)),
+    ("rssAnonBytes", base_codec::json_int64(sample.rss_anon)),
+    ("physFootprintBytes", base_codec::json_int64(sample.phys_footprint)),
+    ("windowMaxRssAnonBytes", base_codec::json_int64(window_max_rss_anon)),
+    ("windowMaxPhysFootprintBytes", base_codec::json_int64(window_max_phys_footprint)),
+    ("slabLiveBytes", base_codec::json_int64(sample.alloc.slab_live_bytes)),
+    ("medLiveBytes", base_codec::json_int64(sample.alloc.med_live_bytes)),
+    ("largeLiveBytes", base_codec::json_int64(sample.alloc.large_live_bytes)),
+    ("sqliteBytes", base_codec::json_int64(sample.sqlite_used)),
+    ("cHeapUsedBytes", base_codec::json_int64(sample.c_heap.used)),
+    ("cHeapArenaBytes", base_codec::json_int64(sample.c_heap.arena)),
+    ("turnsActive", base_codec::json_int(sample.turns_active)),
+    ("runnersWarm", base_codec::json_int(sample.runners_warm)),
+    ("jobsInMemory", base_codec::json_int(sample.jobs_in_memory)),
+    ("threads", base_codec::json_int(sample.threads)),
+    ("openFds", base_codec::json_int(sample.open_fds)),
+    ("pressure", base_codec::json_str(sample.pressure)),
+    ("loopLagOver50msCount", base_codec::json_int(lag_over_50ms)),
+    ("loopLagMaxMs", base_codec::json_int64(lag_max_ms)),
+  ]
+}

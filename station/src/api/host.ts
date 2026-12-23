@@ -143,6 +143,7 @@ export class Host {
   private reading: Promise<any> | null = null;
   private sampling: Promise<any> | null = null;
   private cpu = new CpuWindow();
+  private workloadFlushReady = true;
   private workload = new HostWorkloadAccumulator();
   private workloadDb: DatabaseSync | null = null;
   private onWorkloadFlush: (() => void) | null = null;
@@ -163,12 +164,17 @@ export class Host {
 
   /// Attaches the station's primary store connection and optional event callback so `follow()` persists `host_15m`
   /// samples without adding any extra timer, and flushes cleanly on handover/shutdown or right before workload reads.
-  attachWorkloadStore(db: DatabaseSync | null, onFlush?: () => void): void {
+  attachWorkloadStore(db: DatabaseSync | null, onFlush?: () => void, opts?: { deferFlush?: boolean }): void {
+    if (db !== null) this.workloadFlushReady = opts?.deferFlush !== true;
     this.workloadDb = db;
     this.onWorkloadFlush = onFlush ?? null;
     if (db !== null && db.isOpen && !this.workload.hasBaseline(wall.now())) {
       void this.seedWorkloadBaseline();
     }
+  }
+
+  markWorkloadFlushReady(): void {
+    this.workloadFlushReady = true;
   }
 
   private async seedWorkloadBaseline(): Promise<void> {
@@ -219,7 +225,7 @@ export class Host {
     const recent = this.cpu.busy(at, ticks);
     this.workload.noteCpu(at, ticks, recent?.busy ?? null, n);
     const db = this.workloadDb;
-    if (db === null || !db.isOpen) {
+    if (!this.workloadFlushReady || db === null || !db.isOpen) {
       if (this.workload.needsMemorySample(at, false)) {
         void this.sampleMemoryAt(at);
       }
@@ -228,7 +234,7 @@ export class Host {
     let active = false;
     try { active = hasActiveWorkload(db); } catch { return; }
     const flushIfDue = (nowAt: number) => {
-      if (this.workloadDb !== db || !db.isOpen) return;
+      if (!this.workloadFlushReady || this.workloadDb !== db || !db.isOpen) return;
       if (!this.workload.shouldFlushOnBeat(nowAt, active)) return;
       try {
         const { wrote, quarterChanged } = this.workload.drainTo(db, nowAt);
@@ -244,6 +250,12 @@ export class Host {
     }
   }
 
+  async flushWorkloadOnShutdown(): Promise<void> {
+    if (this.workloadFlushReady) await this.flushWorkload();
+  }
+
+  /// Explicit reads and handovers during service (and direct tests) may flush immediately.
+  /// Shutdown callers must gate this on startup via flushWorkloadOnShutdown.
   /// Flushes any buffered in-memory CPU and memory tail at monotonic `wall.now()` into `host_15m` before answering a
   /// live workload read or handing over to the next station process. Pre-read flushes never emit `workload` SSE events.
   async flushWorkload(opts?: { notify?: boolean }): Promise<void> {
@@ -303,7 +315,7 @@ export class Host {
       stopped = true;
       stop();
       stopEgress();
-      void this.flushWorkload();
+      void this.flushWorkloadOnShutdown();
     };
   }
 

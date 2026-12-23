@@ -5,7 +5,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -37,6 +37,9 @@ test("blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce
     joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }],
   };
   const p = await plane(() => ({ ...membership, workspaces: membership.joined }));
+  const sessionWs = join(a.data, "sessions", "chat", "c-1", "workspace");
+  mkdirSync(sessionWs, { recursive: true });
+  writeFileSync(join(sessionWs, "secret.txt"), "home-only\n");
   mkdirSync(join(a.data, "mesh"), { recursive: true });
   writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
 
@@ -45,7 +48,7 @@ test("blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce
   const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
 
   const station = await launch(a.data, a.app, env);
-  const eps = [await bound(), await bound(), await bound()];
+  const eps = [await bound(), await bound(), await bound(), await bound()];
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -53,7 +56,8 @@ test("blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce
     const homeOwner = await openAdminConn(eps[0]!, a.id, at, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-w1", email: "w1@example.com" }));
     const homeViewer = await openAdminConn(eps[1]!, a.id, at, signMemberJwt("w1", eps[1]!.id(), "viewer", { sub: "u-v1", email: "v1@example.com" }));
     const joinedOwner = await openAdminConn(eps[2]!, a.id, at, signMemberJwt("w2", eps[2]!.id(), "owner", { sub: "u-w2", email: "w2@example.com" }));
-    assert.ok(homeOwner.helloReply.ok && homeViewer.helloReply.ok && joinedOwner.helloReply.ok);
+    const joinedViewer = await openAdminConn(eps[3]!, a.id, at, signMemberJwt("w2", eps[3]!.id(), "viewer", { sub: "u-v2", email: "v2@example.com" }));
+    assert.ok(homeOwner.helloReply.ok && homeViewer.helloReply.ok && joinedOwner.helloReply.ok && joinedViewer.helloReply.ok);
 
     const ask = async (c: typeof homeOwner, method: string, path: string, body?: unknown, contentType = "application/json") => {
       const bytes = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
@@ -68,20 +72,29 @@ test("blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce
       return { status: r.status, text, json };
     };
 
-    // 1. GET /drive/stat positive, traversal 400/403, joined workspace denied (not in w2 roots).
+    // 1. GET /drive/stat positive, traversal 400/403/404, joined write member reaches machine outside station data, joined viewer denied.
     const st = await ask(homeOwner, "GET", `/drive/stat?root=${encodeURIComponent(rootDir)}&path=alpha.txt`);
     assert.equal(st.status, 200, st.text);
     assert.equal(st.json?.size, 12, st.text);
     const trav = await ask(homeOwner, "GET", `/drive/stat?root=${encodeURIComponent(rootDir)}&path=../etc/passwd`);
     assert.ok(trav.status === 400 || trav.status === 403 || trav.status === 404, trav.text);
     const joinedStat = await ask(joinedOwner, "GET", `/drive/stat?root=${encodeURIComponent(rootDir)}&path=alpha.txt`);
-    assert.ok(joinedStat.status === 403 || joinedStat.status === 404, joinedStat.text);
+    assert.equal(joinedStat.status, 200, joinedStat.text);
+    assert.equal(joinedStat.json?.size, 12, joinedStat.text);
+    const joinedWsStat = await ask(joinedOwner, "GET", `/drive/stat?root=${encodeURIComponent(sessionWs)}&path=secret.txt`);
+    assert.equal(joinedWsStat.status, 403, joinedWsStat.text);
+    assert.equal(joinedWsStat.json?.code, "protected", joinedWsStat.text);
+    const joinedViewerStat = await ask(joinedViewer, "GET", `/drive/stat?root=${encodeURIComponent(rootDir)}&path=alpha.txt`);
+    assert.equal(joinedViewerStat.status, 404, joinedViewerStat.text);
+    assert.equal(joinedViewerStat.json?.code, "not_a_root", joinedViewerStat.text);
 
-    // 2. GET /drive/folders: home owner allowed, viewer & joined workspace refused 403.
+    // 2. GET /drive/folders: home & joined write members allowed, viewers refused 403.
     const folders = await ask(homeOwner, "GET", `/drive/folders?path=${encodeURIComponent(rootDir)}`);
     assert.equal(folders.status, 200, folders.text);
+    const joinedFolders = await ask(joinedOwner, "GET", `/drive/folders?path=${encodeURIComponent(rootDir)}`);
+    assert.equal(joinedFolders.status, 200, joinedFolders.text);
     assert.equal((await ask(homeViewer, "GET", `/drive/folders?path=${encodeURIComponent(rootDir)}`)).status, 403);
-    assert.equal((await ask(joinedOwner, "GET", `/drive/folders?path=${encodeURIComponent(rootDir)}`)).status, 403);
+    assert.equal((await ask(joinedViewer, "GET", `/drive/folders?path=${encodeURIComponent(rootDir)}`)).status, 403);
 
     // 3. PUT /drive/upload + POST /drive/stage + POST /drive/zip + POST /drive/remove (permanent).
     const upBody = Buffer.from("hello-upload");
@@ -105,14 +118,28 @@ test("blackbox HTTP: /drive/{folders,stat,roots,upload,remove,zip,stage} enforce
     assert.equal(rem.status, 200, rem.text);
     assert.equal(existsSync(join(rootDir, "uploaded.txt")), false);
 
-    // 4. PUT /drive/roots: viewer 403, joined owner 403, home owner updates roots.
+    // 4. PUT /drive/roots: viewers 403; joined & home write members pin isolated workspace root lists.
     assert.equal((await ask(homeViewer, "PUT", "/drive/roots", { roots: [rootDir, extraRoot] })).status, 403);
-    assert.equal((await ask(joinedOwner, "PUT", "/drive/roots", { roots: [extraRoot] })).status, 403);
+    assert.equal((await ask(joinedViewer, "PUT", "/drive/roots", { roots: [extraRoot] })).status, 403);
+    const putJoinedRoots = await ask(joinedOwner, "PUT", "/drive/roots", { roots: [extraRoot] });
+    assert.equal(putJoinedRoots.status, 200, putJoinedRoots.text);
+    const joinedDrvAfter = await ask(joinedOwner, "GET", "/drive");
+    assert.equal(joinedDrvAfter.status, 200, joinedDrvAfter.text);
+    assert.equal(joinedDrvAfter.json?.roots?.length, 1, joinedDrvAfter.text);
+    assert.equal(joinedDrvAfter.json?.roots?.[0]?.path, realpathSync(extraRoot), joinedDrvAfter.text);
+    const homeDrvStill = await ask(homeOwner, "GET", "/drive");
+    assert.equal(homeDrvStill.status, 200, homeDrvStill.text);
+    assert.equal(homeDrvStill.json?.roots?.length, 1, homeDrvStill.text);
+    assert.equal(homeDrvStill.json?.roots?.[0]?.path, realpathSync(rootDir), homeDrvStill.text);
     const putRoots = await ask(homeOwner, "PUT", "/drive/roots", { roots: [rootDir, extraRoot] });
     assert.equal(putRoots.status, 200, putRoots.text);
     const drvAfter = await ask(homeOwner, "GET", "/drive");
     assert.equal(drvAfter.status, 200, drvAfter.text);
     assert.equal(drvAfter.json?.roots?.length, 2, drvAfter.text);
+    const joinedDrvStill = await ask(joinedOwner, "GET", "/drive");
+    assert.equal(joinedDrvStill.status, 200, joinedDrvStill.text);
+    assert.equal(joinedDrvStill.json?.roots?.length, 1, joinedDrvStill.text);
+    assert.equal(joinedDrvStill.json?.roots?.[0]?.path, realpathSync(extraRoot), joinedDrvStill.text);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

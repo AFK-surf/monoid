@@ -1,0 +1,467 @@
+// Unpinned `chat_create` routes through the three-tier `select_profile_with_config`
+// picker (matching `POST /sessions`), skipping exhausted, open-circuit, and
+// `check=login` accounts while accepting healthy accounts above 95% used
+// (`moving=false`) and preserving explicit profile pins.
+
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn ccpp_cloud(ws : String, station : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(station)),
+  ])
+}
+
+fn ccpp_setup(dir : String, cfg_text : String) -> sql_db::Db {
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_text.to_bytes(), 384), "write config.json")
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/mesh/cloud.json", base_codec::json_stringify(ccpp_cloud("ws1", "st1")).to_bytes(), 384),
+    "write cloud.json",
+  )
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic("open db: " + e.message)
+  }
+  let db = store.db
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,created_by,ws) VALUES('parent','ember','parent','claude','acct-1','claude-opus-5-6',?1,'tok',100,100,'lin@example.com','ws1')",
+      [base_codec::json_str(dir)],
+    ).is_ok(),
+    "seed parent session",
+  )
+  db
+}
+
+fn ccpp_created_session(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT s.profile, s.model, s.profile_pinned FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.parent='parent' AND o.key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => panic("missing opened chat for key=" + key)
+    Err(e) => panic("query opened chat: " + e.message)
+  }
+}
+
+fn ccpp_created_profile(db : sql_db::Db, key : String) -> String {
+  text_column(ccpp_created_session(db, key), "profile")
+}
+
+fn ccpp_has_opened(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT 1 FROM opened_chats WHERE parent='parent' AND key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => panic("query opened_chats: " + e.message)
+  }
+}
+
+fn ccpp_peer_session(db : sql_db::Db, peer : String, parent : String, key : String) -> Map[String, base_codec::Json] {
+  match db.first(
+    "SELECT s.profile, s.model, s.profile_pinned FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.parent_station=?1 AND o.parent=?2 AND o.key=?3",
+    [base_codec::json_str(peer), base_codec::json_str(parent), base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => panic("missing peer opened chat for key=" + key)
+    Err(e) => panic("query peer opened chat: " + e.message)
+  }
+}
+
+fn ccpp_args(key : String, extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("for", base_codec::json_str("me")),
+    ("key", base_codec::json_str(key)),
+    ("text", base_codec::json_str("run task")),
+  ]
+  for pair in extra { fields.push(pair) }
+  base_codec::json_obj(fields)
+}
+
+fn ccpp_quota_ok(now : Int64, h5 : Int, weekly : Int) -> String {
+  let reset_5h = (now + 3600000L).to_string()
+  let reset_wk = (now + 86400000L).to_string()
+  "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[" +
+  "{\"label\":\"5h\",\"usedPercent\":" + h5.to_string() + ",\"resetsAt\":" + reset_5h + ",\"minutes\":300}," +
+  "{\"label\":\"Weekly\",\"usedPercent\":" + weekly.to_string() + ",\"resetsAt\":" + reset_wk + ",\"minutes\":10080}]}"
+}
+
+fn ccpp_quota_blocked(now : Int64) -> String {
+  let reset_wk = (now + 86400000L).to_string()
+  "{\"state\":\"blocked\",\"checkedAt\":" + now.to_string() + ",\"windows\":[" +
+  "{\"label\":\"Weekly\",\"usedPercent\":100,\"resetsAt\":" + reset_wk + ",\"minutes\":10080}]}"
+}
+
+fn ccpp_check_ok(now : Int64, models : String, account : String) -> String {
+  "{\"state\":\"ok\",\"account\":\"" + account + "\",\"models\":" + models + ",\"checkedAt\":" + now.to_string() + "}"
+}
+
+fn ccpp_check_login(now : Int64, models : String, account : String) -> String {
+  "{\"state\":\"login\",\"account\":\"" + account + "\",\"models\":" + models + ",\"checkedAt\":" + now.to_string() + "}"
+}
+
+fn ccpp_two_claude_cfg() -> String {
+  "{\"profiles\":[" +
+  "{\"id\":\"acct-exhausted\",\"name\":\"acct-exhausted\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"acct-97\",\"name\":\"acct-97\",\"runtime\":\"claude\",\"home\":\"homes/a2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+}
+
+test "chat_create skips quota-exhausted account without open circuit and picks a 97%-used healthy account" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s1-quota")
+  let now = clock_now_ms(w)
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let opus = "[\"claude-opus-5-6\"]"
+  let owner = wt_test_owner(dir)
+
+  // First account is at 100% weekly quota only (no open circuit); second is at 97%/98% used (above room_to_move 95%).
+  fo_set_status(db, "acct-exhausted", ccpp_check_ok(now, opus, "sub-1"), ccpp_quota_ok(now, 100, 100))
+  fo_set_status(db, "acct-97", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_ok(now, 97, 98))
+  let args_model = ccpp_args("s1-quota-model", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+  ])
+  match create_chat(w, db, dir, "parent", args_model, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s1-quota-model") == "acct-97", "quota expected acct-97, got " + ccpp_created_profile(db, "s1-quota-model"))
+    Err(e) => panic("quota expected acct-97, got err: " + e.message)
+  }
+
+  // Without explicit model (`chosen_here` branch), exhausted account is also skipped for 97%-used account.
+  let args_auto = ccpp_args("s1-quota-auto", [])
+  match create_chat(w, db, dir, "parent", args_auto, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s1-quota-auto") == "acct-97", "auto expected acct-97, got " + ccpp_created_profile(db, "s1-quota-auto"))
+    Err(e) => panic("auto expected acct-97, got err: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_create skips open-circuit account without quota exhaustion and picks a 97%-used healthy account" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s1-circuit")
+  let now = clock_now_ms(w)
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let opus = "[\"claude-opus-5-6\"]"
+  let owner = wt_test_owner(dir)
+
+  // First account has healthy 0% quota but open circuit; second is at 97%/98% used.
+  fo_set_status(db, "acct-exhausted", ccpp_check_ok(now, opus, "sub-1"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "acct-97", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_ok(now, 97, 98))
+  for _ in 0..<3 {
+    circuit_turn_ended(None, db, owner, "parent", "acct-exhausted", Some("API Error: 503"), TurnFailKind::Other, false, now)
+  }
+  let args_circuit = ccpp_args("s1-circuit", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+  ])
+  match create_chat(w, db, dir, "parent", args_circuit, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s1-circuit") == "acct-97", "circuit expected acct-97, got " + ccpp_created_profile(db, "s1-circuit"))
+    Err(e) => panic("circuit expected acct-97, got err: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_create skips check=login account and picks a 97%-used healthy account" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s1-login")
+  let now = clock_now_ms(w)
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let opus = "[\"claude-opus-5-6\"]"
+  let owner = wt_test_owner(dir)
+
+  fo_set_status(db, "acct-exhausted", ccpp_check_login(now, opus, "sub-1"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "acct-97", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_ok(now, 97, 98))
+  let args_login = ccpp_args("s1-login", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+  ])
+  match create_chat(w, db, dir, "parent", args_login, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s1-login") == "acct-97", "login expected acct-97, got " + ccpp_created_profile(db, "s1-login"))
+    Err(e) => panic("login expected acct-97, got err: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_create keeps explicit profile pin even when the pinned account is exhausted" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s2")
+  let now = clock_now_ms(w)
+  let db = ccpp_setup(dir, ccpp_two_claude_cfg())
+  let owner = wt_test_owner(dir)
+  let opus = "[\"claude-opus-5-6\"]"
+  fo_set_status(db, "acct-exhausted", ccpp_check_ok(now, opus, "sub-1"), ccpp_quota_ok(now, 100, 100))
+  fo_set_status(db, "acct-97", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_ok(now, 10, 10))
+  let args = ccpp_args("s2-pin", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("profile", base_codec::json_str("acct-exhausted")),
+  ])
+  match create_chat(w, db, dir, "parent", args, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s2-pin") == "acct-exhausted", "pin expected acct-exhausted, got " + ccpp_created_profile(db, "s2-pin"))
+    Err(e) => panic("pin expected acct-exhausted, got err: " + e.message)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_create falls back through tier 3 when all matching accounts are exhausted, while always skipping check=login" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s3")
+  let now = clock_now_ms(w)
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"acct-login\",\"name\":\"acct-login\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"acct-blocked\",\"name\":\"acct-blocked\",\"runtime\":\"claude\",\"home\":\"homes/a2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"acct-sonnet\",\"name\":\"acct-sonnet\",\"runtime\":\"claude\",\"home\":\"homes/a3\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4-6\"]}" +
+  "]}"
+  let db = ccpp_setup(dir, cfg)
+  let owner = wt_test_owner(dir)
+  let opus = "[\"claude-opus-5-6\"]"
+  let sonnet = "[\"claude-sonnet-4-6\"]"
+
+  // 3a) Tier 1 and Tier 2 reject acct-login (check=login), acct-blocked (quota=blocked), and acct-sonnet (wrong model).
+  // Tier 3 (failed_too=true, serving_first=true) selects acct-blocked rather than failing or picking acct-login / acct-sonnet.
+  fo_set_status(db, "acct-login", ccpp_check_login(now, opus, "sub-1"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "acct-blocked", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_blocked(now))
+  fo_set_status(db, "acct-sonnet", ccpp_check_ok(now, sonnet, "sub-3"), ccpp_quota_ok(now, 100, 100))
+  let args_t3 = ccpp_args("s3-tier3", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+  ])
+  match create_chat(w, db, dir, "parent", args_t3, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s3-tier3") == "acct-blocked", "tier3 expected acct-blocked, got " + ccpp_created_profile(db, "s3-tier3"))
+    Err(e) => panic("tier3 expected acct-blocked, got err: " + e.message)
+  }
+
+  // 3b) When only acct-login serves the requested model, chat_create refuses instead of picking check=login.
+  let cfg_login_only = "{\"profiles\":[" +
+  "{\"id\":\"acct-login\",\"name\":\"acct-login\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_login_only.to_bytes(), 384), "write login-only config")
+  let args_refuse = ccpp_args("s3-login-only", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+  ])
+  match create_chat(w, db, dir, "parent", args_refuse, owner=Some(owner)) {
+    Ok(s) => panic("login-only must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message == "no profile to run on", "unexpected login-only err: " + e.message)
+  }
+  debug_assert(!ccpp_has_opened(db, "s3-login-only"), "login-only must not leave an opened_chats row")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "chat_create forwards codex ultrafast to the picker while keeping claude ultrafast refusal text" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-s4")
+  let now = clock_now_ms(w)
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"cx-plain\",\"name\":\"cx-plain\",\"runtime\":\"codex\",\"home\":\"homes/c1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}," +
+  "{\"id\":\"cx-fast\",\"name\":\"cx-fast\",\"runtime\":\"codex\",\"home\":\"homes/c2\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}," +
+  "{\"id\":\"cc-ok\",\"name\":\"cc-ok\",\"runtime\":\"claude\",\"home\":\"homes/a1\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}" +
+  "]}"
+  let db = ccpp_setup(dir, cfg)
+  let owner = wt_test_owner(dir)
+  fo_set_status(db, "cx-plain", "{\"state\":\"ok\",\"account\":\"cx-1\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 10, 10))
+  fo_set_status(db, "cx-fast", "{\"state\":\"ok\",\"account\":\"cx-2\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[\"gpt-6-astra\"],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 20, 20))
+  fo_set_status(db, "cc-ok", ccpp_check_ok(now, "[\"claude-opus-5-6\"]", "cc-1"), ccpp_quota_ok(now, 10, 10))
+
+  let args_codex = ccpp_args("s4-cx-uf", [
+    ("runtime", base_codec::json_str("codex")),
+    ("model", base_codec::json_str("gpt-6-astra")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ])
+  match create_chat(w, db, dir, "parent", args_codex, owner=Some(owner)) {
+    Ok(_) => debug_assert(ccpp_created_profile(db, "s4-cx-uf") == "cx-fast", "codex ultrafast expected cx-fast, got " + ccpp_created_profile(db, "s4-cx-uf"))
+    Err(e) => panic("codex ultrafast expected cx-fast, got err: " + e.message)
+  }
+
+  let args_claude = ccpp_args("s4-cc-uf", [
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("speed", base_codec::json_str("ultrafast")),
+  ])
+  match create_chat(w, db, dir, "parent", args_claude, owner=Some(owner)) {
+    Ok(s) => panic("claude ultrafast must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message.contains("only supported on codex"), "unexpected claude ultrafast err: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "peer_create with owner picks healthy 97%-used account for choose, model, and inherited fallback while keeping explicit pin" (w : World) {
+  station_sys::set_world(w)
+  let harness = DsHarness::open("ccpp-peer")
+  let now = clock_now_ms(w)
+  let cloud = ccpp_cloud("ws1", "station-b")
+  let opus = "[\"claude-opus-5-6\"]"
+  let owner = wt_test_owner(harness.b.data)
+  ds_write(harness.b.data + "/config.json", ccpp_two_claude_cfg())
+  fo_set_status(harness.b.db, "acct-exhausted", ccpp_check_ok(now, opus, "sub-1"), ccpp_quota_ok(now, 100, 100))
+  fo_set_status(harness.b.db, "acct-97", ccpp_check_ok(now, opus, "sub-2"), ccpp_quota_ok(now, 97, 98))
+
+  // choose=true branch
+  let ask_choose = base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("peer-choose")),
+    ("runtime", base_codec::json_str("claude")),
+    ("choose", base_codec::json_bool(true)),
+    ("runtimeGiven", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ])
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", ask_choose, owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_peer_session(harness.b.db, "station-a", "p1", "peer-choose")
+      debug_assert(text_column(row, "profile") == "acct-97", "peer choose expected acct-97, got " + text_column(row, "profile"))
+    }
+    Err(e) => panic("peer choose expected acct-97, got err: " + e.message)
+  }
+
+  // choose=false with explicit model
+  let ask_model = base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("peer-model")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ])
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", ask_model, owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_peer_session(harness.b.db, "station-a", "p1", "peer-model")
+      debug_assert(text_column(row, "profile") == "acct-97", "peer model expected acct-97, got " + text_column(row, "profile"))
+    }
+    Err(e) => panic("peer model expected acct-97, got err: " + e.message)
+  }
+
+  // inherited=true fallback when requested model is absent on checked profiles
+  let ask_inherited = base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("peer-inherited")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("no-such-model")),
+    ("choose", base_codec::json_bool(false)),
+    ("inherited", base_codec::json_bool(true)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ])
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", ask_inherited, owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_peer_session(harness.b.db, "station-a", "p1", "peer-inherited")
+      debug_assert(text_column(row, "profile") == "acct-97", "peer inherited expected acct-97, got " + text_column(row, "profile"))
+      debug_assert(sql_db::row_val(row, "model") is Null, "peer inherited must clear model to NULL")
+    }
+    Err(e) => panic("peer inherited expected acct-97, got err: " + e.message)
+  }
+
+  // explicit profile pin still selects pinned exhausted account
+  let ask_pin = base_codec::json_obj([
+    ("method", base_codec::json_str("session.create")),
+    ("session", base_codec::json_str("p1")),
+    ("key", base_codec::json_str("peer-pin")),
+    ("runtime", base_codec::json_str("claude")),
+    ("model", base_codec::json_str("claude-opus-5-6")),
+    ("profile", base_codec::json_str("acct-exhausted")),
+    ("choose", base_codec::json_bool(false)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+  ])
+  match peer_create(w, harness.b.remoting, cloud, "ws1", "station-a", ask_pin, owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_peer_session(harness.b.db, "station-a", "p1", "peer-pin")
+      debug_assert(text_column(row, "profile") == "acct-exhausted", "peer pin expected acct-exhausted, got " + text_column(row, "profile"))
+      debug_assert(int_column(row, "profile_pinned") == 1L, "peer pin must set profile_pinned=1")
+    }
+    Err(e) => panic("peer pin expected acct-exhausted, got err: " + e.message)
+  }
+
+  harness.close()
+}
+
+test "chat_create preset isolates workspace, skips exhausted account, pins preset profile, and rejects cross-workspace preset profile" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("ccpp-preset")
+  let now = clock_now_ms(w)
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"ws2-acct\",\"name\":\"ws2-acct\",\"runtime\":\"claude\",\"home\":\"homes/w2\",\"withheld\":[\"ws1\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"ws1-exhausted\",\"name\":\"ws1-exhausted\",\"runtime\":\"claude\",\"home\":\"homes/w1a\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"ws1-97\",\"name\":\"ws1-97\",\"runtime\":\"claude\",\"home\":\"homes/w1b\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-6\"]}," +
+  "{\"id\":\"cx-plain\",\"name\":\"cx-plain\",\"runtime\":\"codex\",\"home\":\"homes/cx1\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}," +
+  "{\"id\":\"cx-fast\",\"name\":\"cx-fast\",\"runtime\":\"codex\",\"home\":\"homes/cx2\",\"withheld\":[\"ws2\"],\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-astra\"]}" +
+  "]}"
+  let db = ccpp_setup(dir, cfg)
+  let owner = wt_test_owner(dir)
+  let opus = "[\"claude-opus-5-6\"]"
+  fo_set_status(db, "ws2-acct", ccpp_check_ok(now, opus, "sub-w2"), ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "ws1-exhausted", ccpp_check_ok(now, opus, "sub-w1a"), ccpp_quota_ok(now, 100, 100))
+  fo_set_status(db, "ws1-97", ccpp_check_ok(now, opus, "sub-w1b"), ccpp_quota_ok(now, 97, 98))
+  fo_set_status(db, "cx-plain", "{\"state\":\"ok\",\"account\":\"cx-1\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 0, 0))
+  fo_set_status(db, "cx-fast", "{\"state\":\"ok\",\"account\":\"cx-2\",\"models\":[\"gpt-6-astra\"],\"codexUltrafastModels\":[\"gpt-6-astra\"],\"checkedAt\":" + now.to_string() + "}", ccpp_quota_ok(now, 20, 20))
+
+  let at = match presets_at(w, dir, Some("ws1")) { Ok(a) => a; Err(e) => panic("presets_at: " + e) }
+  let add = fn(name : String, model_obj : base_codec::Json) -> Unit {
+    let input = base_codec::json_obj([
+      ("name", base_codec::json_str(name)),
+      ("dirs", base_codec::json_arr([])),
+      ("instructions", base_codec::json_str("")),
+      ("model", model_obj),
+    ])
+    match presets_add(at, input, "lin@example.com", "", now, dir) {
+      Ok(_) => ()
+      Err(e) => panic("presets_add " + name + ": " + e)
+    }
+  }
+  add("AutoOpus", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-6"))]))
+  add("PinWs1", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-6")), ("profile", base_codec::json_str("ws1-exhausted"))]))
+  add("PinWs2", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str("claude-opus-5-6")), ("profile", base_codec::json_str("ws2-acct"))]))
+  add("FastCodex", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-6-astra")), ("speed", base_codec::json_str("ultrafast"))]))
+
+  // 1) Unpinned preset stays in ws1 (ignores earlier ws2-acct) and skips exhausted ws1-exhausted for ws1-97.
+  match create_chat(w, db, dir, "parent", ccpp_args("preset-auto", [("preset", base_codec::json_str("AutoOpus"))]), owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_created_session(db, "preset-auto")
+      debug_assert(text_column(row, "profile") == "ws1-97", "preset auto expected ws1-97, got " + text_column(row, "profile"))
+      debug_assert(int_column(row, "profile_pinned") == 0L, "preset auto must leave profile_pinned=0")
+    }
+    Err(e) => panic("preset auto expected ws1-97, got err: " + e.message)
+  }
+
+  // 2) Preset naming ws1-exhausted pins that exact account with profile_pinned=1.
+  match create_chat(w, db, dir, "parent", ccpp_args("preset-pin-ws1", [("preset", base_codec::json_str("PinWs1"))]), owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_created_session(db, "preset-pin-ws1")
+      debug_assert(text_column(row, "profile") == "ws1-exhausted", "preset pin ws1 expected ws1-exhausted, got " + text_column(row, "profile"))
+      debug_assert(int_column(row, "profile_pinned") == 1L, "preset pin ws1 must set profile_pinned=1")
+    }
+    Err(e) => panic("preset pin ws1 expected ws1-exhausted, got err: " + e.message)
+  }
+
+  // 3) Preset naming ws2-acct from ws1 caller is rejected and creates no chat.
+  match create_chat(w, db, dir, "parent", ccpp_args("preset-pin-ws2", [("preset", base_codec::json_str("PinWs2"))]), owner=Some(owner)) {
+    Ok(s) => panic("preset pin ws2 must refuse, got ok: " + s)
+    Err(e) => debug_assert(e.message.contains("no claude profile available in this workspace"), "unexpected preset pin ws2 err: " + e.message)
+  }
+  debug_assert(!ccpp_has_opened(db, "preset-pin-ws2"), "preset pin ws2 must not leave an opened_chats row")
+
+  // 4) Preset speed=ultrafast forwards speed to the picker and selects cx-fast.
+  match create_chat(w, db, dir, "parent", ccpp_args("preset-fast-cx", [("preset", base_codec::json_str("FastCodex"))]), owner=Some(owner)) {
+    Ok(_) => {
+      let row = ccpp_created_session(db, "preset-fast-cx")
+      debug_assert(text_column(row, "profile") == "cx-fast", "preset fast codex expected cx-fast, got " + text_column(row, "profile"))
+      debug_assert(int_column(row, "profile_pinned") == 0L, "preset fast codex must leave profile_pinned=0")
+    }
+    Err(e) => panic("preset fast codex expected cx-fast, got err: " + e.message)
+  }
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

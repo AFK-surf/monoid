@@ -66,7 +66,8 @@ fn rihc_recv_ok(ch : Channel[Result[Unit, String]]) -> Unit {
   }
 }
 
-test "rihc parity(chat-history-pending-card): handover gate and shared card_posts preparation when one reader cancels" {
+test "rihc parity(chat-history-pending-card): handover gate and shared card_posts preparation when one reader cancels" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("hist-card")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -110,7 +111,8 @@ test "rihc parity(chat-history-pending-card): handover gate and shared card_post
   rihc_rm(dir)
 }
 
-test "rihc parity(chat-history-reader): handover gate and shared page_letters preparation via top-level answer_read_at_with_cancel" {
+test "rihc parity(chat-history-reader): handover gate and shared page_letters preparation via top-level answer_read_at_with_cancel" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("hist-letters")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -189,7 +191,8 @@ test "rihc parity(chat-history-reader): handover gate and shared page_letters pr
   rihc_rm(dir)
 }
 
-test "rihc parity(chat-history-reader): production MCP chat_query runs before-boundary and page query in one SQLite read snapshot" {
+test "rihc parity(chat-history-reader): production MCP chat_query runs before-boundary and page query in one SQLite read snapshot" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("mcp-hist-snap")
   let path = dir + "/stillfail.db"
   let db1 = rihc_open_db(path)
@@ -224,7 +227,8 @@ test "rihc parity(chat-history-reader): production MCP chat_query runs before-bo
   rihc_rm(dir)
 }
 
-test "rihc parity(chat-list-index-reader & chat-list-worker): handover gate, abandoned cancel, shared prep, and short-before-busy round-robin" {
+test "rihc parity(chat-list-index-reader & chat-list-worker): handover gate, abandoned cancel, shared prep, and short-before-busy round-robin" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("recent-list")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -290,7 +294,8 @@ test "rihc parity(chat-list-index-reader & chat-list-worker): handover gate, aba
   rihc_rm(dir)
 }
 
-test "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits" {
+test "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("leg-edits")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -326,7 +331,8 @@ test "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handove
   rihc_rm(dir)
 }
 
-test "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot" {
+test "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & opened-chat-said): handover, cancel sharing, and WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   let dir = rihc_dir("said-letters")
   let path = dir + "/stillfail.db"
   let db = rihc_open_db(path)
@@ -376,7 +382,8 @@ test "rihc parity(messages-page-legacy-letters, legacy-said, unprepared-said & o
   rihc_rm(dir)
 }
 
-test "rihc parity(chat-share-index): empty DB zero write tx, XShares::shares() drains 65 post-startup dirty shares without wait_key, and fg_writes yields ChatShare" {
+test "rihc parity(chat-share-index): empty DB zero write tx, XShares::shares() drains 65 post-startup dirty shares without wait_key, and fg_writes yields ChatShare" (w : World) {
+  station_sys::set_world(w)
   // 1) P1-1 + P1-2: empty DB startup writes nothing; post-startup XShares::shares() re-schedules KEY_CHAT_SHARE.
   let (dir, x, _, _) = xs_harness("share-idx-drain")
   let path = dir + "/stillfail.db"
@@ -468,7 +475,8 @@ test "rihc parity(chat-share-index): empty DB zero write tx, XShares::shares() d
   rihc_rm(dir2)
 }
 
-test "r2-overlap share read after worker final clean probe must survive acknowledgement" {
+test "r2-overlap share read after worker final clean probe must survive acknowledgement" (w : World) {
+  station_sys::set_world(w)
   let (dir, x, _, _) = xs_harness("r2-overlap")
   let path = dir + "/stillfail.db"
   let db = match sql_db::Db::attach(path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }

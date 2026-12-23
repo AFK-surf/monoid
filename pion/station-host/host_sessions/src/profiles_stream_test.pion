@@ -1,0 +1,94 @@
+import "station_sys"
+import "base_codec"
+import "builders_usage"
+import "readops_core"
+import "sql_db"
+
+fn stream_cost(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
+  let mut steps = 0
+  db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _n : Int, vm : Int) -> Unit { steps += vm }))
+  ppcc_must(db.each_row(sql, args, fn(_cur : sql_db::RowCursor) -> Unit { () }).is_ok(), sql)
+  db.set_query_observer(None)
+  steps
+}
+
+test "streamed cache and spend match SQLite across the epoch with half the VM steps" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = ppcc_env("stream")
+  for table in ["usage", "usage_cache_dirty", "usage_15m", "usage_cache_15m", "profile_quota_hours"] {
+    ppcc_run(db, "DELETE FROM " + table, [])
+  }
+  ppcc_run(db, "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data", [])
+  let q = base_codec::json_int64(-8L)
+  let old = readops_core::SPEND_HOURS_READ_SQL
+  let viewer = ppcc_viewer("W1", true)
+  let seen = pace_allowed_in(dir, viewer)
+  let acc = pace_acc()
+  let models = catalog_models_in(dir)
+  let expected : Array[base_codec::Json] = []
+  let rows = match db.all(old, [q]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let got = match readops_core::read_spend_hours(db, -2L) { Ok(rs) => rs; Err(_) => panic("spend") }
+  ppcc_must(rows.length() > 0 && got.length() == rows.length(), "spend count")
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let pid = text_column(r, "profile")
+    let m = text_column(r, "model")
+    let fast = sql_int64_col(r, "fast")
+    let hour = sql_int64_col(r, "hour")
+    let rt = text_column(r, "runtime")
+    let g = got[i]
+    ppcc_must(g.profile == pid && g.hour == hour && g.runtime == rt && g.model == m && g.fast == fast, "binary order")
+    let sums : Array[Int64] = []
+    let fields = [("hour", sql_db::row_val(r, "hour")), ("profile", sql_db::row_val(r, "profile")), ("runtime", sql_db::row_val(r, "runtime")), ("model", if m == "" { base_codec::json_null() } else { base_codec::json_str(m) }), ("fast", base_codec::json_bool(fast == 1L))]
+    for pair in [("calls", "calls"), ("input", "input"), ("cacheRead", "cache_read"), ("cacheWrite", "cache_write"), ("cacheWriteLong", "cache_write_long"), ("output", "output"), ("genMs", "gen_ms"), ("genOutput", "gen_output")] {
+      fields.push((pair.0, sql_db::row_val(r, pair.1)))
+      sums.push(sql_int64_col(r, pair.1))
+    }
+    ppcc_must(g.sums == sums, "all spend sums")
+    expected.push(base_codec::json_obj(fields))
+    if seen.allowed.contains(pid) {
+      acc.spend(models, seen.allowed, pid, hour, rt, m, fast, sums[1], sums[2], sums[3], sums[4], sums[5], sums[6], sums[7])
+    }
+  }
+  let args = base_codec::json_obj([("spendFromHour", base_codec::json_int64(-2L))])
+  let wire = base_codec::json_stringify(base_codec::json_obj([("spend", base_codec::json_arr(expected))]))
+  let json = match readops_core::profile_hours_json(db, args) { Ok(s) => s; Err(_) => panic("wire") }
+  let ast = match readops_core::profile_hours(db, args) { Ok(j) => j; Err(_) => panic("ast") }
+  ppcc_must(wire == json && wire == base_codec::json_stringify(ast), "spend bytes")
+  let now = (PACE_HOURS_WINDOW - 2L) * PACE_HOUR_MS
+  let pace = build_profile_pace_v1_in(db, dir, viewer, now)
+  ppcc_must(base_codec::json_stringify(pace) == base_codec::json_stringify(pace_v1_out(acc, seen.ids, now, -2L)), "pace bytes")
+  ppcc_run(db, "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_cache_15m SELECT scope, q, 's'||i, p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 FROM data", [])
+  for dirty in [false, true] {
+    if dirty { ppcc_run(db, "INSERT INTO usage_cache_dirty(session) VALUES ('s1'), ('s4')", []) }
+    let skip = base_codec::json_str(if dirty { "[\"s1\",\"s4\"]" } else { "[]" })
+    for hours in [true, false] {
+      let sql = if hours { builders_usage::USAGE_CACHE_HOURS_READ } else { builders_usage::USAGE_CACHE_QUARTERS_READ }
+      let kept = match db.all(sql, [q, skip]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+      let actual = match builders_usage::usage_cache_read(db, hours, -8L) { Ok(rs) => rs; Err(e) => panic(e.message) }
+      ppcc_must(kept.length() > 0 && kept.length() == actual.length(), "cache count")
+      for i in 0..<kept.length() {
+        for k in kept[i].keys() {
+          ppcc_must(base_codec::json_stringify(sql_db::row_val(kept[i], k)) == base_codec::json_stringify(sql_db::row_val(actual[i], k)), "cache " + k)
+        }
+      }
+    }
+  }
+  // A replacement with real calls must contribute once, including a bucket shared with kept rows.
+  ppcc_usage(db, "replacement", 0L, "s1", "pa", "claude", "claude-opus-5-5")
+  ppcc_cache(db, "", 0L, "kept", "pa")
+  let pending = ucr_read(db, -8L)
+  ppcc_must(builders_usage::usage_cache_write_session(db, "s1", 1L).is_ok(), "write replacement")
+  ppcc_must(pending == ucr_read(db, -8L), "noted and persisted bytes")
+  for pair in [(old, readops_core::SPEND_HOURS_RAW_SQL), (builders_usage::USAGE_CACHE_HOURS_READ, builders_usage::USAGE_CACHE_RAW_READ), (builders_usage::USAGE_CACHE_QUARTERS_READ, builders_usage::USAGE_CACHE_RAW_READ)] {
+    let plan = match db.all("EXPLAIN QUERY PLAN " + pair.1, [q]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    for line in plan {
+      let detail = text_column(line, "detail")
+      ppcc_must(!detail.contains("TEMP B-TREE") && !detail.contains("LIST SUBQUERY"), detail)
+    }
+    let before = stream_cost(db, pair.0, if pair.0 == old { [q] } else { [q, base_codec::json_str("[]")] })
+    let after = stream_cost(db, pair.1, [q])
+    ppcc_must(after > 0 && after * 2 <= before, before.to_string() + " -> " + after.to_string())
+  }
+  db.close()
+}

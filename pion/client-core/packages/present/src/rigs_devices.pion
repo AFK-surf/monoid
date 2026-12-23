@@ -110,35 +110,24 @@ fn rd_same(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// The workspace's view's stations, by id and name, in the order listed.
-fn rd_station_names(view : base_codec::Json) -> Array[(String, String)] {
+/// The workspace's view's stations, mapped by id to name (`new Map(entries)`: a later one of the same id takes its place).
+fn rd_station_names(view : base_codec::Json) -> Map[String, String] {
   let xs = rd_arr(rd_get(view, "stations"))
-  let out : Array[(String, String)] = []
+  let out : Map[String, String] = Map::new()
   for i in 0..<xs.length() {
-    out.push((rd_str(rd_get(xs[i], "id")), rd_str(rd_get(xs[i], "name"))))
-  }
-  out
-}
-
-/// `new Map(entries).get(id)`: the last entry of `id` (a later one of the same id takes its place).
-fn rd_name_of(names : Array[(String, String)], id : String) -> Option[String] {
-  let mut out : Option[String] = None
-  for i in 0..<names.length() {
-    if names[i].0 == id {
-      out = Some(names[i].1)
-    }
+    out.set(rd_str(rd_get(xs[i], "id")), rd_str(rd_get(xs[i], "name")))
   }
   out
 }
 
 /// A chat's grant in force as a rig says it (`grantRow`).
-fn rd_grant_row(g : base_codec::Json, names : Array[(String, String)]) -> Array[(String, base_codec::Json)] {
+fn rd_grant_row(g : base_codec::Json, names : Map[String, String]) -> Array[(String, base_codec::Json)] {
   let station = rd_str(rd_get(g, "station"))
   let said_name = rd_str(rd_get(g, "stationName"))
   let station_name = if said_name.length() > 0 {
     said_name
   } else {
-    match rd_name_of(names, station) {
+    match names.get(station) {
       Some(n) => if n.length() > 0 { n } else { js_head(station, 12) }
       None => js_head(station, 12)
     }
@@ -188,32 +177,98 @@ fn rd_request_row(q : base_codec::Json, address : String) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
-/// What the station that heard rig `id` last says of it (`latest`): the first with the greatest `at`, of `said`.
-fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec::Json] {
-  let mut best : Option[base_codec::Json] = None
-  for i in 0..<said.length() {
-    let rs = said[i].rigs
+/// Single-pass index of what stations said about rigs: ordered entries and latest by string rig id, plus a
+/// fallback bucket for non-string rig ids so `rd_same` matches stay exact.
+struct RdSaidIndex {
+  by_str_id : Map[String, Array[(String, base_codec::Json)]]
+  latest_by_str_id : Map[String, base_codec::Json]
+  non_str : Array[(String, base_codec::Json)]
+}
+
+fn rd_index_said(said : Array[RigsSaid]) -> RdSaidIndex {
+  let by_str_id : Map[String, Array[(String, base_codec::Json)]] = Map::new()
+  let latest_by_str_id : Map[String, base_codec::Json] = Map::new()
+  let non_str : Array[(String, base_codec::Json)] = []
+  for s in 0..<said.length() {
+    let addr = said[s].address
+    let rs = said[s].rigs
     for j in 0..<rs.length() {
-      if !rd_same(rd_get(rs[j], "id"), Some(id)) {
-        continue
-      }
-      match best {
-        None => best = Some(rs[j])
-        Some(b) => if rd_at(rs[j]) > rd_at(b) { best = Some(rs[j]) }
+      let r = rs[j]
+      match rd_get(r, "id") {
+        Some(base_codec::Json::Str(sid)) => {
+          match by_str_id.get(sid) {
+            Some(xs) => xs.push((addr, r))
+            None => by_str_id.set(sid, [(addr, r)])
+          }
+          match latest_by_str_id.get(sid) {
+            None => latest_by_str_id.set(sid, r)
+            Some(best) => if rd_at(r) > rd_at(best) { latest_by_str_id.set(sid, r) }
+          }
+        }
+        _ => non_str.push((addr, r))
       }
     }
   }
-  best
+  RdSaidIndex::{ by_str_id, latest_by_str_id, non_str }
+}
+
+/// What the station that heard rig `id` last says of it (`latest`): the first with the greatest `at`.
+fn rd_index_latest(idx : RdSaidIndex, id : base_codec::Json) -> Option[base_codec::Json] {
+  match id {
+    base_codec::Json::Str(sid) => idx.latest_by_str_id.get(sid)
+    _ => {
+      let mut best : Option[base_codec::Json] = None
+      for i in 0..<idx.non_str.length() {
+        let r = idx.non_str[i].1
+        if !rd_same(rd_get(r, "id"), Some(id)) {
+          continue
+        }
+        match best {
+          None => best = Some(r)
+          Some(b) => if rd_at(r) > rd_at(b) { best = Some(r) }
+        }
+      }
+      best
+    }
+  }
+}
+
+fn rd_index_entries(idx : RdSaidIndex, id : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  match id {
+    base_codec::Json::Str(sid) => idx.by_str_id.get(sid).unwrap_or([])
+    _ => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<idx.non_str.length() {
+        let entry = idx.non_str[i]
+        if rd_same(rd_get(entry.1, "id"), Some(id)) {
+          out.push(entry)
+        }
+      }
+      out
+    }
+  }
 }
 
 /// The rigs as `value` makes them before they are shaped: each row, and its listed id (`RigRow` fields).
-fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[RigsSaid]) -> Array[base_codec::Json] {
-  let names = rd_station_names(view)
-  // (a station taken out of the workspace says nothing more of its rigs)
-  let said : Array[RigsSaid] = []
-  for i in 0..<said_all.length() {
-    if rd_name_of(names, said_all[i].station).is_some() {
-      said.push(said_all[i])
+fn rd_rig_rows_with(
+  viewer : RigsViewer,
+  view : base_codec::Json,
+  said_all : Array[RigsSaid],
+  names : Map[String, String],
+  words : Option[(String, String)],
+  listed_idx : Option[RdSaidIndex] = None,
+) -> Array[base_codec::Json] {
+  let idx = match listed_idx {
+    Some(x) => x
+    None => {
+      // (a station taken out of the workspace says nothing more of its rigs)
+      let said : Array[RigsSaid] = []
+      for i in 0..<said_all.length() {
+        if names.contains(said_all[i].station) {
+          said.push(said_all[i])
+        }
+      }
+      rd_index_said(said)
     }
   }
   let listed = rd_arr(rd_get(view, "rigs"))
@@ -222,29 +277,29 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
     let l = listed[i]
     let id = rd_str(rd_get(l, "id"))
     // The station that heard the rig last says how it is; each says the requests of its own chats.
-    let latest = rd_latest(said, base_codec::json_str(id))
+    let latest = idx.latest_by_str_id.get(id)
     let mut vouched = !viewer.locked
     let requests : Array[base_codec::Json] = []
-    for s in 0..<said.length() {
-      let rs = said[s].rigs
-      for j in 0..<rs.length() {
-        if !rd_is(rd_get(rs[j], "id"), id) {
-          continue
-        }
-        if rd_true(rd_get(rs[j], "vouched")) {
-          vouched = true
-        }
-        // (a request for one of its devices is the `devices` topic's: devices.ts)
-        let qs = rd_arr(rd_get(rs[j], "requests"))
-        for k in 0..<qs.length() {
-          if !rd_has(qs[k], "device") {
-            requests.push(rd_request_row(qs[k], said[s].address))
+    match idx.by_str_id.get(id) {
+      Some(entries) => {
+        for e in 0..<entries.length() {
+          let (addr, r) = entries[e]
+          if rd_true(rd_get(r, "vouched")) {
+            vouched = true
+          }
+          // (a request for one of its devices is the `devices` topic's: devices.ts)
+          let qs = rd_arr(rd_get(r, "requests"))
+          for k in 0..<qs.length() {
+            if !rd_has(qs[k], "device") {
+              requests.push(rd_request_row(qs[k], addr))
+            }
           }
         }
       }
+      None => ()
     }
     let mine = match viewer.sub {
-      Some(sub) => rd_is(rd_get(l, "owner"), sub)
+      Some(sub) => rd_str(rd_get(l, "managed")) != "org" && rd_is(rd_get(l, "owner"), sub)
       None => false
     }
     let reached = match latest {
@@ -274,7 +329,13 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       }
       None => ()
     }
-    rows.push(base_codec::json_obj([
+    // Its machine as it last said it to the station that heard it last (none where that one did not reach it since).
+    // (the devices' page reads none of it: `words` none)
+    let host = match (latest, words) {
+      (Some(r), Some((lang, name))) => rig_host_row(rd_at_or_null(r, "load"), lang, name)
+      _ => base_codec::Json::Null
+    }
+    let row : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(rd_str(rd_get(l, "name")))),
       ("owner", base_codec::json_str(rd_str(rd_get(l, "owner")))),
@@ -289,31 +350,76 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       ("known", base_codec::json_bool(known)),
       ("grants", base_codec::json_arr(grants)),
       ("requests", base_codec::json_arr(requests)),
-    ]))
+    ]
+    if rd_str(rd_get(l, "managed")) == "org" {
+      row.push(("managed", base_codec::json_str("org")))
+      match rd_get(l, "pool_id") { Some(base_codec::Json::Str(v)) => row.push(("poolId", base_codec::json_str(v))); _ => () }
+      match rd_get(l, "pool_name") { Some(base_codec::Json::Str(v)) => row.push(("poolName", base_codec::json_str(v))); _ => () }
+      match rd_get(l, "isolation_mode") { Some(base_codec::Json::Str(v)) => row.push(("isolationMode", base_codec::json_str(v))); _ => () }
+      row.push(("vaultAllow", base_codec::json_bool(rd_get(l, "vault_allow") is Some(base_codec::Json::Bool(true)))))
+    }
+    if !(host is base_codec::Json::Null) {
+      row.push(("host", host))
+    }
+    match (latest, words) {
+      (Some(r), Some((lang, _))) => match rd_get(r, "software") {
+        Some(base_codec::Json::Obj(sw_fs)) => {
+          let copy : Array[(String, base_codec::Json)] = []
+          for si in 0..<sw_fs.length() {
+            copy.push(sw_fs[si])
+          }
+          base_codec::json_obj_set(copy, "name", base_codec::json_str("Station"))
+          row.push(("software", present_software(base_codec::json_obj(copy), lang)))
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    rows.push(base_codec::json_obj(row))
   }
   rows
 }
 
+/// `r.load`, JSON null where it is not there.
+fn rd_at_or_null(r : base_codec::Json, k : String) -> base_codec::Json {
+  match rd_get(r, k) {
+    Some(v) => v
+    None => base_codec::Json::Null
+  }
+}
+
 /// The `rigs` topic of a workspace (`value`), shaped as `RigsView`.
-pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid]) -> base_codec::Json {
-  as_shaped(
-    "RigsView",
-    base_codec::json_obj([
-      ("locked", base_codec::json_bool(viewer.locked)),
-      // Whether this device signs as its person: an app's (a web page keeps no key of their own lock), on that lock.
-      ("app", base_codec::json_bool(viewer.app)),
-      ("personal", base_codec::json_str(match viewer.sub { Some(_) => viewer.personal; None => "none" })),
-      ("rigs", base_codec::json_arr(rd_rig_rows(viewer, view, said))),
-    ]),
-  )
+/// `lang` and `name` (the product's, `brand.name()`) word each rig's machine (`present_host`).
+pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], own_device_count : Option[Int] = None, lang : String = "zh", name : String = "still.fail") -> base_codec::Json {
+  let names = rd_station_names(view)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("locked", base_codec::json_bool(viewer.locked)),
+    // Whether this device signs as its person: an app's (a web page keeps no key of their own lock), on that lock.
+    ("app", base_codec::json_bool(viewer.app)),
+    ("personal", base_codec::json_str(match viewer.sub { Some(_) => viewer.personal; None => "none" })),
+    ("rigs", base_codec::json_arr(rd_rig_rows_with(viewer, view, said, names, Some((lang, name))))),
+  ]
+  match own_device_count {
+    Some(n) if viewer.sub.is_some() && viewer.personal == "member" => fields.push(("ownDeviceCount", base_codec::json_int(n)))
+    _ => ()
+  }
+  as_shaped("RigsView", base_codec::json_obj(fields))
 }
 
 /// The devices attached to a workspace's rigs (`rigs.ts` `devices`), as the station that heard each rig last says them
 /// (of every station that said them, listed or not, as `devices` reads them), with the chats' grants and requests of
 /// each (a grant of the rig itself counts for its devices: `whole`).
-fn rd_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid]) -> Array[base_codec::Json] {
-  let names = rd_station_names(view)
-  let rigs = rd_rig_rows(viewer, view, said)
+fn rd_rig_devices_with(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], names : Map[String, String]) -> Array[base_codec::Json] {
+  // Unfiltered index: devices reads rigs from every station that said them, listed or not.
+  let idx = rd_index_said(said)
+  let listed_said : Array[RigsSaid] = []
+  for i in 0..<said.length() {
+    if names.contains(said[i].station) {
+      listed_said.push(said[i])
+    }
+  }
+  let listed_idx = if listed_said.length() == said.length() { idx } else { rd_index_said(listed_said) }
+  let rigs = rd_rig_rows_with(viewer, view, said, names, None, listed_idx=Some(listed_idx))
   let out : Array[base_codec::Json] = []
   for i in 0..<rigs.length() {
     let rig = rigs[i]
@@ -321,14 +427,35 @@ fn rd_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
       Some(v) => v
       None => base_codec::json_null()
     }
-    let latest = rd_latest(said, rig_id)
+    let latest = rd_index_latest(idx, rig_id)
     let ds = match latest {
       Some(r) => rd_arr(rd_get(r, "devices"))
       None => []
     }
+    if ds.length() == 0 {
+      continue
+    }
     let gs = match latest {
       Some(r) => rd_arr(rd_get(r, "grants"))
       None => []
+    }
+    let req_by_dev : Map[String, Array[(String, base_codec::Json)]] = Map::new()
+    let req_non_str : Array[(Option[base_codec::Json], String, base_codec::Json)] = []
+    let entries = rd_index_entries(idx, rig_id)
+    for e in 0..<entries.length() {
+      let (addr, r) = entries[e]
+      let qs = rd_arr(rd_get(r, "requests"))
+      for q in 0..<qs.length() {
+        let q_dev = rd_get(qs[q], "device")
+        match q_dev {
+          Some(base_codec::Json::Str(did)) =>
+          match req_by_dev.get(did) {
+            Some(xs) => xs.push((addr, qs[q]))
+            None => req_by_dev.set(did, [(addr, qs[q])])
+          }
+          _ => req_non_str.push((q_dev, addr, qs[q]))
+        }
+      }
     }
     let get_bool = fn(k : String) -> Bool { rd_true(rd_get(rig, k)) }
     for k in 0..<ds.length() {
@@ -345,16 +472,20 @@ fn rd_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
         }
       }
       let requests : Array[base_codec::Json] = []
-      for s in 0..<said.length() {
-        let rs = said[s].rigs
-        for j in 0..<rs.length() {
-          if !rd_same(rd_get(rs[j], "id"), Some(rig_id)) {
-            continue
+      match d_id {
+        Some(base_codec::Json::Str(did)) =>
+        match req_by_dev.get(did) {
+          Some(xs) => {
+            for q in 0..<xs.length() {
+              requests.push(rd_request_row(xs[q].1, xs[q].0))
+            }
           }
-          let qs = rd_arr(rd_get(rs[j], "requests"))
-          for q in 0..<qs.length() {
-            if rd_same(rd_get(qs[q], "device"), d_id) {
-              requests.push(rd_request_row(qs[q], said[s].address))
+          None => ()
+        }
+        _ => {
+          for q in 0..<req_non_str.length() {
+            if rd_same(req_non_str[q].0, d_id) {
+              requests.push(rd_request_row(req_non_str[q].2, req_non_str[q].1))
             }
           }
         }
@@ -479,28 +610,29 @@ pub fn devices_value(
   let names = rd_station_names(view)
   let said : Array[DevicesSaid] = []
   for i in 0..<devices_said.length() {
-    if rd_name_of(names, devices_said[i].station).is_some() {
+    if names.contains(devices_said[i].station) {
       said.push(devices_said[i])
     }
   }
   let devices : Array[base_codec::Json] = []
   for i in 0..<said.length() {
     let id = said[i].station
-    let name = rd_name_of(names, id).unwrap_or("")
+    let name = names.get(id).unwrap_or("")
     let ds = said[i].devices
     for j in 0..<ds.length() {
       devices.push(rd_whole_device(ds[j], id, name, viewer.sub))
     }
   }
-  let rig_devices = rd_rig_devices(viewer, view, rigs_said)
+  let rig_devices = rd_rig_devices_with(viewer, view, rigs_said, names)
   for i in 0..<rig_devices.length() {
     devices.push(rig_devices[i])
   }
   // A phone lent to several stations is one phone: said once, with every station's chats that hold it.
   let phones : Array[RdPhone] = []
+  let phone_idx : Map[String, Int] = Map::new()
   for i in 0..<said.length() {
     let at = said[i].station
-    let station_name = rd_name_of(names, at).unwrap_or("")
+    let station_name = names.get(at).unwrap_or("")
     let ps = said[i].phones
     for j in 0..<ps.length() {
       let p = ps[j]
@@ -511,19 +643,17 @@ pub fn devices_value(
         grants.push(rd_phone_grant(gs[k], at, station_name))
       }
       let online = rd_true(rd_get(p, "online"))
-      let mut found = false
-      for k in 0..<phones.length() {
-        if phones[k].id == id {
+      match phone_idx.get(id) {
+        Some(idx) => {
           for g in 0..<grants.length() {
-            phones[k].grants.push(grants[g])
+            phones[idx].grants.push(grants[g])
           }
-          phones[k].online = phones[k].online || online
-          found = true
-          break
+          phones[idx].online = phones[idx].online || online
         }
-      }
-      if !found {
-        phones.push(RdPhone::{ id, first: p, at, station_name, grants, online })
+        None => {
+          phone_idx.set(id, phones.length())
+          phones.push(RdPhone::{ id, first: p, at, station_name, grants, online })
+        }
       }
     }
   }

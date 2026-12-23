@@ -1,0 +1,208 @@
+// Unit tests for Codex turn diagnostics in `host_sessions` (FB-173):
+// - `method == "error"` with `willRetry: true/false` logs truncated error and updates
+//   `ThreadTurn` retry counters without interrupting or ending the turn.
+// - `turn/start` confirmation, `codex_interrupt`, and `codex_turn_completed` (retry /
+//   abort / failure / >= 60s) emit structured diagnostics while short clean turns stay quiet.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn cxd_make_turn(
+  sessions : host_runtime::Mailbox[Request],
+  stop : host_runtime::CancelToken,
+  service_tier~ : String = "\"fast\"",
+) -> ThreadTurn {
+  let inbox_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_r { Ok(m) => m; Err(e) => panic(e) }
+  let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+  let input = RunnerInput::{
+    compact: false,
+    resume: "thr-diag",
+    mcp_url: "http://127.0.0.1:4750/mcp",
+    credential: "secret-token",
+    profile_home: "/tmp/codex-diag",
+    model: "gpt-6.3-astra",
+    effort: "high",
+    instructions: "",
+    skills_dir: None,
+    ws: "",
+    share: None,
+    data: "/tmp/codex-diag",
+    key: "chat:diag",
+    turn: "st-turn-1",
+    inbox: inbox,
+    sessions: sessions,
+    events: events,
+    stop: stop,
+  }
+  ThreadTurn::{
+    request: CodexTurn::{
+      input: input,
+      options: "{}",
+      prompt: user_line("TOP_SECRET_USER_PROMPT"),
+      stop: stop,
+      service_tier: service_tier,
+    },
+    turn_id: "",
+    cancel_at: -1L,
+    interrupt_sent: false,
+    thread_id: "thr-diag",
+    restarting: false,
+    fresh: false,
+    started_ms: 0L,
+    first_output_ms: -1L,
+    last_event_ms: 0L,
+    retry_count: 0,
+    last_retry_error: "",
+    overload_retries: 0, overload_first_ms: -1L, overload_notified: false, overload_aborted: false, overload_error: "",
+    live: codex_live_new(),
+  }
+}
+
+fn cxd_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+test "codex diagnostics: error notifications update ThreadTurn without altering turn state and log start/interrupt/end" (w : World) {
+  station_sys::set_world(w)
+  let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let turn = cxd_make_turn(sessions, stop)
+  let state = CodexState::{
+    profile: "cx-prof",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true,
+  }
+  state.turns.set("chat:diag", turn)
+
+  let logs : Array[String] = []
+  let on_log = fn(msg : String) -> Unit { logs.push(msg) }
+  let mut clock_ms = 1000L
+  let now_ms = fn() -> Int64 { clock_ms }
+  let writes : Array[String] = []
+  let write = fn(s : String) -> Result[Unit, String] { writes.push(s); Ok(()) }
+
+  // 1. Send turn/start and confirm via Started reply.
+  debug_assert(codex_prompt(write, state, turn, now_ms~).is_ok(), "codex_prompt ok")
+  debug_assert(turn.started_ms == 1000L && turn.last_event_ms == 1000L && turn.first_output_ms == -1L, "diag initialized")
+  let started_reply = cxd_parse("{\"id\":2,\"result\":{\"turn\":{\"id\":\"t-srv-1\"}}}")
+  debug_assert(codex_frame(write, state, started_reply, on_log~, now_ms~).is_ok(), "started reply ok")
+  debug_assert(turn.turn_id == "t-srv-1", "turn_id recorded")
+  debug_assert(logs.length() == 1 && logs[0].contains("codex turn started") && logs[0].contains("serviceTier=fast") && logs[0].contains("model=gpt-6.3-astra"), "started log emitted")
+
+  // 2. Retryable error notification (`willRetry: true`): logs, truncates, increments retry_count, keeps turn alive.
+  clock_ms = 3500L
+  let mut long_part = ""
+  for _ in 0..<40 { long_part = long_part + "0123456789" }
+  let err_retry = cxd_parse("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":true,\"error\":{\"message\":\"429 " + long_part + "\",\"codexErrorInfo\":\"rateLimit\"}}}")
+  debug_assert(codex_handle_notification(state, err_retry, on_log~, now_ms~), "error notification handled")
+  debug_assert(turn.retry_count == 1, "retry_count incremented")
+  debug_assert(turn.last_retry_error.length() <= CODEX_DIAG_ERROR_MAX, "last_retry_error truncated")
+  debug_assert(turn.last_event_ms == 3500L, "last_event_ms updated")
+  debug_assert(state.turns.contains("chat:diag"), "turn remains active after willRetry=true")
+  debug_assert(logs.length() == 2 && logs[1].contains("codex retrying turn error") && logs[1].contains("willRetry=true"), "retrying error logged")
+
+  // 3. Non-retryable error notification (`willRetry: false`): logs without incrementing retry_count or ending turn.
+  clock_ms = 4000L
+  let err_term = cxd_parse("{\"method\":\"error\",\"params\":{\"threadId\":\"thr-diag\",\"willRetry\":false,\"error\":{\"message\":\"upstream 500\"}}}")
+  debug_assert(codex_handle_notification(state, err_term, on_log~, now_ms~), "terminal error handled")
+  debug_assert(turn.retry_count == 1, "retry_count unchanged for willRetry=false")
+  debug_assert(state.turns.contains("chat:diag"), "turn still active until turn/completed")
+  debug_assert(logs.length() == 3 && logs[2].contains("codex turn error") && logs[2].contains("willRetry=false"), "terminal error logged")
+
+  // 4. Non-model item notifications (`userMessage`, `contextCompaction`) update `last_event_ms`
+  //    but must NOT set `first_output_ms` (remains -1L / `firstOutputMs=null`).
+  clock_ms = 4200L
+  let user_start = cxd_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"t-srv-1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u1\"}}}")
+  let _ = codex_handle_notification(state, user_start, on_log~, now_ms~)
+  debug_assert(turn.first_output_ms == -1L && turn.last_event_ms == 4200L, "userMessage item/started must not set first_output_ms")
+  clock_ms = 4500L
+  let user_done = cxd_parse("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"t-srv-1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}}")
+  let _ = codex_handle_notification(state, user_done, on_log~, now_ms~)
+  debug_assert(turn.first_output_ms == -1L && turn.last_event_ms == 4500L, "userMessage item/completed must not set first_output_ms")
+  clock_ms = 4700L
+  let compact_start = cxd_parse("{\"method\":\"item/started\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"t-srv-1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c1\"}}}")
+  let _ = codex_handle_notification(state, compact_start, on_log~, now_ms~)
+  debug_assert(turn.first_output_ms == -1L && turn.last_event_ms == 4700L, "contextCompaction must not set first_output_ms")
+  debug_assert(codex_diag_metrics(turn, 4700L).contains("firstOutputMs=null"), "metrics report firstOutputMs=null before real model output")
+
+  // 5. First model output delta sets `first_output_ms` once and advances `last_event_ms`.
+  clock_ms = 5200L
+  let delta1 = cxd_parse("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"t-srv-1\",\"itemId\":\"m1\",\"delta\":\"hi\"}}")
+  let _ = codex_handle_notification(state, delta1, on_log~, now_ms~)
+  debug_assert(turn.first_output_ms == 5200L && turn.last_event_ms == 5200L, "first_output_ms set on first delta")
+  clock_ms = 6000L
+  let delta2 = cxd_parse("{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"thr-diag\",\"turnId\":\"t-srv-1\",\"itemId\":\"m1\",\"delta\":\"!\"}}")
+  let _ = codex_handle_notification(state, delta2, on_log~, now_ms~)
+  debug_assert(turn.first_output_ms == 5200L && turn.last_event_ms == 6000L, "first_output_ms preserved on second delta")
+
+  // 5. Interrupt logs structured metrics before sending `turn/interrupt`.
+  clock_ms = 11000L
+  host_runtime::cancel(stop)
+  debug_assert(codex_interrupt(write, state, turn, on_log~, now_ms~).is_ok(), "interrupt ok")
+  debug_assert(logs.length() == 4, "interrupt logged")
+  debug_assert(logs[3].contains("codex turn interrupted") && logs[3].contains("elapsedMs=10000") && logs[3].contains("firstOutputMs=4200") && logs[3].contains("lastEventAgeMs=5000") && logs[3].contains("retryCount=1") && logs[3].contains("serviceTier=fast"), "interrupt metrics accurate")
+
+  // 6. turn/completed logs `codex turn ended` with outcome=aborted.
+  clock_ms = 12000L
+  let completed = cxd_parse("{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr-diag\",\"turn\":{\"id\":\"t-srv-1\",\"status\":\"interrupted\"}}}")
+  debug_assert(codex_handle_notification(state, completed, on_log~, now_ms~), "completed handled")
+  debug_assert(logs.length() == 5 && logs[4].contains("codex turn ended") && logs[4].contains("outcome=aborted") && logs[4].contains("retryCount=1"), "ended log emitted")
+
+  // 7. No user prompt or secret token leaked in logs.
+  for l in logs {
+    debug_assert(!l.contains("TOP_SECRET_USER_PROMPT"), "user prompt not leaked")
+    debug_assert(!l.contains("secret-token"), "credential not leaked")
+  }
+}
+
+test "codex diagnostics: short clean turn does not log turn ended, long clean turn >= 60s does" {
+  let sessions_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let sessions = match sessions_r { Ok(m) => m; Err(e) => panic(e) }
+  let state = CodexState::{
+    profile: "cx-prof",
+    sessions: sessions,
+    pending: Map::new(),
+    turns: Map::new(),
+    loaded: Map::new(),
+    refused: Map::new(),
+    next_id: 2,
+    ready: true,
+  }
+  let logs : Array[String] = []
+  let on_log = fn(msg : String) -> Unit { logs.push(msg) }
+  let mut clock_ms = 1000L
+  let now_ms = fn() -> Int64 { clock_ms }
+
+  // Short clean turn (5s, 0 retries): no `codex turn ended`.
+  let t1 = cxd_make_turn(sessions, host_runtime::CancelToken::new())
+  t1.turn_id = "t-short"
+  t1.started_ms = 1000L
+  t1.last_event_ms = 2000L
+  state.turns.set("chat:diag", t1)
+  clock_ms = 6000L
+  codex_turn_completed(state, cxd_parse("{\"threadId\":\"thr-diag\",\"turn\":{\"id\":\"t-short\",\"status\":\"completed\"}}"), on_log~, now_ms~)
+  debug_assert(logs.length() == 0, "short clean turn emits no ended log")
+
+  // Long clean turn (65s, 0 retries): emits `codex turn ended`.
+  let t2 = cxd_make_turn(sessions, host_runtime::CancelToken::new())
+  t2.turn_id = "t-long"
+  t2.started_ms = 10000L
+  t2.first_output_ms = 20000L
+  t2.last_event_ms = 74000L
+  state.turns.set("chat:diag", t2)
+  clock_ms = 75000L
+  codex_turn_completed(state, cxd_parse("{\"threadId\":\"thr-diag\",\"turn\":{\"id\":\"t-long\",\"status\":\"completed\"}}"), on_log~, now_ms~)
+  debug_assert(logs.length() == 1 && logs[0].contains("codex turn ended") && logs[0].contains("outcome=completed") && logs[0].contains("elapsedMs=65000") && logs[0].contains("firstOutputMs=10000"), "long clean turn emits ended log")
+}

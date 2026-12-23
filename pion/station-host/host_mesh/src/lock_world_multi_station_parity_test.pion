@@ -42,11 +42,43 @@ fn lw_entries(st : station_cloud::CloudStore) -> Array[form::Json] {
   }
 }
 
+fn lw_cached_crypto(base : lock::Crypto) -> lock::Crypto {
+  let sha_cache : Map[String, String] = Map::new()
+  let sig_cache : Map[String, Bool] = Map::new()
+  lock::Crypto::{
+    sha256_hex: fn(s : String) -> String {
+      match sha_cache.get(s) {
+        Some(h) => h
+        None => {
+          let h = (base.sha256_hex)(s)
+          sha_cache.set(s, h)
+          h
+        }
+      }
+    },
+    sig_valid: fn(entry : form::Json, key : String, origins : Array[String], rp_id : String, webauthn : Bool) -> Bool {
+      let k = form::json_stringify(entry) + "\u{0}" + key + "\u{0}" + origins.join(",") + "\u{0}" + rp_id + "\u{0}" + (if webauthn { "1" } else { "0" })
+      match sig_cache.get(k) {
+        Some(ok) => ok
+        None => {
+          let ok = (base.sig_valid)(entry, key, origins, rp_id, webauthn)
+          sig_cache.set(k, ok)
+          ok
+        }
+      }
+    },
+    valid_key_id: base.valid_key_id,
+    endpoint_proof: base.endpoint_proof,
+    tagged_sig_valid: base.tagged_sig_valid,
+  }
+}
+
 struct LockWorldSim {
   ws : String
   now_d : Double
   root : String
   genesis : form::Json
+  crypto : lock::Crypto
   alice_s : Bytes
   alice_pk : String
   alice_phone_s : Bytes
@@ -62,9 +94,14 @@ struct LockWorldSim {
   plane_pool : Array[form::Json]
   plane_seen : Map[String, Bool]
   mut plane_cached : Array[form::Json]
+  mut plane_cached_head : String
+  mut plane_checked_head : String
   mut plane_dirty : Bool
   st_seen : Array[Map[String, Bool]]
+  st_chain_hashes : Array[Map[String, Bool]]
   dev_seen : Array[Map[String, Bool]]
+  dev_heads : Array[String]
+  dev_chain_hashes : Array[Map[String, Bool]]
   mesh_up : Array[Bool] // [0-1, 1-2, 0-2]
   plane_up : Array[Bool] // [p0, p1, p2]
   stopped : Array[Bool] // [s0, s1, s2]
@@ -108,6 +145,7 @@ fn LockWorldSim::new(tag : String, seed : Int) -> LockWorldSim {
     now_d,
     root,
     genesis: g,
+    crypto: lw_cached_crypto(mesh_lock_crypto()),
     alice_s,
     alice_pk,
     alice_phone_s,
@@ -123,13 +161,27 @@ fn LockWorldSim::new(tag : String, seed : Int) -> LockWorldSim {
     plane_pool: [g],
     plane_seen: { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
     plane_cached: [g],
+    plane_cached_head: root,
+    plane_checked_head: "",
     plane_dirty: false,
     st_seen: [
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
     ],
+    st_chain_hashes: [
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+    ],
     dev_seen: [
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+      { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
+    ],
+    dev_heads: [root, root, root, root],
+    dev_chain_hashes: [
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
       { let m : Map[String, Bool] = Map::new(); m.set(root, true); m },
@@ -143,9 +195,15 @@ fn LockWorldSim::new(tag : String, seed : Int) -> LockWorldSim {
 
 fn LockWorldSim::plane_chain(self : LockWorldSim) -> Array[form::Json] {
   if self.plane_dirty {
-    self.plane_cached = match lock::lock_chain(self.plane_pool, self.root, lock::Votes::Roles, Some(self.now_d), mesh_lock_crypto()) {
-      Ok(ch) => ch.entries
-      Err(_) => [self.genesis]
+    match lock::lock_chain(self.plane_pool, self.root, lock::Votes::Roles, Some(self.now_d), self.crypto) {
+      Ok(ch) => {
+        self.plane_cached = ch.entries
+        self.plane_cached_head = if ch.hashes.length() == 0 { "" } else { ch.hashes[ch.hashes.length() - 1] }
+      }
+      Err(_) => {
+        self.plane_cached = [self.genesis]
+        self.plane_cached_head = self.root
+      }
     }
     self.plane_dirty = false
   }
@@ -153,15 +211,19 @@ fn LockWorldSim::plane_chain(self : LockWorldSim) -> Array[form::Json] {
 }
 
 fn LockWorldSim::plane_head(self : LockWorldSim) -> String {
-  let ch = self.plane_chain()
-  if ch.length() == 0 { "" } else { station_cloud::hash_of_entry(ch[ch.length() - 1]) }
+  let _ = self.plane_chain()
+  self.plane_cached_head
 }
 
-fn LockWorldSim::offer_device(self : LockWorldSim, dev_idx : Int, entries : Array[form::Json]) -> Unit {
-  if entries.length() == 0 { return }
+fn LockWorldSim::offer_device(self : LockWorldSim, dev_idx : Int, entries : Array[form::Json], valid_chain~ : Bool = false) -> Bool {
+  if entries.length() == 0 { return false }
   let in_head = station_cloud::hash_of_entry(entries[entries.length() - 1])
-  let before_head = self.device_head(dev_idx)
-  if in_head == before_head || self.dev_seen[dev_idx].contains(in_head) { return }
+  let before_head = self.dev_heads[dev_idx]
+  if in_head == before_head || self.dev_seen[dev_idx].contains(in_head) { return false }
+  if valid_chain && self.dev_chain_hashes[dev_idx].contains(in_head) {
+    self.dev_seen[dev_idx].set(in_head, true)
+    return false
+  }
   self.dev_seen[dev_idx].set(in_head, true)
   let seen : Map[String, Bool] = Map::new()
   let pool : Array[form::Json] = []
@@ -169,50 +231,72 @@ fn LockWorldSim::offer_device(self : LockWorldSim, dev_idx : Int, entries : Arra
     let h = station_cloud::hash_of_entry(e)
     if !seen.contains(h) { seen.set(h, true); pool.push(e) }
   }
+  let mut added = false
   for e in entries {
     let h = station_cloud::hash_of_entry(e)
-    if !seen.contains(h) { seen.set(h, true); pool.push(e) }
+    if !seen.contains(h) { seen.set(h, true); pool.push(e); added = true }
   }
-  match lock::lock_chain(pool, self.root, lock::Votes::Roles, Some(self.now_d), mesh_lock_crypto()) {
+  if !added { return false }
+  match lock::lock_chain(pool, self.root, lock::Votes::Roles, Some(self.now_d), self.crypto) {
     Ok(ch) => {
       self.device_chains[dev_idx] = ch.entries
-      if self.device_head(dev_idx) != before_head {
+      let after_head = if ch.hashes.length() == 0 { "" } else { ch.hashes[ch.hashes.length() - 1] }
+      self.dev_heads[dev_idx] = after_head
+      if after_head != before_head {
         self.dev_seen[dev_idx] = Map::new()
+        let hm : Map[String, Bool] = Map::new()
+        for h in ch.hashes { hm.set(h, true) }
+        self.dev_chain_hashes[dev_idx] = hm
+        return true
       }
     }
     Err(_) => ()
   }
+  false
 }
 
 fn LockWorldSim::device_head(self : LockWorldSim, dev_idx : Int) -> String {
-  let ch = self.device_chains[dev_idx]
-  if ch.length() == 0 { "" } else { station_cloud::hash_of_entry(ch[ch.length() - 1]) }
+  self.dev_heads[dev_idx]
 }
 
-fn LockWorldSim::offer_station(self : LockWorldSim, idx : Int, entries : Array[form::Json]) -> Unit {
-  if self.stopped[idx] || entries.length() == 0 { return }
+fn LockWorldSim::offer_station(self : LockWorldSim, idx : Int, entries : Array[form::Json], valid_chain~ : Bool = false) -> Bool {
+  if self.stopped[idx] || entries.length() == 0 { return false }
   let in_head = station_cloud::hash_of_entry(entries[entries.length() - 1])
   let before_head = lw_head(self.stations[idx])
-  if in_head == before_head || self.st_seen[idx].contains(in_head) { return }
+  if in_head == before_head || self.st_seen[idx].contains(in_head) { return false }
+  if valid_chain && self.st_chain_hashes[idx].contains(in_head) {
+    self.st_seen[idx].set(in_head, true)
+    return false
+  }
   self.st_seen[idx].set(in_head, true)
   let _ = self.stations[idx].keep_lock(entries, Some(self.now_d), ws=None, fork=true)
-  if lw_head(self.stations[idx]) != before_head {
+  let after_head = lw_head(self.stations[idx])
+  if after_head != before_head {
     self.st_seen[idx] = Map::new()
+    let hm : Map[String, Bool] = Map::new()
+    for e in lw_entries(self.stations[idx]) { hm.set(station_cloud::hash_of_entry(e), true) }
+    self.st_chain_hashes[idx] = hm
+    return true
   }
+  false
 }
 
-fn LockWorldSim::offer_plane(self : LockWorldSim, entries : Array[form::Json]) -> Unit {
+fn LockWorldSim::offer_plane(self : LockWorldSim, entries : Array[form::Json]) -> Bool {
+  let mut added = false
   for e in entries {
     let h = station_cloud::hash_of_entry(e)
     if !self.plane_seen.contains(h) {
       self.plane_seen.set(h, true)
       self.plane_pool.push(e)
       self.plane_dirty = true
+      added = true
     }
   }
+  added
 }
 
-fn LockWorldSim::gossip_round(self : LockWorldSim) -> Unit {
+fn LockWorldSim::gossip_round(self : LockWorldSim) -> Bool {
+  let mut changed = false
   let pairs = [(0, 1, 0), (1, 2, 1), (0, 2, 2)]
   for pair in pairs {
     let (a, b, link) = pair
@@ -221,17 +305,21 @@ fn LockWorldSim::gossip_round(self : LockWorldSim) -> Unit {
       let eb = lw_entries(self.stations[b])
       if ea.length() > 0 && eb.length() > 0 &&
       station_cloud::hash_of_entry(ea[0]) == station_cloud::hash_of_entry(eb[0]) {
-        self.offer_station(b, ea)
-        self.offer_station(a, eb)
+        if self.offer_station(b, ea, valid_chain=true) { changed = true }
+        if self.offer_station(a, eb, valid_chain=true) { changed = true }
       }
+    }
+  }
+  for i in 0..<3 {
+    if self.plane_up[i] && !self.stopped[i] {
+      let ei = lw_entries(self.stations[i])
+      if ei.length() > 0 && self.offer_plane(ei) { changed = true }
     }
   }
   let pc = self.plane_chain()
   for i in 0..<3 {
     if self.plane_up[i] && !self.stopped[i] {
-      let ei = lw_entries(self.stations[i])
-      if ei.length() > 0 { self.offer_plane(ei) }
-      if pc.length() > 0 { self.offer_station(i, pc) }
+      if pc.length() > 0 && self.offer_station(i, pc, valid_chain=true) { changed = true }
     }
   }
   // Devices gossip with their reachable station
@@ -239,27 +327,31 @@ fn LockWorldSim::gossip_round(self : LockWorldSim) -> Unit {
     let st_idx = d % 3
     if !self.stopped[st_idx] {
       let ei = lw_entries(self.stations[st_idx])
-      if ei.length() > 0 { self.offer_device(d, ei) }
-      if self.device_chains[d].length() > 0 { self.offer_station(st_idx, self.device_chains[d]) }
+      if ei.length() > 0 && self.offer_device(d, ei, valid_chain=true) { changed = true }
+      if self.device_chains[d].length() > 0 && self.offer_station(st_idx, self.device_chains[d], valid_chain=true) { changed = true }
     }
   }
+  changed
 }
 
 fn LockWorldSim::drain(self : LockWorldSim) -> Unit {
   for _ in 0..<4 {
-    self.gossip_round()
+    if !self.gossip_round() { break }
   }
 }
 
 fn LockWorldSim::check_invariants(self : LockWorldSim, ctx : String) -> Unit {
-  let crypto = mesh_lock_crypto()
+  let crypto = self.crypto
   // Plane chain must fold cleanly and never contain eve
   let pc = self.plane_chain()
-  let p_st = match lock::fold(pc, Some(self.now_d), crypto) {
-    Ok(st) => st
-    Err(e) => panic(ctx + ": plane fold failed: " + lock::error_msg(e))
+  if self.plane_cached_head != self.plane_checked_head {
+    let p_st = match lock::fold(pc, Some(self.now_d), crypto) {
+      Ok(st) => st
+      Err(e) => panic(ctx + ": plane fold failed: " + lock::error_msg(e))
+    }
+    debug_assert(!p_st.members.contains("eve") && !p_st.devices.contains(self.eve_pk), ctx + ": plane never admits eve")
+    self.plane_checked_head = self.plane_cached_head
   }
-  debug_assert(!p_st.members.contains("eve") && !p_st.devices.contains(self.eve_pk), ctx + ": plane never admits eve")
   for i in 0..<3 {
     if self.stopped[i] { continue }
     match self.stations[i].locked(self.now_d) {
@@ -293,7 +385,7 @@ fn LockWorldSim::heal_and_check_end(self : LockWorldSim, plane_held_back_from : 
   debug_assert(h0 == h1 && h1 == h2, ctx + ": E1/E2 all 3 stations converged to one head")
   if h0 != "" {
     debug_assert(self.plane_head() == h0, ctx + ": E4 plane matches stations")
-    let crypto = mesh_lock_crypto()
+    let crypto = self.crypto
     let st0 = lpc_must_state(lpc_must_kept(self.stations[0].chain(), "s0").state, "s0 state")
     let st1 = lpc_must_state(lpc_must_kept(self.stations[1].chain(), "s1").state, "s1 state")
     let st2 = lpc_must_state(lpc_must_kept(self.stations[2].chain(), "s2").state, "s2 state")

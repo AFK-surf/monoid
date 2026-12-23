@@ -1,6 +1,8 @@
 // Runtime npm / manifest latest-version registry probe (shared by `host_main` and `hub_rig` live tests).
 import "base_codec"
 import "host_runtime"
+import "station_common"
+import "station_sys"
 
 let NPM_REGISTRY_DEFAULT : String = "https://registry.npmjs.org"
 let DEVIN_MANIFEST_URL : String = "https://static.devin.ai/cli/current/manifest.json"
@@ -10,6 +12,8 @@ fn registry_kind_package(kind : String) -> String {
   match kind {
     "claude" => "@anthropic-ai/claude-code"
     "codex" => "@openai/codex"
+    "qoder" => "@qoder-ai/qodercli"
+    "qodercn" => "@qodercn-ai/qoderclicn"
     "dsh" => "@deepseek-ai/dsh"
     "grok" => "@xai-official/grok"
     "cursor" => "@cursor/sdk"
@@ -51,20 +55,131 @@ pub fn latest_agy(
   base_override : Option[String],
 ) -> Option[String] {
   let b = match build { Some(v) if v != "" => v; _ => return None }
-  let url = agy_manifest_url(base_override, b)
+  let effective_base = match base_override {
+    Some(r) => Some(r)
+    None => connects_env_get(w, "STILLFAIL_AGY_MANIFESTS_URL")
+  }
+  let url = agy_manifest_url(effective_base, b)
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => parse_registry_version(200, body)
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: agy"); None }
   }
 }
 
-/// The latest version a registry (npm's, Devin's manifest) says.
-/// When `registry_override` is `None`, reads `npm_config_registry` from the environment.
 /// fx's latest version, as its installer reads it (runtimes.ts `FX_LATEST`: `v0.0.20`).
 pub fn latest_fx(w : World, stop : host_runtime::CancelToken) -> Option[String] {
   match http_request_cancel(w, stop, "GET", "https://releases.fx.sh/latest.txt", [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => host_upkeep::version_in(body)
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: fx"); None }
+  }
+}
+
+/// Mistral Vibe's latest version on PyPI (`runtimes.ts` `VIBE_LATEST`).
+pub fn latest_vibe(w : World, stop : host_runtime::CancelToken) -> Option[String] {
+  match http_request_cancel(w, stop, "GET", "https://pypi.org/pypi/mistral-vibe/json", [("user-agent", "stillfail-station")], "", 15000) {
+    Ok((200, body, _)) => match base_codec::json_parse(body) {
+      Ok(j) => match base_codec::json_get(j, "info") {
+        Some(info) => match base_codec::json_get(info, "version") {
+          Some(Str(v)) => host_upkeep::version_in(v)
+          _ => None
+        }
+        None => None
+      }
+      Err(_) => None
+    }
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: vibe"); None }
+  }
+}
+
+fn valid_npm_registry_url(raw : String) -> Option[String] {
+  let s = raw.trim()
+  let quoted = (s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))
+  let value = if quoted && s.length() >= 2 { s.slice(1, s.length() - 1).trim() } else { s }
+  if !value.starts_with("https://") && !value.starts_with("http://") { return None }
+  let bytes = value.to_bytes()
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int() & 0xFF
+    if c <= 32 || c == 127 || c == 34 || c == 39 { return None }
+  }
+  let base = trim_trailing_slash(value)
+  if valid_http_url(base) is None { return None }
+  Some(base)
+}
+
+pub fn npmrc_registry_for(content : String, pkg : String) -> Option[String] {
+  let slash = pkg.index_of("/")
+  let scope_key = if pkg.starts_with("@") && slash > 1 {
+    station_common::ascii_lower(pkg.slice(0, slash)) + ":registry"
+  } else { "" }
+  let mut scoped : Option[String] = None
+  let mut general : Option[String] = None
+  for row in content.split("\n") {
+    let line = row.trim()
+    if line == "" || line.starts_with("#") || line.starts_with(";") { continue }
+    let eq = line.index_of("=")
+    if eq <= 0 { continue }
+    let key = station_common::ascii_lower(line.slice(0, eq).trim())
+    // Do not read values for credentials or other npm settings.
+    if key != "registry" && (scope_key == "" || key != scope_key) { continue }
+    match valid_npm_registry_url(line.slice(eq + 1, line.length())) {
+      Some(url) => if key == "registry" { general = Some(url) } else { scoped = Some(url) }
+      None => ()
+    }
+  }
+  match scoped { Some(_) => scoped; None => general }
+}
+
+pub fn npmrc_user_path_of(
+  os : String,
+  userconfig_lower : Option[String],
+  userconfig_upper : Option[String],
+  home_env : Option[String],
+  userprofile_env : Option[String],
+  sys_homedir : String,
+) -> Option[String] {
+  for config in [userconfig_lower, userconfig_upper] {
+    let path = config.unwrap_or("").trim()
+    if path != "" { return Some(path) }
+  }
+  let windows = os == "win32"
+  let profile = if windows { userprofile_env } else { None }
+  for dir in [profile, home_env, Some(sys_homedir)] {
+    let mut home = dir.unwrap_or("").trim()
+    if home == "" { continue }
+    while home.ends_with("/") || (windows && home.ends_with("\\")) {
+      home = home.slice(0, home.length() - 1)
+    }
+    return Some(home + (if windows { "\\.npmrc" } else { "/.npmrc" }))
+  }
+  None
+}
+
+fn npm_registry_from_env(w : World, kind : String, get_env : (String) -> Option[String]) -> Option[String] {
+  for key in ["npm_config_registry", "NPM_CONFIG_REGISTRY"] {
+    let registry = get_env(key).unwrap_or("").trim()
+    if registry != "" { return Some(registry) }
+  }
+  let path = npmrc_user_path_of(
+    station_sys::os_name(),
+    get_env("npm_config_userconfig"),
+    get_env("NPM_CONFIG_USERCONFIG"),
+    get_env("HOME"),
+    get_env("USERPROFILE"),
+    station_sys::homedir(),
+  )
+  match path {
+    Some(file) => match fs_read(w, file) {
+      Ok(content) => npmrc_registry_for(content, registry_kind_package(kind))
+      Err(_) => None
+    }
+    None => None
+  }
+}
+
+fn resolve_npm_registry(w : World, kind : String, registry_override : Option[String]) -> Option[String] {
+  match registry_override {
+    Some(r) => Some(r)
+    None => npm_registry_from_env(w, kind, fn(key : String) -> Option[String] { connects_env_get(w, key) })
   }
 }
 
@@ -74,11 +189,14 @@ pub fn latest_of(
   kind : String,
   registry_override : Option[String],
 ) -> Option[String] {
-  let reg = match registry_override {
-    Some(r) => Some(r)
-    None => env_get(w, "npm_config_registry")
+  let url = if kind == "devin" && registry_override is None {
+    match connects_env_get(w, "STILLFAIL_DEVIN_MANIFEST_URL") {
+      Some(u) if u != "" => u
+      _ => DEVIN_MANIFEST_URL
+    }
+  } else {
+    registry_latest_url(resolve_npm_registry(w, kind, registry_override), kind)
   }
-  let url = registry_latest_url(reg, kind)
   match http_request_cancel(w, stop, "GET", url, [("user-agent", "stillfail-station")], "", 15000) {
     Ok((200, body, _)) => parse_registry_version(200, body)
     _ => { io_eprintln(w, "updates: the runtime's latest version not read: " + kind); None }

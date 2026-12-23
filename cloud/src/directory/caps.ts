@@ -1,5 +1,5 @@
 import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
-import { PLANS, type AccountCaps, type WorkspaceCaps } from "./types";
+import { PLANS, type AccountCaps, type OrgCaps, type WorkspaceCaps } from "./types";
 
 // ── what accounts and workspaces may hold, computed once ────────────────
 // Pure: the Directory's one-account reads (workspaces.ts accountCaps, workspaceCaps) and the console's whole lists
@@ -32,9 +32,13 @@ export function capsOf(admin: boolean, beta: boolean, standard: boolean, steps: 
   return freeCaps(steps);
 }
 
-/** What a workspace may hold: its own limits (one the admin made for a company, rigs the shared cap), else its
- * creator's (none left: the free plan's). */
-export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator: AccountCaps | null): WorkspaceCaps {
+/** What a workspace may hold: an org's (its pool, lowered by the workspace's own sub-limits where set), its own limits
+ * (one the admin made for a company, rigs the shared cap), else its creator's (none left: the free plan's). */
+export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator: AccountCaps | null, org: OrgCaps | null = null): WorkspaceCaps {
+  if (org) {
+    const sub = (v: unknown, pool: number) => (typeof v === "number" ? Math.min(v, pool) : pool);
+    return { plan: "enterprise", members: sub(own.max_members, org.max_seats), stations: sub(own.max_stations, org.max_stations), rigs: Math.min(RIGS_PER_WORKSPACE, org.max_rigs) };
+  }
   if (own.max_members != null && own.max_stations != null) return { plan: "enterprise", members: own.max_members as number, stations: own.max_stations as number, rigs: RIGS_PER_WORKSPACE };
   const { workspaces: _, ...caps } = creator ?? freeCaps(0);
   return caps;

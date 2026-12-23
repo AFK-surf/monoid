@@ -123,7 +123,7 @@ fn hpl_events(rt : effect::Runtime, name : String, alive : Array[Bool], paths : 
   }
   let es = StationEventStream::{
     open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    open_live_k: Some(fn(p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+    open_live_k: Some(fn(p, _h, on_headers, on_chunk, on_live, _of, _k) -> Unit {
       paths.push(p)
       on_live()
       if hold_resumed && p.contains("since=ev-1") && paths.length() == 2 {
@@ -269,17 +269,17 @@ fn review_r7_events(rt : effect::Runtime, name : String, alive : Array[Bool], pa
   }
   let es = StationEventStream::{
     open_k: fn(_p, _h, _oh, _oc, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
-    open_live_k: Some(fn(p, _h, on_headers, on_chunk, on_live, _k) -> Unit {
+    open_live_k: Some(fn(p, _h, on_headers, on_chunk, on_live, _of, _k) -> Unit {
       paths.push(p)
       on_live()
       if paths.length() == 2 {
         if !filtered {
-          on_headers([("stillfail-build", "13895")])
+          on_headers([("stillfail-build", "14485")])
           on_chunk("event: made\ndata: {}\n\nevent: missed\ndata: {}\n\n".to_bytes())
           return
         }
         let headers = [("stillfail-resumed", "1"), ("stillfail-head", "abcdef.3")]
-        if partial_for_viewer { headers.push(("stillfail-build", "13895")) }
+        if partial_for_viewer { headers.push(("stillfail-build", "14485")) }
         if replay_end { headers.push(("stillfail-replay-end", "1")) }
         on_headers(headers)
         if invisible_only { on_chunk("event: made\ndata: {}\n\n".to_bytes()) } else { on_chunk("event: made\ndata: {}\n\nid: abcdef.2\nevent: chat-changed\ndata: {}\n\n".to_bytes()) }
@@ -390,7 +390,7 @@ fn review_r17_event_cursor(hold : Bool) -> Unit {
   h.drain()
   h.hold_sends = false
   hub_must(h.last_open_sid == 2L, "station received the event subscription")
-  h.frame(hub_test_res(2L, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-build\",\"10267\"]]}", "event: made\ndata: {}\n\nid: run.1\n\n".to_bytes()))
+  h.frame(hub_test_res(2L, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-build\",\"14485\"]]}", "event: made\ndata: {}\n\nid: run.1\n\n".to_bytes()))
   h.rt.advance(10000)
   h.drain()
   let after : Array[effect::Exit[HttpReply]] = []

@@ -42,9 +42,9 @@ let LINUX_PORTAL_WATCHERS : Mutex[Map[String, LinuxPortalWatcher]] = Mutex::new(
 
 fn linux_portal_watcher_get(key : String) -> Option[LinuxPortalWatcher] {
   if key == "" { return None }
-  let reg = LINUX_PORTAL_WATCHERS.lock()
-  let found = reg.get(key)
-  LINUX_PORTAL_WATCHERS.unlock()
+  // (a watcher is a handle of its own locks, shared by design)
+  let mut found : Option[LinuxPortalWatcher] = None
+  LINUX_PORTAL_WATCHERS.with_lock(fn(reg) { found = reg.get(key) })
   found
 }
 
@@ -60,9 +60,7 @@ fn linux_portal_watcher_start(data : String, views : ScreenViews) -> (AtomicInt,
     stop_flag,
     views: Some(views),
   }
-  let reg = LINUX_PORTAL_WATCHERS.lock()
-  reg.set(data, watcher)
-  LINUX_PORTAL_WATCHERS.unlock()
+  LINUX_PORTAL_WATCHERS.with_lock(fn(reg) { reg.set(data, watcher) })
   (stop_flag, wake)
 }
 
@@ -73,69 +71,75 @@ fn linux_portal_watcher_run(w : World, data : String, stop_flag : AtomicInt, wak
       _ => return
     }
     let _ = watcher.io_lock.lock()
-    let st = watcher.state.lock()
-    if st.closed || stop_flag.load() != 0 {
-      watcher.state.unlock()
+    let mut ended = false
+    // (the carry is copied out: the pending's own bytes stay under the lock)
+    let mut target : Option[(proc::Child, Bytes)] = None
+    watcher.state.with_lock(fn(st) {
+      if st.closed || stop_flag.load() != 0 {
+        ended = true
+      } else {
+        target = match st.pending {
+          Some(p) if p.ready_pkt.is_none() => Some((p.child, p.carry.slice(0, p.carry.length())))
+          _ => None
+        }
+      }
+    })
+    if ended {
       watcher.io_lock.unlock()
       return
     }
-    let target : Option[(proc::Child, Bytes)] = match st.pending {
-      Some(p) if p.ready_pkt.is_none() => Some((p.child, p.carry))
-      _ => None
-    }
-    watcher.state.unlock()
     match target {
       Some((child, carry)) => {
         // timer: poll parked Wayland portal helper for consent approval while respecting shutdown/takeover.
         let read_res = proc::child_read_stdout_timeout(w, child, 16384, 50)
         let mut notify = false
         let mut failed_child : Option[proc::Child] = None
-        let st2 = watcher.state.lock()
-        if let Some(p) = st2.pending {
-          if p.ready_pkt.is_none() {
-            match read_res {
-              Ok(Data(chunk)) => {
-                let merged = portal_concat(carry, chunk)
-                match portal_parse_ready_buf(merged) {
-                  Ok((Some((pkt, rest, rw, rh)), _)) => {
-                    p.ready_pkt = Some(pkt)
-                    p.ready_rest = rest
-                    p.carry = Bytes::new(0)
-                    p.width = rw
-                    p.height = rh
-                    st2.asking = false
-                    if rw > 0 && rh > 0 { st2.width = rw; st2.height = rh }
-                    notify = true
-                  }
-                  Ok((None, rem)) => p.carry = rem
-                  Err(e) => {
-                    failed_child = Some(p.child)
-                    st2.pending = None
-                    st2.last_error = Some(e)
-                    st2.asking = false
-                    notify = true
+        watcher.state.with_lock(fn(st2) {
+          if let Some(p) = st2.pending {
+            if p.ready_pkt.is_none() {
+              match read_res {
+                Ok(Data(chunk)) => {
+                  let merged = portal_concat(carry, chunk)
+                  match portal_parse_ready_buf(merged) {
+                    Ok((Some((pkt, rest, rw, rh)), _)) => {
+                      p.ready_pkt = Some(pkt)
+                      p.ready_rest = rest
+                      p.carry = Bytes::new(0)
+                      p.width = rw
+                      p.height = rh
+                      st2.asking = false
+                      if rw > 0 && rh > 0 { st2.width = rw; st2.height = rh }
+                      notify = true
+                    }
+                    Ok((None, rem)) => p.carry = rem
+                    Err(e) => {
+                      failed_child = Some(p.child)
+                      st2.pending = None
+                      st2.last_error = Some(e)
+                      st2.asking = false
+                      notify = true
+                    }
                   }
                 }
+                Ok(Eof) => {
+                  failed_child = Some(p.child)
+                  st2.pending = None
+                  st2.last_error = Some("the desktop helper closed before sending a picture")
+                  st2.asking = false
+                  notify = true
+                }
+                Err(e) => {
+                  failed_child = Some(p.child)
+                  st2.pending = None
+                  st2.last_error = Some(e.to_string())
+                  st2.asking = false
+                  notify = true
+                }
+                Ok(Timeout) => ()
               }
-              Ok(Eof) => {
-                failed_child = Some(p.child)
-                st2.pending = None
-                st2.last_error = Some("the desktop helper closed before sending a picture")
-                st2.asking = false
-                notify = true
-              }
-              Err(e) => {
-                failed_child = Some(p.child)
-                st2.pending = None
-                st2.last_error = Some(e)
-                st2.asking = false
-                notify = true
-              }
-              Ok(Timeout) => ()
             }
           }
-        }
-        watcher.state.unlock()
+        })
         watcher.io_lock.unlock()
         if let Some(dead) = failed_child { finish_linux_portal_child(w, dead, false) }
         if notify { if let Some(v) = watcher.views { v.changed() } }
@@ -153,9 +157,10 @@ fn linux_portal_watcher_run(w : World, data : String, stop_flag : AtomicInt, wak
 fn linux_portal_desktop_state(data : String) -> (Bool, Bool, Int, Int) {
   match linux_portal_watcher_get(data) {
     Some(watcher) => {
-      let st = watcher.state.lock()
-      let res = (st.asking, !st.asking && st.last_error.is_some(), st.width, st.height)
-      watcher.state.unlock()
+      let res = watcher.state.with_lock(fn(st) {
+        let res = (st.asking, !st.asking && st.last_error.is_some(), st.width, st.height)
+        res
+      })
       res
     }
     None => (false, false, 0, 0)
@@ -165,10 +170,10 @@ fn linux_portal_desktop_state(data : String) -> (Bool, Bool, Int, Int) {
 fn portal_record_failure(key : String, err : String) -> Unit {
   if key == "" { return }
   if let Some(watcher) = linux_portal_watcher_get(key) {
-    let st = watcher.state.lock()
-    st.asking = false
-    st.last_error = Some(err)
-    watcher.state.unlock()
+    watcher.state.with_lock(fn(st) {
+      st.asking = false
+      st.last_error = Some(err)
+    })
     if let Some(v) = watcher.views { v.changed() }
   }
 }
@@ -206,13 +211,16 @@ fn take_pending_linux_portal(key : String) -> (Option[PendingLinuxPortal], Optio
   match linux_portal_watcher_get(key) {
     Some(watcher) => {
       let _ = watcher.io_lock.lock()
-      let st = watcher.state.lock()
-      let existing = st.pending
-      let had_err = st.last_error.is_some()
-      st.pending = None
-      st.last_error = None
-      st.asking = false
-      watcher.state.unlock()
+      // (the pending is taken out of the state, so nothing under the lock keeps it)
+      let mut existing : Option[PendingLinuxPortal] = None
+      let had_err = watcher.state.with_lock(fn(st) {
+        existing = st.pending
+        let had_err = st.last_error.is_some()
+        st.pending = None
+        st.last_error = None
+        st.asking = false
+        had_err
+      })
       watcher.io_lock.unlock()
       if had_err { if let Some(v) = watcher.views { v.changed() } }
       (existing, None)
@@ -230,20 +238,26 @@ fn park_pending_linux_portal(w : World, key : String, child : proc::Child, carry
     }
   }
   let _ = watcher.io_lock.lock()
-  let st = watcher.state.lock()
-  if st.closed || watcher.stop_flag.load() != 0 {
-    watcher.state.unlock()
+  let mut ended = false
+  // (the one replaced is taken out of the state, so nothing under the lock keeps it)
+  let mut replaced : Option[PendingLinuxPortal] = None
+  watcher.state.with_lock(fn(st) {
+    if st.closed || watcher.stop_flag.load() != 0 {
+      ended = true
+    } else {
+      replaced = st.pending
+      st.pending = Some(PendingLinuxPortal::{
+        child, carry, ready_pkt: None, ready_rest: Bytes::new(0), width: 0, height: 0,
+      })
+      st.last_error = None
+      st.asking = true
+    }
+  })
+  if ended {
     watcher.io_lock.unlock()
     finish_linux_portal_child(w, child, false)
     return
   }
-  let replaced = st.pending
-  st.pending = Some(PendingLinuxPortal::{
-    child, carry, ready_pkt: None, ready_rest: Bytes::new(0), width: 0, height: 0,
-  })
-  st.last_error = None
-  st.asking = true
-  watcher.state.unlock()
   watcher.io_lock.unlock()
   if let Some(v) = watcher.views { v.changed() }
   let _ = watcher.wake.send(true)
@@ -252,20 +266,22 @@ fn park_pending_linux_portal(w : World, key : String, child : proc::Child, carry
 
 fn close_linux_portal_pending(w : World, data : String) -> Unit {
   if data == "" { return }
-  let reg = LINUX_PORTAL_WATCHERS.lock()
-  let found = reg.get(data)
-  let _ = reg.remove(data)
-  LINUX_PORTAL_WATCHERS.unlock()
+  let mut found : Option[LinuxPortalWatcher] = None
+  LINUX_PORTAL_WATCHERS.with_lock(fn(reg) {
+    found = reg.get(data)
+    let _ = reg.remove(data)
+  })
   if let Some(watcher) = found {
     watcher.stop_flag.store(1)
     watcher.wake.close()
     let _ = watcher.io_lock.lock()
-    let st = watcher.state.lock()
-    st.closed = true
-    st.asking = false
-    let pending = st.pending
-    st.pending = None
-    watcher.state.unlock()
+    let mut pending : Option[PendingLinuxPortal] = None
+    watcher.state.with_lock(fn(st) {
+      st.closed = true
+      st.asking = false
+      pending = st.pending
+      st.pending = None
+    })
     watcher.io_lock.unlock()
     if let Some(p) = pending { finish_linux_portal_child(w, p.child, false) }
   }
@@ -369,10 +385,10 @@ fn linux_split_reason(raw : String) -> (Option[String], String) {
 fn portal_record_size(key : String, rw : Int, rh : Int) -> Unit {
   if key == "" || rw <= 0 || rh <= 0 { return }
   if let Some(watcher) = linux_portal_watcher_get(key) {
-    let st = watcher.state.lock()
-    st.width = rw
-    st.height = rh
-    watcher.state.unlock()
+    watcher.state.with_lock(fn(st) {
+      st.width = rw
+      st.height = rh
+    })
     if let Some(v) = watcher.views { v.changed() }
   }
 }

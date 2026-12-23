@@ -1,0 +1,113 @@
+// The machine's end of joining by a code (enroll_pair.pion) against an app's end played here, message by message.
+import "json"
+import "pair"
+
+fn ep_random(seed : Int) -> (Int) -> Bytes {
+  let at = [seed]
+  fn(n : Int) -> Bytes {
+    let b = Bytes::new(n)
+    for i in 0..<n { b[i] = ((at[0] * 41 + i * 13 + 7) & 255).to_byte() }
+    at[0] = at[0] + 1
+    b
+  }
+}
+
+/// An app that shows `secret` in `slot`, and what it heard: it answers each message as it comes. `lock_sent` is the lock
+/// its grant names on the wire, where someone between changed it.
+struct EpApp {
+  heard : Array[String]
+  waits : Array[json::JsonValue]
+  proved : Array[Bool]
+}
+
+fn ep_app(secret : String, slot : String, says_no : Bool, lock : String, lock_sent : String) -> (EpApp, PairLine) {
+  let app = EpApp::{ heard: [], waits: [], proved: [false] }
+  let keys : Array[Bytes] = []
+  let put = fn(kind : String, fields : Array[(String, String)]) -> Unit {
+    app.waits.push(json::parse(pair_message(kind, fields)).unwrap_or(json::JsonValue::JNull))
+  }
+  let line = PairLine::{
+    say: fn(text : String) -> Bool {
+      let m = json::parse(text).unwrap_or(json::JsonValue::JNull)
+      let kind = string_field(m, "t")
+      app.heard.push(kind)
+      if kind == "start" {
+        let mine = pair::pake_start(secret, pair::station_pair_session(string_field(m, "station"), slot), ep_random(200))
+        let key = pair::pake_key_v2(mine, pair::share_of_hex(string_field(m, "share")).unwrap_or(Bytes::new(0)), pair::Side::Trusted).unwrap_or(Bytes::new(64))
+        keys.push(key)
+        put("share", [("share", pair::share_hex(mine.share())), ("mac", pair::station_pair_mac(key, "share", []))])
+      } else if kind == "proof" {
+        app.proved[0] = pair::station_pair_said(keys[0], "proof", ["studio", "macOS 26.1", "Apple M4, 16 GB", "lin", "1"], string_field(m, "mac"))
+        put("wait", [])
+        if says_no { put("refused", []) } else {
+          put("grant", [("token", "tok"), ("lock", lock_sent), ("rig", ""), ("mac", pair::station_pair_mac(keys[0], "grant", ["tok", lock, ""]))])
+        }
+      }
+      true
+    },
+    hear: fn(_ : Int) -> Option[json::JsonValue] {
+      if app.waits.length() == 0 { return None }
+      let first = app.waits[0]
+      let _ = app.waits.remove(0)
+      Some(first)
+    },
+  }
+  (app, line)
+}
+
+fn ep_facts() -> PairFacts { PairFacts::{ station: "ab12", host: "studio", os: "macOS 26.1", about: "Apple M4, 16 GB", user: "lin", version: "1" } }
+
+fn ep_must(ok : Bool, what : String) -> Unit { if !ok { panic("enroll_pair: " + what) } }
+
+test "pairing: a machine given the app's code proves it, waits for the person and takes the token and the lock" {
+  let lock = ep_repeat("0f", 32)
+  let (app, line) = ep_app("M4X2", "K7", false, lock, lock)
+  let waited = [0]
+  match pair_machine(line, "K7", "M4X2", ep_facts(), ep_random(1), fn() { waited[0] = waited[0] + 1 }) {
+    Ok(g) => ep_must(g.token == "tok" && g.lock == lock && g.rig == "", "what it was given")
+    Err(e) => panic("enroll_pair: refused, " + e.words)
+  }
+  ep_must(app.proved[0], "the app did not believe what the machine says of itself")
+  ep_must(waited[0] == 1, "the wait is said once")
+}
+
+test "pairing: a mistyped code is found out by the machine, which can ask again, and nothing of it is proved" {
+  let (app, line) = ep_app("M4X2", "K7", false, "", "")
+  match pair_machine(line, "K7", "M4X3", ep_facts(), ep_random(1), fn() { panic("waited") }) {
+    Ok(_) => panic("enroll_pair: a wrong code was taken")
+    Err(e) => ep_must(e.code == PAIR_ASK_AGAIN, "asks again")
+  }
+  ep_must(app.heard == ["start", "wrong"], "what was said")
+}
+
+test "pairing: a lock changed on its way is not pinned" {
+  let (_, line) = ep_app("M4X2", "K7", false, ep_repeat("0f", 32), ep_repeat("0e", 32))
+  match pair_machine(line, "K7", "M4X2", ep_facts(), ep_random(1), fn() { }) {
+    Ok(_) => panic("enroll_pair: another's lock was taken")
+    Err(e) => ep_must(e.code == PAIR_OVER, "over")
+  }
+}
+
+test "pairing: a person's no ends it" {
+  let (_, line) = ep_app("M4X2", "K7", true, "", "")
+  match pair_machine(line, "K7", "M4X2", ep_facts(), ep_random(1), fn() { }) {
+    Ok(_) => panic("enroll_pair: joined after a no")
+    Err(e) => ep_must(e.code == PAIR_OVER && e.words == "station.cli.pair.refused", e.words)
+  }
+}
+
+test "pairing: a code is told from a token, and a machine's name from its network's ending" {
+  match pair_code_in(["enroll", "https://app.still.fail", "k7m-4x2", "--stay", "--data", "/d"]) {
+    Some((i, slot, secret)) => ep_must(i == 2 && slot == "K7" && secret == "M4X2", "read")
+    None => panic("enroll_pair: not read")
+  }
+  ep_must(pair_code_in(["enroll", "https://app.still.fail", ep_repeat("A", 43)]).is_none(), "a token is no code")
+  ep_must(pair_code_in(["enroll", "https://app.still.fail"]).is_none(), "none given")
+  ep_must(pair_host_name("Studio.local") == "Studio" && pair_host_name("web-1") == "web-1" && pair_host_name("") == "station", "names")
+}
+
+fn ep_repeat(s : String, n : Int) -> String {
+  let mut out = ""
+  for _i in 0..<n { out = out + s }
+  out
+}

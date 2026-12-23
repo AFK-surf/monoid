@@ -66,6 +66,54 @@ fn entry_of(w : World, data : String, id : String) -> Result[Option[base_codec::
   Ok(None)
 }
 
+// Single source of truth for all account bindings carried by a connect entry:
+// `bind.profile` (single), plus deduplicated `bind.profiles`, `bind.auto.tiers.*.profile`,
+// `bind.auto.tiers.*.profiles`, `workerBind.profile`, and `workerBind.profiles` (multi).
+pub fn connect_bound_profiles(entry : base_codec::Json) -> (String, Array[String]) {
+  let bind = jget(entry, "bind")
+  let single = jstr(bind, "profile")
+  let multi : Array[String] = []
+  let push_str = fn(s : String) -> Unit { if s != "" && !multi.contains(s) { multi.push(s) } }
+  let push_arr = fn(v : base_codec::Json) -> Unit {
+    match v {
+      Arr(xs) => { for x in xs { match x { Str(s) => push_str(s); _ => () } } }
+      _ => ()
+    }
+  }
+  push_arr(jget(bind, "profiles"))
+  match jget(jget(bind, "auto"), "tiers") {
+    Obj(ts) => {
+      for kv in ts {
+        let (_, tier) = kv
+        push_str(jstr(tier, "profile"))
+        push_arr(jget(tier, "profiles"))
+      }
+    }
+    _ => ()
+  }
+  let wb = jget(entry, "workerBind")
+  push_str(jstr(wb, "profile"))
+  push_arr(jget(wb, "profiles"))
+  (single, multi)
+}
+
+pub fn connect_has_binding(entry : base_codec::Json) -> Bool {
+  let (single, multi) = connect_bound_profiles(entry)
+  single != "" || multi.length() > 0
+}
+
+pub fn config_has_bound_connect_in_ws(cfg : base_codec::Json, home : String, ws : String) -> Bool {
+  match jget(cfg, "connects") {
+    Arr(cs) => {
+      for c in cs {
+        if jstr(c, "id") != "" && connect_ws(c, home) == ws && connect_has_binding(c) { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 // This station's connects of `ws` (workspace.ts `namedIn`, `ownIn`): their id, name, kind, and whether they are routed
 // (Slack, Feishu, not single-session: they go once their chats are there).
 pub fn connects_in(w : World, data : String, home : String, ws : String) -> Result[Array[base_codec::Json],String] {
@@ -144,7 +192,7 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // `profiles`: the logins moved there, by their ids here and there (`mapped_of`): the one it is bound to (`bind.profile`)
 // named as that station names it; one neither here nor known there stops it. `drained`: the secret it had as this
 // station stopped it taking messages (`connect_fingerprint`), the one it must still have to be taken as drained.
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = []) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let transfer = match random_token() { Ok(t) => t; Err(e) => return Err(e) }
@@ -197,6 +245,9 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   // way this host takes a connect, as it hands nothing on between stations)
   let request = base_codec::json_obj([("method",base_codec::json_str("connect.take")),("workspace",base_codec::json_str(ws)),("connect",known_of(id,here)),("entry",base_codec::json_obj(given)),("threads",base_codec::json_arr(threads)),("drained",base_codec::json_bool(true)),("transferId",base_codec::json_str(transfer))])
   match (threads_part,request) { (Some(part),Obj(f)) => f.push(("feishuThreads",part)); _ => () }
+  if awaiting.length() > 0 {
+    match request { Obj(f) => f.push(("awaiting",station_common::json_str_arr(awaiting))); _ => () }
+  }
   let answer = match ask(request) {
     Ok(a) => a
     // (refused there, asked the first time: it did not take it, whatever it has of the same id; it stays here)
@@ -423,6 +474,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
     "comma" => jstr(own,"token")
     "group" => jstr(own,"key")
     "weixin" => jstr(own,"token")
+    "telegram" => jstr(own,"botId")
     _ => jstr(own,"botToken")
   }
   if secret == "" { "" } else { crypto::sha256_hex((kind + "\n" + secret).to_bytes()) }
@@ -475,26 +527,207 @@ pub fn threads_elsewhere(w : World, data : String, here : String, id : String, t
   }
 }
 
+let CONNECT_TAKING : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
+
+fn connect_taking_begin(data : String, id : String) -> Bool {
+  let k = data + "\u{0}" + id
+  let busy = CONNECT_TAKING.with_lock(fn(m) {
+    let busy = m.get(k) is Some(true)
+    if !busy { m.set(k,true) }
+    busy
+  })
+  !busy
+}
+
+fn connect_taking_end(data : String, id : String) -> Unit {
+  let k = data + "\u{0}" + id
+  CONNECT_TAKING.with_lock(fn(m) {
+    let _ = m.remove(k)
+  })
+}
+
+fn recovery_id_hash(id : String) -> String {
+  crypto::sha256_hex(id.to_bytes()).slice(0, 32)
+}
+
+fn recovery_file_name(id : String, transfer_id : String) -> String {
+  let tid = if transfer_id != "" { transfer_id } else { "take-" + random_hex(12) }
+  recovery_id_hash(id) + "__" + crypto::sha256_hex(tid.to_bytes()).slice(0, 32) + ".json"
+}
+
+fn connect_take_recovery_dir(data : String) -> String {
+  data + "/replica/connect-take-recovery"
+}
+
+fn connect_take_run_rollback(
+  data : String,
+  id : String,
+  added_awaiting : Array[String],
+  dir_claim_written : Option[base_codec::Json],
+  prev_dir_claim : Option[base_codec::Json],
+  routes_written : Bool,
+  prev_routes : Array[(String,String,Option[String],String)],
+  feishu_written : Option[base_codec::Json],
+  prev_feishu : Option[base_codec::Json],
+) -> Array[String] {
+  let rb_errs : Array[String] = []
+  if added_awaiting.length() > 0 {
+    match awaiting_remove_keys(data,id,added_awaiting) {
+      Ok(_) => ()
+      Err(e) => rb_errs.push("awaiting rollback: " + e)
+    }
+  }
+  match dir_claim_written {
+    Some(cl) => match directory_restore_if_matches(data,cl,prev_dir_claim) {
+      Ok(_) => ()
+      Err(e) => rb_errs.push("directory rollback: " + e)
+    }
+    None => ()
+  }
+  if routes_written && prev_routes.length() > 0 {
+    match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+      Ok(db) => {
+        let r = db.tx(fn(tx : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+          for pr in prev_routes {
+            let (ch,tts,old_st,wrote_st) = pr
+            // Compare-and-restore: only restore/delete if current row still equals the value written by this take.
+            let cur = tx.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(tts)])?
+            let cur_st = match cur { Some(row) => match sql_db::row_val(row,"station") { Str(s) => s; _ => "" }; None => "" }
+            if cur_st != wrote_st { continue }
+            match old_st {
+              Some(st) => {
+                let _ = tx.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(connect, channel, thread_ts) DO UPDATE SET station=excluded.station",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(tts),base_codec::json_str(st)])?
+              }
+              None => {
+                let _ = tx.run("DELETE FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(tts)])?
+              }
+            }
+          }
+          Ok(())
+        })
+        db.close()
+        match r { Ok(_) => (); Err(e) => rb_errs.push("connect_threads rollback: " + e.message) }
+      }
+      Err(e) => rb_errs.push("connect_threads rollback attach: " + e.message)
+    }
+  }
+  match feishu_written {
+    Some(fw) => match feishu_threads_restore_if_matches(data,id,fw,prev_feishu) {
+      Ok(_) => ()
+      Err(e) => rb_errs.push("feishu-threads rollback: " + e)
+    }
+    None => ()
+  }
+  rb_errs
+}
+
+// Replays pending atomic recovery files under `<data>/replica/connect-take-recovery/*.json`
+// using the same compare-and-restore semantics, deleting each file ONLY after all rollback steps succeed.
+// When `only_id` is `Some(target_id)`, only files belonging to `target_id` (by JSON `"connect"` field, or
+// by filename prefix `recovery_id_hash(target_id) + "__"` if unreadable/corrupt) are replayed.
+fn connect_take_retry_recovery_filtered(data : String, only_id : Option[String]) -> Result[Int,String] {
+  let dir = connect_take_recovery_dir(data)
+  let names = match station_sys::read_dir_strict(dir)? {
+    Some(ns) => ns
+    None => return Ok(0)
+  }
+  names.sort()
+  let only_prefix = match only_id {
+    Some(tid) => recovery_id_hash(tid) + "__"
+    None => ""
+  }
+  let mut replayed = 0
+  let errs : Array[String] = []
+  for name in names {
+    if !name.ends_with(".json") { continue }
+    let path = dir + "/" + name
+    let matches_prefix = only_id is None || name.starts_with(only_prefix)
+    let raw = match host_native::read_text_strict(path) {
+      Ok(Some(t)) => t
+      Ok(None) => continue
+      Err(e) => {
+        if matches_prefix { errs.push(name + ": read failed: " + e) }
+        continue
+      }
+    }
+    let rec = match base_codec::json_parse(raw) {
+      Ok(j) => j
+      Err(e) => {
+        if matches_prefix { errs.push(name + ": corrupt JSON: " + e) }
+        continue
+      }
+    }
+    let id = jstr(rec,"connect")
+    if id == "" {
+      if matches_prefix { errs.push(name + ": missing connect id") }
+      continue
+    }
+    match only_id {
+      Some(target_id) if id != target_id => continue
+      _ => ()
+    }
+    let added_awaiting : Array[String] = []
+    match jget(rec,"addedAwaiting") {
+      Arr(xs) => { for x in xs { match x { Str(k) if k != "" => added_awaiting.push(k); _ => () } } }
+      _ => ()
+    }
+    let dir_claim : Option[base_codec::Json] = match jget(rec,"dirClaim") { Null => None; c => Some(c) }
+    let prev_dir_claim : Option[base_codec::Json] = match jget(rec,"prevDirClaim") { Null => None; c => Some(c) }
+    let routes : Array[(String,String,Option[String],String)] = []
+    match jget(rec,"routes") {
+      Arr(rs) => {
+        for r in rs {
+          let ch = jstr(r,"channel")
+          let tts = jstr(r,"threadTs")
+          let wrote_st = jstr(r,"wroteStation")
+          let old_st : Option[String] = match jget(r,"oldStation") { Str(s) => Some(s); _ => None }
+          if ch != "" && tts != "" && wrote_st != "" { routes.push((ch,tts,old_st,wrote_st)) }
+        }
+      }
+      _ => ()
+    }
+    let feishu_written : Option[base_codec::Json] = match jget(rec,"feishuWritten") { Null => None; v => Some(v) }
+    let prev_feishu : Option[base_codec::Json] = match jget(rec,"prevFeishu") { Null => None; v => Some(v) }
+    let rb_errs = connect_take_run_rollback(data,id,added_awaiting,dir_claim,prev_dir_claim,routes.length() > 0,routes,feishu_written,prev_feishu)
+    if rb_errs.length() > 0 {
+      errs.push(name + ": " + rb_errs.join("; "))
+      continue
+    }
+    if !station_sys::unlink(path) {
+      errs.push(name + ": failed to delete recovery file after replay")
+      continue
+    }
+    replayed = replayed + 1
+  }
+  if errs.length() > 0 { Err(errs.join("; ")) } else { Ok(replayed) }
+}
+
+pub fn connect_take_retry_recovery(data : String) -> Result[Int,String] {
+  connect_take_retry_recovery_filtered(data,None)
+}
+
 // `connect.take` (workspace.ts `take`), asked by station `peer` of workspace `ws` (the mesh's word): its entry, kept
 // here as one added here (of the home workspace: no workspace said), and its threads' stations.
-pub fn connect_take(w : World, data : String, here : String, home : String, peer : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
+pub fn connect_take(w : World, data : String, here : String, home : String, peer : String, ws : String, request : base_codec::Json, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   let id = local_of(jget(request,"connect"),here)
   let entry = jget(request,"entry")
   let fields = match entry { Obj(f) => f; _ => return Err("no such connect") }
   if id == "" || ws == "" || jstr(entry,"workspace") != ws || jstr(request,"workspace") != ws { return Err("no such connect") }
-  // (one that is not routed comes with what its platform said for chats still on their way, kept for them as they
-  // come; and a thread of one routed to a chat on another station has its messages handed on there: this station does
-  // neither yet, so it takes neither, and the connect stays where it runs)
+  if !connect_taking_begin(data,id) { return Err("connect " + id + " is being taken already") }
+  let res = connect_take_serialized(w,data,here,home,peer,ws,id,entry,fields,request,console_only=console_only)
+  connect_taking_end(data,id)
+  res
+}
+
+fn connect_take_serialized(w : World, data : String, here : String, home : String, peer : String, ws : String, id : String, entry : base_codec::Json, fields : Array[(String,base_codec::Json)], request : base_codec::Json, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
+  // Fail-closed: replay any pending rollback recovery for `id` before reading `prev_routes` or mutating state,
+  // so a retry with the same `transferId` can never overwrite an unrecovered old route.
+  let _ = connect_take_retry_recovery_filtered(data,Some(id))?
   let kind = if jstr(entry,"kind") != "" { jstr(entry,"kind") } else { "slack" }
-  if (kind != "slack" && kind != "feishu") || jstr(entry,"mode") == "single-session" { return Err("this station does not take a " + kind + " connect or a single-session one from another station yet") }
-  match jget(request,"awaiting") { Arr(xs) if xs.length() > 0 => return Err("this station does not keep a connect's messages for chats still on their way yet"); _ => () }
-  // (one whose station did not stop taking what its platform says first would hand on to here what it takes meanwhile,
-  // which this station does not take yet)
-  if !jtrue(request,"drained") { return Err("this station takes a connect only from a station that stopped it taking messages before handing it over") }
-  match jget(request,"threads") {
-    Arr(ts) => { for t in ts { if jstr(t,"station") != "" && jstr(t,"station") != here { return Err("this station does not hand a connect's messages on to chats on other stations yet: move those chats here first") } } }
-    _ => ()
-  }
+  // (its chats still on their way here, one that is not routed: what its platform says meanwhile is kept for them,
+  // given as each is here, never a new chat for one on its way)
+  let awaiting : Array[String] = []
+  match jget(request,"awaiting") { Arr(xs) => { for x in xs { match x { Str(k) if k != "" && !awaiting.contains(k) => awaiting.push(k); _ => () } } }; _ => () }
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
   // (a station moving one the directory says a third holds in as new a term or newer: it lost it, and moves nothing)
   let known = jget(request,"connect")
@@ -512,19 +745,142 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
   // (the hand-over it came by, kept with it in the one write that makes it this station's)
   if jstr(request,"transferId") != "" { placed.push(("movedIn",base_codec::json_str(jstr(request,"transferId")))) }
+  let cfg_now = read_json(w,data + "/config.json")?
+  if (console_only || jstr(cfg_now,"profileMode") == "console_only") && connect_has_binding(entry) {
+    return Err(config_lang(w,data).tr("station.refused.profile.consoleManaged",[]))
+  }
   let bound = jstr(jget(entry,"bind"),"profile")
   // (refused for its login before anything of it is written here: checked again as its entry is)
-  if bound != "" && !has_profile(read_json(w,data + "/config.json")?,bound) { return Err("this station has no login " + bound + " the connect is bound to: not taken") }
-  // (where its Feishu chats' words go, in place before its entry makes it run here; a file here that cannot be read
-  // refuses it, never written over)
+  if bound != "" && !has_profile(cfg_now,bound) { return Err("this station has no login " + bound + " the connect is bound to: not taken") }
+  // Import Feishu threads under FEISHU_THREADS_LOCK and capture `(prev, written)` for compare-and-restore rollback.
   let threads_taken = kind == "feishu" && (jget(request,"feishuThreads") is Obj(_))
-  if threads_taken { feishu_threads_import(data,id,jget(request,"feishuThreads"))? }
+  let mut feishu_written : Option[base_codec::Json] = None
+  let mut prev_feishu : Option[base_codec::Json] = None
+  if threads_taken {
+    let (did, prev, wrote) = feishu_threads_import_with_prev(data,id,jget(request,"feishuThreads"))?
+    if did { prev_feishu = prev; feishu_written = wrote }
+  }
   // (its part taken by this very hand-over, kept with it: what `connect.holds` says, never this version alone)
   if threads_taken && jstr(request,"transferId") != "" { placed.push(("movedInFeishuThreads",base_codec::json_bool(true))) }
-  // (claimed before its entry makes it run here, in the directory as the station it left says it)
-  let _ = directory_merge(w,data,[claim_of_entry(base_codec::json_obj(placed),jstr(known,"id"),jstr(known,"origin"),ws,here,term)])?
-  // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before)
-  update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+  // Each entry: `(channel, thread_ts, prev_station, new_station_written)` for compare-and-restore on rollback.
+  let prev_routes : Array[(String,String,Option[String],String)] = []
+  let mut routes_written = false
+  let mut added_awaiting : Array[String] = []
+  let mut dir_claim_written : Option[base_codec::Json] = None
+  let mut prev_dir_claim : Option[base_codec::Json] = None
+  let rollback = fn(cause : String) -> String {
+    let rb_errs = connect_take_run_rollback(
+      data,id,added_awaiting,dir_claim_written,prev_dir_claim,routes_written,prev_routes,feishu_written,prev_feishu,
+    )
+    if rb_errs.length() == 0 { return cause }
+    let raw_tid = jstr(request,"transferId")
+    let eff_tid = if raw_tid != "" { raw_tid } else { "take-" + random_hex(12) }
+    let routes_json : Array[base_codec::Json] = []
+    for pr in prev_routes {
+      let (ch,tts,old_st,wrote_st) = pr
+      routes_json.push(base_codec::json_obj([
+        ("channel",base_codec::json_str(ch)),
+        ("threadTs",base_codec::json_str(tts)),
+        ("oldStation",match old_st { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
+        ("wroteStation",base_codec::json_str(wrote_st)),
+      ]))
+    }
+    let rec = base_codec::json_obj([
+      ("transferId",base_codec::json_str(eff_tid)),
+      ("connect",base_codec::json_str(id)),
+      ("workspace",base_codec::json_str(ws)),
+      ("cause",base_codec::json_str(cause)),
+      ("rollbackErrors",station_common::json_str_arr(rb_errs)),
+      ("addedAwaiting",station_common::json_str_arr(added_awaiting)),
+      ("dirClaim",match dir_claim_written { Some(c) => c; None => base_codec::json_null() }),
+      ("prevDirClaim",match prev_dir_claim { Some(c) => c; None => base_codec::json_null() }),
+      ("routes",base_codec::json_arr(routes_json)),
+      ("feishuWritten",match feishu_written { Some(v) => v; None => base_codec::json_null() }),
+      ("prevFeishu",match prev_feishu { Some(v) => v; None => base_codec::json_null() }),
+    ])
+    let rec_dir = connect_take_recovery_dir(data)
+    if !station_sys::mkdir_p(rec_dir) {
+      rb_errs.push("recovery record mkdir failed: " + rec_dir)
+    } else {
+      let rec_path = rec_dir + "/" + recovery_file_name(id, eff_tid)
+      match write_private(rec_path,base_codec::json_stringify(rec) + "\n") {
+        Ok(_) => ()
+        Err(e) => rb_errs.push("recovery record write: " + e)
+      }
+    }
+    cause + "; rollback failed: " + rb_errs.join("; ")
+  }
+  // (remote thread routes persisted before publishing config.json so a DB failure refuses the take cleanly without partial state)
+  let remote_threads : Array[(String,String,String)] = []
+  match jget(request,"threads") {
+    Arr(ts) => {
+      for t in ts {
+        let ch = jstr(t,"channel")
+        let tts = jstr(t,"threadTs")
+        let st = jstr(t,"station")
+        if ch == "" || tts == "" || st == "" || st == here { continue }
+        remote_threads.push((ch,tts,st))
+      }
+    }
+    _ => ()
+  }
+  if remote_threads.length() > 0 {
+    let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
+      Ok(d) => d
+      Err(e) => return Err(rollback("cannot persist connect threads: " + e.message))
+    }
+    let route_idx : Map[String,Int] = Map::new()
+    let persisted = db.tx(fn(tx : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+      for rt in remote_threads {
+        let (ch,tts,st) = rt
+        let rk = ch + "\u{0}" + tts
+        match route_idx.get(rk) {
+          None => {
+            let existing = tx.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(tts)])?
+            let old_st : Option[String] = match existing {
+              Some(row) => match sql_db::row_val(row,"station") { Str(s) => Some(s); _ => None }
+              None => None
+            }
+            route_idx.set(rk,prev_routes.length())
+            prev_routes.push((ch,tts,old_st,st))
+          }
+          Some(i) => {
+            let (pch,ptts,pold,_) = prev_routes[i]
+            prev_routes[i] = (pch,ptts,pold,st)
+          }
+        }
+        let _ = tx.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(connect, channel, thread_ts) DO UPDATE SET station=excluded.station",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(tts),base_codec::json_str(st)])?
+      }
+      Ok(())
+    })
+    db.close()
+    match persisted {
+      Ok(_) => { routes_written = true }
+      Err(e) => return Err(rollback("cannot persist connect threads: " + e.message))
+    }
+  }
+  // (claimed before its entry makes it run here, in the directory as the station it left says it;
+  // abort publish if our claim did not win so we never publish a connect already won by a newer holder)
+  let claim = claim_of_entry(base_codec::json_obj(placed),jstr(known,"id"),jstr(known,"origin"),ws,here,term)
+  match directory_merge_one_with_prev(data,claim) {
+    Ok((true,prev)) => { dir_claim_written = Some(claim); prev_dir_claim = prev }
+    Ok((false,_)) => return Err(rollback("that connect is held by another station in a newer term"))
+    Err(e) => return Err(rollback(e))
+  }
+  // (waited for before its entry makes it run here, so nothing it says first is taken as a new chat's; a write that
+  // fails refuses it, and ONLY the keys added by this take are removed on rollback)
+  if awaiting.length() > 0 {
+    match awaiting_add_exact(data,id,awaiting) {
+      Ok(added) => { added_awaiting = added }
+      Err(e) => return Err(rollback(e))
+    }
+  }
+  // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before;
+  // re-verify under `upkeep_config_lock()` that our directory claim still wins so a concurrent higher epoch cannot be overwritten)
+  let written = update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
+    if !directory_claim_still_wins_unlocked(data,claim)? {
+      return Err("that connect is held by another station in a newer term")
+    }
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
     for c in list { if jstr(c,"id") == id { return Err("that connect runs on this station already") } }
     // (bound to a login this station has, as it is now: else it would run on none, or another)
@@ -532,7 +888,8 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
     list.push(base_codec::json_obj(placed))
     base_codec::json_obj_set(cfg,"connects",base_codec::json_arr(list))
     Ok(true)
-  })?
+  })
+  match written { Err(e) => return Err(rollback(e)); Ok(_) => () }
   io_eprintln(w,"connects: connect " + id + " moved here from " + short_id(peer))
   // (said so the station it left lets its part go: one from before says nothing, and keeps it)
   if threads_taken { return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("feishuThreadsTaken",base_codec::json_bool(true))])) }

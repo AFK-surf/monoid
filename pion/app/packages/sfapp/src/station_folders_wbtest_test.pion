@@ -1,0 +1,481 @@
+import "collections"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sfpages"
+import "signals"
+import "ui"
+
+fn station_menu_choose(t : ui::Tester, row : String, action : String) -> Unit {
+  let (x, y) = fat(t, row)
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  fmenu_tap(t, action)
+  t.run_for(ui::move_most_ms)
+}
+
+fn station_press_word(t : ui::Tester, word : String) -> Unit {
+  let (x, y) = fat(t, word)
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+}
+
+test "station folders: the first folder starts from a station menu, batch add, move scope, dissolve and undo" {
+  let (t, src) = fdesk("place-stations-tasks")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1") }) }
+  if t.find("未归类") is Some(_) || fkey(t, "新建文件夹") is Some(_) { panic("empty") }
+  station_menu_choose(t, "Willow", "新建文件夹…")
+  t.run_for(sf::presented_rest() - t.time())
+  t.type_text("Fleet")
+  fcreate(t)
+  t.run_for(ui::move_most_ms)
+  if read().1.length() != 1 || read().1[0].station != "st1" { panic("first item") }
+  station_menu_choose(t, "Fleet", "添加工作站…")
+  if t.find("1/4") is None { panic("one station in Fleet") }
+  station_press_word(t, "搜索名称、地址或类型")
+  t.type_text("执行任务")
+  t.run_for(ui::move_most_ms)
+  station_press_word(t, "全选")
+  if t.find("3/4") is None || t.find("取消全选") is None { panic("filtered selection count") }
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  if read().1.length() != 3 { panic("filtered batch: " + read().1.length().to_string()) }
+  station_press_word(t, "Fleet")
+  if !sfbase::station_folder_folded("team", read().0[0].id) { panic("fold") }
+  station_press_word(t, "Fleet")
+  station_menu_choose(t, "Fleet", "转为个人文件夹")
+  let before = read()
+  if before.0[0].realm != "personal" || before.1.length() != 3 { panic("move") }
+  station_menu_choose(t, "Fleet", "解散文件夹")
+  if !read().0.is_empty() || !read().1.is_empty() { panic("dissolve") }
+  t.click(.Button, label="撤销")
+  t.run_for(ui::move_most_ms)
+  if before != read() { panic("undo") }
+}
+
+test "station folders: drag between folders, reorder and return to ungrouped" {
+  let (t, src) = fdesk("place-stations-folders")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1").1 }) }
+  fcarry(t, "gpu-01", "生产节点")
+  let n = read().length()
+  if n != 4 { panic("attach: " + n.to_string()) }
+  fcarry(t, "gpu-01", "build-box")
+  let mut earlier = false
+  for i in read() {
+    if i.station == "aa22" { earlier = true }
+    if i.station == "aa11" && !earlier { panic("insert before") }
+  }
+  fcarry(t, "build-box", "我的调试")
+  for i in read() { if i.station == "aa11" && i.realm != "personal" { panic("scope") } }
+  station_menu_choose(t, "gpu-01", "移出文件夹")
+  fcarry(t, "build-box", "未归类")
+  if read().length() != n - 2 { panic("ungroup") }
+}
+
+test "station folders: layouts and touch targets in both themes" {
+  let errors : Array[String] = []
+  for mode in ["place-stations-folders", "settings-stations-folders", "place-stations-folders-40", "newchat-stations-folders"] {
+    for size in [(320.0,568.0), (390.0,844.0), (768.0,1024.0), (1280.0,800.0)] {
+      let (w, h) = size
+      for dark in [false,true] {
+        let audit = fn(scene : String) -> Array[String] {
+          new_run()
+          let src = fixture_app(scene)
+          sf::set_dark(Some(dark))
+          if dark { sf::set_language(Some("en")) }
+          if scene == "place-stations-tasks" { sfdesk::place_pick_station("ws1", "ws1/st1") }
+          let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=if w < 600.0 { 2 } else { 0 })
+          t.host_says_finger(Some(w < 600.0))
+          if dark { t.set_font_scale(1.3) }
+          t.run_for(first_page_ms + ui::move_most_ms)
+          if scene == "place-stations-folders" && (w == 1280.0 || w == 390.0) {
+            let words = t.words()
+            let left = fn(label : String) {
+              collections::opt_unwrap(collections::arr_find_first(words, fn(v) { v.0 == label && v.5 > 0.5 })).1
+            }
+            let starts = [left("生产节点"), left("GPU 执行集群"), left("我的调试")]
+            for x in starts {
+              for other in starts {
+                if x - other > 0.5 { panic("station folder titles misaligned: " + x.to_string() + " vs " + other.to_string()) }
+              }
+            }
+          }
+          if w == 1280.0 && scene.starts_with("place-stations-folders") {
+            let tree = collections::opt_unwrap(ui::view_tree())
+            let drawn = tree.drawn()
+            let plus = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) {
+              d.alpha > 0.5 && tree.drawn_name(d.id) == "/icon/folder-plus/"
+            }))
+            let plus_x = plus.x + plus.w / 2.0
+            let (_, y) = fat(t, "生产节点")
+            let column = collections::arr_find_first(drawn, fn(b) {
+              let mark = tree.drawn_name(b.id)
+              (mark == "/icon/chevron-down/" || mark == "/icon/chevron-right/") &&
+              b.alpha > 0.5 && b.x < 290.0 && b.y <= y && b.y + b.h >= y
+            })
+            guard column is Some(cv) else { panic("missing station folder chevron column") }
+            let delta = cv.x + cv.w / 2.0 - plus_x
+            if delta < -0.5 || delta > 0.5 { panic("folder-plus and chevron misaligned: " + delta.to_string()) }
+          }
+          let faults = collections::arr_concat(t.audit(), t.corner_faults())
+          t.set_font_scale(1.0)
+          sf::set_language(Option::None)
+          sf::set_dark(Option::None)
+          faults
+        }
+        let ref_mode = match mode {
+          "settings-stations-folders" => "settings-stations-tasks"
+          "newchat-stations-folders" => "newchat-station-many"
+          _ => "place-stations-tasks"
+        }
+        let faults = audit(mode)
+        if faults != [] {
+          let baseline = audit(ref_mode)
+          for fault in faults {
+            // The existing split handle intentionally straddles both panes.
+            // Require the same measured overlap on the ungrouped page.
+            if !fault.starts_with("apart:") || !fault.contains("edge_node.mbt") || !baseline.contains(fault) { errors.push(mode + " " + w.to_string() + ": " + fault) }
+          }
+        }
+      }
+    }
+  }
+  if errors != [] { panic(errors.join("\n")) }
+}
+
+test "station folders: no controls on empty station pages or pickers, chips and keyboard filter by folder" {
+  for mode in ["settings-stations-tasks", "newchat-station", "newchat-station-many"] {
+    let (t, _) = fdesk(mode)
+    if t.find("未归类") is Some(_) || fkey(t, "新建文件夹") is Some(_) { panic(mode) }
+  }
+  let t = npf_desk(mode="newchat-stations-folders")
+  if t.find("🚀") is None || t.find("GPU 执行集群") is None { panic("folder mark and name") }
+  let chip_width = fn() { collections::opt_unwrap(fkey(t, "GPU 执行集群 3")).rect.2 }
+  let width = chip_width()
+  let gpu = fat(t, "GPU 执行集群")
+  station_press_word(t, "生产节点")
+  if fat(t, "GPU 执行集群") != gpu { panic("selection moved the next chip") }
+  if t.find("exec-02") is Some(_) || t.find("exec-03") is None { panic("filter") }
+  if chip_width() != width { panic("selection resized the next chip") }
+  station_press_word(t, "全部")
+  let fresh = npf_desk(mode="newchat-stations-folders")
+  fresh.type_text("GPU")
+  fresh.draw()
+  if fresh.find("exec-03") is Some(_) || fresh.find("exec-04") is None { panic("search") }
+  fresh.key(ui::key_code_down)
+  fresh.key(ui::key_code_up)
+  fresh.key(ui::key_code_enter)
+  npf_rest(fresh)
+  if sf::presenting() { panic("selection") }
+}
+
+test "station folders: move within scope and edit name, note and mark together" {
+  let (t, src) = fdesk("place-stations-folders")
+  let read = fn() { signals::untracked(fn() { sfbase::station_records_of_ws(src, "ws1").0 }) }
+  station_menu_choose(t, "生产节点", "下移")
+  if read()[0].id != "sf1" { panic("down") }
+  station_menu_choose(t, "生产节点", "上移")
+  if read()[0].id != "sf0" { panic("up") }
+  station_menu_choose(t, "生产节点", "编辑文件夹")
+  t.run_for(sf::presented_rest() - t.time())
+  t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+  t.type_text("Build")
+  station_press_word(t, "一句话说明这个文件夹")
+  t.type_text("Daily")
+  t.click(.Button, label="更改图标")
+  t.run_for(ui::move_most_ms)
+  let cell = collections::opt_unwrap(collections::arr_iter(mark_cells(t)).find_first(fn(b) { b.label != "不使用图标" }))
+  t.click(.Button, label=cell.label)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  let f = read()[0]
+  if f.name != "Build" || f.note != "Daily" || f.icon == "" { panic("edit: " + f.name + "/" + f.note + "/" + f.icon) }
+}
+
+test "station folders: only the chosen occurrence of Willow is lit, falling back on collapse" {
+  let (t, src) = fdesk("place-stations-folders")
+  sfbase::station_records_write(src, "ws1", [sfbase::station_op_item("personal", "st1", "B", "sf2", "st1")])
+  t.run_for(ui::move_most_ms)
+  let rows = collections::arr_filter(t.words(), fn(w) { w.0 == "Willow" && w.1 < 290.0 && w.5 > 0.5 })
+  if rows.length() != 2 { panic("two Willow rows") }
+  let lit = fn(i : Int) {
+    let w = rows[i]
+    let y = w.2 + w.4 / 2.0
+    collections::arr_any(t.drawn_rects(), fn(r) {
+      r.0 < w.1 && r.0 + r.2 > w.1 && r.1 < y && r.1 + r.3 > y && r.4 == sf::theme().p.selected
+    })
+  }
+  if !lit(0) || lit(1) { panic("only the first occurrence starts lit") }
+  t.tap(rows[1].1 + 5.0, rows[1].2 + rows[1].4 / 2.0)
+  t.move_to(580.0, 100.0)
+  t.run_for(ui::move_most_ms)
+  if lit(0) || !lit(1) { panic("only the clicked occurrence stays lit") }
+  station_press_word(t, "我的调试")
+  if !lit(0) { panic("fall back to the first visible row") }
+}
+
+test "station folders: both phone lists fold in place, open a station and add to an empty folder" {
+  for mode in ["place-stations-folders", "settings-stations-folders"] {
+    let t = screen_in(mode, ("",390.0,844.0,2,""), "zh", comma=true, moves_held=false)
+    let plus = collections::opt_unwrap(fkey(t, "新建文件夹")).rect
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let (_,y) = fat(t,"生产节点")
+    let arrow = collections::opt_unwrap(collections::arr_find_first(tree.drawn(),fn(d) { tree.drawn_name(d.id) == "/icon/chevron-down/" && d.y <= y && y <= d.y+d.h }))
+    let dx = arrow.x + arrow.w/2.0 - plus.0 - plus.2/2.0
+    if plus.2 < 44.0 || plus.3 < 44.0 || dx < -0.5 || dx > 0.5 { panic("folder creation target") }
+    let before = sfbase::app.nav.top()
+    station_press_word(t, "生产节点")
+    if sfbase::app.nav.top() != before || t.find("Willow") is Some(_) || t.find("build-box") is Some(_) { panic(mode + " fold") }
+    station_press_word(t, "生产节点")
+    if sfbase::app.nav.top() != before || t.find("Willow") is None || t.find("build-box") is None { panic(mode + " expand") }
+    station_press_word(t, "Willow")
+    if sfbase::app.nav.top() != .Setting(.Station("ws1/st1")) { panic(mode + " station") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != before { panic("station back") }
+    station_press_word(t, "添加工作站")
+    if t.find("搜索名称、地址或类型") is None { panic(mode + " empty folder picker") }
+  }
+}
+
+test "station folders: Comma lists and picker have room and matching corners" {
+  for mode in ["place-stations-folders", "settings-stations-folders", "newchat-stations-folders"] {
+    for dark in [false, true] {
+      for size in [(320.0,568.0),(390.0,844.0),(1280.0,800.0)] {
+        let (w,h) = size
+        let audit = fn(scene : String) {
+          let t = screen_in(scene, ("",w,h,if w < 600.0 { 2 } else { 0 },""), "zh", comma=true, dark=dark, moves_held=false)
+          if scene == "place-stations-tasks" && w == 1280.0 {
+            sfdesk::place_pick_station("ws1", "ws1/st1")
+            t.run_for(ui::move_most_ms)
+          }
+          collections::arr_concat(t.audit(), t.corner_faults())
+        }
+        let faults = audit(mode)
+        if faults != [] {
+          let baseline = audit(match mode {
+            "settings-stations-folders" => "settings-stations-tasks"
+            "newchat-stations-folders" => "newchat-station-many"
+            _ => "place-stations-tasks"
+          })
+          for fault in faults {
+            if !fault.starts_with("apart:") || !fault.contains("edge_node.mbt") || !baseline.contains(fault) { panic(mode + " " + w.to_string() + " " + fault) }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "station folders: sidebar rows share edges and align marks and status" {
+  let t = screen_in("place-stations-folders", ("",1280.0,800.0,0,""), "zh", comma=true, moves_held=false)
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let drawn = tree.drawn()
+  let rect = fn(name : String) { collections::opt_unwrap(fkey(t, name)).rect }
+  let base = rect("概览")
+  let near = fn(x : Double, y : Double, room : Double) { x - y <= room && y - x <= room }
+  let left = collections::opt_unwrap(collections::arr_find_first(t.words(), fn(w) { w.0 == "生产节点" })).1
+  let arrow = collections::opt_unwrap(collections::arr_find_first(drawn, fn(d) { d.x < 290.0 && tree.drawn_name(d.id) == "/icon/chevron-down/" }))
+  let plus = rect("新建文件夹")
+  if !near(plus.0 + plus.2/2.0, arrow.x + arrow.w/2.0, 0.5) { panic("compact end column") }
+  let right = base.0 + base.2 - sf::list_row_start(.Side)
+  for name in ["Willow", "build-box", "gpu-01"] {
+    let (x,y,w,h) = rect(name)
+    if !near(x,base.0,0.5) || !near(x+w,base.0+base.2,0.5) { panic(name + " row edges") }
+    if !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && d.w == 6.0 && d.h == 6.0 && near(d.x + d.w, right, 0.5)
+    }) { panic(name + " state column") }
+    if name == "Willow" && !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && tree.drawn_name(d.id) == "/icon/signal/" && near(d.x + d.w, right, 0.5)
+    }) { panic("signal and state must share their right edge") }
+    if name == "build-box" && !collections::arr_any(drawn, fn(d) {
+      d.y >= y && d.y < y+h && tree.drawn_name(d.id) == "/icon/boxes/" && near(d.x,left,1.0)
+    }) { panic("child mark") }
+  }
+  let willow = rect("Willow")
+  if !collections::arr_any(t.words(), fn(w) { w.0 == "420G" && w.1 > willow.0 && w.1+w.3 <= willow.0+willow.2 && w.2 >= willow.1 && w.2 < willow.1+willow.3 && w.5 > 0.5 }) { panic("missing sidebar disk reading") }
+}
+
+test "station folders: Comma filters keep contrast and the table stays in place" {
+  for dark in [false,true] {
+    let t = screen_in("newchat-stations-folders", ("",1280.0,800.0,0,""), "zh", comma=true, dark=dark, moves_held=false)
+    let gpu = fn() { collections::opt_unwrap(fkey(t,"GPU 执行集群 3")).rect }
+    let panel = fn() {
+      let (x,y,_,_) = gpu()
+      let sheet = collections::arr_find_first(t.drawn_rects(), fn(r) { r.0 > 0.0 && r.1 > 0.0 && r.0 < x && r.0+r.2 > x && r.1 < y && r.1+r.3 > y && r.3 > 150.0 })
+      collections::opt_unwrap(sheet).3
+    }
+    let start = gpu()
+    let height = panel()
+    let contrast = fn(label : String, other : String) {
+      let p = sf::theme().p
+      let cap = (0.0,0.0,1280.0,800.0)
+      if p.text == p.muted || !bar_words_inks(t,label,cap).contains(p.text) || !bar_words_inks(t,other,cap).contains(p.muted) { panic("filter label contrast " + label) }
+      let filled = fn(word : String) {
+        let (x,y) = fat(t,word)
+        collections::arr_any(t.drawn_rects(),fn(r) {
+          r.0 < x && x < r.0+r.2 && r.1 < y && y < r.1+r.3 && r.3 == 30.0 && r.4 == (if dark { p.chip } else { p.selected })
+        })
+      }
+      if !filled(label) || filled(other) { panic("filter ground " + label) }
+    }
+    contrast("全部","生产节点")
+    station_press_word(t,"生产节点")
+    t.move_to(10.0,10.0)
+    t.run_for(ui::move_most_ms)
+    contrast("生产节点","全部")
+    if start != gpu() || height != panel() { panic("filter changed sibling bounds or panel height") }
+  }
+}
+
+test "station folders: curtain keeps members visible and reverses continuously" {
+  for item in [("place-stations-folders", 1280.0), ("settings-stations-folders", 390.0), ("settings-stations-folders", 1280.0)] {
+    let (scene,width) = item
+    new_run()
+    let src = fixture_app(scene)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=if width < 500.0 { 844.0 } else { 800.0 }, platform=if width < 500.0 { 2 } else { 0 }, env=[("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", "comma")])
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let (x,y) = fat(t, "生产节点")
+    let tap = fn() { t.tap(x,y); t.draw() }
+    let below = fn() { fat(t,"GPU 执行集群").1 }
+    let child = fn() { collections::opt_unwrap(collections::arr_find_first(t.words(), fn(w) { w.0 == "Willow" && w.1 < (if scene == "place-stations-folders" { 290.0 } else { width }) })) }
+    let full = child().3
+    let check = fn(phase : String) {
+      let c = child()
+      let scale = c.3 / full
+      if !(scale < 0.9999 && scale >= sf::fold_zoom - 0.001 && c.5 > 0.0) { panic("member lost \{phase} x=\{c.1} on \{scene} \{width}: \{scale}") }
+    }
+    let dt = ui::frame_period_default
+    let start = below()
+    let stamp = t.time()
+    tap()
+    let immediate = below()
+    t.move_to(1.0,1.0)
+    t.run_for(3.0 * dt)
+    let prev = below()
+    t.run_for(dt)
+    let mid = below()
+    if !(mid < prev && prev < start) { panic("close dt=\{t.time()-stamp} immediate=\{immediate} \{scene} \{width}: \{start} \{prev} \{mid}") }
+    check("close")
+    if scene == "place-stations-folders" {
+      let tree = collections::opt_unwrap(ui::view_tree())
+      if !collections::arr_any(tree.drawn(), fn(d) { d.x < 290.0 && tree.drawn_name(d.id) == "/icon/chevron-right/" && d.turn > 0.0 && d.turn < 1.571 }) { panic("no rotating chevron") }
+      if !collections::arr_any(t.words(), fn(w) { w.0 == "2/2" && w.5 > 0.0 && w.5 < 1.0 }) { panic("count not fading") }
+    }
+    tap()
+    let press = below()
+    t.run_for(dt)
+    let after = below()
+    if (press-mid).abs() > 0.5 || (after-mid).abs() > (prev-mid).abs()+1.0 { panic("jump \{scene}: \{prev} \{mid} \{press} \{after}") }
+    t.run_for(ui::move_most_ms)
+    if (below()-start).abs() > 0.5 { panic("not reopened") }
+    tap()
+    t.run_for(ui::move_most_ms)
+    let closed = below()
+    tap()
+    t.run_for(4.0*dt)
+    if !(below() > closed && below() < start) { panic("opening") }
+    check("open")
+    t.run_for(ui::move_most_ms)
+    let tail = fn() { fat(t,"我的调试").1 }
+    let old = tail()
+    let (gx,gy) = fat(t,"GPU 执行集群")
+    t.tap(gx,gy)
+    t.run_for(4.0*dt)
+    let part = tail()
+    t.run_for(ui::move_most_ms)
+    if !(tail() < part && part < old) { panic("empty curtain") }
+    t.set_reduce_motion(true)
+    tap()
+    if (below()-closed).abs() > 0.5 { panic("reduced motion") }
+    t.set_reduce_motion(false)
+  }
+}
+
+test "station folders: spring hover opens with a curtain and restores on exit" {
+  let (t, src) = fdesk("place-stations-folders")
+  station_press_word(t,"生产节点")
+  let (x,y) = fat(t,"gpu-01")
+  let (a,b) = fat(t,"生产节点")
+  let below = fn() { fat(t,"GPU 执行集群").1 }
+  let start = below()
+  t.hold_drag(x,y,a,b,steps=12)
+  t.run_for(515.0)
+  let mid = below()
+  t.run_for(ui::move_most_ms)
+  if !(start < mid && mid < below()) { panic("hover \{start} \{mid} \{below()}") }
+  t.hold_move(600.0,b)
+  if !sfbase::station_folder_folded("team","sf0") { panic("not restored") }
+  t.release(600.0,b)
+  t.run_for(ui::move_most_ms)
+  fcarry(t,"gpu-01","生产节点")
+  if !sfbase::station_folder_folded("team","sf0") || signals::untracked(fn() { sfbase::station_records_of_ws(src,"ws1").1.length() }) != 4 { panic("closed drop") }
+}
+
+test "station folders: count and actions coexist without moving on hover" {
+  for many in [false,true] {
+    new_run()
+    let src = fixture_app(if many { "place-stations-folders-40" } else { "place-stations-folders" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0,h=800.0,platform=0,env=[("STILLFAIL_LOCALE","zh"),("STILLFAIL_LOOK","comma")])
+    t.run_for(first_page_ms + ui::move_most_ms)
+    let title = if many { "GPU 执行集群" } else { "生产节点" }
+    let count = if many { "11/12" } else { "2/2" }
+    if !many { station_press_word(t,title) }
+    t.move_to(600.0,120.0)
+    t.run_for(ui::move_most_ms)
+    let (x,y) = fat(t,title)
+    let badge = fat(t,count)
+    t.move_to(x,y)
+    t.run_for(150.0)
+    if (x,y) != fat(t,title) || badge != fat(t,count) { panic("hover moved title or badge") }
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let icon = fn(name : String) { collections::arr_any(tree.drawn(),fn(d){d.x < 290.0 && (d.y-y).abs() < 14.0 && tree.drawn_name(d.id) == "/icon/"+name+"/"}) }
+    if !icon("more") || icon("plus") == many { panic("wrong action slots " + title) }
+  }
+}
+
+test "station folders: a closed empty target pulses before row hover resumes" {
+  station_drop_hover(false)
+  station_drop_hover(true)
+}
+
+fn station_drop_hover(leave : Bool) -> Unit {
+  new_run()
+  let src = fixture_app("place-stations-folders")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0,h=800.0,platform=0,env=[("STILLFAIL_LOCALE","zh"),("STILLFAIL_LOOK","comma")])
+  t.run_for(first_page_ms + ui::move_most_ms)
+  station_press_word(t,"GPU 执行集群")
+  let (x,y) = fat(t,"build-box")
+  let (a,b) = fat(t,"GPU 执行集群")
+  let hidden = fn() { signals::untracked(sfpages::station_drag_actions_hidden) }
+  t.hold_drag(x,y,a,b,steps=12)
+  t.draw()
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if !hidden() || collections::arr_any(tree.drawn(),fn(d){d.x < 290.0 && (d.y-b).abs() < 14.0 && (tree.drawn_name(d.id) == "/icon/plus/" || tree.drawn_name(d.id) == "/icon/more/")}) { panic("actions during drag") }
+  if !collections::arr_any(t.drawn_rects(),fn(r){ r.0 < a && r.1 < b && b < r.1+r.3 && r.4 == sf::alpha(sf::theme().p.accent,0.08) }) { panic("missing drop accent") }
+  let quiet = fn() { if collections::arr_any(t.drawn_rects(),fn(r){ r.0 < 290.0 && r.2 > 200.0 && r.4 == sf::theme().p.hover }) { panic("residual hover") } }
+  quiet()
+  t.release(a,b)
+  t.run_for(2.0*ui::frame_period_default)
+  let badge = fn() { collections::opt_unwrap(collections::arr_find_first(t.words(),fn(w){w.0 == "1/1" && w.1 < 290.0})).3 }
+  let peak = badge()
+  if !hidden() { panic("early hover") }
+  quiet()
+  t.run_for(450.0 - 2.0*ui::frame_period_default)
+  if signals::untracked(sfpages::station_drop_feedback) != (false,"") { panic("drop feedback still active") }
+  if !hidden() { panic("station moved under still pointer") }
+  quiet()
+  if peak <= badge() { panic("no pulse") }
+  if leave {
+    t.leave()
+  } else {
+    let (gx,gy) = fat(t,"GPU 执行集群")
+    if (gy-b).abs() <= 1.0 { panic("target did not move") }
+    t.move_to(gx,gy)
+    t.run_for(150.0)
+    let hovered = fn(y : Double) { collections::arr_any(t.drawn_rects(),fn(r){ r.0 < 290.0 && r.2 > 200.0 && r.1 < y && y < r.1+r.3 && r.4 == sf::theme().p.hover }) }
+    if !hovered(gy) || hovered(b) { panic("wrong hover after moving") }
+  }
+  if hidden() { panic("hover still blocked") }
+}

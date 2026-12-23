@@ -16,12 +16,12 @@ import { stationTools } from "./station-tools.ts";
 
 /// The factories the list (test/station-tools.ts `stationTools`) is made of, by the names their callers call them by.
 const FACTORIES = [
-  "chatTools", "projectTools", "archiveTools", "remoteTools", "workspaceSizeTools", "jobTools", "screenTools", "permissionTools", "computerTools", "forwardTools", "relayTools",
-  "phoneTools", "adbTools", "browserTools", "deviceTools", "feedbackTools", "feishuTools", "loginTools", "gitIdentityTools", "retireTools", "rigTools", "searchTools", "vaultTools", "passwordTools", "moveTools", "versionTools", "mcpServerTools",
+  "chatTools", "remoteTools", "workspaceSizeTools", "jobTools", "screenTools", "permissionTools", "computerTools", "forwardTools", "relayTools",
+  "phoneTools", "adbTools", "browserTools", "deviceTools", "feedbackTools", "feishuTools", "loginTools", "gitIdentityTools", "retireTools", "rigTools", "enrollTools", "folderOrganizeTools", "searchTools", "vaultTools", "passwordTools", "moveTools", "versionTools", "mcpServerTools",
 ];
 /// How many times the parts give tools (`parts.tools(`, anywhere in src/): one a factory above but adb's, which also
 /// gives phone_send by itself.
-const PARTS_GIVE = 17;
+const PARTS_GIVE = 19;
 
 // The ceilings, in bytes: what the list weighed once it was slimmed (2026-11-14: 60,925 in all, from 80,230; the core
 // ones 13,951, from 22,140; chat_post the heaviest at 4,705, from 8,125), each rounded up to the next thousand. The
@@ -46,8 +46,11 @@ const PARTS_GIVE = 17;
 // TOTAL raised to 67,000 for git_identity: per-member Git commit user.name/user.email management on shared
 // stations (non-CORE, non-PRIORITY, deferred by Claude Code and routed through station_tool by agy so
 // CORE_TOTAL is unchanged).
+// TOTAL raised to 69,000 for folders_organize: in-chat personal folder inspection and reorganization approval
+// card (non-CORE, non-PRIORITY, deferred by Claude Code and routed through station_tool by agy so CORE_TOTAL
+// is unchanged).
 // TOOLS_WEIGHT_TABLE=1 prints every tool's.
-const TOTAL = 67_000;
+const TOTAL = 69_000;
 const CORE_TOTAL = 14_200;
 const HEAVIEST = 5_000;
 // One tool's input schema, as compact JSON. Not a rounding: Codex 0.169.0 strips every description from an MCP tool's

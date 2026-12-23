@@ -1,0 +1,164 @@
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn carry_ids(n : Int) -> Array[String] {
+  let ids = []
+  for i in 1..<(n + 1) { ids.push("st" + i.to_string()) }
+  ids
+}
+
+fn carry_seed(core : ClientCore, key : String, count : Int) -> String {
+  let sub = core.progress_who(OPS_WS).unwrap_or("")
+  kio_must(sub != "", "workspace owner")
+  let ids = carry_ids(count)
+  if key == "boardDrafts" {
+    let h = core.board_held(OPS_WS)
+    kio_must(core.board_write(OPS_WS, BoardHeld::{ ..h, owed: ids, met: [], took: true }) is Ok(_), "board seed")
+  } else if key == "progressPrefs" {
+    kio_must(core.progress_write(OPS_WS, sub, (None, ids, [])) is Ok(_), "progress seed")
+  } else {
+    let state = inbox_empty()
+    for i in 0..<135 {
+      state.dismissed.set("chat:" + OPS_WS + "/st1/item-" + i.to_string(), InboxDismissed::{ at: 123456789L, deleted: false })
+    }
+    let held = InboxHeld::{ ..inbox_held_none(), actor: Some("test-actor") }
+    kio_must(core.inbox_write(OPS_WS, sub, held, (Some(state), ids, []), false) is Ok(_), "inbox seed")
+  }
+  let _ = dns_ok(core.db.flush_soon())
+  dns_ok(store::get_workspace_pref(core.db, OPS_WS, key)).unwrap_or("")
+}
+
+fn carry_record(core : ClientCore) -> InboxHeld {
+  match core.inbox_record(OPS_WS, core.progress_who(OPS_WS).unwrap_or("")) {
+    Ok(h) => h
+    Err(e) => panic(e)
+  }
+}
+
+fn carry_answer(rt : effect::Runtime, st : FileStation, body : Bytes) -> Unit {
+  st.reply(200, [("content-type", "application/json")], body)
+  let _ = rt.run_ready()
+}
+
+fn carry_reopen(s : sqlite_shell::SqliteShell, key : String) -> String {
+  let other = prb_open(s, DK_ACCT)
+  let raw = dns_ok(store::get_workspace_pref(other, OPS_WS, key)).unwrap_or("")
+  other.close()
+  raw
+}
+
+test "workspace carry: one write for 23 inbox replies, staged reads and rollback" {
+  let rt = effect::Runtime::new()
+  let (core, s, st) = kio_open(rt, 25, 23)
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  let key = "inboxState"
+  let before = carry_seed(core, key, 23)
+  kio_must(before.length() >= 8500 && before.length() <= 9300, "inbox bytes " + before.length().to_string())
+  let sub = core.progress_who(OPS_WS).unwrap_or("")
+  let fresh = inbox_state_copy(carry_record(core).state)
+  fresh.dismissed.set("remote", InboxDismissed::{ at: 123456790L, deleted: false })
+  let answer = base_codec::json_stringify(base_codec::json_obj([("state", inbox_state_json(fresh))])).to_bytes()
+  let expected = base_codec::json_stringify(base_codec::json_obj([
+    ("sub", base_codec::json_str(sub)), ("state", inbox_state_json(fresh)),
+    ("owed", present::ch_str_arr(["st24", "st25"])), ("met", present::ch_str_arr(carry_ids(23))),
+    ("actor", base_codec::json_str("test-actor")),
+  ]))
+  for rollback in [true, false] {
+    kio_must(!core.inbox_state_shown(OPS_WS).dismissed.contains("remote"), "initial state")
+    core.inbox_carry(DL_ST)
+    let _ = rt.run_ready()
+    let from = s.ran.length()
+    // The first reply changes the state and carries it to the other 22 reachable stations.
+    for i in 0..<23 {
+      kio_must(st.waiting() > 0 && st.seen[st.next] == "GET /inbox-state", "GET " + i.to_string())
+      carry_answer(rt, st, answer)
+      let at = s.ran.length()
+      for j in 0..<2 {
+        kio_must(carry_record(core).met.length() == i + 1, "met " + i.to_string())
+        kio_must(core.inbox_state_shown(OPS_WS).dismissed.contains("remote"), "shown")
+      }
+      kio_must(kio_count(s, at, store::sql_pref_get()) == 0, "no staged read")
+    }
+    kio_must(st.waiting() == 0 && kio_count(s, from, store::sql_pref_put()) == 0, "no PUT or SQL write")
+    kio_must(store::pref_pending_get(core.db, OPS_WS, key) == Some(expected), "merged record")
+    if rollback {
+      s.fail_commits = 1
+      kio_must(core.db.flush_soon() is sql::SqlResult::Err(_), "commit refused")
+      kio_must(!core.inbox_state_shown(OPS_WS).dismissed.contains("remote"), "shown rolled back")
+      let old = carry_record(core)
+      kio_must(old.met.length() == 0 && old.owed.length() == 23 && !old.state.unwrap_or(inbox_empty()).dismissed.contains("remote"), "record rolled back")
+    } else {
+      let _ = dns_ok(core.db.flush_soon())
+    }
+    kio_must(kio_count(s, from, store::sql_pref_put()) == 1, "one INSERT")
+    kio_must(carry_reopen(s, key) == (if rollback { before } else { expected }), "durable inbox")
+  }
+  s.dispose()
+}
+
+test "workspace carry: board and progress reconnect once per key through commit and rollback" {
+  let rt = effect::Runtime::new()
+  let (core, s, st) = kio_open(rt, 20, 20)
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  for key in ["boardDrafts", "progressPrefs"] {
+    let before = carry_seed(core, key, 20)
+    for rollback in [true, false] {
+      let from = s.ran.length()
+      for i in 1..<21 {
+        if key == "boardDrafts" { core.board_carry(pcs_address(i)) } else { core.progress_carry(pcs_address(i)) }
+      }
+      let _ = rt.run_ready()
+      for i in 0..<20 {
+        kio_must(st.waiting() > 0, key + " reply " + i.to_string())
+        carry_answer(rt, st, "{}".to_bytes())
+      }
+      kio_must(st.waiting() == 0 && kio_count(s, from, store::sql_pref_put()) == 0, key + " staged")
+      let raw = store::pref_pending_get(core.db, OPS_WS, key).unwrap_or("")
+      let ids = base_codec::json_stringify(present::ch_str_arr(carry_ids(20)))
+      kio_must(raw.contains("\"owed\":[],\"met\":" + ids), key + " flags " + raw)
+      if rollback {
+        s.fail_commits = 1
+        kio_must(core.db.flush_soon() is sql::SqlResult::Err(_), key + " rollback")
+      } else {
+        let _ = dns_ok(core.db.flush_soon())
+      }
+      let expected = if rollback { before } else { raw }
+      kio_must(kio_count(s, from, store::sql_pref_put()) == 1, key + " one INSERT")
+      kio_must(dns_ok(store::get_workspace_pref(core.db, OPS_WS, key)) == Some(expected) && carry_reopen(s, key) == expected, key + " persisted")
+    }
+  }
+  s.dispose()
+}
+
+test "workspace carry: local edits supersede pending writes and late replies cannot settle a newer edit" {
+  let rt = effect::Runtime::new()
+  let (core, s, st) = kio_open(rt, 2, 2)
+  let _ = rt.run_ready()
+  let _ = kio_answer_all(s, st, rt, 404)
+  let _ = carry_seed(core, "inboxState", 0)
+  let sub = core.progress_who(OPS_WS).unwrap_or("")
+  let key = "inboxState"
+  let station = pcs_address(2)
+  core.inbox_carry(station)
+  let _ = rt.run_ready()
+  kio_must(st.waiting() == 1 && st.seen[st.next] == "GET /inbox-state", "in flight")
+  core.detach_station_transport(station)
+  core.inbox_mark(OPS_WS, sub, true, "st2", true)
+  kio_must(store::pref_pending_get(core.db, OPS_WS, key).is_some(), "pending debt")
+  kio_keep(core, 50, ikb_key(1, "local"), 7)
+  kio_must(store::pref_pending_get(core.db, OPS_WS, key).is_none(), "edit consumed pending debt")
+  st.reply(403, [("content-type", "application/json")], "{}".to_bytes())
+  let _ = rt.run_ready()
+  let h = carry_record(core)
+  kio_must(h.met.contains("st2") && h.owed.contains("st2") && h.state.unwrap_or(inbox_empty()).kept.contains(ikb_key(1, "local")), "edit, met and debt")
+  let pending = store::pref_pending_get(core.db, OPS_WS, key)
+  let _ = dns_ok(core.db.flush_soon())
+  kio_must(pending.is_some() && Some(carry_reopen(s, key)) == pending, "latest edit and reply durable")
+  s.dispose()
+}

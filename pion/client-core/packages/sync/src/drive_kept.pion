@@ -77,8 +77,12 @@ pub let KEPT_NEXT : String = "SELECT min(at) FROM part WHERE id = ? AND at > ? A
 pub let KEPT_PUT : String = "INSERT INTO kept (id, kind, mtime, size, type, used) VALUES (?, ?, ?, ?, ?, ?)"
 pub let KEPT_PART_HAS : String = "SELECT 1 FROM part WHERE id = ? AND at = ? AND length = ?"
 pub let KEPT_PART_PUT : String = "INSERT INTO part (id, at, length, key) VALUES (?, ?, ?, ?)"
-pub let KEPT_PART_DROP_KEY : String = "DELETE FROM part WHERE key = ?"
+/// A part whose writing failed let go by its primary key (and its storage key, so a part put again since stays): one
+/// row found by the key's index, never the table walked for its `key` (`drive-kept.ts` `keep`).
+pub let KEPT_PART_DROP_KEY : String = "DELETE FROM part WHERE id = ? AND at = ? AND length = ? AND key = ?"
 pub let KEPT_OF_KIND : String = "SELECT k.id, coalesce(sum(p.length), 0) FROM kept k LEFT JOIN part p ON p.id = k.id WHERE k.kind = ? GROUP BY k.id ORDER BY k.used DESC, k.id"
+/// `KEPT_OF_KIND` where `part_bytes` keeps each file's count.
+pub let KEPT_OF_KIND_COUNTED : String = "SELECT k.id, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = ? ORDER BY k.used DESC, k.id"
 pub let KEPT_PARTS_ALL : String = "SELECT at, length FROM part WHERE id = ? ORDER BY at"
 pub let KEPT_SAVED_ROW : String = "SELECT at, size, type, mtime FROM saved WHERE id = ?"
 pub let KEPT_SAVED_GONE : String = "DELETE FROM saved WHERE id = ? AND at = ? AND size = ? AND mtime IS ?"
@@ -135,6 +139,9 @@ pub struct DriveKept {
   /// None: nothing to keep it in (no database, or one that would not open).
   mut sql : Option[sql::Sql]
   part_bytes : Bool
+  /// `kept.complete`, its triggers and `kept_unfinished_read` stand (`ensure_kept_complete`): `unfinished` reads the
+  /// files not all kept alone.
+  kept_complete : Bool
   host : KeptHost
   now : () -> Int64
   /// Files a part of which is being written, how many: not let go meanwhile.
@@ -145,35 +152,58 @@ pub struct DriveKept {
   mut unfinished_cache : Option[UnfinishedCache]
   /// A part listed before its storage write completes: readers take it during that handoff too.
   putting : Map[String, Bytes]
+  /// Of each kind at most how many bytes are kept (`trim_k`'s sum, grown by every part this keeps since), valid while
+  /// `kept` and `part` are written by nothing else on this handle (`trim_db_id`, `trim_kept_gen`, `trim_part_gen`): a
+  /// kind found within its bound again is not read again. Never less than what is kept, so a trim it skips lets nothing
+  /// go that it should.
+  trim_bytes : Map[String, Int64]
+  mut trim_db_id : Int
+  mut trim_kept_gen : Int64
+  mut trim_part_gen : Int64
 }
 
 /// What is kept in `db` (the device's `drive-kept` database; None where the host has none), its tables made where
 /// missing (`#db`). A database whose tables cannot be made keeps nothing.
 pub fn DriveKept::new(db : Option[sql::Sql], host : KeptHost, now : () -> Int64) -> DriveKept {
-  let (opened, part_bytes) = match db {
-    None => (None, false)
+  let (opened, part_bytes, kept_complete) = match db {
+    None => (None, false, false)
     Some(s) =>
     match s.exec(KEPT_DDL) {
-      sql::SqlResult::Err(_) => (None, false)
+      sql::SqlResult::Err(_) => (None, false, false)
       sql::SqlResult::Ok(_) =>
-      // Inspect the saved-file version column and the part-count triggers in one call.
+      // Inspect the saved-file version column, the part-count triggers and what says a file is all kept in one call.
       match s.all(KEPT_PART_SCHEMA, []) {
-        sql::SqlResult::Err(_) => (Some(s), false)
+        sql::SqlResult::Err(_) => (Some(s), false, false)
         sql::SqlResult::Ok(rows) => {
           let had : Map[String, String] = Map::new()
           for row in rows {
             had.set(sql::col_text(row, 0), sql::col_text(row, 1))
           }
           if had.get(KEPT_SAVED_MTIME_COLUMN).is_none() && !(s.exec(KEPT_SAVED_MTIME) is sql::SqlResult::Ok(_)) {
-            (None, false)
+            (None, false, false)
           } else {
-            (Some(s), ensure_kept_part_bytes(s, had))
+            let counted = ensure_kept_part_bytes(s, had)
+            (Some(s), counted, ensure_kept_complete(s, had))
           }
         }
       }
     }
   }
-  DriveKept::{ sql: opened, part_bytes, host: host, now: now, writing: Map::new(), writing_gen: 0L, unfinished_cache: None, putting: Map::new() }
+  DriveKept::{
+    sql: opened,
+    part_bytes,
+    kept_complete,
+    host: host,
+    now: now,
+    writing: Map::new(),
+    writing_gen: 0L,
+    unfinished_cache: None,
+    putting: Map::new(),
+    trim_bytes: Map::new(),
+    trim_db_id: -1,
+    trim_kept_gen: 0L,
+    trim_part_gen: 0L,
+  }
 }
 
 /// Nothing kept: a host without a database.
@@ -181,6 +211,7 @@ pub fn DriveKept::none(now : () -> Int64) -> DriveKept {
   DriveKept::{
     sql: None,
     part_bytes: false,
+    kept_complete: false,
     host: KeptHost::{
       get_k: fn(_k : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(None)) },
       set_k: fn(_k : String, _b : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { k(Err("no storage")) },
@@ -193,6 +224,10 @@ pub fn DriveKept::none(now : () -> Int64) -> DriveKept {
     writing_gen: 0L,
     unfinished_cache: None,
     putting: Map::new(),
+    trim_bytes: Map::new(),
+    trim_db_id: -1,
+    trim_kept_gen: 0L,
+    trim_part_gen: 0L,
   }
 }
 
@@ -208,6 +243,34 @@ fn kept_rows(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Arr
 
 fn kept_run(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
   let _ = db.run(q, params)
+}
+
+/// Whether what `trim_bytes` holds was summed of `db` as it is now: nothing wrote `kept` or `part` since but what kept it.
+fn DriveKept::trim_held(self : DriveKept, db : sql::Sql) -> Bool {
+  self.trim_db_id == db.id && self.trim_kept_gen == db.table_generation("kept") && self.trim_part_gen == db.table_generation("part")
+}
+
+/// `trim_bytes` let go of where `db` was written since it was summed.
+fn DriveKept::trim_sync(self : DriveKept, db : sql::Sql) -> Unit {
+  if self.trim_held(db) {
+    return
+  }
+  self.trim_bytes.clear()
+  self.trim_at(db)
+}
+
+fn DriveKept::trim_at(self : DriveKept, db : sql::Sql) -> Unit {
+  self.trim_db_id = db.id
+  self.trim_kept_gen = db.table_generation("kept")
+  self.trim_part_gen = db.table_generation("part")
+}
+
+/// A write of `kept` or `part` that adds no byte to any kind (a reading's time, a part or file let go of): what
+/// `trim_bytes` held stays an upper bound, so it is held on past it. One that adds bytes counts them itself.
+fn DriveKept::shrink_run(self : DriveKept, db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Unit {
+  let held = self.trim_held(db)
+  kept_run(db, q, params)
+  if held { self.trim_at(db) }
 }
 
 fn DriveKept::is_writing(self : DriveKept, id : String) -> Bool {
@@ -241,17 +304,31 @@ fn DriveKept::forget_keys_k(self : DriveKept, keys : Array[String], i : Int, k :
   (self.host.delete_k)(keys[i], fn(_r : Result[Unit, String]) -> Unit { self.forget_keys_k(keys, i + 1, k) })
 }
 
-/// A file and its parts let go: their rows at once, their bytes after.
+/// A file and its parts let go: their rows at once, in one transaction (one commit, not one for each table), their
+/// bytes after (`drive-kept.ts` `#drop`).
 fn DriveKept::drop_k(self : DriveKept, db : sql::Sql, id : String, k : () -> Unit) -> Unit {
-  let rows = kept_rows(db, KEPT_PART_KEYS, [kj_str(id)])
   let keys : Array[String] = []
-  for i in 0..<rows.length() {
-    keys.push(sql::col_text(rows[i], 0))
-  }
-  kept_run(db, KEPT_PARTS_DROP, [kj_str(id)])
-  kept_run(db, KEPT_DROP, [kj_str(id)])
-  kept_run(db, KEPT_ORIGIN_DROP, [kj_str(id)])
-  kept_run(db, KEPT_WANTED_DROP, [kj_str(id)])
+  let target = [kj_str(id)]
+  let held = self.trim_held(db)
+  let _ = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.all(KEPT_PART_KEYS, target) {
+      sql::SqlResult::Ok(rows) => {
+        for row in rows {
+          keys.push(sql::col_text(row, 0))
+        }
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    for stmt in [KEPT_PARTS_DROP, KEPT_DROP, KEPT_ORIGIN_DROP, KEPT_WANTED_DROP] {
+      match b.run(stmt, target) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  // (it only lets bytes go: what was held stays above what is kept)
+  if held { self.trim_at(db) }
   self.forget_keys_k(keys, 0, k)
 }
 
@@ -373,7 +450,7 @@ fn DriveKept::from_parts_k(
     }
     let now = (self.now)()
     if now - kept.used >= USED_EVERY_MS {
-      kept_run(db, KEPT_USED, [kj_int(now), kj_str(id)])
+      self.shrink_run(db, KEPT_USED, [kj_int(now), kj_str(id)])
     }
     let bytes = if reached == end { out } else { out.slice(0, (reached - offset).to_int()) }
     k(Some(KeptBytes::{ type_: kept.type_, bytes: bytes }))
@@ -402,7 +479,7 @@ fn DriveKept::from_parts_k(
   let place = fn(bytes : Bytes) -> Unit {
     if bytes.length().to_int64() != b.length {
       // Gone from under it (the storage cleared by the system, or the part never written whole).
-      kept_run(db, KEPT_PART_DROP, [kj_str(id), kj_int(b.at), kj_int(b.length)])
+      self.shrink_run(db, KEPT_PART_DROP, [kj_str(id), kj_int(b.at), kj_int(b.length)])
       finish(at)
       return
     }
@@ -544,8 +621,9 @@ pub fn DriveKept::keep_k(
     }
     if !same {
       // (not written, a part of it is not either: no bytes in the storage that no row names)
+      let held = self.trim_held(db)
       match db.run(KEPT_PUT, [kj_str(id), kj_str(kind), kj_int(mtime), kj_int(size), kj_str(type_), kj_int(now)]) {
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(_) => if held { self.trim_at(db) }
         sql::SqlResult::Err(_) => {
           k()
           return
@@ -553,9 +631,14 @@ pub fn DriveKept::keep_k(
       }
     } else {
       match kept {
-        Some(r) => if now - r.used >= USED_EVERY_MS { kept_run(db, KEPT_USED, [kj_int(now), kj_str(id)]) }
+        Some(r) => if now - r.used >= USED_EVERY_MS { self.shrink_run(db, KEPT_USED, [kj_int(now), kj_str(id)]) }
         None => ()
       }
+    }
+    // (the kind its bytes are counted of: the row's own where it was kept already)
+    let of = match kept {
+      Some(r) => if same { r.kind } else { kind }
+      None => kind
     }
     if kept_rows(db, KEPT_PART_HAS, [kj_str(id), kj_int(offset), kj_int(bytes.length().to_int64())]).length() > 0 {
       k()
@@ -564,8 +647,16 @@ pub fn DriveKept::keep_k(
     let name = (self.host.random)(12)
     let key = "drive-kept-" + base_codec::hex_encode(name)
     // Its row first: what is in the storage is always what a row says (a part whose writing stopped is found short).
+    let held = self.trim_held(db)
     match db.run(KEPT_PART_PUT, [kj_str(id), kj_int(offset), kj_int(bytes.length().to_int64()), kj_str(key)]) {
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) =>
+      if held {
+        self.trim_at(db)
+        match self.trim_bytes.get(of) {
+          Some(n) => self.trim_bytes.set(of, n + bytes.length().to_int64())
+          None => ()
+        }
+      }
       sql::SqlResult::Err(_) => {
         k()
         return
@@ -585,10 +676,16 @@ pub fn DriveKept::keep_k(
       self.writing_gen += 1L
       match r {
         Err(_) => {
-          kept_run(db, KEPT_PART_DROP_KEY, [kj_str(key)])
+          self.shrink_run(db, KEPT_PART_DROP_KEY, [kj_str(id), kj_int(offset), kj_int(bytes.length().to_int64()), kj_str(key)])
           self.forget_keys_k([key], 0, k)
         }
-        Ok(_) => self.trim_k(db, kind, id, k)
+        Ok(_) => {
+          // (one part from its start written whole: the file is all kept, as `unfinished` would find it)
+          if self.kept_complete && offset == 0L && bytes.length().to_int64() >= size {
+            self.shrink_run(db, KEPT_COMPLETE_KEPT, [kj_str(id), kj_int(mtime), kj_int(size)])
+          }
+          self.trim_k(db, kind, id, k)
+        }
       }
     })
   }
@@ -616,12 +713,20 @@ fn DriveKept::trim_k(self : DriveKept, db : sql::Sql, kind : String, keep : Stri
       return
     }
   }
-  let query = if self.part_bytes {
-    "SELECT k.id, coalesce(b.bytes, 0) FROM kept k LEFT JOIN part_bytes b ON b.id = k.id WHERE k.kind = ? ORDER BY k.used DESC, k.id"
-  } else {
-    KEPT_OF_KIND
+  self.trim_sync(db)
+  match self.trim_bytes.get(kind) {
+    Some(bound) => if bound <= most {
+      k()
+      return
+    }
+    None => ()
   }
-  let rows = kept_rows(db, query, [kj_str(kind)])
+  let query = if self.part_bytes { KEPT_OF_KIND_COUNTED } else { KEPT_OF_KIND }
+  // (one that could not be read lets nothing go and is held as nothing: it is read again at the next keep)
+  let (rows, read) = match db.all(query, [kj_str(kind)]) {
+    sql::SqlResult::Ok(r) => (r, true)
+    sql::SqlResult::Err(_) => ([], false)
+  }
   let drop : Array[String] = []
   let mut total = 0L
   for i in 0..<rows.length() {
@@ -633,6 +738,18 @@ fn DriveKept::trim_k(self : DriveKept, db : sql::Sql, kind : String, keep : Stri
     }
     drop.push(id)
     total -= n
+  }
+  if drop.length() == 0 && read {
+    // (what was read is what is kept now: no write since `trim_sync`)
+    self.trim_bytes.set(kind, total)
+    k()
+    return
+  }
+  // (summed again by the next keep: a part kept meanwhile is not counted here)
+  self.trim_bytes.remove(kind)
+  if drop.length() == 0 {
+    k()
+    return
   }
   self.drop_all_k(db, drop, 0, k)
 }

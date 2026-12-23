@@ -25,7 +25,8 @@ fn fwg_find_golden_text() -> String {
   panic("unable to locate station/test/front-wire-golden.json")
 }
 
-test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops" {
+test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops" (w : World) {
+  station_sys::set_world(w)
   let raw = fwg_find_golden_text()
   let doc = match base_codec::json_parse(raw) {
     Ok(v) => v
@@ -126,7 +127,8 @@ test "parity(front-wire-golden): live Plane front_ask produces byte-for-byte ide
   debug_assert(front.queue[1].trim() == "{\"id\":23,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[{\"entry\":\"e1\",\"relay\":\"https://relay.example\"}]}}", "setRelayEntries wire mismatch: " + front.queue[1])
 }
 
-test "parity(front-wire-golden): live Unix domain socket captures all 32 golden ops plus bind/connect/conn.close/close byte-for-byte" {
+test "parity(front-wire-golden): live Unix domain socket captures all 32 golden ops plus bind/connect/conn.close/close byte-for-byte" (w : World) {
+  station_sys::set_world(w)
   let raw = fwg_find_golden_text()
   let doc = match base_codec::json_parse(raw) {
     Ok(v) => v
@@ -150,8 +152,11 @@ test "parity(front-wire-golden): live Unix domain socket captures all 32 golden 
   next_srv_id += 1L
   host_shim::shell_call(listen_id, "unix.listen", base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(sock_path))])), None)
   let mut lid = -1L
-  for _ in 0..<200 {
-    match host_shim::wait(100L) {
+  let listen_deadline = host_shim::now_ms() + 20000L
+  while host_shim::now_ms() < listen_deadline {
+    let left = listen_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) if d.id == listen_id => {
         debug_assert(d.error == "", "unix.listen failed: " + d.error)
         match base_codec::json_parse(d.json) {
@@ -179,11 +184,14 @@ test "parity(front-wire-golden): live Unix domain socket captures all 32 golden 
   let mut srv_buf = ""
 
   // Pump until both server accept and FrontLink control open complete.
-  for _ in 0..<400 {
+  let open_deadline = host_shim::now_ms() + 40000L
+  while host_shim::now_ms() < open_deadline {
     if srv_conn >= 0L && front.control >= 0L {
       break
     }
-    match host_shim::wait(100L) {
+    let left = open_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == accept_id {
           debug_assert(d.error == "", "tcp.accept failed: " + d.error)
@@ -227,11 +235,14 @@ test "parity(front-wire-golden): live Unix domain socket captures all 32 golden 
   }
 
   // Pump until server captures all 32 NDJSON lines and FrontLink receives all 32 replies.
-  for _ in 0..<800 {
+  let replies_deadline = host_shim::now_ms() + 80000L
+  while host_shim::now_ms() < replies_deadline {
     if captured.length() >= 32 && front.ready.length() >= 32 {
       break
     }
-    match host_shim::wait(100L) {
+    let left = replies_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == srv_read_id {
           debug_assert(d.error == "", "srv tcp.read failed: " + d.error)
@@ -315,11 +326,14 @@ test "parity(front-wire-golden): live Unix domain socket captures all 32 golden 
     args: base_codec::json_obj([("id", base_codec::json_int64(1L))]),
     bytes: None,
   })
-  for _ in 0..<400 {
+  let close_deadline = host_shim::now_ms() + 40000L
+  while host_shim::now_ms() < close_deadline {
     if captured.length() >= 36 {
       break
     }
-    match host_shim::wait(100L) {
+    let left = close_deadline - host_shim::now_ms()
+    if left <= 0L { break }
+    match host_shim::wait(if left < 100L { left } else { 100L }) {
       Some(ShellDone(d)) => {
         if d.id == srv_read_id {
           match d.bytes {

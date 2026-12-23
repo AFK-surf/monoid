@@ -1,0 +1,154 @@
+// `bus_out.pion`: what goes on the core's bus and what still goes as JSON.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+/// (test-only) what crossed, as the core's JSON again.
+fn bo_base(j : core_bus::BusJson) -> base_codec::Json {
+  match j {
+    core_bus::BusJson::RawJson(s, _) => match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(v) => v; _ => panic("invalid Markdown") }
+    core_bus::BusJson::Null => base_codec::Json::Null
+    core_bus::BusJson::Bool(b) => base_codec::Json::Bool(b)
+    core_bus::BusJson::Num(d, r) => base_codec::Json::Num(d, r)
+    core_bus::BusJson::Str(s) => base_codec::Json::Str(s)
+    core_bus::BusJson::Arr(xs) => {
+      let out : Array[base_codec::Json] = []
+      for x in xs { out.push(bo_base(x)) }
+      base_codec::Json::Arr(out)
+    }
+    core_bus::BusJson::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs { out.push((f.0, bo_base(f.1))) }
+      base_codec::Json::Obj(out)
+    }
+  }
+}
+
+/// (test-only) the frame as the message the core writes of it.
+fn bo_text(f : core_bus::CoreBusFrame) -> String {
+  let ev = match f.kind {
+    core_bus::CoreFrameKind::Value(id, v) => protocol::CoreEvent::Value(id, bo_base(v), None)
+    core_bus::CoreFrameKind::Delta(id, ops, from, kept) => {
+      let out : Array[base_codec::Json] = []
+      for op in ops { out.push(bo_base(op)) }
+      protocol::CoreEvent::Delta(id, out, from, kept)
+    }
+    core_bus::CoreFrameKind::Waiting(id) => protocol::CoreEvent::Waiting(id)
+    core_bus::CoreFrameKind::Typed(_, _) => panic("a typed frame where none goes")
+    core_bus::CoreFrameKind::Same(id) => protocol::CoreEvent::Same(id)
+    core_bus::CoreFrameKind::Unsubscribed(id, t) => protocol::CoreEvent::Unsubscribed(id, t)
+    core_bus::CoreFrameKind::Ok(id, v) => protocol::CoreEvent::Ok(id, bo_base(v), None)
+    core_bus::CoreFrameKind::Err(id, e) => {
+      let text = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(id)), ("error", bo_base(e))]))
+      return match f.conn {
+        Some(c) => {
+          let tail = StringBuilder::new()
+          tail.write_string(",\"conn\":" + c.to_string())
+          match f.auth_gen { Some(a) => tail.write_string(",\"authGen\":" + a.to_string()); None => () }
+          match f.vault_gen { Some(v) => tail.write_string(",\"vaultGen\":" + v.to_string()); None => () }
+          text.slice(0, text.length() - 1) + tail.to_string() + "}"
+        }
+        None => text
+      }
+    }
+  }
+  let (j, _) = match f.conn {
+    Some(c) => protocol::encode_sub_event_with_auth(ev, protocol::WireOutGen::{ conn: c, auth_gen: f.auth_gen, vault_gen: f.vault_gen })
+    None => protocol::encode_core_event(ev)
+  }
+  j
+}
+
+/// The frames on the bus said since the last clear, each by its marker, as the core's JSON of them writes.
+fn bo_said() -> Array[String] {
+  let out : Array[String] = []
+  for full in emitted_text().split("\n") {
+    if full.length() > 0 && full.code_unit_at(0) == 1 {
+      // (the bytes beside a marker, as `\tb=<hex>`, kept apart)
+      let tab = full.index_of("\t")
+      let cut = if tab >= 0 { tab } else { full.length() }
+      let line = full.slice(0, cut)
+      match core_bus::parse_marker(line) {
+        Some((g, s, _, _)) =>
+        match core_bus::take(g, s) {
+          Some(f) => out.push(bo_text(f))
+          None => out.push("<gone>")
+        }
+        None => out.push("<bad marker>")
+      }
+    }
+  }
+  out
+}
+
+fn bo_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("bus_out: " + msg + "\nemitted:\n" + emitted_text())
+  }
+}
+
+test "with the bus on every event goes on it as the very message the core writes, a marker in its place" {
+  pion_rt_test_emitted_clear()
+  let g = protocol::WireOutGen::{ conn: 1795869167405123L, auth_gen: Some(4), vault_gen: Some(2) }
+  let gen = Some(g)
+  let value = base_codec::json_obj([
+    ("title", base_codec::json_str("héllo \"quoted\"\n")),
+    ("n", base_codec::Json::Num(12345678901234567890.0, "12345678901234567890")),
+    ("rows", base_codec::json_arr([base_codec::json_int(1), base_codec::json_num(2.5), base_codec::Json::Null, base_codec::json_bool(false)])),
+  ])
+  let bytes = Bytes::new(3)
+  bytes[2] = b'\x09'
+  let events = [
+    protocol::CoreEvent::Value(7L, value, Some(bytes)),
+    protocol::CoreEvent::Delta(7L, [base_codec::json_obj([("path", base_codec::json_arr([base_codec::json_str("title")])), ("set", base_codec::json_str("x"))])], Some(6L), true),
+    protocol::CoreEvent::Waiting(8L),
+    protocol::CoreEvent::Same(8L),
+    protocol::CoreEvent::Unsubscribed(8L, Some("tok")),
+    protocol::CoreEvent::Unsubscribed(9L, None),
+    protocol::CoreEvent::Ok(10L, value, None),
+    protocol::CoreEvent::Err(11L, protocol::CoreError::{ code: "http_404", message: "gone" }),
+    protocol::CoreEvent::CodedErr(12L, protocol::CoreError::{ code: "busy", message: "wait" }, base_codec::json_str("E1"), Some("force")),
+  ]
+  let expect : Array[String] = []
+  for ev in events {
+    expect.push(protocol::encode_sub_event_with_auth(ev, g).0)
+  }
+  // (and one said with no generations, as `encode_core_event` writes it)
+  let plain = protocol::CoreEvent::Ok(13L, base_codec::json_str("plain"), None)
+  expect.push(protocol::encode_core_event(plain).0)
+  let bus = core_bus::enable()
+  for ev in events {
+    emit_with_gen(ev, gen)
+  }
+  emit_with_gen(plain, None)
+  bo_must(emitted("{\"id\"") == 0, "an event went as JSON with the bus on")
+  // (the bytes beside the value went beside its marker, through mb_core_emit, never on the bus)
+  bo_must(emitted(":v\tb=000009") == 1, "the bytes beside a marker")
+  let said = bo_said()
+  bo_must(said.length() == expect.length(), "frames said: " + said.length().to_string())
+  for i in 0..<expect.length() {
+    bo_must(said[i] == expect[i], "frame " + i.to_string() + " said " + said[i] + " for " + expect[i])
+  }
+  bo_must(core_bus::waiting() == 0, "frames left on the bus")
+  ignore(bus)
+  core_bus::disable()
+}
+
+test "what every host reads as JSON goes as JSON with the bus on, and everything with it off" {
+  pion_rt_test_emitted_clear()
+  let _ = core_bus::enable()
+  emit_with_gen(protocol::CoreEvent::Fatal("broken"), None)
+  emit_with_gen(protocol::CoreEvent::Ok(1000000000L, base_codec::json_str("java"), None), None)
+  emit_with_gen(protocol::CoreEvent::Value(-1L, base_codec::json_str("told"), None), None)
+  emit_with_gen(protocol::CoreEvent::Value(-100L, base_codec::json_str("shadow"), None), None)
+  bo_must(emitted("{\"fatal\":\"broken\"}") == 1, "fatal as JSON")
+  bo_must(emitted("{\"id\":1000000000,\"ok\":\"java\"}") == 1, "Android's Java id as JSON")
+  bo_must(emitted("{\"id\":-1,\"value\":\"told\"}") == 1, "a told id as JSON")
+  bo_must(core_bus::waiting() == 0, "nothing on the bus")
+  core_bus::disable()
+  pion_rt_test_emitted_clear()
+  emit_with_gen(protocol::CoreEvent::Value(5L, base_codec::json_str("off"), None), Some(protocol::WireOutGen::{ conn: 3L, auth_gen: None, vault_gen: None }))
+  bo_must(emitted("{\"id\":5,\"value\":\"off\",\"conn\":3}") == 1, "with the bus off: JSON")
+  bo_must(bo_said().length() == 0, "a marker with the bus off")
+}

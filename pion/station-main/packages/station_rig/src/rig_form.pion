@@ -231,6 +231,17 @@ pub struct JoinBody {
   pub at : Int64
 }
 
+pub struct SoftwareBody {
+  pub v : Int
+  pub sub : String
+  pub ws : String
+  pub rig : String
+  pub action : String
+  pub auto : Option[Bool]
+  pub seq : Int64
+  pub at : Int64
+}
+
 pub struct DeviceBody {
   pub v : Int
   pub sub : String
@@ -254,6 +265,7 @@ pub enum Kind {
   Full
   Device
   Join
+  Software
 }
 
 pub fn kind_tag(kind : Kind) -> String {
@@ -265,6 +277,7 @@ pub fn kind_tag(kind : Kind) -> String {
     Kind::Full => "stillfail-rig-full/1"
     Kind::Device => "stillfail-rig-device/1"
     Kind::Join => "stillfail-rig-join/1"
+    Kind::Software => "stillfail-rig-software/1"
   }
 }
 
@@ -787,6 +800,51 @@ pub fn parse_signed_join(signed : form::Json) -> Option[Signed[JoinBody]] {
   Some(Signed::{ body: JoinBody::{ v: 1, sub: sub, ws: ws, rig: rig, token: token, lock: lk, at: at }, sig: sig })
 }
 
+pub fn software_body_to_json(b : SoftwareBody) -> form::Json {
+  let fields : Array[(String, form::Json)] = [
+    ("v", form::Json::Num(b.v.to_double())),
+    ("sub", form::Json::Str(b.sub)),
+    ("ws", form::Json::Str(b.ws)),
+    ("rig", form::Json::Str(b.rig)),
+    ("action", form::Json::Str(b.action)),
+    ("seq", form::Json::Num(b.seq.to_double())),
+    ("at", form::Json::Num(b.at.to_double())),
+  ]
+  match b.auto {
+    Some(on) => fields.push(("auto", form::Json::Bool(on)))
+    None => ()
+  }
+  form::Json::Obj(fields)
+}
+
+pub fn canonical_software(b : SoftwareBody) -> Result[String, String] {
+  form::canonical(software_body_to_json(b))
+}
+
+pub fn parse_signed_software(signed : form::Json) -> Option[Signed[SoftwareBody]] {
+  let (b, sig, sub, ws, rig, at) = match parse_sig_common(signed) { Some(x) => x; None => return None }
+  let action = match form::json_obj_get(b, "action") {
+    Some(form::Json::Str(s)) if s == "auto" || s == "update" || s == "check" => s
+    _ => return None
+  }
+  let auto : Option[Bool] = if action == "auto" {
+    match form::json_obj_get(b, "auto") {
+      Some(form::Json::Bool(v)) => Some(v)
+      _ => return None
+    }
+  } else {
+    match form::json_obj_get(b, "auto") {
+      None => None
+      Some(_) => return None
+    }
+  }
+  let seq = match safe_nonneg_int(form::json_obj_get(b, "seq")) { Some(n) => n; None => return None }
+  Some(Signed::{
+    body: SoftwareBody::{ v: 1, sub: sub, ws: ws, rig: rig, action: action, auto: auto, seq: seq, at: at },
+    sig: sig,
+  })
+}
+
 ///| Abstract cryptographic operations for rig & lock verification.
 pub struct RigCrypto {
   pub lock_crypto : lock::Crypto
@@ -1087,6 +1145,7 @@ pub struct RigView {
   pub person : String
   pub open : Bool
   pub settings : Int64
+  pub software_seq : Int64
   pub grants : Array[ViewGrant]
   pub devices : Array[ViewDevice]
 }

@@ -106,9 +106,12 @@ fn Sharing::pool_hosts_heard(self : Sharing, w : Option[World], peer : String, w
     if consoles.length() > 0 { base_codec::json_obj_set(kept, "consoles", base_codec::json_obj(consoles)) }
     remove_key(kept, "console")
     // (taken only once written: one not written is refused, and told again by the other)
+    if self.pool_read_error.is_some() { return Err("pool.json is corrupted; failing closed until valid pool config is pushed") }
     base_codec::json_obj_set(records, at, base_codec::json_obj(kept))
+    base_codec::json_obj_set(obj_fields(next), "hosts", base_codec::json_arr(pool_hosts_of(next, self.rosters.home)))
     if !self.write_pool(w, next) { return Err("the pool hosts could not be kept here") }
     self.pool = next
+    self.pool_reach()
     // (told on to the workspace's other stations, the asker answered as it stands here)
     for st in self.rosters.of.keys() {
       let wss = self.rosters.of[st]
@@ -119,6 +122,9 @@ fn Sharing::pool_hosts_heard(self : Sharing, w : Option[World], peer : String, w
     self.pool_retry_at = 0L
     self.pool_retry_ms = SHARE_RETRY_MS
     self.pool_hosts_tell(w)
+    let _ = self.drop_untrusted_pool(w)
+    self.pool_list_soon(w)
+    self.pass(w)
   }
   Ok(base_codec::json_obj([("records", base_codec::json_obj(kept))]))
 }

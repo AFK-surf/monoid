@@ -1,6 +1,6 @@
 // 1:1 port of `station/mb/src/readops/usagegroups.mbt`.
-// 15-minute rollup usage query builder (`usage_15m_query`, `usage_15m_query_all`, `usage_groups`)
-// and shared Int64/Viewer/Group helpers consumed by L2 `readops_usage`.
+// 15-minute rollup usage query builder (`usage_15m_query`, `usage_15m_query_all`, `usage_groups`, its whole past days
+// kept in usage_groups_cache.pion) and shared Int64/Viewer/Group helpers consumed by L2 `readops_usage`.
 
 import "base_codec"
 import "host_shim"
@@ -72,56 +72,16 @@ pub fn viewer_of(v : Option[base_codec::Json]) -> Option[Viewer] {
   }
 }
 
-fn col_at(r : Array[base_codec::Json], idx : Int) -> base_codec::Json {
-  if idx < r.length() { r[idx] } else { base_codec::json_null() }
-}
-
-fn col_num(r : Array[base_codec::Json], idx : Int) -> Double {
-  match col_at(r, idx) {
-    base_codec::Json::Num(n, _) => n
-    _ => 0.0
-  }
-}
-
-/// Positional equivalent of `group_of` for `usage_15m_query` rows (columns 0..13),
-/// avoiding per-row `Map` allocations and string hashing.
-fn group_of_row(r : Array[base_codec::Json]) -> Group {
-  let day = match col_at(r, 0) {
-    base_codec::Json::Str(d) => d
-    _ => ""
-  }
-  let fast = match col_at(r, 7) {
-    base_codec::Json::Null => false
-    base_codec::Json::Num(v, _) => v != 0.0
-    _ => true
-  }
-  Group::{
-    day: day,
-    session: col_at(r, 1),
-    thread: col_at(r, 2),
-    person: col_at(r, 3),
-    profile: col_at(r, 4),
-    runtime: col_at(r, 5),
-    model: col_at(r, 6),
-    fast: fast,
-    calls: col_num(r, 8),
-    input: col_num(r, 9),
-    cache_read: col_num(r, 10),
-    cache_write: col_num(r, 11),
-    cache_write_long: col_num(r, 12),
-    output: col_num(r, 13),
-  }
-}
-
 fn bind_arg(args : Array[base_codec::Json], value : base_codec::Json) -> String {
   args.push(value)
   "?" + args.length().to_string()
 }
 
-fn raw_usage_sql(off : String, pairs : String, low : String, high : String) -> String {
-  "SELECT strftime('%Y-%m-%d', (u.at + " +
-  off +
-  " * 60000) / 1000.0, 'unixepoch') AS day,\n" +
+fn raw_usage_sql(stream : Bool, off : String, pairs : String, low : String, high : String) -> String {
+  let stamp = if stream { "SELECT u.at,\n" } else { "SELECT strftime('%Y-%m-%d', (u.at + " +
+    off +
+    " * 60000) / 1000.0, 'unixepoch') AS day,\n" }
+  stamp +
   "      u.session, COALESCE(u.thread, 0) AS thread, COALESCE(u.person, '') AS person, COALESCE(u.profile, '') AS profile, u.runtime,\n" +
   "      COALESCE(u.model, '') AS model, CASE WHEN u.fast != 0 THEN 1 ELSE 0 END AS fast, u.calls, u.input, u.cache_read, u.cache_write,\n" +
   "      u.cache_write_long, u.output\n" +
@@ -142,12 +102,43 @@ pub fn usage_15m_query(
   offset : Int64,
   viewer : Option[Viewer],
 ) -> Option[(String, Array[base_codec::Json])] {
+  let args : Array[base_codec::Json] = []
+  let parts : Array[String] = []
+  for part in usage_parts(from, to, offset, viewer, args, false) { parts.push(part.sql) }
+  if parts.length() == 0 { return None }
+  let sql = "WITH parts AS (" +
+  host_shim::join_strings(parts, "\n  UNION ALL\n  ") +
+  ")\n" +
+  "  SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,\n" +
+  "    NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,\n" +
+  "    SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output\n" +
+  "  FROM parts GROUP BY 1, 2, 3, 4, 5, 6, 7, 8\n" +
+  "  ORDER BY 1, 2, 3, 4, 5, 6, 7, 8"
+  Some((sql, args))
+}
+
+/// usage-15m.ts `usage15mQuery` for every workspace.
+pub fn usage_15m_query_all(
+  from : Int64,
+  to : Int64,
+  offset : Int64,
+) -> Option[(String, Array[base_codec::Json])] {
+  usage_15m_query(from, to, offset, None)
+}
+
+struct UsagePart {
+  sql : String
+  raw : Bool
+  count : Int
+}
+
+fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer], args : Array[base_codec::Json], stream : Bool) -> Array[UsagePart] {
   if from >= to {
-    return None
+    return []
   }
   let top = i64_top()
   let qms = quarter_ms()
-  let args : Array[base_codec::Json] = []
+
   let off = bind_arg(args, i64_json(offset))
   let scope_sql = match viewer {
     None => "1"
@@ -167,8 +158,15 @@ pub fn usage_15m_query(
   let open = to == top
   let first = ceil_div(from, qms)
   let last = if open { floor_div(top, qms) + 1.to_int64() } else { floor_div(to, qms) }
-  let parts : Array[String] = []
-  let straddles : Option[String] = if offset * 60000.to_int64() % qms == 0.to_int64() {
+  let parts : Array[UsagePart] = []
+  let add = fn(sql : String, raw : Bool) -> Unit {
+    parts.push(UsagePart::{ sql: sql, raw: raw, count: args.length() })
+  }
+  // Each session belongs to one scope. Include the index prefix so DISTINCT
+  // can skip adjacent duplicates without building a temporary table.
+  let pair = if stream { "SELECT DISTINCT c.scope, c.quarter, c.session" } else { "SELECT DISTINCT c.session, c.quarter" }
+  let edge = if stream { pair } else { "SELECT DISTINCT c.session" }
+  let straddles : Option[String] = if offset % 15L == 0.to_int64() {
     None
   } else {
     Some("(((c.quarter * 900000 + " + off + " * 60000) % 86400000 + 86400000) % 86400000 > 85500000)")
@@ -180,10 +178,10 @@ pub fn usage_15m_query(
       None => ""
       Some(st) => " AND NOT " + st
     }
-    parts.push(
-      "SELECT strftime('%Y-%m-%d', c.quarter * 900 + " +
+    let stamp = if stream { "SELECT c.quarter" } else { "SELECT strftime('%Y-%m-%d', c.quarter * 900 + " +
       off +
-      " * 60, 'unixepoch') AS day, c.session, c.thread, c.person,\n" +
+      " * 60, 'unixepoch') AS day" }
+    add(stamp + ", c.session, c.thread, c.person,\n" +
       "      c.profile, c.runtime, c.model, c.fast, c.calls, c.input, c.cache_read, c.cache_write, c.cache_write_long, c.output\n" +
       "      FROM usage_15m c" +
       index +
@@ -193,14 +191,15 @@ pub fn usage_15m_query(
       lo +
       " AND c.quarter < " +
       hi +
-      straddle_cond,
+      straddle_cond, false,
     )
     match straddles {
       Some(st) => {
-        parts.push(
+        add(
           raw_usage_sql(
+            stream,
             off,
-            "SELECT DISTINCT c.session, c.quarter FROM usage_15m c" +
+            pair + " FROM usage_15m c" +
             index +
             "\n        WHERE " +
             scope_sql +
@@ -212,7 +211,7 @@ pub fn usage_15m_query(
             st,
             "e.quarter * 900000",
             "(e.quarter + 1) * 900000",
-          ),
+          ), true,
         )
       }
       None => ()
@@ -223,71 +222,55 @@ pub fn usage_15m_query(
       let qp = bind_arg(args, i64_json(last))
       let lp = bind_arg(args, i64_json(from))
       let hp = bind_arg(args, i64_json(to))
-      parts.push(
+      add(
         raw_usage_sql(
+          stream,
           off,
-          "SELECT DISTINCT c.session FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
+          edge + " FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
           lp,
           hp,
-        ),
+        ), true,
       )
     }
   } else {
-    let edge1_high = first * qms
+    let edge1_high = if first > top / qms { top } else { first * qms }
     if from < edge1_high {
       let qp = bind_arg(args, i64_json(first - 1.to_int64()))
       let lp = bind_arg(args, i64_json(from))
       let hp = bind_arg(args, i64_json(edge1_high))
-      parts.push(
+      add(
         raw_usage_sql(
+          stream,
           off,
-          "SELECT DISTINCT c.session FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
+          edge + " FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
           lp,
           hp,
-        ),
+        ), true,
       )
     }
     if !open {
-      let edge2_low = last * qms
+      let edge2_low = if last < (-top) / qms { -top - 1L } else { last * qms }
       if edge2_low < to {
         let qp = bind_arg(args, i64_json(last))
         let lp = bind_arg(args, i64_json(edge2_low))
         let hp = bind_arg(args, i64_json(to))
-        parts.push(
+        add(
           raw_usage_sql(
+            stream,
             off,
-            "SELECT DISTINCT c.session FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
+            edge + " FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
             lp,
             hp,
-          ),
+          ), true,
         )
       }
     }
   }
-  if parts.length() == 0 {
-    return None
-  }
-  let sql = "WITH parts AS (" +
-  host_shim::join_strings(parts, "\n  UNION ALL\n  ") +
-  ")\n" +
-  "  SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,\n" +
-  "    NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,\n" +
-  "    SUM(cache_write) AS cache_write, SUM(cache_write_long) AS cache_write_long, SUM(output) AS output\n" +
-  "  FROM parts GROUP BY day, session, thread, person, profile, runtime, model, fast\n" +
-  "  ORDER BY day, session, thread, person, profile, runtime, model, fast"
-  Some((sql, args))
+  parts
 }
 
-/// usage-15m.ts `usage15mQuery` for every workspace.
-pub fn usage_15m_query_all(
-  from : Int64,
-  to : Int64,
-  offset : Int64,
-) -> Option[(String, Array[base_codec::Json])] {
-  usage_15m_query(from, to, offset, None)
-}
-
-/// store/usage.ts `usageGroups` for a viewer (read/store.ts `usageGroups`).
+/// store/usage.ts `usageGroups` for a viewer (read/store.ts `usageGroups`): whole past days from what is kept of them
+/// where it stands (usage_groups_cache.pion), the rest read.
 pub fn usage_groups(
   db : sql_db::Db,
   from : Int64,
@@ -295,20 +278,242 @@ pub fn usage_groups(
   offset : Int64,
   viewer : Option[Viewer],
 ) -> Result[Array[Group], readops_core::ReadError] {
-  match usage_15m_query(from, to, offset, viewer) {
-    None => Ok([])
-    Some((sql, args)) => {
-      let rows = match db.all_rows(sql, args) {
-        Ok(rs) => rs
-        Err(e) => return Err(readops_core::ReadError::Sql(e))
-      }
+  match usage_groups_kept(db, from, to, offset, viewer) {
+    Some(out) => Ok(out)
+    None => usage_groups_uncached(db, from, to, offset, viewer)
+  }
+}
+
+/// `usage_groups` with nothing kept: every call from `from` until `to` read.
+pub fn usage_groups_uncached(
+  db : sql_db::Db,
+  from : Int64,
+  to : Int64,
+  offset : Int64,
+  viewer : Option[Viewer],
+) -> Result[Array[Group], readops_core::ReadError] {
+  let args : Array[base_codec::Json] = []
+  let parts = usage_parts(from, to, offset, viewer, args, true)
+  if parts.length() == 0 { return Ok([]) }
+  // Keep the single statement's snapshot when a read spans several scans.
+  let result = if parts.length() == 1 { usage_totals_of(db, parts, args, offset) } else {
+    db.savepoint_err("usage_groups", fn(conn : sql_db::Db) { usage_totals_of(conn, parts, args, offset) }, fn(e : sql_db::SqlError) { e })
+  }
+  match result {
+    Err(e) => Err(readops_core::ReadError::Sql(e))
+    Ok(rows) => {
       let out : Array[Group] = []
-      for i in 0..<rows.length() {
-        out.push(group_of_row(rows[i]))
-      }
+      for t in rows { out.push(group_of(t)) }
       Ok(out)
     }
   }
+}
+
+fn write_len_str(sb : StringBuilder, s : String) -> Unit {
+  sql_db::write_i64(sb, s.length().to_int64())
+  sb.write_byte(58 as Byte)
+  sb.write_string(s)
+}
+
+/// Length prefixes keep embedded separators and NULs unambiguous. The quarter scan has a single date.
+fn usage_row_id(date : Option[String], session : String, person : String, profile : String, runtime : String, model : String, fast : Bool, thread : Int64) -> String {
+  let key = StringBuilder::new()
+  match date { Some(d) => write_len_str(key, d); None => () }
+  write_len_str(key, session)
+  write_len_str(key, person)
+  write_len_str(key, profile)
+  write_len_str(key, runtime)
+  write_len_str(key, model)
+  key.write_byte(if fast { 49 as Byte } else { 48 as Byte })
+  sql_db::write_i64(key, thread)
+  key.to_string()
+}
+
+fn add_quarter_sig(sigs : Map[Int64, (Int64, Int64)], q : Int64, calls : Int64, tokens : Int64) -> Unit {
+  let (c, t) = sigs.get(q).unwrap_or((0L, 0L))
+  sigs.set(q, (c + calls, t + tokens))
+}
+
+/// Read a span of one day. The caller removed every old bucket in the span before this scan.
+/// A scope-first scan can return to the same quarter, so append rows and add each scope's totals.
+fn usage_totals_span_into(
+  conn : sql_db::Db, q_lo : Int64, q_hi : Int64, offset : Int64, viewer : Option[Viewer],
+  slots : Array[KeptGroupSlot], ids : Map[String, Int], quarters : Map[Int64, QuarterRows], sigs : Map[Int64, (Int64, Int64)],
+) -> Result[Unit, sql_db::SqlError] {
+  if q_lo >= q_hi { return Ok(()) }
+  let args : Array[base_codec::Json] = []
+  let parts = usage_parts(q_lo * quarter_ms(), q_hi * quarter_ms(), offset, viewer, args, true)
+  if parts.length() == 0 { return Ok(()) }
+  let date = usage_date(floor_div(q_lo + offset / 15L, 96L))
+  let mut q = q_lo
+  while q < q_hi {
+    quarters.set(q, empty_quarter_rows())
+    sigs.set(q, (0L, 0L))
+    q += 1L
+  }
+  let mut current = q_lo
+  let mut rows = quarters[current]
+  let mut calls = 0L
+  let mut tokens = 0L
+  conn.each_row(parts[0].sql, args, fn(cur : sql_db::RowCursor) -> Unit {
+    let bucket = cur.raw_i64(0)
+    if current != bucket {
+      add_quarter_sig(sigs, current, calls, tokens)
+      current = bucket
+      rows = quarters[bucket]
+      calls = 0L
+      tokens = 0L
+    }
+    let session = cur.str(1)
+    let thread = cur.raw_i64(2)
+    let person = cur.str(3)
+    let profile = cur.str(4)
+    let runtime = cur.str(5)
+    let model = cur.str(6)
+    let fast = cur.raw_i64(7) != 0L
+    let id = usage_row_id(None, session, person, profile, runtime, model, fast, thread)
+    let gid = match ids.get(id) {
+      Some(i) => i
+      None => {
+        let i = slots.length()
+        slots.push(KeptGroupSlot::{
+          day: date, session: session, thread: thread, person: person, profile: profile, runtime: runtime, model: model, fast: fast,
+          count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+        })
+        ids.set(id, i)
+        i
+      }
+    }
+    let n = cur.raw_i64(8)
+    let input = cur.raw_i64(9)
+    let read = cur.raw_i64(10)
+    let write = cur.raw_i64(11)
+    let long_write = cur.raw_i64(12)
+    let output = cur.raw_i64(13)
+    calls += n
+    tokens += input + read + write + long_write + output
+    add_quarter_row(rows, slots, gid, n, input, read, write, long_write, output)
+  })?
+  add_quarter_sig(sigs, current, calls, tokens)
+  Ok(())
+}
+
+fn add_usage_row(cur : sql_db::RowCursor, day : Int64, date : String, totals : Map[String, UsageTotal], rows : Array[UsageTotal]) -> Unit {
+  let session = cur.str(1)
+  let thread = cur.raw_i64(2)
+  let person = cur.str(3)
+  let profile = cur.str(4)
+  let runtime = cur.str(5)
+  let model = cur.str(6)
+  let fast = cur.raw_i64(7) != 0L
+  let id = usage_row_id(Some(date), session, person, profile, runtime, model, fast, thread)
+  let total = match totals.get(id) {
+    Some(t) => t
+    None => {
+      let t = UsageTotal::{ day: date, day_num: day, session: session, thread: thread, person: person, profile: profile, runtime: runtime, model: model, fast: fast,
+        calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L }
+      totals.set(id, t)
+      rows.push(t)
+      t
+    }
+  }
+  total.calls = total.calls + cur.raw_i64(8)
+  total.input = total.input + cur.raw_i64(9)
+  total.cache_read = total.cache_read + cur.raw_i64(10)
+  total.cache_write = total.cache_write + cur.raw_i64(11)
+  total.cache_write_long = total.cache_write_long + cur.raw_i64(12)
+  total.output = total.output + cur.raw_i64(13)
+}
+
+/// The groups `parts` read on `conn` (with `args`), summed and in `usage_order`.
+fn usage_totals_of(conn : sql_db::Db, parts : Array[UsagePart], args : Array[base_codec::Json], offset : Int64) -> Result[Array[UsageTotal], sql_db::SqlError] {
+  let days : Map[Int64, String] = Map::new()
+  let totals : Map[String, UsageTotal] = Map::new()
+  let rows : Array[UsageTotal] = []
+  for part in parts {
+    let params : Array[base_codec::Json] = []
+    for i in 0..<part.count { params.push(args[i]) }
+    conn.each_row(part.sql, params, fn(cur : sql_db::RowCursor) -> Unit {
+      let stamp = cur.raw_i64(0)
+      // Drop sub-minute units before shifting. Even the open span can include i64::MAX.
+      let minutes = if part.raw { floor_div(stamp, 60000L) } else { stamp * 15L }
+      let day = offset / 1440L + floor_div(minutes + offset % 1440L, 1440L)
+      let date = match days.get(day) {
+        Some(d) => d
+        None => {
+          let d = usage_date(day)
+          days.set(day, d)
+          d
+        }
+      }
+      add_usage_row(cur, day, date, totals, rows)
+    })?
+  }
+  Ok(readops_core::stable_sort(rows, usage_order))
+}
+
+/// The groups from `from` until `to` as `usage_groups_uncached` reads them on `conn`, within the snapshot it is in.
+fn usage_totals_span(conn : sql_db::Db, from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]) -> Result[Array[UsageTotal], sql_db::SqlError] {
+  let args : Array[base_codec::Json] = []
+  let parts = usage_parts(from, to, offset, viewer, args, true)
+  if parts.length() == 0 { return Ok([]) }
+  usage_totals_of(conn, parts, args, offset)
+}
+
+fn group_of(t : UsageTotal) -> Group {
+  Group::{ day: t.day, session: base_codec::json_str(t.session),
+    thread: if t.thread == 0L { base_codec::json_null() } else { sql_db::int64_to_json(t.thread) },
+    person: usage_text(t.person), profile: usage_text(t.profile), runtime: base_codec::json_str(t.runtime),
+    model: usage_text(t.model), fast: t.fast, calls: t.calls.to_double(), input: t.input.to_double(),
+    cache_read: t.cache_read.to_double(), cache_write: t.cache_write.to_double(),
+    cache_write_long: t.cache_write_long.to_double(), output: t.output.to_double() }
+}
+
+struct UsageTotal {
+  day : String
+  /// The local day `day` names (days since the epoch at the read's offset).
+  day_num : Int64
+  session : String
+  thread : Int64
+  person : String
+  profile : String
+  runtime : String
+  model : String
+  fast : Bool
+  mut calls : Int64
+  mut input : Int64
+  mut cache_read : Int64
+  mut cache_write : Int64
+  mut cache_write_long : Int64
+  mut output : Int64
+}
+
+fn usage_text(s : String) -> base_codec::Json {
+  if s == "" { base_codec::json_null() } else { base_codec::json_str(s) }
+}
+
+fn usage_date(day : Int64) -> String {
+  // SQLite returns NULL outside its Julian date range. Group maps NULL to "".
+  if day < -2440588L || day > 2932896L { return "" }
+  let (y, m, d) = js_json::civil_from_days(day)
+  let year = (if y < 0 { -y } else { y }).to_string()
+  (if y < 0 { "-" } else { "" }) + "0000".slice(0, 4 - year.length()) + year +
+  (if m < 10 { "-0" } else { "-" }) + m.to_string() +
+  (if d < 10 { "-0" } else { "-" }) + d.to_string()
+}
+
+fn usage_order(a : UsageTotal, b : UsageTotal) -> Int {
+  if a.day != b.day { return utf8_order(a.day, b.day) }
+  if a.session != b.session { return utf8_order(a.session, b.session) }
+  // NULLIF(thread, 0) sorts before even negative IDs. Empty text already sorts first.
+  if a.thread != b.thread {
+    return if a.thread == 0L || (b.thread != 0L && a.thread < b.thread) { -1 } else { 1 }
+  }
+  if a.person != b.person { return utf8_order(a.person, b.person) }
+  if a.profile != b.profile { return utf8_order(a.profile, b.profile) }
+  if a.runtime != b.runtime { return utf8_order(a.runtime, b.runtime) }
+  if a.model != b.model { return utf8_order(a.model, b.model) }
+  if a.fast == b.fast { 0 } else if a.fast { 1 } else { -1 }
 }
 
 pub fn utf8_order(a : String, b : String) -> Int {

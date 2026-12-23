@@ -5,17 +5,19 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Device, DeviceAnswer } from "./console.ts";
 import { copilotHome } from "../agents/copilot.ts";
+import { profileFetch } from "../ops/agent-env.ts";
 
 /// The GitHub OAuth app the Copilot CLI signs in with.
 const CLIENT_ID = "Iv1.b507a08c87ecfe98";
 const DEVICE_CODE = "https://github.com/login/device/code";
 const ACCESS_TOKEN = "https://github.com/login/oauth/access_token";
 
-const post = async (url: string, body: Record<string, string>): Promise<Record<string, unknown>> => {
-  const answer = await fetch(url, {
+const post = async (url: string, body: Record<string, string>, proxyUrl?: string): Promise<Record<string, unknown>> => {
+  const answer = await profileFetch(url, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams(body),
+    body: new URLSearchParams(body).toString(),
+    ...(proxyUrl !== undefined ? { proxyUrl } : {}),
   });
   const said = (await answer.json().catch(() => ({}))) as Record<string, unknown>;
   if (!answer.ok) throw new Error(typeof said.error_description === "string" ? said.error_description : `GitHub answered ${answer.status}`);
@@ -23,8 +25,8 @@ const post = async (url: string, body: Record<string, string>): Promise<Record<s
 };
 
 /// A code to enter at github.com/login/device, and how often to ask whether it was entered.
-export async function startCopilotDevice(): Promise<Device> {
-  const said = await post(DEVICE_CODE, { client_id: CLIENT_ID, scope: "read:user" });
+export async function startCopilotDevice(proxyUrl?: string): Promise<Device> {
+  const said = await post(DEVICE_CODE, { client_id: CLIENT_ID, scope: "read:user" }, proxyUrl);
   const deviceCode = String(said.device_code ?? "");
   const userCode = String(said.user_code ?? "");
   const url = String(said.verification_uri ?? "https://github.com/login/device");
@@ -35,12 +37,12 @@ export async function startCopilotDevice(): Promise<Device> {
 }
 
 /// Whether the code was entered: the token, still waiting, or GitHub's refusal.
-export async function copilotDeviceToken(deviceCode: string): Promise<DeviceAnswer> {
+export async function copilotDeviceToken(deviceCode: string, proxyUrl?: string): Promise<DeviceAnswer> {
   const said = await post(ACCESS_TOKEN, {
     client_id: CLIENT_ID,
     device_code: deviceCode,
     grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-  });
+  }, proxyUrl);
   const access = typeof said.access_token === "string" ? said.access_token : "";
   if (access !== "") return { token: { access, refresh: "", expiresInMs: 365 * 24 * 60 * 60 * 1000, org: null } };
   const error = typeof said.error === "string" ? said.error : "unknown_error";

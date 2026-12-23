@@ -8,7 +8,7 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type GrantBody, latest, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { type GrantBody, latest, signedBytes } from "../../shared/rig-form.ts";
 import { type Entry, entryHash, signedBytes as entryBytes } from "../../shared/lock.ts";
 import { Cloud } from "../src/cloud/state.ts";
 import { PeerBus, Refused } from "../src/mesh/bus.ts";

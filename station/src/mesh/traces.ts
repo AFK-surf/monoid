@@ -103,8 +103,10 @@ export class Traces {
   /// When `traces dropped` was said last (monotonic ns).
   private droppedAt: bigint | null = null;
   private closed = false;
+  /// Aborted at `close`: the batch in flight is let go then, never waited for (a slow cloud held a handover 30 s).
+  private readonly abort = new AbortController();
   /// Where batches go (set once the station is in still.fail cloud).
-  private sink: ((spans: unknown[]) => Promise<void>) | null = null;
+  private sink: ((spans: unknown[], signal: AbortSignal) => Promise<void>) | null = null;
   /// Runs an effect as a fiber of these traces' (the wait before a flush): they end at `close`.
   private run: (effect: Effect.Effect<void>) => Promise<void>;
   private scope: Scope.Closeable;
@@ -120,9 +122,11 @@ export class Traces {
     this.run = Effect.runSync(options.clock ? runtime.pipe(Effect.provideService(Clock.Clock, options.clock)) : runtime);
   }
 
-  /// Stops batching: a flush still waiting is not made (its spans are dropped, as a batch that cannot be sent is).
+  /// Stops batching: a flush still waiting is not made (its spans are dropped, as a batch that cannot be sent is), and a
+  /// batch in flight is aborted and not waited for, whether or not its sink heeds the signal.
   async close() {
     this.closed = true;
+    this.abort.abort(new Error("traces closed"));
     await Effect.runPromise(Scope.close(this.scope, Exit.void));
   }
 
@@ -236,7 +240,7 @@ export class Traces {
         const batch = this.spans.splice(0, MAX_BATCH);
         if (this.sink === null) continue;
         try {
-          await this.sink(batch);
+          await this.sent(this.sink, batch);
           this.retries = 0;
           if (this.overflowed > 0) {
             const overflowed = this.overflowed;
@@ -271,8 +275,24 @@ export class Traces {
     }
   }
 
+  /// `batch` through `sink`, ended as soon as these traces close (the sink's answer then is not waited for).
+  private async sent(sink: (spans: unknown[], signal: AbortSignal) => Promise<void>, batch: unknown[]) {
+    const signal = this.abort.signal;
+    if (signal.aborted) throw signal.reason;
+    let stop = () => {};
+    const closed = new Promise<never>((_, reject) => {
+      stop = () => reject(signal.reason);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+    try {
+      await Promise.race([sink(batch, signal), closed]);
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
   /// Sends batches to `sink` (the control plane's).
-  exportTo(sink: (spans: unknown[]) => Promise<void>) {
+  exportTo(sink: (spans: unknown[], signal: AbortSignal) => Promise<void>) {
     this.sink = sink;
   }
 }

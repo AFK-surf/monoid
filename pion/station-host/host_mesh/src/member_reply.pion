@@ -66,6 +66,7 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
     }
     None => ()
   }
+  if self.local_told(token, status, kind, body) { return }
   match self.hub.members.get(token) {
     Some(id) => {
       self.hub_result(self.hub.streams[id], status, kind, body, true, true)
@@ -98,6 +99,7 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
     match self.members.doors.get(conn) { Some(door) => self.member_close(door, 0, if said != "" { said } else { "closed" }); None => { let _ = self.members.closing_why.remove(conn) } }
   }
   self.members.builds.tick(self.client.store, now, secs)
+  self.local_tick(now)
   for token in self.members.asked.keys() {
     let a = self.members.asked[token]
     if a.deadline <= now {
@@ -126,15 +128,15 @@ fn is_member_read(method : String, api : String) -> Bool {
 
 // Hands an admitted member request to the sessions actor sink and watches `istream.stopped` on reads so per-stream
 // resets (`stream.reset(0)`) cancel the in-flight read without closing the parent connection (serve.ts `answerRequest`).
-fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, now : Int64) -> Unit {
+fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, is_preview : Bool, want_wire_zstd : Bool, now : Int64) -> Unit {
   let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
   if queue.full() { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
   self.serial -= 1L
   let token = self.serial
   let cancel = host_runtime::CancelToken::new()
   let gone = AtomicInt::new(0)
-  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel, gone: gone })
-  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel, gone: gone }
+  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, is_preview: is_preview, wire_zstd: want_wire_zstd, cancel: cancel, gone: gone })
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, completion: None, once: None, cancel: cancel, gone: gone }
   let note = MemberNote::Asked(ask)
   if queue.put(note) {
     if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
@@ -151,13 +153,13 @@ fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : V
 // A device reset or stopped reading its request stream while the read was still in flight: cancel it, reset the
 // server-side stream handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release
 // the stream slot while keeping the parent connection open. Late completions after normal reply are clean no-ops.
-fn Plane::member_ask_stopped(self : Plane, door : Door, token : Int64) -> Unit {
+fn Plane::member_ask_stopped(self : Plane, token : Int64) -> Unit {
   match self.members.asked.get(token) {
     Some(asked) => {
       host_runtime::cancel(asked.cancel)
       let _ = self.members.asked.remove(token)
       let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
-      door.state.finish_request_stream(asked.stream)
+      if let Some(door) = self.members.doors.get(asked.conn) { door.state.finish_request_stream(asked.stream) }
       self.emit_ask_gone(token, asked.gone)
     }
     None => ()
@@ -178,6 +180,7 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
     }
   }
   self.peer_duplex_check(secs)
+  self.recheck_forwards(secs)
   self.peer_exchanges_check(secs)
   self.tell_plane_locks(secs)
   self.ask_needed_person_locks(secs)
@@ -191,6 +194,12 @@ pub fn PlaneInbox::watch_member_authority(self : PlaneInbox, to : RosterLatch) -
 
 pub fn MemberAsk::read_more(self : MemberAsk) -> Bool {
   self.inbox.input.send(PlaneMessage::ReadyForMore(self.token))
+}
+
+pub fn MemberAsk::try_read_more(self : MemberAsk) -> Bool {
+  if self.inbox.input.try_send(PlaneMessage::ReadyForMore(self.token)) { return true }
+  self.inbox.mark_drop_streams([self.token])
+  false
 }
 
 // A batch page reads with the original member and headers, through the same scope checks as a single GET.

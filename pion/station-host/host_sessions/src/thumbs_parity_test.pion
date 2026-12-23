@@ -14,7 +14,8 @@ fn th_fixture_path(name : String) -> Option[String] {
   None
 }
 
-test "parity(thumbs): image.thumb boxes JPEG/WebP fixtures, generates thumbhash, fails closed on broken/non-image bytes, and parses thumb=2 part routes" {
+test "parity(thumbs): image.thumb boxes JPEG/WebP fixtures, generates thumbhash, fails closed on broken/non-image bytes, and parses thumb=2 part routes" (w : World) {
+  station_sys::set_world(w)
   // 1. Real JPEG fixture boxed through production host_native::shell_run("image.thumb", ...)
   match th_fixture_path("photo.jpg") {
     Some(p) => {

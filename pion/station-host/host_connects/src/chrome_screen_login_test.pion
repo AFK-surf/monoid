@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "host_runtime"
 
@@ -42,27 +43,22 @@ test "parity(browser-security-boundaries): watchLogin uses isolated world stillf
   debug_assert(signin_origin("https://example.com/login") == "https://example.com", "https origin accepted")
   debug_assert(signin_origin("http://127.0.0.1:4000/login") == "http://127.0.0.1:4000", "loopback http accepted")
 
-  // 2. watchLogin registers in isolated world `stillfail-login`, blocks plaintext http, and drops stale prompts on navigation.
+  // 2. watchLogin registers in isolated world `stillfail-login` via executionContextId without Runtime.enable, blocks plaintext http, and drops stale prompts on navigation.
   let login = ChromeScreenLogin::new()
   let mut url = "http://example.test/login"
   let mut nav_during_tree = false
   let methods : Array[String] = []
-  let mut saw_binding_world = false
-  let mut saw_doc_world = false
+  let mut saw_binding_ctx = 0
   let mut saw_isolated_world = 0
   let mut saw_removed = false
   let cdp = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
     methods.push(method)
     let p = base_codec::json_obj(params)
     match method {
-      "Page.enable" | "Runtime.enable" | "Runtime.evaluate" => Ok(base_codec::json_obj([]))
+      "Page.enable" | "Runtime.evaluate" => Ok(base_codec::json_obj([]))
       "Runtime.addBinding" => {
-        if tab_string(p, "executionContextName") == "stillfail-login" { saw_binding_world = true }
+        if station_common::json_int_field(p, "executionContextId") == Some(7) { saw_binding_ctx += 1 }
         Ok(base_codec::json_obj([]))
-      }
-      "Page.addScriptToEvaluateOnNewDocument" => {
-        if tab_string(p, "worldName") == "stillfail-login" { saw_doc_world = true }
-        Ok(base_codec::json_obj([input_word("identifier", "script-1")]))
       }
       "Page.getFrameTree" => {
         if nav_during_tree {
@@ -79,7 +75,7 @@ test "parity(browser-security-boundaries): watchLogin uses isolated world stillf
         if tab_string(p, "worldName") == "stillfail-login" { saw_isolated_world += 1 }
         Ok(base_codec::json_obj([input_int("executionContextId", 7)]))
       }
-      "Runtime.removeBinding" | "Page.removeScriptToEvaluateOnNewDocument" => {
+      "Runtime.removeBinding" => {
         saw_removed = true
         Ok(base_codec::json_obj([]))
       }
@@ -88,23 +84,44 @@ test "parity(browser-security-boundaries): watchLogin uses isolated world stillf
   }
   let port = chrome_screen_login(login, cdp)
   (port.watch)(true)
-  debug_assert(saw_binding_world && saw_doc_world && saw_isolated_world == 1, "watchLogin isolates in stillfail-login world once")
+  debug_assert(saw_binding_ctx == 1 && saw_isolated_world == 1, "watchLogin isolates in stillfail-login world once without Runtime.enable")
+  debug_assert(!methods.contains("Runtime.enable"), "watchLogin must never call Runtime.enable")
 
-  // Plaintext http:// never prompts a login host.
+  // Drain initial watch(true) null state, then verify wrong or missing executionContextId is ignored.
+  let _ = (port.take)()
+  login.hear("sid-1", base_codec::json_obj([
+    input_word("sessionId", "sid-1"),
+    input_word("method", "Runtime.bindingCalled"),
+    ("params", base_codec::json_obj([input_word("name", "__stillfailLogin"), input_int("executionContextId", 999), input_word("payload", "{\"field\":\"password\"}")])),
+  ]))
   login.hear("sid-1", base_codec::json_obj([
     input_word("sessionId", "sid-1"),
     input_word("method", "Runtime.bindingCalled"),
     ("params", base_codec::json_obj([input_word("name", "__stillfailLogin"), input_word("payload", "{\"field\":\"password\"}")])),
   ]))
+  debug_assert((port.take)() == "", "wrong or missing executionContextId must be ignored")
+
+  // Plaintext http:// never prompts a login host.
+  login.hear("sid-1", base_codec::json_obj([
+    input_word("sessionId", "sid-1"),
+    input_word("method", "Runtime.bindingCalled"),
+    ("params", base_codec::json_obj([input_word("name", "__stillfailLogin"), input_int("executionContextId", 7), input_word("payload", "{\"field\":\"password\"}")])),
+  ]))
   let plain_out = (port.take)()
   debug_assert(plain_out.contains("\"login\":null"), "plaintext http blocks login prompt: " + plain_out)
 
-  // HTTPS with navigation race during Page.getFrameTree invalidates stale prompt (returns "") without recreating isolated world.
+  // HTTPS with navigation race during Page.getFrameTree invalidates stale prompt (returns "") without recreating isolated world mid-flight.
   url = "https://example.test/login"
   nav_during_tree = true
   login.report("username", false)
   debug_assert((port.take)() == "", "navigation during Page.getFrameTree invalidates stale prompt")
-  debug_assert(saw_isolated_world == 1, "navigation must not recreate stillfail-login isolated world")
+  debug_assert(saw_isolated_world == 1, "navigation race must not recreate stillfail-login isolated world during stale take")
+
+  // Next take() rebuilds the isolated world and re-binds for the navigated frame, still without Runtime.enable.
+  let nav_out = (port.take)()
+  debug_assert(nav_out.contains("\"login\":null"), "post-navigation take emits null login: " + nav_out)
+  debug_assert(saw_isolated_world == 2 && saw_binding_ctx == 2, "post-navigation take rebuilds isolated world and binding")
+  debug_assert(!methods.contains("Runtime.enable"), "post-navigation rebuild must never call Runtime.enable")
 
   // Clean HTTPS reports host + field + filled.
   login.report("password", true)
@@ -120,12 +137,66 @@ test "parity(browser-security-boundaries): watchLogin uses isolated world stillf
     None => panic("valid google login rule expected")
   }
 
-  // Unwatch tears down binding and new-document script.
+  // Unwatch tears down binding.
   (port.watch)(false)
-  debug_assert(saw_removed, "watch(false) cleans up binding and script")
+  debug_assert(saw_removed, "watch(false) cleans up binding")
 }
 
-test "parity(browser-security-boundaries): real farview_signin_form uses random nonces, blocks plaintext http, and refuses typing on origin TOCTOU" {
+test "ChromeScreenLogin skips stale evaluate when navigation happens mid-install and rebinds new frame" {
+  let login = ChromeScreenLogin::new()
+  let mut world_seq = 10
+  let mut nav_during_first_world = true
+  let eval_ctxs : Array[Int] = []
+  let cdp = fn(method : String, params : Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String] {
+    let p = base_codec::json_obj(params)
+    match method {
+      "Page.enable" | "Runtime.addBinding" | "Runtime.removeBinding" => Ok(base_codec::json_obj([]))
+      "Page.getFrameTree" => Ok(base_codec::json_obj([("frameTree",base_codec::json_obj([("frame",base_codec::json_obj([input_word("id","f1"),input_word("url","https://example.test/login")]))]))]))
+      "Page.createIsolatedWorld" => {
+        world_seq += 1
+        let ctx = world_seq
+        if nav_during_first_world {
+          nav_during_first_world = false
+          login.hear("sid-1",base_codec::json_obj([
+            input_word("sessionId","sid-1"),
+            input_word("method","Page.frameNavigated"),
+            ("params",base_codec::json_obj([("frame",base_codec::json_obj([input_word("id","f2")]))])),
+          ]))
+        }
+        Ok(base_codec::json_obj([input_int("executionContextId",ctx)]))
+      }
+      "Runtime.evaluate" => {
+        if let Some(c) = station_common::json_int_field(p,"contextId") { eval_ctxs.push(c) }
+        Ok(base_codec::json_obj([]))
+      }
+      _ => Err("unexpected method: "+method)
+    }
+  }
+  let port = chrome_screen_login(login,cdp)
+  (port.watch)(true)
+  // First world (ctx 11) was superseded mid-install -> must NOT have run evaluate or set world_context=11.
+  debug_assert(eval_ctxs.length() == 0 && login.world_context == 0, "mid-install navigation skips stale Runtime.evaluate and clears world_context")
+  // take() processes rebind_frame="f2" and installs ctx 12.
+  let _ = (port.take)()
+  debug_assert(eval_ctxs == [12] && login.world_context == 12, "take() rebinds new frame with fresh contextId 12")
+  // Old contextId 11 is rejected, new contextId 12 is accepted.
+  login.hear("sid-1",base_codec::json_obj([
+    input_word("sessionId","sid-1"),
+    input_word("method","Runtime.bindingCalled"),
+    ("params",base_codec::json_obj([input_word("name","__stillfailLogin"),input_int("executionContextId",11),input_word("payload","{\"field\":\"password\"}")])),
+  ]))
+  debug_assert((port.take)() == "", "stale contextId 11 ignored")
+  login.hear("sid-1",base_codec::json_obj([
+    input_word("sessionId","sid-1"),
+    input_word("method","Runtime.bindingCalled"),
+    ("params",base_codec::json_obj([input_word("name","__stillfailLogin"),input_int("executionContextId",12),input_word("payload","{\"field\":\"password\"}")])),
+  ]))
+  debug_assert((port.take)().contains("\"field\":\"password\""), "fresh contextId 12 accepted")
+  (port.watch)(false)
+}
+
+test "parity(browser-security-boundaries): real farview_signin_form uses random nonces, blocks plaintext http, and refuses typing on origin TOCTOU" (w : World) {
+  station_sys::set_world(w)
   let stop = host_runtime::CancelToken::new()
   let vals = SigninValues::{ username: "alice@example.com", password: "secret", code: "" }
 

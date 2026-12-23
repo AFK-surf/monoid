@@ -1,0 +1,115 @@
+import "codec"
+import "collections"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// A new chat with none of its stations up beside a serverless station asleep (sfpages' new_chat_node.pion, NoneUp):
+// 唤醒 asks the core to wake that station; while the core's wake of it is under way the page says it is waking, 唤醒
+// busy; a wake that failed is said in the core's words, 唤醒 offered again.
+
+///|
+/// The new chat over fixture `mode` (`newchat-noneup-serverless*`), the core's `doing` as `doing` makes it where given,
+/// each call it is asked kept in `asked`.
+fn serverless_new(mode : String, asked : Array[(String, codec::Json)], doing? : codec::Json) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      match doing {
+        Some(d) if name == "doing" => sfbase::Topic::{ ..tp, value: Some(d) }
+        _ => tp
+      }
+    },
+    call: fn(name, params, k) {
+      asked.push((name, params))
+      k(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_serverless_wbtest.pion@stillfail")
+  open_mode(mode)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn serverless_new_words(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+///|
+/// The `client.wake` calls among `asked`.
+fn serverless_new_wakes(asked : Array[(String, codec::Json)]) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for c in asked {
+    if c.0 == "client.wake" {
+      out.push(c.1)
+    }
+  }
+  out
+}
+
+///|
+fn serverless_new_text(j : codec::Json, key : String) -> String {
+  match j {
+    codec::Json::Object(m) => match m.get(key) { Some(codec::Json::String(s)) => s; _ => "" }
+    _ => ""
+  }
+}
+
+///|
+test "a new chat beside a serverless station asleep: 唤醒 asks the core to wake that station, a retry of every station" {
+  both_pages(fn() {
+    let asked : Array[(String, codec::Json)] = []
+    let t = serverless_new("newchat-noneup-serverless", asked)
+    if t.find("Serverless 0a1b 是无服务器 Station，空闲时会休眠。唤醒后就能开始对话。") is Option::None { panic("not said asleep: " + serverless_new_words(t)) }
+    t.click(.Button, label="唤醒 Serverless 0a1b")
+    t.draw()
+    let wakes = serverless_new_wakes(asked)
+    if wakes.length() != 1 { panic("no wake asked") }
+    if serverless_new_text(wakes[0], "asleep") != "ws1/st2" { panic("that station not asked woken") }
+    if serverless_new_text(wakes[0], "station") != "" { panic("not a retry of every station") }
+  })
+}
+
+///|
+test "a new chat whose serverless station's wake is under way says it is waking, 唤醒 busy" {
+  both_pages(fn() {
+    let asked : Array[(String, codec::Json)] = []
+    let t = serverless_new("newchat-noneup-serverless-waking", asked)
+    if t.find("正在唤醒 Serverless 0a1b，可能要几分钟。") is Option::None { panic("not said waking: " + serverless_new_words(t)) }
+    t.click(.Button, label="唤醒 Serverless 0a1b")
+    t.draw()
+    if serverless_new_wakes(asked).length() != 0 { panic("asked again while under way") }
+  })
+}
+
+///|
+test "a new chat whose serverless station's wake failed says why in the core's words, 唤醒 offered again" {
+  both_pages(fn() {
+    let asked : Array[(String, codec::Json)] = []
+    let t = serverless_new("newchat-noneup-serverless-wakefailed", asked)
+    if t.find("无法唤醒这台站。请重试，或让工作区管理员检查这台站。") is Option::None { panic("failure not said: " + serverless_new_words(t)) }
+    t.click(.Button, label="唤醒 Serverless 0a1b")
+    t.draw()
+    if serverless_new_wakes(asked).length() != 1 { panic("not offered again") }
+  })
+}
+
+///|
+test "another station's wake under way leaves a new chat's serverless station said asleep" {
+  both_pages(fn() {
+    let asked : Array[(String, codec::Json)] = []
+    let other = codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("call", codec::Json::String("client.wake")),
+      ("stage", codec::Json::String("running")),
+      ("params", codec::Json::Object(collections::ordered_map_from_array([("asleep", codec::Json::String("ws1/other"))]))),
+    ]))]))]))
+    let t = serverless_new("newchat-noneup-serverless", asked, doing=other)
+    if t.find("Serverless 0a1b 是无服务器 Station，空闲时会休眠。唤醒后就能开始对话。") is Option::None { panic("not said asleep: " + serverless_new_words(t)) }
+    if t.find("正在唤醒 Serverless 0a1b，可能要几分钟。") is Some(_) { panic("said waking for another's wake") }
+  })
+}

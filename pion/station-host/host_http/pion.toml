@@ -10,3 +10,9 @@ host_runtime = { path = "../host_runtime" }
 http = { workspace = true }
 json = { workspace = true }
 base_codec = { path = "../../base/packages/base_codec" }
+
+[link.test.linux]
+c_sources = ["../tmpdir_guard_test.c"]
+
+[link.test.macos]
+c_sources = ["../tmpdir_guard_test.c"]

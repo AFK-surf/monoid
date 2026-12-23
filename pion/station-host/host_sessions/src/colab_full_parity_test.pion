@@ -12,7 +12,7 @@ import "station_sys"
 import "url"
 
 fn colab_parity_viewer(role : String, ws : String) -> host_mesh::Viewer {
-  host_mesh::Viewer::{
+  host_mesh::Viewer::{ managed_by_org: false, org_mode: "",
     sub: "u1",
     email: "owner@example.com",
     name: "Owner",
@@ -25,7 +25,8 @@ fn colab_parity_viewer(role : String, ws : String) -> host_mesh::Viewer {
   }
 }
 
-test "parity(colab-service): top-level start_login -> wrong state 400 -> submit_code -> WaitPool settle -> check/quota/re-login/overview compat" {
+test "parity(colab-service): top-level start_login -> wrong state 400 -> submit_code -> WaitPool settle -> check/quota/re-login/overview compat" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-e2e-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}\n".to_bytes())
@@ -105,7 +106,7 @@ test "parity(colab-service): top-level start_login -> wrong state 400 -> submit_
   let mut created_id = ""
   match pool.queue.try_recv() {
     Ok(Some(Job::Profile(job_item))) => match job_item.work {
-      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, acc, ref_tok, exp_ms, org, lcancel, gate) => {
+      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, _auth_base, acc, ref_tok, exp_ms, org, lcancel, gate, _proxy_url) => {
         debug_assert(fid == login_id && provider == "colab" && fresh, "queued LoginFinish is for colab")
         job_item.run_login_finish(fid, run_id, provider, rt, lcancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
           run_interactive_finish_and_settle_with(
@@ -190,7 +191,8 @@ test "parity(colab-service): top-level start_login -> wrong state 400 -> submit_
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(colab-service): stale token refresh never overwrites newer re-login credentials, and non-ENOENT read error fails closed" {
+test "parity(colab-service): stale token refresh never overwrites newer re-login credentials, and non-ENOENT read error fails closed" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-race-" + station_sys::random_hex(6).unwrap_or("0")
   let home = dir + "/homes/p1"
   let _ = station_sys::mkdir_p(home)
@@ -256,7 +258,8 @@ test "parity(colab-service): stale token refresh never overwrites newer re-login
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remote l4es refusal, and withheld workspace refusal" {
+test "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remote l4es refusal, and withheld workspace refusal" (w : World) {
+  station_sys::set_world(w)
   let id_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let ws_home = "ws-home"
   let ws_joined = "ws-joined"
@@ -332,7 +335,8 @@ test "parity(colab-mesh-dispatch): discovery, mixed-case canonicalization, remot
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
 
-test "parity(colab-service): refresh writeback never resurrects deleted colab-auth.json" {
+test "parity(colab-service): refresh writeback never resurrects deleted colab-auth.json" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-del-" + station_sys::random_hex(6).unwrap_or("0")
   let home = dir + "/homes/p1"
   let _ = station_sys::mkdir_p(home)
@@ -370,7 +374,8 @@ test "parity(colab-service): refresh writeback never resurrects deleted colab-au
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish" {
+test "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-drain-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}\n".to_bytes())
@@ -404,7 +409,7 @@ test "parity(colab-service): drain_login_page_urls rejects wrong state and dispa
   debug_assert(pl.pending[login_id].state == "verifying", "state transitions to verifying")
   match pool.queue.try_recv() {
     Ok(Some(Job::Profile(job_item))) => match job_item.work {
-      LoginFinish(fid, _, provider, _, _, _, _, _, _, _, _, _, _) => debug_assert(fid == login_id && provider == "colab", "queued LoginFinish matches colab login")
+      LoginFinish(fid, _, provider, _, _, _, _, _, _, _, _, _, _, _, _) => debug_assert(fid == login_id && provider == "colab", "queued LoginFinish matches colab login")
       _ => panic("expected LoginFinish job")
     }
     _ => panic("expected LoginFinish queued on WaitPool")
@@ -414,7 +419,8 @@ test "parity(colab-service): drain_login_page_urls rejects wrong state and dispa
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(colab-service): closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange" {
+test "parity(colab-service): closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange" (w : World) {
+  station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/sf-colab-close-page-" + station_sys::random_hex(6).unwrap_or("0")
   let _ = station_sys::mkdir_p(dir)
   let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}\n".to_bytes())
@@ -464,7 +470,7 @@ test "parity(colab-service): closing an open Chrome login page (closedKey) end-t
   let mut created_id = ""
   match pool.queue.try_recv() {
     Ok(Some(Job::Profile(job_item))) => match job_item.work {
-      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, acc, ref_tok, exp_ms, org, lcancel, gate) => {
+      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, _auth_base, acc, ref_tok, exp_ms, org, lcancel, gate, _proxy_url) => {
         job_item.run_login_finish(fid, run_id, provider, rt, lcancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
           run_interactive_finish_and_settle_with(
             lcancel, gate, job_item.data, fid, kind, rt, home, fresh, dev_id, acc, ref_tok, exp_ms, org,
@@ -509,7 +515,7 @@ test "parity(colab-service): closing an open Chrome login page (closedKey) end-t
   debug_assert(pl.drain_login_page_urls(), "re-login callback dispatched")
   match pool.queue.try_recv() {
     Ok(Some(Job::Profile(job_item))) => match job_item.work {
-      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, acc, ref_tok, exp_ms, org, lcancel, gate) => {
+      LoginFinish(fid, run_id, provider, rt, home, fresh, dev_id, _auth_base, acc, ref_tok, exp_ms, org, lcancel, gate, _proxy_url) => {
         job_item.run_login_finish(fid, run_id, provider, rt, lcancel, fn(kind : InteractiveLoginKind) -> Result[LoginSettled, (String, String)] {
           run_interactive_finish_and_settle_with(
             lcancel, gate, job_item.data, fid, kind, rt, home, fresh, dev_id, acc, ref_tok, exp_ms, org,

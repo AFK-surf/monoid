@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -9,6 +10,24 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location('deploy', Path(__file__).with_name('deploy.py'))
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
+
+
+class AfkOidc(unittest.TestCase):
+    def test_optional_deploy_secrets(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "afk-oidc.json"
+            with mock.patch.object(deploy, "AFK_OIDC", path):
+                self.assertEqual(deploy.afk(), {})
+                data = {"issuer": " https://id.example.test ", "client_id": " test ", "client_secret": " secret "}
+                expected = {"AFK_OIDC_ISSUER": "https://id.example.test", "AFK_OIDC_CLIENT_ID": "test", "AFK_OIDC_CLIENT_SECRET": "secret"}
+                path.write_text(json.dumps(data))
+                self.assertEqual(deploy.afk(), expected)
+                path.write_text(json.dumps({**data, "name": " Example "}))
+                self.assertEqual(deploy.afk(), {**expected, "AFK_OIDC_NAME": "Example"})
+                for invalid in ["{", "[]", "{}", json.dumps({**data, "client_secret": 3}), json.dumps({**data, "name": " "})]:
+                    with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
+                        path.write_text(invalid)
+                        deploy.afk()
 
 
 class RelayContainer(unittest.TestCase):
@@ -28,6 +47,121 @@ def build_dir(root: Path) -> Path:
     (build / 'index.html').write_text('<!doctype html>\n')
     (build / 'build.json').write_text(json.dumps({'version': '0.1.9999', 'revision': 'abc'}) + '\n')
     return build
+
+
+def response(body, status=200):
+    result = io.BytesIO(body if isinstance(body, bytes) else json.dumps(body).encode())
+    result.status = status
+    return result
+
+
+def failure(status, body=b"private-token"):
+    return deploy.urllib.error.HTTPError("https://api.cloudflare.com", status, "private-token", {}, io.BytesIO(body))
+
+
+class CloudflareApi(unittest.TestCase):
+    account = "ab" * 16
+
+    def setUp(self):
+        self.enterContext(mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": " private-token "}, clear=True))
+        self.open = self.enterContext(mock.patch.object(deploy.urllib.request, "urlopen"))
+        self.sleep = self.enterContext(mock.patch.object(deploy.time, "sleep"))
+        self.wrangler = self.enterContext(mock.patch.object(deploy, "wrangler", side_effect=AssertionError))
+        self.build = build_dir(Path(self.enterContext(tempfile.TemporaryDirectory())))
+
+    def check_request(self, method, path, token="private-token"):
+        request, = self.open.call_args.args
+        self.assertEqual(request.full_url, "https://api.cloudflare.com/client/v4" + path)
+        self.assertEqual(request.get_method(), method)
+        self.assertEqual(request.get_header("User-agent"), "stillfail-deploy")
+        self.assertEqual(request.get_header("Authorization"), "Bearer " + token)
+        self.assertEqual(self.open.call_args.kwargs["timeout"], 30)
+        return request
+
+    def test_account_lookup(self):
+        self.open.side_effect = [failure(500), response({"success": True, "result": [{"id": self.account}]})]
+        self.assertEqual(deploy.account_id(), self.account)
+        self.check_request("GET", "/accounts")
+        self.sleep.assert_called_once_with(5)
+
+    def test_account_count_and_shape(self):
+        for count in (0, 2):
+            self.open.return_value = response({"success": True, "result": [{}] * count})
+            with self.assertRaisesRegex(SystemExit, f"expected one Cloudflare account, got {count}"):
+                deploy.account_id()
+        for invalid in ([], {"success": False, "result": []}, {"success": True, "result": {}}, b"invalid"):
+            self.open.return_value = response(invalid)
+            with self.assertRaises(ValueError):
+                deploy.account_id()
+        self.sleep.assert_not_called()
+
+    def test_zone(self):
+        for zones, active in (([{"status": "active"}], True), ([{"status": "pending"}], False), ([], False)):
+            self.open.return_value = response({"success": True, "result": zones})
+            self.assertIs(deploy.beta_ready(self.account), active)
+            self.check_request("GET", f"/zones?name={deploy.beta_zone()}&account.id={self.account}")
+
+    def test_unknown_zone_stops_deployment(self):
+        self.open.side_effect = [response(b"invalid")] + [OSError("private-token")] * 3
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "deployment stopped") as error:
+                deploy.beta_ready(self.account)
+            self.assertNotIn("private-token", str(error.exception.__cause__))
+        self.assertEqual(self.sleep.call_args_list, [mock.call(5), mock.call(10)])
+
+    def test_put_retries_transient_errors(self):
+        self.open.side_effect = [
+            failure(500), failure(400, b'{"errors":[{"code":10500}]}'), response(b"", 204),
+        ]
+        deploy.say_web_build(self.build, True, self.account, {"CLOUDFLARE_API_TOKEN": "put-token"})
+        request = self.check_request("PUT", f"/accounts/{self.account}/r2/buckets/stillfail-releases/objects/web-beta.json", "put-token")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertEqual(request.data, (self.build / "build.json").read_bytes())
+        self.assertEqual(self.sleep.call_args_list, [mock.call(5), mock.call(10)])
+
+    def test_put_rejects_unsuccessful_envelope(self):
+        self.open.return_value = response({"success": False})
+        with self.assertRaises(ValueError):
+            deploy.say_web_build(self.build, False, self.account)
+        self.check_request("PUT", f"/accounts/{self.account}/r2/buckets/stillfail-releases/objects/web.json")
+        self.sleep.assert_not_called()
+
+    def test_forbidden_fails_once_without_credentials(self):
+        for action in (deploy.account_id, lambda: deploy.say_web_build(self.build, False, self.account)):
+            self.open.reset_mock()
+            self.open.side_effect = failure(403)
+            with self.assertRaisesRegex(ValueError, "HTTP 403") as error:
+                action()
+            self.assertNotIn("private-token", str(error.exception))
+            self.open.assert_called_once()
+            self.sleep.assert_not_called()
+
+    def test_wrangler_fallback(self):
+        self.wrangler.side_effect = None
+        self.wrangler.return_value = '{"accounts":[{"id":"acct"}]}'
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": " "}):
+            self.assertEqual(deploy.account_id(), "acct")
+        self.wrangler.assert_called_once_with("whoami", "--json", capture=True)
+        for account, env in ((self.account, {}), ("monoid-account", None)):
+            deploy.say_web_build(self.build, False, account, env)
+            self.assertEqual(self.wrangler.call_args.args[:4], ("r2", "object", "put", "stillfail-releases/web.json"))
+        self.assertEqual(self.wrangler.call_count, 3)
+        self.open.assert_not_called()
+
+
+class WranglerCommand(unittest.TestCase):
+    def test_local_executable_and_fallback(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(deploy, "ROOT", Path(root)), \
+                mock.patch.object(deploy.subprocess, "run") as run:
+            binary = Path(root, "node_modules", ".bin", "wrangler")
+            binary.parent.mkdir(parents=True)
+            for mode in (None, 0o644, 0o755):
+                if mode:
+                    binary.touch()
+                    binary.chmod(mode)
+                deploy.wrangler("deploy")
+                prefix = [str(binary)] if mode == 0o755 and os.name != "nt" else ["pnpm", "exec", "wrangler"]
+                self.assertEqual(run.call_args.args[0], [*prefix, "deploy"])
 
 
 class WebJsonAccount(unittest.TestCase):
@@ -94,7 +228,10 @@ class StatusPage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(deploy, 'REPO', Path(root)):
             out = deploy.status_site('monoid')
             page = (out / 'status.html').read_text()
+            headers = (out / '_headers').read_text()
         self.assertEqual(out, Path(root) / 'dist' / 'cloud-status')
+        self.assertIn('Strict-Transport-Security: max-age=31536000\n', headers)
+        self.assertIn('X-Frame-Options: DENY\n', headers)
         self.assertIn('<a class="brand" href="/">monoid</a>', page)
         self.assertIn('https://app.monoid.build/v1/status', page)
         self.assertIn('<title>状态 · monoid</title>', page)

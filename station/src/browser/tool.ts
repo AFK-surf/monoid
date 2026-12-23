@@ -3,16 +3,23 @@
 // chat's agent reaches them, and they go when the chat is archived. A person can see and drive its tabs from their app
 // (the `screen` tool gives the link), which is how an agent asks for a sign-in or a captcha. The session reaches it at
 // its own address on the door (browser/proxy.ts).
+import { fileURLToPath } from "node:url";
+import { hookNode, shellQuote } from "../agents/repo-rules.ts";
 import type { BrowserStatus } from "./browser.ts";
 import { sessionPath } from "./proxy.ts";
 import type { TabInfo } from "./tabs.ts";
 import type { Tool } from "../tools/mcp.ts";
 import { type FarviewConfig, type FarviewTab, type FarviewTabs, farviewHowTo } from "./farview.ts";
 
+export const BROWSER_RUN = fileURLToPath(
+  import.meta.url.endsWith(".ts") ? new URL("../../assets/agents/browser-run.mjs", import.meta.url) : new URL("./browser-run.mjs", import.meta.url),
+);
+const BROWSER_NODE = hookNode(BROWSER_RUN);
+
 export const BROWSER = {
   name: "browser",
   description:
-    "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until it is archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; a captcha or consent: give a person the tab with `screen`.",
+    "This chat's own browser (Chrome, or Farview where the station has it), its sign-ins this chat's alone until it is archived. action endpoint (default) starts it and says how to drive it; tabs lists its tabs; status says whether it runs; stop closes it (sign-ins stay). Skill stillfail-browser. Sign in to a site with `sign_in` on its sign-in page; to let a person act on a tab directly, share it with `screen`.",
   inputSchema: {
     type: "object",
     properties: {
@@ -38,15 +45,16 @@ export function howTo(s: BrowserStatus, ws: string | null): string {
     `DevTools for this chat: ${at}`,
     "",
     "Connect with your own client at this address:",
+    `- Fast Code-Act CLI (recommended, zero deps, batch steps in one shell call): \`${shellQuote(BROWSER_NODE)} ${shellQuote(BROWSER_RUN)} --ws ${at} <<'JS' ... JS\``,
     ws !== null
       ? `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --wsEndpoint ${ws}\``
       : `- chrome-devtools-mcp: \`npx -y chrome-devtools-mcp@latest --browserUrl ${s.http}\``,
     `- Playwright: \`const browser = await chromium.connectOverCDP("${at}"); const page = await browser.contexts()[0].newPage();\` — the default context holds the sign-ins; a new context has none.`,
     "",
     "It is this chat's alone: its sign-ins are the ones made in it (none of another chat's). Close the tabs you are done with.",
-    "Never launch another Chrome for work that needs a login: this one keeps them.",
-    "To be signed in to a site, open its sign-in page here and call `sign_in {site, reason}`: it asks for the sign-in the vault keeps, or has the person sign in from a card with their own password manager. Never ask for a password in the chat.",
-    "When a page needs a person for anything else (a captcha, a consent), give them that tab with the `screen` tool (a link to see and drive it from their app), ask in the chat (need_human), and end your turn; carry on when they say it is done.",
+    "Vault sign-ins are injected only into this browser.",
+    "To sign in to a site, open its sign-in page here and call `sign_in {site, reason}` to reuse a vault sign-in or send a sign-in card backed by the person's password manager.",
+    "When a page needs a person to act directly (such as consent or a captcha), the `screen` tool gives a link to open that tab in their app; post it with `need_human` and continue once they reply.",
     ws !== null
       ? "If the connection drops (the browser was restarted or closed after a long idle, the station restarted), connect again to the same address: it starts the browser if needed."
       : "If the connection drops (the browser was restarted or closed after a long idle), call browser again: the address usually stays the same.",

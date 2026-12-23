@@ -11,7 +11,19 @@ import { settleRecentScopeVisibilityStep } from "./reference/chat-list/chat-list
 import { Store } from "../src/store/store.ts";
 
 for (const recursive of [false, true]) for (const partial of [false, true]) test(`home and workspace pages match the original across interleaved changes (partial batches ${partial}, recursive triggers ${recursive})`, () => {
-  const store = Store.open(":memory:"), db = store.db;
+  const store = Store.open(":memory:");
+  // The synchronous reference steps finish each statement before the next use. Reuse its compiled SQL,
+  // resetting the integer mode that some steps change. Every read still runs against the current rows.
+  const db = new Proxy(store.db, {
+    get(target, key) {
+      if (key !== "prepare") return Reflect.get(target, key, target);
+      return (sql: string) => {
+        const stmt = store.prepareCached(sql);
+        stmt.setReadBigInts(false);
+        return stmt;
+      };
+    },
+  });
   try {
     db.exec(`PRAGMA recursive_triggers = ${recursive ? "ON" : "OFF"}`);
     for (const [key, ws] of [["one", "A"], ["two", "B"], ["default", null]] as const)

@@ -1,0 +1,458 @@
+// A station's profiles' part kept slim beside `station_profile` (`profiles` none, `profiled` naming its profiles'
+// count), on real SQLite (`sqlite_shell`): every reader says of it what it says of the same overview an older writer's
+// triggers keep whole (`ws/ref`), byte for byte, whether its overview is still the split writer's, an older writer's
+// since, or read on a read-only handle.
+
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn spp_must(cond : Bool, what : String) -> Unit {
+  if !cond { panic("slim profiles part: " + what) }
+}
+
+fn spp_source(db : sql::Sql, address : String, column : String, profile : Option[String] = None) -> (Option[String], Bool) {
+  match store::station_part_source(db, address, column, profile~) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("slim profiles part: " + e.message)
+  }
+}
+
+fn spp_gpus(db : sql::Sql, address : String) -> String {
+  match store::station_chat_gpus_source(db, address) {
+    // (what `chatGpus` reads of it: the profiles naming pool machines, in order, and of each what it reads)
+    sql::SqlResult::Ok((Some(t), _)) => match store::station_part_parsed(t) {
+      base_codec::Json::Obj(fs) => {
+        let kept : Array[(String, base_codec::Json)] = []
+        for f in fs {
+          let quota = base_codec::json_get(f.1, "quota").unwrap_or(base_codec::Json::Null)
+          match base_codec::json_get(quota, "machines") {
+            Some(base_codec::Json::Arr(ms)) if ms.length() > 0 => {
+              let read : Array[(String, base_codec::Json)] = []
+              for k in ["id", "email", "name"] { read.push((k, base_codec::json_get(f.1, k).unwrap_or(base_codec::Json::Null))) }
+              read.push(("checkedAt", base_codec::json_get(quota, "checkedAt").unwrap_or(base_codec::Json::Null)))
+              read.push(("machines", base_codec::json_arr(ms)))
+              kept.push((f.0, base_codec::json_obj(read)))
+            }
+            _ => ()
+          }
+        }
+        base_codec::json_stringify(base_codec::json_obj(kept))
+      }
+      v => base_codec::json_stringify(v)
+    }
+    _ => "none"
+  }
+}
+
+/// `ws/ref` written whole as an older writer writes `ws/a`'s overview now (its triggers keep its parts whole).
+fn spp_reference(core : ClientCore) -> Unit {
+  mt_run(core.db, "DELETE FROM station WHERE address = 'ws/ref'")
+  mt_run(core.db, "INSERT INTO station (address, kind, json, confirmed) VALUES ('ws/ref', 'overview', ?, 7)", params=[base_codec::json_str(owf_kept_text(core))])
+}
+
+/// Every reader of `ws/a`'s profiles' part as of `ws/ref`'s: whole, each profile, one of none, `chatGpus`.
+fn spp_same(core : ClientCore, ids : Array[String], step : String) -> Unit {
+  let db = core.db
+  for col in ["profiles", "profiled"] {
+    let (mine, _) = spp_source(db, "ws/a", col)
+    spp_must(mine.is_some() && mine == spp_source(db, "ws/ref", col).0, step + ": " + col)
+  }
+  let batch = pcb_ok(store::station_part_batch(db, ["ws/a", "ws/ref"], "profiled"))
+  match (batch.get("ws/a"), batch.get("ws/ref")) {
+    (Some((x, _)), Some((y, _))) => spp_must(x == y, step + ": profiled batch")
+    _ => spp_must(false, step + ": profiled batch read")
+  }
+  for id in ids {
+    spp_must(spp_source(db, "ws/a", "profiles", profile=Some(id)).0 == spp_source(db, "ws/ref", "profiles", profile=Some(id)).0, step + ": profile " + id)
+  }
+  spp_must(spp_gpus(db, "ws/a") == spp_gpus(db, "ws/ref"), step + ": chatGpus")
+}
+
+/// What `borrow_preload`'s presence probe says of `ws/a`'s part kept slim.
+fn spp_presence(core : ClientCore) -> Int {
+  pcs_int(core, "SELECT " + store::cold_slim_presence_sql(core.db, "p") + " FROM station_part_profiles p WHERE p.address = 'ws/a'")
+}
+
+fn spp_machine_profile(i : Int) -> base_codec::Json {
+  match base_codec::json_parse("{\"id\":\"m-" + i.to_string() + "\",\"name\":\"Pool " + i.to_string() + "\",\"email\":\"pool@example.com\",\"quota\":{\"checkedAt\":5,\"machines\":[{\"id\":\"gpu\",\"pool\":{\"chat\":{\"session\":\"s" + i.to_string() + "\"}}}]}}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("slim profiles part: machine profile")
+  }
+}
+
+test "slim profiles part: kept slim, read as the whole part reads, by every reader and each profile" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "spp-slim")
+  // (an id said twice, a profile of no id, one naming pool machines)
+  ps.push(sab_profile(5, 77, "ok"))
+  ps.push(base_codec::json_obj([("name", base_codec::json_str("no id"))]))
+  ps.push(spp_machine_profile(1))
+  owf_whole(core, sab_fields(ps))
+  ps[7] = sab_profile(7, 99, "login")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[7]))
+  let db = core.db
+  let n = ps.length()
+  spp_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE address = 'ws/a' AND profiles IS NULL AND json_extract(profiled, '$.profiles') = " + n.to_string()) == 1, "kept slim")
+  spp_must(pcs_int(core, "SELECT length(profiled) FROM station_part_profiles WHERE address = 'ws/a'") < 200, "its profiled names no profile")
+  spp_reference(core)
+  let ids = ["p-0", "p-5", "p-7", "p-79", "m-1", "none"]
+  spp_same(core, ids, "slim")
+  spp_must(spp_source(db, "ws/a", "profiles", profile=Some("p-5")).0.unwrap_or("").contains("\"usedPercent\":5,"), "an id twice: its first")
+  spp_must(spp_gpus(db, "ws/a").contains("\"s1\""), "pool machines read")
+  spp_must(spp_presence(core) == 1, "a pool's presence probe: by the slots' key")
+  // (a raw write to a slot is read at once, one rolled back never; the writer's own keep what they keep)
+  spp_must(spp_source(db, "ws/a", "profiles", profile=Some("p-0")).1, "p-0 kept")
+  let lost = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    match tx.run("UPDATE station_profile SET json = json_set(json, '$.name', 'rolled') WHERE address = 'ws/a' AND pid = 'p-0'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    spp_must(spp_source(tx.db, "ws/a", "profiles", profile=Some("p-0")).0.unwrap_or("").contains("rolled"), "the transaction's own slot read")
+    spp_must(spp_source(tx.db, "ws/a", "profiled").0.unwrap_or("").contains("rolled"), "the transaction's own slot read whole")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abandoned" })
+  })
+  spp_must(lost is sql::SqlResult::Err(_), "rolled back")
+  spp_must(!spp_source(db, "ws/a", "profiles", profile=Some("p-0")).0.unwrap_or("rolled").contains("rolled"), "a rollback: the committed slot read")
+  spp_must(!spp_source(db, "ws/a", "profiled").0.unwrap_or("rolled").contains("rolled"), "a rollback: the committed part read")
+  mt_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'raw') WHERE address = 'ws/a' AND pid = 'p-0'")
+  spp_must(spp_source(db, "ws/a", "profiles", profile=Some("p-0")).0.unwrap_or("").contains("\"raw\""), "a raw slot write read")
+  spp_must(spp_source(db, "ws/a", "profiled").0.unwrap_or("").contains("\"raw\""), "a raw slot write read whole")
+  mt_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'Claude 0') WHERE address = 'ws/a' AND pid = 'p-0'")
+  // (a read-only handle holds nothing and reads the same)
+  db.set_read_only(true)
+  spp_same(core, ids, "read-only")
+  db.set_read_only(false)
+  // (an older writer's overview since, `made` moved and the slots dropped by its trigger, the part left slim: each
+  // reader reads the overview, as an older core's reader does)
+  // (its first profile's model moved by that writer, as the model panel reads it)
+  let older = owf_kept_text(core)
+  mt_run(db, "UPDATE station SET json = json_set(?, '$.profiles[0].model', 'claude-fable-5-2'), made = 1 WHERE address = 'ws/a' AND kind = 'overview'", params=[base_codec::json_str(older)])
+  mt_run(db, "DELETE FROM station WHERE address = 'ws/ref'")
+  mt_run(db, "INSERT INTO station (address, kind, json, confirmed) SELECT 'ws/ref', kind, json, 7 FROM station WHERE address = 'ws/a' AND kind = 'overview'")
+  let models = store::station_profile_models_part(db, "ws/a", "p-0")
+  spp_must(models.unwrap_or("").contains("claude-fable-5-2") && models == store::station_profile_models_part(db, "ws/ref", "p-0"), "an older writer since: the model fields read of the overview")
+  match (store::station_profile_models_source(db, "ws/a", "p-0"), store::station_profile_models_source(db, "ws/ref", "p-0")) {
+    (sql::SqlResult::Ok(Some(x)), sql::SqlResult::Ok(Some(y))) => spp_must(x.0.unwrap_or("").contains("claude-fable-5-2") && x.0 == y.0, "an older writer since: the model panel's profile read of the overview")
+    _ => spp_must(false, "an older writer since: the model panel's profile read")
+  }
+  spp_must(pcs_int(core, "SELECT count(*) FROM station_profile WHERE address = 'ws/a'") == 0, "the older writer's trigger dropped the slots")
+  spp_must(pcs_int(core, "SELECT count(*) FROM station_part_profiles WHERE address = 'ws/a' AND profiles IS NULL") == 1, "the part left slim")
+  spp_same(core, ids, "an older writer since")
+  spp_must(!spp_source(db, "ws/a", "profiled").1, "read of the overview, not as kept")
+  spp_must(spp_presence(core) == -1, "a pool's presence probe: read whole")
+  sh.dispose()
+}
+
+test "slim profiles part: the accounts' rows let go of as a profile moves, kept as nothing of them does" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, ps) = sab_station(rt, sh, "spp-rows")
+  sab_read_profiles(core)
+  let rows = owf_profile_rows(core)
+  spp_must(rows != "", "rows kept")
+  let rev = pcs_int(core, "SELECT profiled_rev FROM station_part_profiles WHERE address = 'ws/a'")
+  // (its counts alone: nothing of the profiles or their part moved, the rows kept)
+  or_patch(core, [("counts", base_codec::json_obj([("sessions", base_codec::json_int(4)), ("running", base_codec::json_int(2)), ("warm", base_codec::json_int(0))]))])
+  spp_must(owf_profile_rows(core) == rows && pcs_int(core, "SELECT profiled_rev FROM station_part_profiles WHERE address = 'ws/a'") == rev, "counts: the rows kept")
+  // (a profile moved, its part's text the same: the revision moved, the rows let go of, made again as read)
+  ps[9] = oph_profile(9, 61, "ok")
+  owf_event(core, "overview-patch", sab_profiles_patch(ps[9]))
+  spp_must(pcs_int(core, "SELECT profiled_rev FROM station_part_profiles WHERE address = 'ws/a'") == rev + 1, "a profile: the revision moved")
+  spp_must(owf_profile_rows(core) == "", "a profile: the rows let go of")
+  sab_read_profiles(core)
+  spp_must(owf_profile_rows(core) != "" && owf_profile_rows(core) != rows, "made again as read")
+  sab_same_as_reference(core, "rows made again")
+  sh.dispose()
+}
+
+/// A station of two profiles (`p-a`, `p-b`) written by the split writer, its part kept slim, and its reference whole.
+fn spp_two(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, name : String) -> ClientCore {
+  let core = or_core(rt, sh, name)
+  let a = base_codec::json_obj([("id", base_codec::json_str("p-a")), ("model", base_codec::json_str("m-a"))])
+  let b = spp_machine_profile(2)
+  owf_whole(core, sab_fields([a, b]))
+  spp_reference(core)
+  core
+}
+
+test "slim profiles part: a slot gone or not JSON is read of the overview, never half of it, never an error" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  for broken in ["DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 1", "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND ord = 1", "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND ord = 0"] {
+    let core = spp_two(rt, sh, "spp-broken-" + broken.length().to_string())
+    let db = core.db
+    spp_must(spp_presence(core) == 1, broken + ": present before")
+    mt_run(db, broken)
+    let gone = broken.starts_with("DELETE")
+    // (each reader: no error, and no part made of the slots that stand)
+    for col in ["profiles", "profiled"] {
+      let (text, kept) = spp_source(db, "ws/a", col)
+      spp_must(!kept && text.is_some(), broken + ": " + col + " read of the overview")
+    }
+    let batch = pcb_ok(store::station_part_batch(db, ["ws/a", "ws/ref"], "profiled"))
+    spp_must(batch.get("ws/a") is Some((_, false)), broken + ": the batch reads it of the overview")
+    for id in ["p-a", "m-2"] {
+      let (text, kept) = spp_source(db, "ws/a", "profiles", profile=Some(id))
+      let own = (id == "p-a") == broken.contains("ord = 0")
+      // (the last slot gone told at once, by the key: read of the overview; a slot not JSON reads as none, as the
+      // overview made of its slots does; another slot read where it stands)
+      if gone { spp_must(!kept, broken + ": " + id + " read of the overview") }
+      if !gone && own { spp_must(text.unwrap_or("") == "", broken + ": " + id + " not JSON reads none") }
+      if !gone && !own { spp_must(kept && text.unwrap_or("").contains(id), broken + ": " + id + " read where it stands") }
+    }
+    match store::station_chat_gpus_source(db, "ws/a") {
+      sql::SqlResult::Ok((_, from_part)) => spp_must(!from_part, broken + ": chatGpus read of the overview")
+      sql::SqlResult::Err(e) => spp_must(false, broken + ": chatGpus: " + e.message)
+    }
+    if gone { spp_must(spp_presence(core) == -1, broken + ": presence read whole") }
+    match store::station_profile_models_source(db, "ws/a", "p-a") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => spp_must(false, broken + ": models: " + e.message)
+    }
+    let _ = store::station_profile_models_part(db, "ws/a", "m-2")
+  }
+  sh.dispose()
+}
+
+test "slim profiles part: a slot written outside the writer lets the accounts' rows go, one rolled back keeps them" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = sab_station(rt, sh, "spp-slot-rows")
+  let db = core.db
+  sab_read_profiles(core)
+  let rows = owf_profile_rows(core)
+  spp_must(rows != "", "rows kept")
+  let lost = sql::Burst::new(db).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    match tx.run("UPDATE station_profile SET json = json_set(json, '$.name', 'Rolled') WHERE address = 'ws/a' AND pid = 'p-0'") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    sql::SqlResult::Err(shell::ShellError::{ message: "abandoned" })
+  })
+  spp_must(lost is sql::SqlResult::Err(_) && owf_profile_rows(core) == rows, "rolled back: the rows kept")
+  mt_run(db, "UPDATE station_profile SET json = json_set(json, '$.name', 'Renamed') WHERE address = 'ws/a' AND pid = 'p-0'")
+  spp_must(owf_profile_rows(core) == "", "a slot written: the rows let go of")
+  core.profile_parts.clear()
+  sab_read_profiles(core)
+  spp_must(owf_profile_rows(core).contains("Renamed"), "made again of the slot as read")
+  sh.dispose()
+}
+
+/// Explain the statement the reader actually ran. Count only that read, before checking the whole part.
+fn spp_gpu_steps(n : Int, machines : Bool) -> Int64 {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "spp-scale")
+  let db = core.db
+  let ps : Array[base_codec::Json] = []
+  for i in 0..<n {
+    ps.push(if machines && i == 0 { spp_machine_profile(1) } else { sab_profile(i, 5, "ok") })
+  }
+  owf_whole(core, sab_fields(ps))
+  spp_reference(core)
+  spp_must(spp_presence(core) == (if n == 0 { 0 } else { 1 }), "slim fixture")
+  let at = sh.ran.length()
+  let (text, kept) = pcb_ok(store::station_chat_gpus_source(db, "ws/a"))
+  spp_must(kept && sh.ran.length() == at + 1 && sh.ran_steps[at] > 0L, "one measured read")
+  let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + sh.ran[at], params=[base_codec::json_str("ws/a")]))
+  spp_must(rows.length() > 0, "missing plan")
+  for row in rows {
+    let detail = sql::col_text(row, 3)
+    spp_must(!detail.contains("CORRELATED LIST SUBQUERY") && !detail.contains("TEMP B-TREE"), detail)
+  }
+  if machines {
+    spp_must(text.unwrap_or("").contains("\"s1\""), "machine missing")
+  } else {
+    spp_must(text == Some("{}"), "no machines")
+  }
+  spp_must(spp_gpus(db, "ws/a") == spp_gpus(db, "ws/ref"), "chatGpus differs from whole part")
+  let steps = sh.ran_steps[at]
+  sh.dispose()
+  steps
+}
+
+test "slim profiles part: chatGpus reads ten times the profiles in at most twelve times the steps" {
+  ignore(spp_gpu_steps(0, false))
+  for machines in [false, true] {
+    let small = spp_gpu_steps(10, machines)
+    let large = spp_gpu_steps(100, machines)
+    spp_must(large <= 12L * small, "VM steps: " + small.to_string() + " to " + large.to_string())
+  }
+}
+
+test "slim profiles part: chatGpus keeps duplicate ids in order and reads escaped names" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "spp-duplicate")
+  let db = core.db
+  let other = base_codec::json_obj([("id", base_codec::json_str("m-1"))])
+  owf_whole(core, sab_fields([spp_machine_profile(1), other, spp_machine_profile(2)]))
+  spp_reference(core)
+  let (text, kept) = pcb_ok(store::station_chat_gpus_source(db, "ws/a"))
+  spp_must(kept && text.is_some() && text == pcb_ok(store::station_chat_gpus_source(db, "ws/ref")).0, "duplicate order")
+  mt_run(db, "UPDATE station_profile SET json = replace(json, 'Pool 2', '\\u0050ool 2') WHERE address = 'ws/a' AND ord = 2")
+  let read = spp_gpus(db, "ws/a")
+  spp_must(read.contains("Pool 2") && read == spp_gpus(db, "ws/ref"), "escaped name")
+  spp_must(pcb_ok(store::station_chat_gpus_source(db, "ws/a")).1, "escaped name: read of the slots, not the overview")
+  sh.dispose()
+}
+
+/// `ws/a`'s overview, its parts and its slots kept again as `to`'s, as the split writer keeps them (`made` 2: no
+/// trigger makes or drops any of them).
+fn spp_copy(core : ClientCore, to : String) -> Unit {
+  for t in ["station", "station_part", "station_part_profiles", "station_profile"] {
+    mt_run(core.db, "CREATE TEMP TABLE spp_copy AS SELECT * FROM " + t + " WHERE address = 'ws/a'")
+    mt_run(core.db, "UPDATE spp_copy SET address = ?", params=[base_codec::json_str(to)])
+    mt_run(core.db, "INSERT INTO " + t + " SELECT * FROM spp_copy")
+    mt_run(core.db, "DROP TABLE spp_copy")
+  }
+}
+
+/// The accounts' list's part of each station of `ws` as read (`profile_station_parts`, its rows kept), by address.
+fn spp_parts(core : ClientCore, memo : views::ProfilePartsMemo) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  let parts = pcb_ok(views::profile_station_parts(core.db, "ws", present::fm_served, lang="en", decorate=Some(sab_decorate), keep_rows=true, memo=Some(memo)))
+  for p in parts { out.set(p.0, base_codec::json_stringify(p.1)) }
+  out
+}
+
+/// The accounts' statement `from` ran (its first since), run again of no rows kept: the part (or overview) it reads of
+/// each station, by address.
+fn spp_statement_reads(core : ClientCore, sh : sqlite_shell::SqliteShell, from : Int) -> Map[String, Option[String]] {
+  let mut stmt = ""
+  for i in from..<sh.ran.length() {
+    if stmt == "" && sh.ran[i].starts_with("SELECT s.address,s.confirmed,CASE") { stmt = sh.ran[i] }
+  }
+  spp_must(stmt != "", "the accounts' statement ran")
+  mt_run(core.db, "DELETE FROM profile_row")
+  let out : Map[String, Option[String]] = Map::new()
+  let params = [base_codec::json_str(sab_key()), base_codec::json_str("ws/"), base_codec::json_str("ws0")]
+  for r in pcb_ok(core.db.all(stmt, params=params)) { out.set(sql::col_text(r, 0), sql::col_opt_text(r, 2)) }
+  out
+}
+
+/// What each statement since `from` asked of the overview's profiles as the split writer keeps them (its `profiles`
+/// count read of the overview), and of the overview whole after its part (`cold_overview_profiles`).
+fn spp_overview_reads(sh : sqlite_shell::SqliteShell, from : Int) -> (Int, Int) {
+  let mut split = 0
+  let mut whole = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains("json_type(s.json,'$.profiles')") { split += 1 }
+    if sh.ran[i].contains("THEN s.json END FROM station s") { whole += 1 }
+  }
+  (split, whole)
+}
+
+fn spp_text(core : ClientCore, q : String) -> String {
+  match core.db.all(q) {
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0], 0)
+    _ => panic("slim profiles part: " + q)
+  }
+}
+
+fn spp_row(core : ClientCore, address : String) -> String {
+  match core.db.all("SELECT " + pir_rows_of("profile_row") + ", profiled, meta FROM profile_row WHERE address = ? AND key = ?", params=[base_codec::json_str(address), base_codec::json_str(sab_key())]) {
+    // (its rows as of no station (a key names its address), their digest as made of them, and its meta)
+    sql::SqlResult::Ok(rs) if rs.length() == 1 => {
+      let rows = sql::col_text(rs[0], 0)
+      spp_must(views::profile_rows_digest(rows) == Some(sql::col_text(rs[0], 1)), address + ": its rows' digest")
+      rows.replace("\"" + address + "/", "\"ws/*/") + "\u{1}" + sql::col_opt_text(rs[0], 2).unwrap_or("-")
+    }
+    _ => ""
+  }
+}
+
+test "slim profiles part: the accounts' rows made again of parts kept slim read none of their overviews" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = sab_station(rt, sh, "spp-cold")
+  spp_reference(core)
+  for to in ["ws/b", "ws/c"] { spp_copy(core, to) }
+  mt_run(core.db, "DELETE FROM profile_row")
+  let memo = views::ProfilePartsMemo::new()
+  let at = sh.ran.length()
+  let cold = spp_parts(core, memo)
+  // (no overview read for its profiles, none read whole)
+  spp_must(spp_overview_reads(sh, at) == (0, 0), "cold: the overviews' profiles read of their parts and slots alone")
+  // (the slots read by their key alone, each station's part and overview row sought, never scanned)
+  let mut slim_read = 0
+  for i in at..<sh.ran.length() {
+    // (made a slot a row (`profile_item`): the slots and their rows kept, each sought by its key)
+    if !sh.ran[i].contains("LEFT JOIN profile_item pi") { continue }
+    slim_read += 1
+    let params = [base_codec::json_str(sab_key()), base_codec::json_str("[\"ws/a\",\"ws/b\"]")]
+    for row in pcb_ok(core.db.all("EXPLAIN QUERY PLAN " + sh.ran[i], params~)) {
+      let detail = sql::col_text(row, 3)
+      spp_must(!detail.starts_with("SCAN station") && !detail.starts_with("SCAN p") && !detail.contains("TEMP B-TREE"), "slots read: " + detail)
+    }
+  }
+  spp_must(slim_read == 1, "the slots read in one statement")
+  // (each's rows as made of the reference's overview kept whole, byte for byte: their items, digest and meta)
+  let reference = spp_row(core, "ws/ref")
+  spp_must(reference != "", "the reference's rows made as read")
+  for st in ["ws/a", "ws/b", "ws/c"] {
+    spp_must(spp_row(core, st) == reference, st + ": its rows as the reference's")
+    spp_must(cold.get(st).is_some() && cold.get(st) == cold.get("ws/ref"), st + ": its part as of its overview whole")
+  }
+  // (the statement run again of no rows kept: none of their overviews read, the reference's part of its brief alone)
+  let reads = spp_statement_reads(core, sh, at)
+  for st in ["ws/a", "ws/b", "ws/c", "ws/ref"] { spp_must(reads.get(st) == Some(None), st + ": the statement read none of its overview") }
+  let memo2 = views::ProfilePartsMemo::new()
+  let again = spp_parts(core, memo2)
+  for st in ["ws/a", "ws/b", "ws/c"] {
+    spp_must(spp_row(core, st) == reference && again.get(st) == cold.get(st), st + ": made again the same")
+  }
+  // (warm: the same parts, none parsed again a second time)
+  let warm = spp_parts(core, memo2)
+  for st in ["ws/a", "ws/b", "ws/c", "ws/ref"] { spp_must(warm.get(st) == cold.get(st), st + ": warm the same as cold") }
+  let parsed = memo2.parsed
+  let _ = spp_parts(core, memo2)
+  spp_must(memo2.parsed == parsed, "warm: nothing parsed again")
+  sh.dispose()
+}
+
+test "slim profiles part: a part kept slim of no profiles reads its overview whole, for the roster's merge" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "spp-none")
+  owf_whole(core, sab_fields([]))
+  spp_must(spp_presence(core) == 0, "kept slim of none")
+  let at = sh.ran.length()
+  let parts = spp_parts(core, views::ProfilePartsMemo::new())
+  spp_must(parts.get("ws/a").is_some() && spp_row(core, "ws/a") == "", "read, no rows")
+  let reads = spp_statement_reads(core, sh, at)
+  spp_must(reads.get("ws/a") == Some(Some(spp_text(core, "SELECT json FROM station WHERE address = 'ws/a' AND kind = 'overview'"))), "its overview whole")
+  sh.dispose()
+}
+
+test "slim profiles part: slots that cannot all be read make the accounts' rows of the overview, never of half, never an error" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let mut n = 0
+  for broken in [
+    "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 1", "UPDATE station_profile SET json = '{' WHERE address = 'ws/a' AND ord = 1",
+    "UPDATE station SET made = 1 WHERE address = 'ws/a' AND kind = 'overview'",
+  ] {
+    let core = spp_two(rt, sh, "spp-cold-broken-" + n.to_string())
+    n += 1
+    spp_copy(core, "ws/b")
+    mt_run(core.db, broken)
+    mt_run(core.db, "DELETE FROM profile_row")
+    let at = sh.ran.length()
+    let parts = spp_parts(core, views::ProfilePartsMemo::new())
+    // (slots not as many: read of its overview whole after, as the statement read it before; one not JSON: told by the
+    // parse, as of the overview's split profiles; either way no rows made of what stands)
+    spp_must(spp_overview_reads(sh, at).1 == (if broken.contains("'{'") { 0 } else { 1 }), broken + ": its overview read whole after")
+    spp_must(spp_row(core, "ws/a") == "" && parts.get("ws/a").is_some(), broken + ": no rows made of half its slots")
+    // (another station read of its own slots alone)
+    spp_must(spp_row(core, "ws/b") != "" && spp_row(core, "ws/b") == spp_row(core, "ws/ref"), broken + ": another of its slots")
+  }
+  sh.dispose()
+}

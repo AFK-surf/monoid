@@ -1,0 +1,184 @@
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+fn post_ok[T](r : Result[T, sql_db::SqlError]) -> T {
+  match r { Ok(v) => v; Err(e) => panic(e.message) }
+}
+
+fn post_db() -> sql_db::Db {
+  let db = post_ok(sql_db::Db::create(":memory:"))
+  for sql in job_runs::JOB_RUNS_SCHEMA { post_ok(db.exec(sql)) }
+  post_ok(db.exec("CREATE TABLE entries(thread INTEGER, n INTEGER, kind TEXT, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER, PRIMARY KEY(thread,n));\nCREATE TABLE turns(id TEXT PRIMARY KEY, session_key TEXT, need TEXT);\nINSERT INTO turns VALUES('t','a',NULL);\nCREATE TABLE threads(id INTEGER PRIMARY KEY, home TEXT);\nINSERT INTO threads VALUES(1,'a');\nCREATE TABLE thread_sessions(thread INTEGER PRIMARY KEY, session TEXT, left_at INTEGER);\nINSERT INTO thread_sessions VALUES(1,'a',NULL);\nINSERT INTO job_runs(id,job_id,turn_id,started_at,outcome,trigger_kind) VALUES('r','j','t',3000,'running','wake')"))
+  post_ok(db.exec("CREATE TABLE seq(value INTEGER PRIMARY KEY); WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<405) INSERT INTO seq SELECT n FROM r"))
+  post_ok(db.exec("CREATE TABLE legacy_agent_meta(id INTEGER PRIMARY KEY,version INTEGER,scanned INTEGER);\nINSERT INTO legacy_agent_meta VALUES(1,1,0);\nCREATE TABLE legacy_agent_build(thread INTEGER,at INTEGER,n INTEGER,PRIMARY KEY(thread,at,n)) WITHOUT ROWID;\nCREATE TABLE legacy_agent_times(thread INTEGER,at INTEGER,n INTEGER,PRIMARY KEY(thread,at,n)) WITHOUT ROWID;\nCREATE TABLE legacy_agent_dirty(thread INTEGER,n INTEGER,PRIMARY KEY(thread,n)) WITHOUT ROWID"))
+  db
+}
+
+fn post_tier(db : sql_db::Db, tier : Int) -> Unit {
+  if tier == 1 {
+    post_ok(db.exec("CREATE INDEX entries_agent_at ON entries(thread,at) WHERE kind = 'message' AND author_kind = 'agent'"))
+  } else if tier == 2 {
+    post_ok(db.exec("DELETE FROM legacy_agent_build; INSERT INTO legacy_agent_build SELECT thread,at,n FROM entries WHERE kind='message' AND author_kind='agent'; UPDATE legacy_agent_meta SET scanned=1"))
+  }
+}
+
+// The actor passes the transaction's callbacks. Record the SQL it actually runs for EXPLAIN.
+fn post_tx(db : sql_db::Db, plans : Array[String]) -> job_runs::RunsDb {
+  job_runs::RunsDb::with_schemas(
+    fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("CROSS JOIN entries") {
+        let mut plan = ""
+        for r in db.all("EXPLAIN QUERY PLAN " + sql, args)? {
+          match r.get("detail") {
+            Some(base_codec::Json::Str(line)) => plan = plan + line + "\n"
+            _ => panic("missing plan")
+          }
+        }
+        plans.push(plan)
+      }
+      db.all(sql, args)
+    },
+    fn(sql : String, args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, args) },
+    Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
+  )
+}
+
+fn settle_post(db : sql_db::Db, runs : job_runs::RunsDb, summary : String, seq : Int64) -> Unit {
+  post_ok(db.exec("UPDATE job_runs SET outcome='running',summary='',message_seq=NULL,ended_at=NULL"))
+  let jobs = post_ok(job_runs::job_runs_turn_ended(runs, "t", "completed", None, Some("waiting"), 6000L))
+  if jobs.length() != 1 || jobs[0] != "j" { panic("settled jobs") }
+  let outcome = if seq == 0L { "noop" } else { "changed" }
+  let n = if seq == 0L { base_codec::json_null() } else { sql_db::int64_to_json(seq) }
+  let row = post_ok(db.first(
+    "SELECT 1 FROM job_runs WHERE id='r' AND job_id='j' AND trigger_kind='wake' AND started_at=3000 AND ended_at=6000 AND outcome=?1 AND summary=?2 AND trigger_text='' AND turn_id='t' AND bound_at IS NULL AND history_entry IS NULL AND message_seq IS ?3 AND exit_code IS NULL",
+    [base_codec::json_str(outcome), base_codec::json_str(summary), n],
+  ))
+  if row.is_none() { panic("wrong settlement for " + summary + " at " + seq.to_string()) }
+}
+
+fn expect_run(db : sql_db::Db, summary : String, seq : Int64) -> Unit {
+  settle_post(db, job_runs::RunsDb::of(db), summary, seq)
+  settle_post(db, post_tx(db, []), summary, seq)
+}
+
+test "post query plans follow the connection schema and keep the window streaming" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_tier(db, tier)
+    let plans : Array[String] = []
+    settle_post(db, post_tx(db, plans), "", 0L)
+    if plans.length() != 1 { panic("expected one post query") }
+    let plan = plans[0]
+    if plan.contains("SCAN entries") || !plan.contains("CO-ROUTINE w") || !plan.contains("USING INTEGER PRIMARY KEY (rowid=?)") { panic(plan) }
+    if tier == 1 && (!plan.contains("COVERING INDEX entries_agent_at") || !plan.contains("CO-ROUTINE c") || plan.contains("MATERIALIZE")) { panic(plan) }
+    if tier == 2 && (!plan.contains("SEARCH s USING PRIMARY KEY") || !plan.contains("SEARCH t USING PRIMARY KEY")) { panic(plan) }
+    if tier == 3 && (!plan.contains("USING INDEX sqlite_autoindex_entries_1") || plan.contains("CO-ROUTINE c")) { panic(plan) }
+  }
+  db.close()
+}
+
+test "the last 400 entries include the boundary and exclude its predecessor" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','person','a','person',4000 FROM seq WHERE value BETWEEN 7 AND 405; INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,5,'message','agent','a','body',4000),(1,6,'message','agent','a','outside',2999)"))
+    post_tier(db, tier)
+    expect_run(db, "", 0L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("UPDATE entries SET at=3000,text='edge' WHERE n=6"))
+    post_tier(db, tier)
+    expect_run(db, "edge", 6L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0"))
+  }
+  db.close()
+}
+
+test "only spaces and empty text are blank to SQLite trim" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,10,'message','agent','a','body',4000),(1,11,'message','agent','a','',4000),(1,12,'message','agent','a','   ',4000)"))
+    post_tier(db, tier)
+    expect_run(db, "body", 10L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("UPDATE entries SET text='' WHERE n=10"))
+    post_tier(db, tier)
+    expect_run(db, "", 0L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("UPDATE entries SET text='   '||char(10,9)||'  ' WHERE n=12"))
+    post_tier(db, tier)
+    expect_run(db, "", 12L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0"))
+  }
+  db.close()
+}
+
+test "sequence wins within a thread and time wins across threads" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,10,'message','agent','a','older',5000),(1,11,'message','agent','a','latest',4000)"))
+    post_tier(db, tier)
+    expect_run(db, "latest", 11L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,12,'message','agent','a','tie',4000)"))
+    post_tier(db, tier)
+    expect_run(db, "tie", 12L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("INSERT INTO thread_sessions VALUES(2,'a',NULL); INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(2,1,'message','agent','a','other',4500)"))
+    post_tier(db, tier)
+    expect_run(db, "other", 12L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0"))
+  }
+  db.close()
+}
+
+test "only messages by the target agent count" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','a','body',4000),(1,2,'message','person','a','person',5000),(1,3,'message','agent','b','other',5000),(1,4,'edit','agent','a','edit',5000),(1,5,'tool','agent','a','tool',5000)"))
+    post_tier(db, tier)
+    expect_run(db, "body", 1L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0"))
+  }
+  db.close()
+}
+
+test "both sides of the probe threshold skip blanks after a clock rollback" {
+  let db = post_db()
+  for tier in [3, 2, 1] {
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','agent','a',CASE WHEN value=16 THEN ' ' ELSE 'post' END,5000-value FROM seq WHERE value<=16"))
+    post_tier(db, tier)
+    expect_run(db, "post", 15L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT 1,value,'message','agent','a',CASE WHEN value=20 THEN '' ELSE 'post' END,5000-value FROM seq WHERE value BETWEEN 17 AND 20"))
+    post_tier(db, tier)
+    expect_run(db, "post", 19L)
+    post_ok(db.exec("DROP INDEX IF EXISTS entries_agent_at"))
+    post_ok(db.exec("DELETE FROM entries; DELETE FROM thread_sessions WHERE thread!=1; UPDATE legacy_agent_meta SET scanned=0"))
+  }
+  db.close()
+}
+
+test "legacy times exclude dirty builds and stale proposals" {
+  let db = post_db()
+  post_ok(db.exec("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(1,1,'message','agent','a','first',4000),(1,2,'message','agent','a','dirty',4000),(1,3,'message','agent','a','stale',2999)"))
+  expect_run(db, "dirty", 2L)
+  post_ok(db.exec("UPDATE legacy_agent_meta SET scanned=1; INSERT INTO legacy_agent_build VALUES(1,4000,1),(1,4000,2); INSERT INTO legacy_agent_dirty VALUES(1,2); INSERT INTO legacy_agent_times VALUES(1,4000,3)"))
+  expect_run(db, "first", 1L)
+  post_ok(db.exec("UPDATE entries SET at=4500 WHERE n=2; INSERT INTO legacy_agent_times VALUES(1,4500,2)"))
+  expect_run(db, "dirty", 2L)
+  db.close()
+}
+
+test "large entries settle the same run across all 64 threads" {
+  let db = post_db()
+  post_ok(db.exec("INSERT INTO thread_sessions SELECT value,'a',NULL FROM seq WHERE value BETWEEN 2 AND 64; INSERT INTO entries(thread,n,kind,author_kind,author,text,at) SELECT t.thread,s.value,'message','person','a',printf('%016384d',s.value),4000 FROM thread_sessions t CROSS JOIN seq s; UPDATE entries SET author_kind='agent',text='home' WHERE thread=1 AND n=405; UPDATE entries SET author_kind='agent',text='winner',at=5000 WHERE thread=2 AND n=6"))
+  for tier in [3, 2, 1] {
+    post_tier(db, tier)
+    expect_run(db, "winner", 405L)
+  }
+  db.close()
+}

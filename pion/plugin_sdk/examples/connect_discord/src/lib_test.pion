@@ -1,0 +1,275 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+
+/// A copy of `manifest.json` with a zero hash: tests drive the handlers natively.
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.connect.discord",
+#|  "version": "0.1.0",
+#|  "name": "Discord connect",
+#|  "summary": "Bridges chats to Discord channels over Gateway WebSocket v10 and REST API v10.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "connect": "v1alpha1" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": { "connect": { "kind": "discord", "identityMode": "claimed" } },
+#|  "capabilities": {
+#|    "http": {
+#|      "outbound": [
+#|        "https://discord.com/api/v10/channels/*",
+#|        "https://discord.com/api/v10/interactions/*"
+#|      ],
+#|      "allowPrivateIp": false
+#|    },
+#|    "ws": { "outbound": ["wss://gateway.discord.gg/"], "allowPrivateIp": false },
+#|    "kv": { "scope": "workspace", "maxBytes": 65536 },
+#|    "identityClaim": true,
+#|    "secrets": [
+#|      {
+#|        "key": "bot_token",
+#|        "label": "Discord bot token",
+#|        "mode": "inject",
+#|        "inject": {
+#|          "hosts": ["discord.com", "gateway.discord.gg"],
+#|          "header": "Authorization",
+#|          "prefix": "Bot "
+#|        }
+#|      }
+#|    ]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 12, "maxConcurrentOps": 4 }
+#|}
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+let BOT : String = "test-discord-bot-token-fixture-0001"
+
+fn new_harness() -> harness::Harness {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  ck(hh.set_secret("bot_token", BOT).is_ok(), "secret stored")
+  hh
+}
+
+fn sent_on(hh : harness::Harness, conn : Int64) -> Array[String] {
+  match hh.conn(conn) {
+    Some(c) => c.sent
+    None => []
+  }
+}
+
+test "connect_discord: HELLO authenticates with IDENTIFY via ws_send secretRef, tracks READY, and heartbeats" {
+  let hh = new_harness()
+  let o = hh.call(proto::OP_CONNECT_START, proto::obj([]))
+  ck(o.is_done() && hh.open_conns().length() == 1, "dialled gateway")
+  match hh.conn(1L) {
+    Some(c) => {
+      ck(c.url == GATEWAY_URL, "gateway url")
+      ck(c.handshake.length() == 0, "no token on HTTP upgrade handshake")
+    }
+    None => ck(false, "conn 1")
+  }
+  // Gateway sends HELLO (op 10)
+  let h = hh.server_frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":41250}}")
+  ck(h.is_done(), "hello handled")
+  let frames = sent_on(hh, 1L)
+  ck(frames.length() == 1, "identify sent")
+  ck(frames[0].index_of("\"op\":2") >= 0 && frames[0].index_of("\"token\":\"" + BOT + "\"") >= 0, "identify carries injected token")
+  ck(frames[0].index_of(proto::WS_SECRET_PLACEHOLDER) < 0, "placeholder replaced")
+  ck(frames[0].index_of("\"intents\":37377") >= 0, "default intents")
+  // Gateway sends READY (op 0, s=1)
+  let r = hh.server_frame(1L, "{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-abc\",\"user\":{\"id\":\"999000111\"}}}")
+  ck(r.is_done(), "ready handled")
+  // Server-requested immediate heartbeat (op 1)
+  ck(hh.server_frame(1L, "{\"op\":1,\"d\":null}").is_done(), "op 1 immediate heartbeat")
+  ck(sent_on(hh, 1L).length() == 2 && sent_on(hh, 1L)[1] == "{\"op\":1,\"d\":1}", "immediate heartbeat carries seq 1")
+  // Advance 41.25s -> heartbeat with s=1
+  let fired = hh.advance(41250L)
+  ck(fired.length() == 1, "heartbeat fired")
+  ck(sent_on(hh, 1L)[2] == "{\"op\":1,\"d\":1}", "heartbeat carries seq 1")
+  // Acknowledge heartbeat, then advance another 41.25s -> second heartbeat succeeds
+  ck(hh.server_frame(1L, "{\"op\":11,\"d\":null}").is_done(), "ack handled")
+  let fired2 = hh.advance(41250L)
+  ck(fired2.length() == 1 && sent_on(hh, 1L).length() == 4, "second heartbeat sent")
+  // Miss the next ACK -> zombie connection closed and redial armed
+  let fired3 = hh.advance(41250L)
+  ck(fired3.length() == 1 && hh.open_conns().length() == 0 && hh.pending_timers() == 1, "zombie closed, redial armed")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "no secret leak or violation")
+}
+
+test "connect_discord: RECONNECT resumes with Opcode 6 RESUME; non-resumable INVALID_SESSION falls back to IDENTIFY" {
+  let hh = new_harness()
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  ck(hh.server_frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 1")
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":42,\"t\":\"READY\",\"d\":{\"session_id\":\"sess-42\",\"user\":{\"id\":\"999\"}}}").is_done(), "ready")
+  // Op 7 RECONNECT -> closes conn 1, schedules redial in 5s
+  ck(hh.server_frame(1L, "{\"op\":7,\"d\":null}").is_done(), "reconnect")
+  ck(hh.open_conns().length() == 0, "conn 1 closed")
+  let _ = hh.advance(REDIAL_MS)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 2L, "redialled as conn 2")
+  ck(hh.server_frame(2L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 2")
+  let f2 = sent_on(hh, 2L)
+  ck(f2.length() == 1 && f2[0].index_of("\"op\":6") >= 0 && f2[0].index_of("\"session_id\":\"sess-42\"") >= 0 && f2[0].index_of("\"seq\":42") >= 0 && f2[0].index_of(BOT) >= 0, "sent RESUME with secret")
+  // Op 9 INVALID_SESSION (d: false) -> clears session_id + seq, closes conn 2, redials and sends IDENTIFY
+  ck(hh.server_frame(2L, "{\"op\":9,\"d\":false}").is_done(), "invalid session")
+  ck(hh.open_conns().length() == 0, "conn 2 closed")
+  let _ = hh.advance(REDIAL_MS)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 3L, "redialled as conn 3")
+  ck(hh.server_frame(3L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 3")
+  let f3 = sent_on(hh, 3L)
+  ck(f3.length() == 1 && f3[0].index_of("\"op\":2") >= 0, "fell back to IDENTIFY")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord: MESSAGE_CREATE filters bots/config, emits human messages, and handles button INTERACTION_CREATE" {
+  let hh = new_harness()
+  hh.config = proto::obj([("guildId", proto::js("5550001")), ("channelIds", proto::Json::Arr([proto::js("1234567890")]))])
+  hh.route("POST", "https://discord.com/api/v10/interactions/777888999/tok_abc-123.xyz/callback", 204, "")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  // Bot message ignored
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"content\":\"echo\",\"author\":{\"id\":\"999\",\"bot\":true}}}").is_done(), "bot msg")
+  ck(hh.messages.length() == 0, "bot ignored")
+  // Webhook message without author.bot ignored
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":2,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"webhook_id\":\"888777\",\"content\":\"hook\",\"author\":{\"id\":\"999\"}}}").is_done(), "webhook msg")
+  ck(hh.messages.length() == 0, "webhook ignored")
+  // Disallowed channel ignored
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":3,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"9999999999\",\"guild_id\":\"5550001\",\"content\":\"hi\",\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "other ch")
+  ck(hh.messages.length() == 0, "disallowed channel ignored")
+  // Allowed human message with attachment
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":4,\"t\":\"MESSAGE_CREATE\",\"d\":{\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"content\":\"hello\",\"attachments\":[{\"url\":\"https://cdn.discordapp.com/a.png\"}],\"author\":{\"id\":\"111222\",\"bot\":false}}}").is_done(), "human msg")
+  ck(hh.messages.length() == 1, "emitted")
+  ck(hh.messages[0].author == "plugin:monoid.connect.discord:111222", "author")
+  ck(hh.messages[0].thread == "plugin:monoid.connect.discord:thread:1234567890", "thread")
+  ck(hh.messages[0].text == "hello\nhttps://cdn.discordapp.com/a.png", "content + attachment")
+  // Traversal token in INTERACTION_CREATE is rejected cleanly without policy violation
+  let bad_ix = "{\"op\":0,\"s\":5,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888999\",\"token\":\"..\",\"type\":3,\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
+  ck(hh.server_frame(1L, bad_ix).is_done() && hh.messages.length() == 1 && hh.sent.length() == 0, "bad interaction token rejected")
+  // Button INTERACTION_CREATE emits choice and acks interaction callback
+  let ix = "{\"op\":0,\"s\":6,\"t\":\"INTERACTION_CREATE\",\"d\":{\"id\":\"777888999\",\"token\":\"tok_abc-123.xyz\",\"type\":3,\"channel_id\":\"1234567890\",\"guild_id\":\"5550001\",\"member\":{\"user\":{\"id\":\"111222\"}},\"data\":{\"component_type\":2,\"custom_id\":\"sf:0:Approve\"}}}"
+  let io = hh.server_frame(1L, ix)
+  ck(io.is_done(), "interaction: " + io.error_code() + " v=" + (if hh.violations.length() > 0 { hh.violations[0] } else { "" }))
+  ck(hh.messages.length() == 2 && hh.messages[1].text == "Approve", "button choice emitted")
+  ck(hh.sent.length() == 1 && hh.sent[0].url == "https://discord.com/api/v10/interactions/777888999/tok_abc-123.xyz/callback", "interaction acked")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord: OP_CONNECT_POST sends REST messages with Bot token, chunks >1900 bytes, and renders option cards as buttons" {
+  let hh = new_harness()
+  hh.route("POST", "https://discord.com/api/v10/channels/1234567890/messages", 200, "{\"id\":\"m1\"}")
+  let card = proto::obj([
+    ("type", proto::js("options")),
+    ("options", proto::Json::Arr([
+      proto::obj([("label", proto::js("Deploy")), ("recommended", proto::Json::Bool(true))]),
+      proto::obj([("label", proto::js("Cancel")), ("recommended", proto::Json::Bool(false))]),
+    ])),
+  ])
+  let p = hh.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([
+      ("thread", proto::js("1234567890")),
+      ("text", proto::js("Ready to ship?")),
+      ("card", card),
+    ])),
+  ]))
+  ck(p.is_done(), "post ok")
+  ck(hh.sent.length() == 1, "one REST call")
+  let req = hh.sent[0]
+  ck(req.url == "https://discord.com/api/v10/channels/1234567890/messages", "rest url")
+  let mut has_auth = false
+  for h in req.headers {
+    if h.name == "Authorization" && h.value == "Bot " + BOT {
+      has_auth = true
+    }
+  }
+  ck(has_auth, "Bot token injected on REST")
+  ck(req.body.index_of("\"custom_id\":\"sf:0:Deploy\"") >= 0 && req.body.index_of("\"style\":1") >= 0, "recommended primary button")
+  ck(req.body.index_of("\"custom_id\":\"sf:1:Cancel\"") >= 0 && req.body.index_of("\"style\":2") >= 0, "secondary button")
+  // Invalid channel snowflake rejected before any HTTP call
+  let bad = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("../admin")), ("text", proto::js("x"))]))]))
+  ck(bad.error_code() == "invalid_channel" && hh.sent.length() == 1, "bad channel refused")
+  // Long message (> 8000 bytes -> 5 sequential chunks) succeeds in order without concurrency violations
+  let sb = StringBuilder::new()
+  for i in 0..<5 {
+    sb.write_string("CHUNK_" + i.to_string() + "_")
+    for _ in 0..<180 {
+      sb.write_string("0123456789")
+    }
+    sb.write_string("\n")
+  }
+  let p2 = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js(sb.to_string()))]))]))
+  ck(p2.is_done(), "5-chunk post ok")
+  ck(hh.sent.length() == 6, "5 sequential REST posts added")
+  for i in 0..<5 {
+    ck(hh.sent[1 + i].body.index_of("CHUNK_" + i.to_string() + "_") >= 0, "chunk " + i.to_string() + " delivered in order")
+  }
+  // Option labels sharing the first 97 bytes still produce distinct custom_ids
+  let pfx = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let dup_card = proto::obj([
+    ("type", proto::js("options")),
+    ("options", proto::Json::Arr([
+      proto::obj([("label", proto::js(pfx + "_1"))]),
+      proto::obj([("label", proto::js(pfx + "_2"))]),
+    ])),
+  ])
+  let p3 = hh.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js("pick")), ("card", dup_card)]))]))
+  ck(p3.is_done(), "long-prefix card posted")
+  ck(hh.sent[6].body.index_of("\"custom_id\":\"sf:0:") >= 0 && hh.sent[6].body.index_of("\"custom_id\":\"sf:1:") >= 0, "distinct indexed custom_ids")
+  // REST error status surfaces as discord_http error
+  let hh_err = new_harness()
+  hh_err.route("POST", "https://discord.com/api/v10/channels/1234567890/messages", 429, "{\"message\":\"rate limited\"}")
+  let pe = hh_err.call(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("text", proto::js("hi"))]))]))
+  ck(pe.error_code() == "discord_http", "HTTP 429 fails with discord_http")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord: stale heartbeat timers after RECONNECT are ignored without duplicating loops" {
+  let hh = new_harness()
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  // t=0: conn 1 HELLO arms heartbeat for t=30_000
+  ck(hh.server_frame(1L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 1")
+  ck(hh.server_frame(1L, "{\"op\":0,\"s\":10,\"t\":\"READY\",\"d\":{\"session_id\":\"s1\",\"user\":{\"id\":\"999\"}}}").is_done(), "ready 1")
+  // t=10_000: Op 7 RECONNECT closes conn 1 and schedules redial for t=15_000 (conn 1 timer at t=30_000 stays queued)
+  let _ = hh.advance(10000L)
+  ck(hh.server_frame(1L, "{\"op\":7,\"d\":null}").is_done(), "reconnect at t=10s")
+  ck(hh.open_conns().length() == 0, "conn 1 closed")
+  // t=15_000: redial opens conn 2; HELLO arms conn 2 heartbeat for t=45_000
+  let _ = hh.advance(REDIAL_MS)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 2L, "conn 2 opened")
+  ck(hh.server_frame(2L, "{\"op\":10,\"d\":{\"heartbeat_interval\":30000}}").is_done(), "hello 2")
+  ck(sent_on(hh, 2L).length() == 1, "only RESUME sent on conn 2")
+  // t=30_000: conn 1's stale timer fires -> must be ignored (no heartbeat sent, no extra timer armed)
+  let _ = hh.advance(15000L)
+  ck(sent_on(hh, 2L).length() == 1, "stale timer did not send heartbeat on conn 2")
+  ck(hh.open_conns().length() == 1 && hh.pending_timers() == 1, "only conn 2 heartbeat timer remains")
+  // t=45_000: conn 2's real heartbeat fires once
+  let _ = hh.advance(15000L)
+  ck(sent_on(hh, 2L).length() == 2 && sent_on(hh, 2L)[1] == "{\"op\":1,\"d\":10}", "conn 2 heartbeat fired once")
+  ck(hh.pending_timers() == 1, "still exactly one pending timer")
+  // ACK, advance 28_000 (t=73_000, 2s before conn 2's heartbeat at t=75_000), then Op 7 RECONNECT
+  ck(hh.server_frame(2L, "{\"op\":11,\"d\":null}").is_done(), "ack 2")
+  let _ = hh.advance(28000L)
+  ck(hh.server_frame(2L, "{\"op\":7,\"d\":null}").is_done(), "reconnect 2s before old heartbeat")
+  // Advance 2_000 (t=75_000): stale heartbeat timer fires while conns == [] -> must NOT redial early
+  let _ = hh.advance(2000L)
+  ck(hh.open_conns().length() == 0 && hh.pending_timers() == 1, "stale timer did not redial early")
+  // Advance remaining 3_000 (t=78_000): real redial timer opens conn 3
+  let _ = hh.advance(3000L)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 3L && hh.pending_timers() == 0, "conn 3 opened on schedule")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord: OP_CONNECT_CARD posts confirmation and OP_CONNECT_STOP closes sockets cleanly" {
+  let hh = new_harness()
+  hh.route("POST", "https://discord.com/api/v10/channels/1234567890/messages", 200, "{\"id\":\"m2\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start")
+  let c = hh.call(proto::OP_CONNECT_CARD, proto::obj([
+    ("card", proto::obj([("thread", proto::js("1234567890")), ("card", proto::Json::Null), ("choice", proto::js("Deploy"))])),
+  ]))
+  ck(c.is_done() && hh.sent.length() == 1 && hh.sent[0].body.index_of("Deploy") >= 0, "card confirmation posted")
+  let s = hh.call(proto::OP_CONNECT_STOP, proto::obj([]))
+  ck(s.is_done() && hh.open_conns().length() == 0, "stop closed gateway socket")
+  ck(hh.advance(600000L).length() == 0 && hh.open_conns().length() == 0, "no redial after stop")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}

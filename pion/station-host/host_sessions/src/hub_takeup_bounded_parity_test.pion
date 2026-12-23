@@ -1,3 +1,4 @@
+import "station_sys"
 // Parity tests for `station/test/hub-takeup-bounded.test.ts` on production `host_sessions/src/warm.pion`
 // (`runner_takeup_sessions` wired into `take_up_left_from`):
 // - Bounded lookup across 40 vs 400 unrelated sessions (0 full-table scans, constant vm_steps)
@@ -64,7 +65,8 @@ fn htb_taken_by(rows : Array[Map[String, base_codec::Json]], runners : Map[Strin
   out
 }
 
-test "parity(hub-takeup-bounded): bounded lookup across 40/400 unrelated sessions, colliding keyPart, 64-bit rowid, >64 dirty fallback, and WAL snapshot" {
+test "parity(hub-takeup-bounded): bounded lookup across 40/400 unrelated sessions, colliding keyPart, 64-bit rowid, >64 dirty fallback, and WAL snapshot" (w : World) {
+  station_sys::set_world(w)
   // 1) Bounded lookup across 40 vs 400 unrelated sessions: 0 full-table scans & constant vm_steps.
   let mut steps_40 = -1
   let mut steps_400 = -1

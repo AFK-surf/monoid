@@ -1,0 +1,129 @@
+// Real-SQLite tests of `store::load_moved_hops_bounded`: `moved` read whole once and every chat's walk followed in
+// memory answers each pair key for key as `moved_stations_for`'s recursive walk does (none moved, one hop, many,
+// a station that moved it to itself, cycles, a tail into a cycle, many stations at once), and a table past
+// `MOVED_CACHE_LIMIT` rows answers `None`.
+
+import "effect"
+import "sql"
+import "store"
+
+fn mh_ok[T](res : sql::SqlResult[T]) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("sql error: " + e.message)
+  }
+}
+
+fn mh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("moved_hops_test failed: " + msg)
+  }
+}
+
+fn mh_moved(db : sql::Sql, from : String, session : String, to : String) -> Unit {
+  let _ = mh_ok(db.run_typed(
+    "INSERT OR REPLACE INTO moved (station, session, there_station, thread, there, at) VALUES (?, ?, ?, NULL, NULL, 1)",
+    params=[sql::SqlParam::Text(from), sql::SqlParam::Text(session), sql::SqlParam::Text(to)],
+  ))
+}
+
+/// Every pair `targets` names (and every origin `moved` holds) answered by the hops held as `moved_stations_for`
+/// answers it, key for key.
+fn mh_same(db : sql::Sql, targets : Array[(String, String)], what : String) -> Map[String, String] {
+  let hops = match mh_ok(store::load_moved_hops_bounded(db)) {
+    Some(m) => m
+    None => panic(what + ": within the limit")
+  }
+  let all = targets.copy()
+  let _ = mh_ok(db.query_each("SELECT station, session FROM moved", [], fn(r : sql::SqlRow) -> Bool {
+    all.push((r.col_text(0), r.col_text(1)))
+    true
+  }))
+  let walked = mh_ok(store::moved_stations_for(db, all))
+  for t in all {
+    let k = t.0 + "\u{1}" + t.1
+    mh_must(hops.get(k) == walked.get(k), what + ": the same for " + k + ": " + hops.get(k).unwrap_or("-") + " vs " + walked.get(k).unwrap_or("-"))
+  }
+  // (nothing held of a key no walk ends for)
+  for k in hops.keys() {
+    mh_must(walked.get(k) == hops.get(k), what + ": held only where it ends: " + k)
+  }
+  hops
+}
+
+test "load_moved_hops_bounded answers each pair key for key as moved_stations_for" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-hops")
+  let db = mh_ok(store::open_account_db(s.sh, "moved-hops")).db
+  let empty = mh_same(db, [("ws/a", "s0"), ("ws/b", "s0")], "empty")
+  mh_must(empty.length() == 0, "none moved")
+  mh_moved(db, "ws/a", "one", "ws/b") // A→B
+  mh_moved(db, "ws/a", "two", "ws/b") // A→B→C
+  mh_moved(db, "ws/b", "two", "ws/c")
+  mh_moved(db, "ws/a", "ping", "ws/b") // A→B→A
+  mh_moved(db, "ws/b", "ping", "ws/a")
+  mh_moved(db, "ws/a", "tri", "ws/b") // A→B→C→A
+  mh_moved(db, "ws/b", "tri", "ws/c")
+  mh_moved(db, "ws/c", "tri", "ws/a")
+  mh_moved(db, "ws/a", "self", "ws/a") // A→A
+  mh_moved(db, "ws/x", "tail", "ws/a") // X→A→B→A (a tail into a cycle)
+  mh_moved(db, "ws/a", "tail", "ws/b")
+  mh_moved(db, "ws/b", "tail", "ws/a")
+  mh_moved(db, "ws/a", "long", "ws/b") // A→B→C→D→E
+  mh_moved(db, "ws/b", "long", "ws/c")
+  mh_moved(db, "ws/c", "long", "ws/d")
+  mh_moved(db, "ws/d", "long", "ws/e")
+  mh_moved(db, "other/p", "one", "other/q") // another workspace's, the same session
+  let targets = [
+    ("ws/a", "one"), ("ws/a", "two"), ("ws/b", "two"), ("ws/a", "ping"), ("ws/b", "ping"), ("ws/a", "tri"),
+    ("ws/c", "tri"), ("ws/a", "self"), ("ws/x", "tail"), ("ws/a", "tail"), ("ws/a", "long"), ("ws/c", "long"),
+    ("ws/a", "never"), ("ws/b", "one"), ("other/p", "one"), ("ws/e", "long"),
+  ]
+  let got = mh_same(db, targets, "cases")
+  mh_must(got.get("ws/a\u{1}one") == Some("ws/b"), "one hop")
+  mh_must(got.get("ws/a\u{1}two") == Some("ws/c") && got.get("ws/b\u{1}two") == Some("ws/c"), "two hops, from each")
+  mh_must(got.get("ws/a\u{1}long") == Some("ws/e") && got.get("ws/c\u{1}long") == Some("ws/e"), "four hops")
+  mh_must(got.get("other/p\u{1}one") == Some("other/q"), "another workspace's apart")
+  for k in ["ws/a\u{1}ping", "ws/b\u{1}ping", "ws/a\u{1}tri", "ws/c\u{1}tri", "ws/a\u{1}self", "ws/x\u{1}tail", "ws/a\u{1}tail", "ws/a\u{1}never", "ws/b\u{1}one", "ws/e\u{1}long"] {
+    mh_must(got.get(k).is_none(), "no station for " + k)
+  }
+  // (a move taken back, a cycle broken: the walks answer anew)
+  let _ = mh_ok(db.run_typed("DELETE FROM moved WHERE station = ? AND session = ?", params=[sql::SqlParam::Text("ws/b"), sql::SqlParam::Text("ping")]))
+  let again = mh_same(db, targets, "a cycle broken")
+  mh_must(again.get("ws/a\u{1}ping") == Some("ws/b"), "ends where the cycle was broken")
+  db.close()
+  s.dispose()
+}
+
+test "load_moved_hops_bounded: hundreds of stations' moves, each walk as moved_stations_for; past the limit none" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("moved-hops-many")
+  let db = mh_ok(store::open_account_db(s.sh, "moved-hops-many")).db
+  let targets : Array[(String, String)] = []
+  for i in 0..<300 {
+    let se = "s" + (i % 37).to_string()
+    let a = "ws/st" + (i % 11).to_string()
+    let b = "ws/st" + ((i * 7 + 3) % 11).to_string()
+    mh_moved(db, a, se, b)
+    targets.push((a, se))
+    targets.push((b, se))
+  }
+  let _ = mh_same(db, targets, "many")
+  // (statements: one read of moved, its rows read once)
+  s.ran.clear()
+  let _ = mh_ok(store::load_moved_hops_bounded(db))
+  mh_must(s.ran.length() == 1 && s.ran[0] == store::sql_moved_all_bounded(), "one statement: " + s.ran.length().to_string())
+  let _ = mh_ok(db.run_typed("DELETE FROM moved", params=[]))
+  let _ = mh_ok(db.run_typed(
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?) INSERT INTO moved (station, session, there_station, thread, there, at) SELECT 'ws/a', 'x' || i, 'ws/b', NULL, NULL, 1 FROM n",
+    params=[sql::SqlParam::Int(store::MOVED_CACHE_LIMIT + 1)],
+  ))
+  mh_must(mh_ok(store::load_moved_hops_bounded(db)).is_none(), "past the limit: none held")
+  let _ = mh_ok(db.run_typed("DELETE FROM moved WHERE session = ?", params=[sql::SqlParam::Text("x0")]))
+  match mh_ok(store::load_moved_hops_bounded(db)) {
+    Some(m) => mh_must(m.length() == store::MOVED_CACHE_LIMIT && m.get("ws/a\u{1}x1") == Some("ws/b"), "at the limit: all held")
+    None => panic("at the limit: held")
+  }
+  db.close()
+  s.dispose()
+}

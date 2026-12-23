@@ -254,11 +254,18 @@ fn adopt_refusal_head(j : base_codec::Json) -> Option[LockHeadSaid] {
 }
 
 /// A chain of `ws` that holds, begins at `expected` and ends at `h` (`validWorkspaceEntriesForRoot`).
-fn adopt_valid_entries(ws : String, expected : String, h : LockHeadSaid, es : Array[form::Json], now : Double) -> Bool {
+fn adopt_valid_entries(
+  ws : String,
+  expected : String,
+  h : LockHeadSaid,
+  es : Array[form::Json],
+  now : Double,
+  vc : lock::Crypto = native_lock_crypto(),
+) -> Bool {
   if es.length() == 0 || es.length() != h.seq + 1 || h.genesis != expected {
     return false
   }
-  match verified_workspace_chain(ws, es, now) {
+  match verified_workspace_chain(ws, es, now, c=vc) {
     Some(_) => ()
     None => return false
   }
@@ -301,7 +308,7 @@ fn ClientCore::adopt_cloud_k(self : ClientCore, ws : String, expected : String, 
       Ok(st) => st.disabled
       Err(_) => true
     }
-    if h.genesis != expected || !adopt_valid_entries(ws, expected, h, entries, now) || off {
+    if h.genesis != expected || !adopt_valid_entries(ws, expected, h, entries, now, vc=self.verified_lock_crypto()) || off {
       k(Err(self.adopt_mismatch()))
       return
     }
@@ -778,7 +785,7 @@ fn ClientCore::adopt_commit_k(
       let mut best = cloud_entries
       for i in 0..<probed.length() {
         match probed[i] {
-          AdoptProbe::Head(_, h, Some(es), _) => if es.length() > 0 && adopt_valid_entries(ws, ad.expected, h, es, now) {
+          AdoptProbe::Head(_, h, Some(es), _) => if es.length() > 0 && adopt_valid_entries(ws, ad.expected, h, es, now, vc=self.verified_lock_crypto()) {
             let off = match lock::fold(es, None, c) { Ok(s) => s.disabled; Err(_) => true }
             if off {
               k(Err(self.adopt_conflict()))
@@ -908,7 +915,6 @@ fn ClientCore::adopt_commit_k(
         p.kept_bodies_memo = None
         p.kept_logs_memo = None
         self.clear_reset_genesis(ws)
-        self.lock_writes.delivering.remove(ws)
         self.keep_pinned(ws, ad.expected, agreed)
         self.pair_told(false, true)
         k(Ok(()))

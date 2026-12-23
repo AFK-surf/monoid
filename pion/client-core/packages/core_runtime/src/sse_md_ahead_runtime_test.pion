@@ -1,0 +1,109 @@
+// End-to-end runtime test verifying that SSE `event: thread` entries scheduled by
+// `StationEvents::apply_sse_batch` are drained through real `wake_upkeep`
+// (`pion_core_runtime_on_wake`) into SQLite `md_kept` without calling `md_ahead_step` directly.
+
+import "base_codec"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+import "views"
+import "wire"
+
+test "sse_md_ahead_runtime: wake_upkeep drains SSE thread Markdown into md_kept" {
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-sma-rt")
+  let db = match store::open_account_db(h.sh, "account-sma-rt") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic("sse_md_ahead_runtime: open db: " + e.message)
+  }
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  let st = IT_WS1 + "/" + IT_ST1
+  let remote = rh_station()
+  let core = sess.core
+  core.attach_station_transport(st, remote.transport(), workspace=IT_WS1)
+  sess.live_sync_enabled = true
+  core.note_station_link(st, sync::ConnectionState::Connected)
+  let _ = core.membership.bind_station(IT_WS1, st)
+  let _ = store::ensure_md_kept_counted(db)
+  rgn_settle(h, sess)
+
+  let ev = match core.station_events(st) {
+    Some(e) => e
+    None => panic("sse_md_ahead_runtime: missing station events")
+  }
+  let tjson = base_codec::json_obj([
+    ("id", base_codec::json_int(77)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str("77.0")),
+    ("title", base_codec::json_str("Wake Upkeep Thread")),
+    ("home", base_codec::json_str("parent-77")),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(1)),
+    ("archived", base_codec::json_bool(false)),
+  ])
+  dc_must(
+    db.run(
+      "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES (?, 77, 1, 1, 0, 1, 1000, 1000, ?)",
+      params=[base_codec::json_str(st), base_codec::json_str(base_codec::json_stringify(tjson))],
+    ) is sql::SqlResult::Ok(_),
+    "seed eligible thread 77",
+  )
+
+  let body = "## Upkeep Preparse\n\n- **done** via `wake_upkeep`\n"
+  let key = store::md_key(body)
+  let payload = base_codec::json_obj([
+    ("id", base_codec::json_int(77)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("n", base_codec::json_int(2)),
+        ("thread", base_codec::json_int(77)),
+        ("ts", base_codec::json_str("77.2")),
+        ("kind", base_codec::json_str("message")),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str("parent-77")),
+        ("text", base_codec::json_str(body)),
+        ("at", base_codec::json_int64(1002L)),
+      ]),
+    ])),
+  ])
+  dc_must(
+    ev.apply_sse_batch([wire::Event::{ id: Some("wk.1"), name: "thread", data: base_codec::json_stringify(payload) }]) is sql::SqlResult::Ok(_),
+    "apply SSE thread event",
+  )
+  dc_must(core.md_ahead_has_work(), "SSE thread event queued work for wake_upkeep")
+  let before_rows = match db.all("SELECT COUNT(*) FROM md_kept WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("sse_md_ahead_runtime: query before: " + e.message)
+  }
+  dc_must(before_rows.length() == 1 && sql::col_int(before_rows[0], 0) == 0, "md_kept empty before wake_upkeep")
+
+  pion_rt_test_set_mono_us(1_000_000L)
+  let mut turns = 0
+  while core.md_ahead_has_work() && turns < 16 {
+    let _ = pion_core_runtime_on_wake()
+    turns += 1
+  }
+  dc_must(!core.md_ahead_has_work(), "wake_upkeep drained SSE md_ahead work within " + turns.to_string() + " turns")
+  dc_must(core.md_store_for(st).trees().has(body), "in-memory AST cache populated by wake_upkeep")
+  dc_must(db.flush_soon() is sql::SqlResult::Ok(_), "flush_soon committed md_kept write")
+
+  let expected_json = base_codec::json_stringify(views::parse_md_ast(body))
+  let after_rows = match db.all("SELECT json FROM md_kept WHERE station = ? AND key = ?", params=[base_codec::json_str(st), base_codec::json_str(key)]) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("sse_md_ahead_runtime: query after: " + e.message)
+  }
+  dc_must(after_rows.length() == 1, "md_kept row written via wake_upkeep, got " + after_rows.length().to_string())
+  dc_must(sql::col_text(after_rows[0], 0) == expected_json, "stored md_kept AST matches parse_md_ast")
+
+  pion_rt_test_set_mono_us(0L)
+  stop_runtime_session(sess)
+  set_current_session(None)
+  sqlite.dispose()
+}

@@ -12,6 +12,7 @@ import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn urs_mk_dir(tag : String) -> String {
   let dir = station_sys::tmpdir() + "/usage-remote-ready-" + tag + "-" + station_sys::random_hex(6).unwrap_or("000000")
@@ -23,7 +24,8 @@ fn urs_rm_dir(dir : String) -> Unit {
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
-test "parity(usage-remote-summary-ready): incomplete remote summary omitted during handover without mutating progress" {
+test "parity(usage-remote-summary-ready): incomplete remote summary omitted during handover without mutating progress" (w : World) {
+  host_shim::set_world(w)
   let dir = urs_mk_dir("handover")
   let db_path = dir + "/stillfail.db"
   let db = ucp_open(db_path)
@@ -62,7 +64,8 @@ test "parity(usage-remote-summary-ready): incomplete remote summary omitted duri
   urs_rm_dir(dir)
 }
 
-test "parity(usage-remote-summary-ready): closed reader rejects handover waiters and post-close calls; dropped lookup fails consistently" {
+test "parity(usage-remote-summary-ready): closed reader rejects handover waiters and post-close calls; dropped lookup fails consistently" (w : World) {
+  host_shim::set_world(w)
   let dir = urs_mk_dir("closed-and-dropped")
   let db_path = dir + "/stillfail.db"
   let db = ucp_open(db_path)

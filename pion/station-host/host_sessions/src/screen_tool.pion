@@ -45,9 +45,20 @@ fn screen_link(pages : Option[base_codec::Json], id : String) -> Option[String] 
   }
 }
 
-fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String) -> base_codec::Json {
+fn screen_pages_json(data : String, ws : Option[String], now_secs : Double) -> Option[base_codec::Json] {
+  match screen_pages_for_workspace(data, ws, now_secs) {
+    Some((origin, workspace, station)) => Some(base_codec::json_obj([
+      ("origin", base_codec::json_str(origin)),
+      ("workspace", base_codec::json_str(workspace)),
+      ("station", base_codec::json_str(station)),
+    ]))
+    None => None
+  }
+}
+
+fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data : String, id : String, ws~ : Option[String] = None) -> base_codec::Json {
   if id != "" && !ids.contains(id) { return text_result("no screen "+id+" on this station (it has: "+ids.join(", ")+")",true) }
-  let pages = comma_pages_of(data, None, host_shim::wall_ms().to_double() / 1000.0)
+  let pages = screen_pages_json(data, ws, host_shim::wall_ms().to_double() / 1000.0)
   let shown : Array[base_codec::Json] = []
   for screen in screens {
     let key = field(screen,"id")
@@ -67,7 +78,7 @@ fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data
   return text_result(listing+"\n\n"+how,false)
 }
 
-fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connects : host_connects::ConnectsHandle, data : String, args : base_codec::Json) -> base_codec::Json {
+fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connects : host_connects::ConnectsHandle, data : String, args : base_codec::Json, stop : host_runtime::CancelToken) -> base_codec::Json {
   let action = field(args,"action").trim()
   let id = field(args,"id").trim()
   let caller = browser_screen_session(db,session)
@@ -82,15 +93,20 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
   let screens = [views.screen("desktop","desktop",station_sys::hostname())]
   if id != "desktop" {
     for simulator in connects.simulator_listing(w,host_runtime::CancelToken::new()) { screens.push(simulator.shape(views)) }
+    connects.android_look(w,stop)
     for android in connects.android_listing() { screens.push(android) }
     match session_live_browser_screens(connects,visible) {
       Ok(tabs) => { for tab in tabs { screens.push(tab.shape(views)) } }
       Err(e) => if id != "" { return text_result(e,true) }
     }
   }
+  let caller_ws : Option[String] = match caller {
+    Some(Str(w)) => Some(w)
+    _ => None
+  }
   let ids : Array[String] = []
   for screen in screens { ids.push(field(screen,"id")) }
-  if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id) }
+  if action == "" || action == "list" { return screen_tool_list(screens,ids,data,id,ws=caller_ws) }
   if id == "" { return text_result(action+" needs id, the screen",true) }
   if !ids.contains(id) { return text_result("This screen is no longer on this station",true) }
   if !["take_control","disconnect","watch_only","disconnect_all"].contains(action) {
@@ -121,13 +137,13 @@ struct ScreenToolJob {
   done : host_http::Pending
 }
 
-fn ScreenToolJob::run(self : ScreenToolJob, w : World) -> Unit {
+fn ScreenToolJob::run(self : ScreenToolJob, w : World, stop : host_runtime::CancelToken) -> Unit {
   let db = match sql_db::Db::attach(self.data+"/stillfail.db") {
     Ok(db) => db
     Err(_) => { answer(self.rid,Err("the station's screen store did not answer"),self.done); return }
   }
   let args = match base_codec::json_parse(self.args) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
-  let result = handle_live_screen_tool(w,db,self.session,self.connects,self.data,args)
+  let result = handle_live_screen_tool(w,db,self.session,self.connects,self.data,args,stop)
   db.close()
   let id = match base_codec::json_parse(self.rid) { Ok(id) => id; Err(_) => base_codec::json_null() }
   let _ = self.done.send(reply(200,RpcResult::{jsonrpc:"2.0",id,result}.to_json()))

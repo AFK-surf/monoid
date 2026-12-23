@@ -96,7 +96,7 @@ pub fn MemoryProgram::ask(self : MemoryProgram, w : World, op : String, args : A
   for kv in args { fields.push(kv) }
   match proc::child_write_stdin_str(w, c, base_codec::json_stringify(base_codec::json_obj(fields)) + "\n") {
     Ok(_) => ()
-    Err(e) => { self.close(w); return Err("the memory's program ended: " + e) }
+    Err(e) => { self.close(w); return Err("the memory's program ended: " + e.to_string()) }
   }
   self.used = clock_now_ms(w)
   let until = self.used + ANSWER_MS

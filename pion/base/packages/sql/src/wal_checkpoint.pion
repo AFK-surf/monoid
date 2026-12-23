@@ -1,0 +1,51 @@
+import "base_codec"
+
+/// PASSIVE may leave frames behind even when SQLite reports no busy lock.
+pub enum WalCheckpoint {
+  Complete(Int64)
+  NonWal
+  Partial(Int64, Int64)
+  Busy(Int64, Int64)
+  Invalid
+}
+
+// SQLite reports signed C ints. The ordinary column readers also truncate floats.
+fn SqlRow::checkpoint_int(self : SqlRow, i : Int) -> Option[Int64] {
+  match self.cols {
+    Some(c) => {
+      if self.kind(c, i) != COL_INTEGER { return None }
+      let v = self.col_int64(i)
+      if v >= -1L && v <= 2147483647L { Some(v) } else { None }
+    }
+    None => match self.json[i] {
+      base_codec::Json::Num(n, repr) if n >= -1.0 && n <= 2147483647.0 => {
+        let v = n.to_int64()
+        if v.to_double() == n && (repr == "" || repr == v.to_string()) { Some(v) } else { None }
+      }
+      _ => None
+    }
+  }
+}
+
+pub fn SqlRow::wal_checkpoint(self : SqlRow) -> WalCheckpoint {
+  if self.col_count() != 3 { return WalCheckpoint::Invalid }
+  match (self.checkpoint_int(0), self.checkpoint_int(1), self.checkpoint_int(2)) {
+    (Some(1L), Some(log), Some(done)) => WalCheckpoint::Busy(log, done)
+    (Some(0L), Some(log), Some(done)) if log == -1L && done == -1L => WalCheckpoint::NonWal
+    (Some(0L), Some(log), Some(done)) if done >= 0L && done <= log =>
+    if done == log { WalCheckpoint::Complete(log) } else { WalCheckpoint::Partial(log, done) }
+    _ => WalCheckpoint::Invalid
+  }
+}
+
+/// Read exactly one checkpoint result without discarding the driver's statement cache.
+pub fn Sql::wal_checkpoint(self : Sql, pragma : String) -> WalCheckpoint {
+  let mut answer : Option[WalCheckpoint] = None
+  match self.query_each(pragma, [], fn(row : SqlRow) -> Bool {
+    answer = Some(if answer.is_none() { row.wal_checkpoint() } else { WalCheckpoint::Invalid })
+    true
+  }) {
+    SqlResult::Ok(_) => answer.unwrap_or(WalCheckpoint::Invalid)
+    SqlResult::Err(_) => WalCheckpoint::Invalid
+  }
+}

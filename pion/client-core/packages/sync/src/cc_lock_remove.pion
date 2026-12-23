@@ -368,7 +368,8 @@ fn ClientCore::personal_take_off_each(
     self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
     return
   }
-  let lf = self.lock_fence(ws, fence.sub)
+  // (asked by the person, as `lock.removeDevice` is: a write the cloud limited is sent again within its deadline)
+  let lf = self.lock_fence(ws, fence.sub, by_hand=true)
   // (looked at again as it is signed, its turn come, and as it is signed again after a conflict: one their own lock
   // lets in again meanwhile, or no longer theirs here, skipped as above)
   let body_of = fn(st : lock::LockState) -> Result[form::Json, protocol::CoreError] {

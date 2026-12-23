@@ -41,7 +41,8 @@ fn elev_parity_rm(path : String) -> Unit {
   let _ = station_sys::rmdir(path)
 }
 
-test "domain(elevation): monoid data-dir task inference without windows.json and script invariants" {
+test "domain(elevation): monoid data-dir task inference without windows.json and script invariants" (w : World) {
+  station_sys::set_world(w)
   let cases : Array[(String, Option[String], String)] = [
     (".monoid", None, "monoid station"),
     (".MONOID", None, "monoid station"),
@@ -78,7 +79,8 @@ test "domain(elevation): monoid data-dir task inference without windows.json and
   }
 }
 
-test "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart" {
+test "domain(elevation): UAC exit codes (4 declined, -1 unanswered, 5 error, 0 applying/timeout/restarting) and already-elevated no-restart" (w : World) {
+  station_sys::set_world(w)
   let base = elev_parity_dir("flow")
   let (data, app) = elev_parity_install(base, "", None)
 

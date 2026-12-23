@@ -1,6 +1,8 @@
 import "host_runtime"
 import "net"
 import "proc"
+import "station_ops"
+import "station_sys"
 
 pub let ADB_CMD_STLS : Int = 0x534c5453 // "STLS"
 pub let ADB_AUTH_TOKEN : Int = 1
@@ -8,28 +10,44 @@ pub let ADB_AUTH_SIGNATURE : Int = 2
 pub let ADB_AUTH_RSAPUBLICKEY : Int = 3
 pub let ADB_STLS_VERSION : Int = 0x01000000
 
+fn device_env_get(w : World, name : String) -> Option[String] {
+  if station_sys::os_name() == "win32" { station_sys::env_get(name) } else { env_get(w, name) }
+}
+
 fn find_openssl_bin(w : World) -> Option[String] {
-  match env_get(w, "PATH") {
+  let os = station_sys::os_name()
+  let path = device_env_get(w, "PATH")
+  find_openssl_bin_for(os, path, path_is_file)
+}
+
+fn find_openssl_bin_for(os : String, path_env : Option[String], is_file : (String) -> Bool) -> Option[String] {
+  if os == "win32" {
+    let path = match path_env { Some(p) => p; None => return None }
+    let env : Map[String, String] = Map::new()
+    env.set("PATH", path)
+    return station_ops::win_find_command_with("openssl", env, is_file)
+  }
+  match path_env {
     Some(path_env) => {
       for dir in path_env.split(":") {
         let d = dir.trim()
         if d != "" {
           let cand = d + "/openssl"
-          if path_is_file(cand) { return Some(cand) }
+          if is_file(cand) { return Some(cand) }
         }
       }
     }
     None => ()
   }
   for fixed in ["/usr/bin/openssl", "/opt/homebrew/bin/openssl", "/usr/local/bin/openssl"] {
-    if path_is_file(fixed) { return Some(fixed) }
+    if is_file(fixed) { return Some(fixed) }
   }
   None
 }
 
-fn push_unique_file(out : Array[String], path : String) -> Unit {
+fn push_unique_file(out : Array[String], path : String, is_file : (String) -> Bool) -> Unit {
   let p = path.trim()
-  if p == "" || !path_is_file(p) { return }
+  if p == "" || !is_file(p) { return }
   for existing in out {
     if existing == p { return }
   }
@@ -37,30 +55,32 @@ fn push_unique_file(out : Array[String], path : String) -> Unit {
 }
 
 pub fn find_adb_private_keys(w : World) -> Array[String] {
+  find_adb_private_keys_for(
+    station_sys::os_name(), device_env_get(w, "STILLFAIL_ADB_KEY"), device_env_get(w, "ANDROID_USER_HOME"),
+    station_sys::env_homedir(), device_env_get(w, "ADB_VENDOR_KEYS"), path_is_file,
+  )
+}
+
+fn find_adb_private_keys_for(
+  os : String,
+  stillfail_key : Option[String],
+  android_user_home : Option[String],
+  homedir : String,
+  vendor_keys : Option[String],
+  is_file : (String) -> Bool,
+) -> Array[String] {
   let out : Array[String] = []
-  match env_get(w, "STILLFAIL_ADB_KEY") {
-    Some(p) => push_unique_file(out, p)
-    None => ()
-  }
-  match env_get(w, "ANDROID_USER_HOME") {
-    Some(h) if h.trim() != "" => push_unique_file(out, h.trim() + "/adbkey")
-    _ => ()
-  }
-  match env_get(w, "HOME") {
-    Some(h) if h.trim() != "" => push_unique_file(out, h.trim() + "/.android/adbkey")
-    _ => ()
-  }
-  match env_get(w, "ADB_VENDOR_KEYS") {
-    Some(vk) => {
-      for part in vk.split(":") {
-        let p = part.trim()
-        if p != "" {
-          push_unique_file(out, p)
-          push_unique_file(out, p + "/adbkey")
-        }
-      }
-    }
-    None => ()
+  if let Some(p) = stillfail_key { push_unique_file(out, p, is_file) }
+  let android = android_user_home.unwrap_or("").trim()
+  if android != "" { push_unique_file(out, android + "/adbkey", is_file) }
+  let h = homedir.trim()
+  if h != "" { push_unique_file(out, h + "/.android/adbkey", is_file) }
+  let windows = adb_windows(os)
+  for part in vendor_keys.unwrap_or("").split(if windows { ";" } else { ":" }) {
+    let p = adb_path_entry(part, windows)
+    if p == "" { continue }
+    push_unique_file(out, p, is_file)
+    push_unique_file(out, p + "/adbkey", is_file)
   }
   out
 }
@@ -92,7 +112,7 @@ pub fn sign_adb_auth_token(
       let _ = proc::child_kill_tree(w, child)
       let _ = proc::child_wait(w, child)
       proc::child_close(w, child)
-      return Err(e)
+      return Err(e.to_string())
     }
   }
   proc::child_close_stdin(w, child)
@@ -241,7 +261,7 @@ fn run_adb_stls_fallback(
   let opts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_set, clear_env: false }
   let srv_child = match proc::child_spawn(w, move srv_argv, opts) {
     Ok(c) => c
-    Err(e) => { cleanup_private_adb_dir(priv_dir, sock_path); return Err(e) }
+    Err(e) => { cleanup_private_adb_dir(priv_dir, sock_path); return Err(e.to_string()) }
   }
   proc::child_close_stdin(w, srv_child)
   let srv_pid = srv_child.pid

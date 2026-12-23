@@ -11,6 +11,9 @@ import "station_common"
 // cancelled, the newest `login`) with the answers they wait for, and the sign-in as the sessions actor says it. The
 // sign-ins themselves are host_sessions' (pool_logins.pion).
 
+pub let POOL_LOGIN_SLOTS : Int = 4
+pub let POOL_LOGIN_DIRECTIVES_MOST : Int = 8
+pub let POOL_LOGIN_STATE_MOST : Int = 16
 pub let POOL_LOGIN_KEPT_MS : Int64 = 600000L
 pub let POOL_LOGIN_CODE_MOST : Int = 2048
 pub let POOL_NOT_POOL : String = "machine is not a pool host"
@@ -21,13 +24,16 @@ pub let POOL_LOGINS_FILE : String = "pool-logins.json"
 let POOL_LOGIN_URL_MOST : Int = 4096
 // The most config puts waiting for the sessions actor: one more is refused before it is taken.
 let POOL_LOGIN_ASKED_MOST : Int = 64
-// The room a put's answer keeps for its login within the state's budget (a snapshot is far less: a link of 4096 at most).
-pub let POOL_LOGIN_ROOM : Int = 6144
+// The room a put's answer keeps for its logins within the state's budget (up to 4 active with 4096-byte URLs + ended).
+pub let POOL_LOGIN_ROOM : Int = 32768
 
 // Every reason a snapshot ever says (pool-login.ts `POOL_LOGIN_WORDS`): never what a command printed.
 pub let POOL_WORD_TIMED_OUT : String = "sign-in timed out"
 pub let POOL_WORD_INVALID_CODE : String = "invalid verification code"
 pub let POOL_WORD_SAVE_FAILED : String = "could not save profile"
+pub let POOL_WORD_ACCOUNT_ON_HOLD : String = "account is on hold"
+pub let POOL_WORD_ACCESS_DENIED : String = "access denied by provider"
+pub let POOL_WORD_CLI_MISSING : String = "runtime CLI is not installed on this station"
 pub let POOL_WORD_FAILED : String = "sign-in failed"
 pub let POOL_WORD_REPLACED : String = "sign-in was replaced on this station"
 pub let POOL_WORD_GONE : String = "sign-in is no longer on this station"
@@ -36,19 +42,325 @@ pub let POOL_WORD_NOT_STARTED : String = "sign-in could not start"
 // A snapshot's `error`, normalized to the fixed `POOL_WORD_*` / `POOL_NOT_POOL` set alone (pool-login.ts `poolLoginWord`).
 pub fn pool_login_word(v : Option[String], fallback~ : String = POOL_WORD_FAILED) -> Option[String] {
   let s = match v { Some(x) if x != "" => x; _ => return None }
-  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
+  if s == POOL_WORD_TIMED_OUT || s == POOL_WORD_INVALID_CODE || s == POOL_WORD_SAVE_FAILED || s == POOL_WORD_ACCOUNT_ON_HOLD || s == POOL_WORD_ACCESS_DENIED || s == POOL_WORD_CLI_MISSING || s == POOL_WORD_FAILED || s == POOL_WORD_REPLACED || s == POOL_WORD_GONE || s == POOL_WORD_NOT_STARTED || s == POOL_NOT_POOL {
     Some(s)
   } else {
     Some(fallback)
   }
 }
 
+fn pl_is_word_char(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95
+}
+
+fn pl_has_token(haystack : String, needle : String) -> Bool {
+  let nlen = needle.length()
+  let hlen = haystack.length()
+  if nlen == 0 || nlen > hlen { return false }
+  let mut from = 0
+  while from <= hlen - nlen {
+    let rest = haystack.slice(from, hlen)
+    let rel = rest.index_of(needle)
+    if rel < 0 { return false }
+    let at = from + rel
+    let before_ok = at == 0 || !pl_is_word_char(haystack.code_unit_at(at - 1))
+    let after_ok = at + nlen == hlen || !pl_is_word_char(haystack.code_unit_at(at + nlen))
+    if before_ok && after_ok { return true }
+    from = at + 1
+  }
+  false
+}
+
+// Classifies a structured OAuth loopback callback error into a fixed `POOL_WORD_*` entry (pool-login.ts `callbackErrorWord`).
+pub fn pool_callback_error_word(refused : Option[String]) -> Option[String] {
+  let raw = match refused { Some(x) if x != "" => x; _ => return None }
+  let lower = station_common::ascii_lower(raw)
+  if pl_has_token(lower, "account_on_hold") || pl_has_token(lower, "account on hold") || pl_has_token(lower, "account is on hold") {
+    return Some(POOL_WORD_ACCOUNT_ON_HOLD)
+  }
+  let sep = lower.index_of(": ")
+  let code = (if sep >= 0 { lower.slice(0, sep) } else { lower }).trim()
+  if code == "access_denied" { return Some(POOL_WORD_ACCESS_DENIED) }
+  None
+}
+
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
-pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
+pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "vibe" || r == "copilot" }
+
+/// Strict IPv4 or IPv6 literal check (pool-login.ts `isPoolIpLiteral`): rejects whitespace, brackets, zone IDs,
+/// CIDR, ports, and shell metacharacters.
+pub fn pool_is_ip_literal(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 45 { return false }
+  if s.contains(":") { return pl_is_ipv6(s) }
+  pl_is_ipv4(s)
+}
+
+/// Validates an IANA timezone identifier (`^[A-Za-z0-9_+./-]{1,64}$`, no control chars or whitespace).
+pub fn pool_is_timezone(s : String) -> Bool {
+  let n = s.length()
+  if n < 1 || n > 64 { return false }
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 43 || c == 46 || c == 47 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+/// Validates a BCP-47 language tag (`^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$`, max 32 chars, e.g. `en-US`, `vi-VN`).
+pub fn pool_is_lang(s : String) -> Bool {
+  let n = s.length()
+  if n < 2 || n > 32 { return false }
+  let parts = s.split("-")
+  if parts.length() < 1 { return false }
+  let first = parts[0]
+  if first.length() < 2 || first.length() > 3 { return false }
+  for i in 0..<first.length() {
+    let c = first.code_unit_at(i)
+    let alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    if !alpha { return false }
+  }
+  for idx in 1..<parts.length() {
+    let seg = parts[idx]
+    if seg.length() < 2 || seg.length() > 8 { return false }
+    for i in 0..<seg.length() {
+      let c = seg.code_unit_at(i)
+      let alnum = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+      if !alnum { return false }
+    }
+  }
+  true
+}
+
+fn pl_is_ipv4(s : String) -> Bool {
+  let parts = s.split(".")
+  if parts.length() != 4 { return false }
+  for p in parts {
+    let len = p.length()
+    if len == 0 || len > 3 { return false }
+    if len > 1 && p.code_unit_at(0) == 48 { return false }
+    let mut octet = 0
+    for i in 0..<len {
+      let c = p.code_unit_at(i)
+      if c < 48 || c > 57 { return false }
+      octet = octet * 10 + (c - 48)
+    }
+    if octet > 255 { return false }
+  }
+  true
+}
+
+fn pl_is_hex_group(s : String) -> Bool {
+  let len = s.length()
+  if len == 0 || len > 4 { return false }
+  for i in 0..<len {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn pl_is_ipv6(s : String) -> Bool {
+  // Reject leading/trailing single colon (like ":1" or "1:") and triple colons ":::".
+  if s.contains(":::") { return false }
+  let dbl = s.index_of("::")
+  if dbl >= 0 {
+    let rest = s.slice(dbl + 2, s.length())
+    if rest.contains("::") { return false }
+    let left_s = s.slice(0, dbl)
+    let right_s = rest
+    let left = if left_s == "" { [] } else { left_s.split(":") }
+    let right = if right_s == "" { [] } else { right_s.split(":") }
+    let mut groups = 0
+    for g in left {
+      if !pl_is_hex_group(g) { return false }
+      groups += 1
+    }
+    for i in 0..<right.length() {
+      let g = right[i]
+      if i == right.length() - 1 && g.contains(".") {
+        if !pl_is_ipv4(g) { return false }
+        groups += 2
+      } else {
+        if !pl_is_hex_group(g) { return false }
+        groups += 1
+      }
+    }
+    return groups < 8
+  }
+  let parts = s.split(":")
+  let mut groups = 0
+  for i in 0..<parts.length() {
+    let g = parts[i]
+    if i == parts.length() - 1 && g.contains(".") {
+      if !pl_is_ipv4(g) { return false }
+      groups += 2
+    } else {
+      if !pl_is_hex_group(g) { return false }
+      groups += 1
+    }
+  }
+  groups == 8
+}
+
+let POOL_PROXY_URL_MOST : Int = 2048
+
+fn pl_parse_hex_u16(s : String) -> Option[Int] {
+  let len = s.length()
+  if len == 0 || len > 4 { return None }
+  let mut acc = 0
+  for i in 0..<len {
+    let c = s.code_unit_at(i)
+    let d = if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { return None }
+    acc = acc * 16 + d
+  }
+  Some(acc)
+}
+
+fn pl_parse_ipv6_groups(s : String) -> Option[Array[Int]] {
+  if !pl_is_ipv6(s) { return None }
+  let dbl = s.index_of("::")
+  let left_vals : Array[Int] = []
+  let right_vals : Array[Int] = []
+  let push_part = fn(part : String, dst : Array[Int], is_last : Bool) -> Bool {
+    if is_last && part.contains(".") {
+      let octs = part.split(".")
+      if octs.length() != 4 { return false }
+      let nums : Array[Int] = []
+      for o in octs {
+        let mut n = 0
+        for i in 0..<o.length() { n = n * 10 + (o.code_unit_at(i) - 48) }
+        nums.push(n)
+      }
+      dst.push(nums[0] * 256 + nums[1])
+      dst.push(nums[2] * 256 + nums[3])
+      return true
+    }
+    match pl_parse_hex_u16(part) { Some(v) => { dst.push(v); true }; None => false }
+  }
+  if dbl >= 0 {
+    let ls = s.slice(0, dbl)
+    let rs = s.slice(dbl + 2, s.length())
+    if ls != "" {
+      let lp = ls.split(":")
+      for i in 0..<lp.length() { if !push_part(lp[i], left_vals, false) { return None } }
+    }
+    if rs != "" {
+      let rp = rs.split(":")
+      for i in 0..<rp.length() { if !push_part(rp[i], right_vals, i == rp.length() - 1) { return None } }
+    }
+    let zeros = 8 - left_vals.length() - right_vals.length()
+    if zeros < 1 { return None }
+    let out : Array[Int] = []
+    for v in left_vals { out.push(v) }
+    for _ in 0..<zeros { out.push(0) }
+    for v in right_vals { out.push(v) }
+    return Some(out)
+  }
+  let parts = s.split(":")
+  for i in 0..<parts.length() { if !push_part(parts[i], left_vals, i == parts.length() - 1) { return None } }
+  if left_vals.length() != 8 { return None }
+  Some(left_vals)
+}
+
+fn pl_is_private_or_loopback_ip(ip : String) -> Bool {
+  if !ip.contains(":") {
+    if !pl_is_ipv4(ip) { return false }
+    let parts = ip.split(".")
+    let mut a = 0
+    for i in 0..<parts[0].length() { a = a * 10 + (parts[0].code_unit_at(i) - 48) }
+    let mut b = 0
+    for i in 0..<parts[1].length() { b = b * 10 + (parts[1].code_unit_at(i) - 48) }
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 100 && b >= 64 && b <= 127)
+  }
+  match pl_parse_ipv6_groups(ip) {
+    Some(g) => {
+      let is_loopback = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1
+      let is_ula = (g[0] & 0xfe00) == 0xfc00 // fc00::/7 (0xfc00..0xfdff)
+      let is_link_local = (g[0] & 0xffc0) == 0xfe80 // fe80::/10 (0xfe80..0xfebf)
+      is_loopback || is_ula || is_link_local
+    }
+    None => false
+  }
+}
+
+/// Validates an explicit upstream HTTP CONNECT proxy URL (pool-login.ts `isPoolProxyUrl`):
+/// only `http://`, loopback or private IPv4/IPv6 literal host (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12,
+/// 192.168.0.0/16, 100.64.0.0/10, ::1, fc00::/7, fe80::/10), explicit valid port 1..65535, no path/query/hash.
+pub fn pool_is_proxy_url(s : String) -> Bool {
+  let n = s.length()
+  if n < 10 || n > POOL_PROXY_URL_MOST || !s.starts_with("http://") { return false }
+  for i in 0..<n {
+    let c = s.code_unit_at(i)
+    if c <= 32 || c == 127 { return false }
+  }
+  let rest = s.slice(7, n)
+  if rest.contains("?") || rest.contains("#") || rest.contains("\\") { return false }
+  let slash = rest.index_of("/")
+  let authority = if slash >= 0 {
+    if slash != rest.length() - 1 { return false }
+    rest.slice(0, slash)
+  } else {
+    rest
+  }
+  if authority == "" { return false }
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  let mut host = ""
+  let mut port_str = ""
+  if host_port.starts_with("[") {
+    let close = host_port.index_of("]")
+    if close < 2 || close + 1 >= host_port.length() || host_port.code_unit_at(close + 1) != 58 { return false }
+    host = host_port.slice(1, close)
+    port_str = host_port.slice(close + 2, host_port.length())
+  } else {
+    let colon = host_port.index_of(":")
+    if colon <= 0 { return false }
+    let tail = host_port.slice(colon + 1, host_port.length())
+    if tail.contains(":") { return false }
+    host = host_port.slice(0, colon)
+    port_str = tail
+  }
+  let plen = port_str.length()
+  if plen < 1 || plen > 5 || port_str.code_unit_at(0) == 48 { return false }
+  let mut port = 0
+  for i in 0..<plen {
+    let c = port_str.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+    port = port * 10 + (c - 48)
+  }
+  if port < 1 || port > 65535 { return false }
+  pl_is_private_or_loopback_ip(host)
+}
+
+/// Redacts credentials from a proxy URL for safe logging (prints only `host:port` or `[redacted]`).
+pub fn pool_redact_proxy_url(s : String) -> String {
+  let scheme_end = s.index_of("://")
+  if scheme_end < 1 { return "[redacted]" }
+  let rest = s.slice(scheme_end + 3, s.length())
+  let mut end = rest.length()
+  for i in 0..<rest.length() {
+    let c = rest.code_unit_at(i)
+    if c == 47 || c == 63 || c == 35 { end = i; break }
+  }
+  let authority = rest.slice(0, end)
+  if authority == "" { return "[redacted]" }
+  let mut at = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 { at = i }
+  }
+  let host_port = if at >= 0 { authority.slice(at + 1, authority.length()) } else { authority }
+  if host_port == "" { "[redacted]" } else { host_port }
+}
 
 // A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
 // account of `runtime`, or `profile_id` signed in again ("" for none; its `runtime` checked against the profile's where
-// both are given), with a code to apply at once.
+// both are given), with a code to apply at once, and optional egress proxy URL or transparent egress IP/DNS.
 pub struct PoolLoginAsk {
   pub id : String
   pub action : String
@@ -57,6 +369,12 @@ pub struct PoolLoginAsk {
   pub enterprise : Bool
   pub code : Option[String]
   pub code_seq : Option[Int64]
+  pub egress_source_ip : Option[String]
+  pub egress_dns : Option[String]
+  pub egress_proxy_url : Option[String]
+  pub egress_timezone : Option[String]
+  pub egress_lang : Option[String]
+  pub egress_expected_ip : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -106,7 +424,7 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
   let rt_j = pl_get(o, "runtime")
   let pf_j = pl_get(o, "profile_id")
   if (rt_j is Null) && (pf_j is Null) { return Err(what + ": give runtime (a new account) or profile_id (one signed in again)") }
-  let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, copilot") }
+  let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, vibe, copilot") }
   let profile_id = match pf_j { Null => ""; Str(p) if pl_is_id(p, true) => p; _ => return Err(what + ": profile_id must be a profile id") }
   let enterprise = match pl_get(o, "enterprise") {
     Null => false
@@ -124,13 +442,49 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
       Some(c)
     }
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq })
+  let egress_source_ip = match pl_get(o, "egress_source_ip") {
+    Null => None
+    Str(ip) if pool_is_ip_literal(ip) => Some(ip)
+    _ => return Err(what + ": egress_source_ip must be a valid IPv4 or IPv6 literal")
+  }
+  let egress_dns = match pl_get(o, "egress_dns") {
+    Null => None
+    Str(dns) if pool_is_ip_literal(dns) => {
+      match egress_source_ip {
+        None => return Err(what + ": egress_dns requires egress_source_ip")
+        Some(src_ip) if src_ip.contains(":") != dns.contains(":") => return Err(what + ": egress_source_ip and egress_dns must use the same IP family")
+        Some(_) => Some(dns)
+      }
+    }
+    _ => return Err(what + ": egress_dns must be a valid IPv4 or IPv6 literal")
+  }
+  let egress_proxy_url = match pl_get(o, "egress_proxy_url") {
+    Null => None
+    Str(u) if pool_is_proxy_url(u) => Some(u)
+    _ => return Err(what + ": egress_proxy_url must be a valid private/loopback http:// proxy URL with port")
+  }
+  let egress_timezone = match pl_get(o, "egress_timezone") {
+    Null => None
+    Str(tz) if pool_is_timezone(tz) => Some(tz)
+    _ => return Err(what + ": egress_timezone must be a valid IANA timezone identifier")
+  }
+  let egress_lang = match pl_get(o, "egress_lang") {
+    Null => None
+    Str(lg) if pool_is_lang(lg) => Some(lg)
+    _ => return Err(what + ": egress_lang must be a valid BCP-47 language tag")
+  }
+  let egress_expected_ip = match pl_get(o, "egress_expected_ip") {
+    Null => None
+    Str(ip) if pool_is_ip_literal(ip) => Some(ip)
+    _ => return Err(what + ": egress_expected_ip must be a valid IPv4 or IPv6 literal")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -148,10 +502,10 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip"], "login")?
   match pl_get(v, "action") {
     Str("cancel") => match pl_get(v, "id") {
-      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None })
+      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None })
       _ => Err("login: id must be an id of at most 128 characters")
     }
     Str("run") => pl_start_of(v, "login", true)
@@ -167,15 +521,22 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   if a.enterprise { f.push(("enterprise", base_codec::json_bool(true))) }
   match a.code_seq { Some(n) => f.push(("code_seq", base_codec::json_int64(n))); None => () }
   match a.code { Some(c) => f.push(("code", base_codec::json_str(c))); None => () }
+  match a.egress_source_ip { Some(ip) => f.push(("egress_source_ip", base_codec::json_str(ip))); None => () }
+  match a.egress_dns { Some(dns) => f.push(("egress_dns", base_codec::json_str(dns))); None => () }
+  match a.egress_proxy_url { Some(u) => f.push(("egress_proxy_url", base_codec::json_str(u))); None => () }
+  match a.egress_timezone { Some(tz) => f.push(("egress_timezone", base_codec::json_str(tz))); None => () }
+  match a.egress_lang { Some(lg) => f.push(("egress_lang", base_codec::json_str(lg))); None => () }
+  match a.egress_expected_ip { Some(ip) => f.push(("egress_expected_ip", base_codec::json_str(ip))); None => () }
   base_codec::json_obj(f)
 }
 
 // Where each runtime's sign-in sends a person, its host and path exactly (pool-login.ts `POOL_LOGIN_PAGES`).
 fn pl_pages(runtime : String) -> Array[String] {
   match runtime {
-    "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "console.anthropic.com/oauth/authorize"]
+    "claude" => ["claude.com/cai/oauth/authorize", "claude.ai/oauth/authorize", "platform.claude.com/oauth/authorize", "console.anthropic.com/oauth/authorize"]
     "codex" => ["auth.openai.com/codex/device", "auth.openai.com/oauth/authorize"]
     "agy" => ["accounts.google.com/o/oauth2/auth", "accounts.google.com/o/oauth2/v2/auth"]
+    "vibe" => ["auth.mistral.ai/oauth2/device/verify", "auth.mistral.ai/oauth2/auth"]
     "copilot" => ["github.com/login/device"]
     _ => []
   }
@@ -203,13 +564,13 @@ fn pl_oauth(name : String) -> Option[PlRule] {
 // `POOL_LOGIN_PAGES`): a device page a device code alone.
 fn pl_page_rule(runtime : String, page : String, name : String) -> Option[PlRule] {
   if !pl_pages(runtime).contains(page) { return None }
-  if page == "auth.openai.com/codex/device" || page == "github.com/login/device" {
+  if page == "auth.openai.com/codex/device" || page == "github.com/login/device" || page == "auth.mistral.ai/oauth2/device/verify" {
     return if name == "user_code" { Some(PlRule::UserCode) } else { None }
   }
   match pl_oauth(name) { Some(r) => return Some(r); None => () }
   let bools = ["true", "false"]
   match runtime {
-    "claude" => if name == "code" { Some(PlRule::OneOf(["true"])) } else if ["organization", "login_hint", "email"].contains(name) { Some(PlRule::Any) } else { None }
+    "claude" => if name == "code" { Some(PlRule::OneOf(["true"])) } else if ["organization", "login_hint", "login_method", "email"].contains(name) { Some(PlRule::Any) } else { None }
     "codex" =>
     if name == "id_token_add_organizations" || name == "codex_cli_simplified_flow" {
       Some(PlRule::OneOf(bools))
@@ -228,6 +589,7 @@ fn pl_page_rule(runtime : String, page : String, name : String) -> Option[PlRule
     } else {
       None
     }
+    "vibe" => if ["audience", "nonce", "prompt", "login_hint"].contains(name) { Some(PlRule::Any) } else { None }
     _ => None
   }
 }
@@ -353,6 +715,17 @@ fn pl_param_value(v : String) -> Bool {
   true
 }
 
+// Claude Code compact OAuth query segment: 44..=128 chars of `[A-Za-z0-9_-]` (scope bitmask + 43-char PKCE challenge).
+fn pl_compact_claude_query(s : String) -> Bool {
+  if s.length() < 44 || s.length() > 128 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
 // A link said only where it is `runtime`'s own sign-in page read as a browser reads it (pool-login.ts `saidUrl`):
 // `https://`, the page's host and path exactly, then that page's own public parameters alone, each once, each value as
 // its rule says (`code=true`, `S256`, a callback of its runtime's, a device code), never a fragment.
@@ -367,8 +740,11 @@ pub fn pool_said_url(u : Option[String], runtime : String) -> Option[String] {
     let query = rest.slice(q + 1, rest.length())
     if query != "" {
       let seen : Array[String] = []
-      for part in query.split("&") {
+      let parts = query.split("&")
+      for i in 0..<parts.length() {
+        let part = parts[i]
         let eq = part.index_of("=")
+        if i == 0 && eq < 0 && runtime == "claude" && page == "claude.ai/oauth/authorize" && pl_compact_claude_query(part) { continue }
         let name = match pl_param_name(if eq < 0 { part } else { part.slice(0, eq) }) { Some(n) => n; None => return None }
         let rule = match pl_page_rule(runtime, page, name) { Some(r) => r; None => return None }
         if seen.contains(name) { return None }
@@ -409,46 +785,77 @@ pub fn pool_said_user_code(c : Option[String]) -> Option[String] {
 
 // Whether this station is a pool now (the share actor says it as its pool's role changes).
 pub fn ShareEventQueue::is_pool(self : ShareEventQueue) -> Bool {
-  let st = self.inner.lock()
-  let v = st.pool_is
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = st.pool_is
+    v
+  })
   v
 }
 
 // (each time it leaves the pool's role counted: the sessions actor ends the sign-in under way for it, whatever came
 // after, pool_logins.pion `pool_configured`)
 pub fn ShareEventQueue::set_pool(self : ShareEventQueue, v : Bool) -> Unit {
-  let st = self.inner.lock()
-  if st.pool_is && !v { st.pool_left_gen = st.pool_left_gen + 1L }
-  st.pool_is = v
-  self.inner.unlock()
+  self.inner.with_lock(fn(st) {
+    if st.pool_is && !v { st.pool_left_gen = st.pool_left_gen + 1L }
+    st.pool_is = v
+  })
 }
 
 // The sign-in as the sessions actor says it now ("": none), and when it ended (-1: under way).
 pub fn ShareEventQueue::say_pool_login(self : ShareEventQueue, text : String, ended_at : Int64) -> Unit {
-  let st = self.inner.lock()
-  st.pool_said = text
-  st.pool_said_ended = ended_at
-  self.inner.unlock()
+  let entries : Array[(String, Int64)] = if text == "" { [] } else { [(text, ended_at)] }
+  self.say_pool_logins(entries)
 }
 
-// `GET /v1/pool/state`'s `login`: what the sessions actor said, forgotten POOL_LOGIN_KEPT_MS after it ended.
+// All sign-ins as the sessions actor says them now (sorted active-first then ended-desc), each with ended_at (-1: active).
+pub fn ShareEventQueue::say_pool_logins(self : ShareEventQueue, entries : Array[(String, Int64)]) -> Unit {
+  self.inner.with_lock(fn(st) {
+    st.pool_said_entries = entries
+  })
+}
+
+// Browser capability fields are live. A kept terminal snapshot never includes an open browser.
+pub fn pool_with_browser(j : base_codec::Json, available : Bool, open : Bool) -> base_codec::Json {
+  let f : Array[(String,base_codec::Json)] = []
+  match j { Obj(xs) => { for kv in xs { f.push(kv) } }; _ => return j }
+  let state = match base_codec::json_get(j,"state") { Some(Str(s)) => s; _ => "" }
+  let terminal = state == "done" || state == "failed" || state == "cancelled"
+  base_codec::json_obj_set(f,"browser_available",base_codec::json_bool(available))
+  base_codec::json_obj_set(f,"browser_open",base_codec::json_bool(open && !terminal))
+  base_codec::json_obj(f)
+}
+
+// `GET /v1/pool/state`'s `logins`: what the sessions actor said, dropping ended entries past POOL_LOGIN_KEPT_MS.
+pub fn ShareEventQueue::pool_logins_said(self : ShareEventQueue, now : Int64) -> Array[base_codec::Json] {
+  let entries : Array[(String, Int64)] = []
+  self.inner.with_lock(fn(st) { for e in st.pool_said_entries { entries.push(e) } })
+  let out : Array[base_codec::Json] = []
+  for item in entries {
+    let (text, ended) = item
+    if text == "" || (ended >= 0L && now - ended > POOL_LOGIN_KEPT_MS) { continue }
+    match base_codec::json_parse(text) {
+      Ok(j) => if out.length() < POOL_LOGIN_STATE_MOST { out.push(j) }
+      Err(_) => ()
+    }
+  }
+  out
+}
+
+// `GET /v1/pool/state`'s `login`: earliest active or most recently ended within POOL_LOGIN_KEPT_MS.
 pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> base_codec::Json {
-  let st = self.inner.lock()
-  let text = st.pool_said
-  let ended = st.pool_said_ended
-  self.inner.unlock()
-  if text == "" || (ended >= 0L && now - ended > POOL_LOGIN_KEPT_MS) { return base_codec::json_null() }
-  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let all = self.pool_logins_said(now)
+  if all.length() > 0 { all[0] } else { base_codec::json_null() }
 }
 
 // A config put as it was taken, for the sessions actor to act on in turn: how often the station had left the pool's
-// role then and whether it was a pool, its `login` ("" for none), and its answer (the put's state, made with room for a
-// login, and where it is told) that the sessions actor gives once it acted on it, its own login then in it.
+// role then and whether it was a pool, its `login`/`logins` JSON ("" for none), its un-applied `profile_ops` JSON
+// ("" for none), and its answer (the put's state, made with room for logins, and where it is told) that the sessions
+// actor gives once it acted on it.
 pub struct PoolConfigOp {
   pub left_gen : Int64
   pub is_pool : Bool
   pub login : String
+  pub profile_ops : String
   pub state : String
   pub answer : Option[host_http::Pending]
 }
@@ -456,32 +863,57 @@ pub struct PoolConfigOp {
 // How often this station has left the pool's role and whether it is a pool now, read at once under one lock (what a
 // config's sign-in is acted on by, as each put is taken and again once it started: pool_logins.pion `pool_configured`).
 pub fn ShareEventQueue::pool_role_state(self : ShareEventQueue) -> (Int64, Bool) {
-  let st = self.inner.lock()
-  let v = (st.pool_left_gen, st.pool_is)
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = (st.pool_left_gen, st.pool_is)
+    v
+  })
   v
 }
 
 // How often this station has left the pool's role, as the share actor counted it last.
 pub fn ShareEventQueue::pool_left_gen(self : ShareEventQueue) -> Int64 {
-  let st = self.inner.lock()
-  let v = st.pool_left_gen
-  self.inner.unlock()
+  let v = self.inner.with_lock(fn(st) {
+    let v = st.pool_left_gen
+    v
+  })
   v
+}
+
+pub fn ShareEventQueue::add_applied_profile_ops(self : ShareEventQueue, ids : Array[String]) -> Unit {
+  if ids.length() == 0 { return }
+  self.inner.with_lock(fn(st) {
+    for id in ids {
+      if id != "" && !st.pool_applied_ops.contains(id) { st.pool_applied_ops.push(id) }
+    }
+    if st.pool_applied_ops.length() > POOL_PROFILE_OPS_KEPT {
+      let start = st.pool_applied_ops.length() - POOL_PROFILE_OPS_KEPT
+      let trimmed : Array[String] = []
+      for i in start..<st.pool_applied_ops.length() { trimmed.push(st.pool_applied_ops[i]) }
+      st.pool_applied_ops.clear()
+      for id in trimmed { st.pool_applied_ops.push(id) }
+    }
+  })
+}
+
+pub fn ShareEventQueue::applied_profile_ops(self : ShareEventQueue) -> Array[String] {
+  let out : Array[String] = []
+  self.inner.with_lock(fn(st) { for op in st.pool_applied_ops { out.push(op) } })
+  out
 }
 
 // Whether another put may be taken: none past POOL_LOGIN_ASKED_MOST waiting, so none is ever let go.
 fn ShareEventQueue::pool_room(self : ShareEventQueue) -> Bool {
-  let st = self.inner.lock()
-  let ok = st.pool_ops.length() < POOL_LOGIN_ASKED_MOST
-  self.inner.unlock()
+  let ok = self.inner.with_lock(fn(st) {
+    let ok = st.pool_ops.length() < POOL_LOGIN_ASKED_MOST
+    ok
+  })
   ok
 }
 
-fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, state : String, answer : Option[host_http::Pending]) -> Unit {
-  let st = self.inner.lock()
-  st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, state: state, answer: answer })
-  self.inner.unlock()
+fn ShareEventQueue::push_pool_op(self : ShareEventQueue, login : String, profile_ops : String, state : String, answer : Option[host_http::Pending]) -> Unit {
+  self.inner.with_lock(fn(st) {
+    st.pool_ops.push(PoolConfigOp::{ left_gen: st.pool_left_gen, is_pool: st.pool_is, login: login, profile_ops: profile_ops, state: state, answer: answer })
+  })
 }
 
 // (said too where the status socket reads it before a request's body: `ShareHandle::pool_role_state`)
@@ -495,31 +927,59 @@ fn Sharing::pool_said_role(self : Sharing) -> Unit {
     None => 0L
   }
   let want : Option[String] = if pool { Some("pool") } else { None }
-  let view = self.slots_view.lock()
-  let changed = view.get("pool:role") != want
-  if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
-  view.set("pool:left_gen", left.to_string())
-  if changed { view.set(SLOTS_CHANGED, "1") }
-  self.slots_view.unlock()
+  let mode = self.pool_profile_mode()
+  let has_cfg = match jget(self.pool, "revision") { Num(n, _) => n > 0.0; _ => false }
+  let want_cfg : Option[String] = if has_cfg { Some("1") } else { None }
+  let changed = self.slots_view.with_lock(fn(view) {
+    let role_changed = view.get("pool:role") != want
+    let mode_changed = view.get("pool:profile_mode") != Some(mode)
+    let cfg_changed = view.get("pool:has_config") != want_cfg
+    if pool { view.set("pool:role", "pool") } else { let _ = view.remove("pool:role") }
+    view.set("pool:profile_mode", mode)
+    if has_cfg { view.set("pool:has_config", "1") } else { let _ = view.remove("pool:has_config") }
+    view.set("pool:left_gen", left.to_string())
+    if role_changed || mode_changed || cfg_changed { view.set(SLOTS_CHANGED, "1") }
+    role_changed || mode_changed || cfg_changed
+  })
   if changed { self.wake_sessions() }
+}
+
+// Current profile management mode ("standard" or "console_only"), read atomically from slots_view.
+pub fn ShareHandle::profile_mode(self : ShareHandle) -> String {
+  self.slots_view.with_lock(fn(view) {
+    match view.get("pool:profile_mode") { Some("console_only") => "console_only"; _ => "standard" }
+  })
+}
+
+// Whether this station is locked to Monoid Console-managed pool profiles only.
+pub fn ShareHandle::profile_mode_console_only(self : ShareHandle) -> Bool {
+  self.profile_mode() == "console_only"
+}
+
+// Whether this station has applied a Console-pushed pool config (`revision > 0`).
+pub fn ShareHandle::has_console_pool_config(self : ShareHandle) -> Bool {
+  self.slots_view.with_lock(fn(view) {
+    view.get("pool:has_config") == Some("1")
+  })
 }
 
 // Whether this station is a pool now, as the share actor said it last (`pool_said_role`).
 pub fn ShareHandle::pool_is(self : ShareHandle) -> Bool {
-  let view = self.slots_view.lock()
-  let pool = view.get("pool:role") == Some("pool")
-  self.slots_view.unlock()
+  let pool = self.slots_view.with_lock(fn(view) {
+    let pool = view.get("pool:role") == Some("pool")
+    pool
+  })
   pool
 }
 
 // How often this station has left the pool's role and whether it is a pool now, read atomically under one lock
 // (`pool_said_role` keeps `slots_view` level with `ShareEventQueue::pool_role_state`).
 pub fn ShareHandle::pool_role_state(self : ShareHandle) -> (Int64, Bool) {
-  let view = self.slots_view.lock()
-  let pool = view.get("pool:role") == Some("pool")
-  let left = match view.get("pool:left_gen") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
-  self.slots_view.unlock()
-  (left, pool)
+  self.slots_view.with_lock(fn(view) {
+    let pool = view.get("pool:role") == Some("pool")
+    let left = match view.get("pool:left_gen") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    (left, pool)
+  })
 }
 
 // Whether a config put may be taken now (pool-login.ts has no bound: its puts wait their turn): the sessions actor
@@ -531,11 +991,11 @@ fn Sharing::pool_puts_room(self : Sharing) -> Bool {
 // What a config put hands the sessions actor (pool-login.ts `configured`), in the order taken: the role as it stands
 // now, its `login` unless the put was of an older revision ("": none), and its answer (`state`, `done`), which the
 // sessions actor gives once it acted on it. True: the answer is the sessions actor's to give.
-fn Sharing::pool_configured(self : Sharing, login : String, state : String, answer : Option[host_http::Pending]) -> Bool {
+fn Sharing::pool_configured(self : Sharing, login : String, profile_ops : String, state : String, answer : Option[host_http::Pending]) -> Bool {
   match self.lending.events {
     Some(q) => {
       self.pool_said_role()
-      q.push_pool_op(login, state, answer)
+      q.push_pool_op(login, profile_ops, state, answer)
       self.wake_sessions()
       answer.is_some()
     }
@@ -546,4 +1006,8 @@ fn Sharing::pool_configured(self : Sharing, login : String, state : String, answ
 // (the wall clock, as the sessions actor dates a sign-in by: profile_logins.pion)
 fn Sharing::pool_login_now(self : Sharing) -> base_codec::Json {
   match self.lending.events { Some(q) => q.pool_login_said(host_shim::wall_ms()); None => base_codec::json_null() }
+}
+
+fn Sharing::pool_logins_now(self : Sharing) -> base_codec::Json {
+  match self.lending.events { Some(q) => base_codec::json_arr(q.pool_logins_said(host_shim::wall_ms())); None => base_codec::json_arr([]) }
 }

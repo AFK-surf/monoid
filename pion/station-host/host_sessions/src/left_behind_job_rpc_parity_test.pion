@@ -12,7 +12,8 @@ import "station_sessions_host"
 import "station_store"
 import "station_sys"
 
-test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" {
+test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes" (w : World) {
+  station_sys::set_world(w)
   let vm_by_scale : Array[Int] = []
   for unrelated in [40, 400] {
     let sdb = sbp_open_store()
@@ -24,7 +25,7 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
       let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,pgid,started_at,log) VALUES('left-job','left-job','mine','running','left-job','','',876543210,1,'')", [])?
       Ok(())
     })
-    let jobs = abp_jobs("/tmp/sf-lbj-rpc")
+    let jobs = abp_jobs(station_sys::tmpdir() + "/sf-lbj-rpc")
     let sandboxes : Map[String, base_codec::Json] = Map::new()
     let mut proc_vm = 0
     let mut proc_calls = 0
@@ -56,7 +57,8 @@ test "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and
   debug_assert(vm_by_scale[0] == vm_by_scale[1], "RPC getJob + endLeftBehind vm_steps must be invariant across 40 vs 400 rows: " + vm_by_scale[0].to_string() + " vs " + vm_by_scale[1].to_string())
 }
 
-test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" {
+test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedAt}} from SQLite + in-memory overlay and surfaces DB errors" (w : World) {
+  station_sys::set_world(w)
   let sdb = sbp_open_store()
   let _ = sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-db-run','t1','s1','running','r','','',100,NULL,'')", [])?
@@ -64,7 +66,7 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
     let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-override','t3','s1','running','o','','',100,NULL,'')", [])?
     Ok(())
   })
-  let jobs = abp_jobs("/tmp/sf-rje-rpc")
+  let jobs = abp_jobs(station_sys::tmpdir() + "/sf-rje-rpc")
   let j_ov = station_jobs::JobRecord::{
     id: "j-override",
     session: "s1",
@@ -115,8 +117,8 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
     stop_deadline_at: None,
     notices: [],
   }
-  jobs.jobs.set("j-override", j_ov)
-  jobs.jobs.set("j-mem-only", j_mem)
+  let _ = jobs.load_from_store(j_ov)
+  let _ = jobs.load_from_store(j_mem)
 
   // Empty ids -> empty JSON object.
   let empty = match remote_store_jobs_ends(sdb, jobs, base_codec::json_arr([])) {
@@ -173,8 +175,9 @@ test "parity(remote-jobs-ends): remote_store_jobs_ends returns {id:{state,endedA
   debug_assert(remote_store_jobs_ends(sdb, jobs, asked).is_err(), "closed DB must return Err")
 }
 
-test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" {
-  let dir = "/tmp/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to WaitPool without blocking actor mailbox and overlays live jobs on return" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-offactor-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
@@ -242,7 +245,7 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
     stop_deadline_at: None,
     notices: [],
   }
-  jobs.jobs.set("j-live", j_live)
+  let _ = jobs.load_from_store(j_live)
 
   // 4. Execute the queued WaitPool job against the real read-only SQLite connection -> posts RemoteJobsEndsDone.
   let queued_job = match waits.queue.try_recv() {
@@ -269,14 +272,15 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
     None => panic("finish_jobs_ends must invoke reply")
   }
 
-  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously.
+  // 5. Saturated WaitPool refuses fail-closed instead of blocking the actor synchronously (an id the store lacks, so
+  // never kept in memory: `j-db-1` ended and is answered from memory now).
   let full_pool = WaitPool::new(1, 1)
   desk.waits = Some(full_pool)
   let mut first_replied = false
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(_res) { first_replied = true })
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(_res) { first_replied = true })
   debug_assert(!first_replied, "first job fills capacity-1 WaitPool without replying synchronously")
   let mut busy_err : Option[String] = None
-  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-db-1")])], fn(res) {
+  desk.start(dir, db, jobs, box, [base_codec::json_arr([base_codec::json_str("j-cold")])], fn(res) {
     match res {
       Err(e) => busy_err = Some(e.message)
       Ok(_) => panic("saturated WaitPool must refuse, not fall back to actor DB read")
@@ -289,8 +293,9 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" {
-  let dir = "/tmp/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on finish even with relaunched exited jobs and matches said_k hash preimage byte-for-byte" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {
@@ -322,8 +327,7 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
   // Simulate JobManager::relaunch loading 50 exited jobs from the last 14 days into memory.
   for i in 0..<50 {
     let id = "j-old-" + i.to_string()
-    jobs.jobs.set(
-      id,
+    let _ = jobs.load_from_store(
       station_jobs::JobRecord::{
         id,
         session: "s1",
@@ -352,8 +356,7 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
     )
   }
   // Also include a live memory-only job not yet written to SQLite (must default notices to []).
-  jobs.jobs.set(
-    "j-mem-only",
+  let _ = jobs.load_from_store(
     station_jobs::JobRecord::{
       id: "j-mem-only",
       session: "s1",
@@ -408,8 +411,7 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
     _ => panic("expected RemoteJobsEnds job queued")
   }
   queued_job.run()
-  jobs.jobs.set(
-    "j-live",
+  let _ = jobs.load_from_store(
     station_jobs::JobRecord::{
       id: "j-live",
       session: "s1",
@@ -531,8 +533,9 @@ test "parity(remote-jobs-ends): withNotices=true runs zero actor-thread SQL on f
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" {
-  let dir = "/tmp/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
+test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)
   let db_path = dir + "/stillfail.db"
   let db = match sql_db::Db::create(db_path) {

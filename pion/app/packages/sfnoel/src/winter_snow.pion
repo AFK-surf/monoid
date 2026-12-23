@@ -1,0 +1,2437 @@
+import "collections"
+import "hostapi"
+import "sfbase"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Winter snow over the app (STILLFAIL_SNOW=1, off by default): snow drifting down the whole window in gusts and
+// eddies (`recap_topper_snow`'s `SnowSim`, its 64 painted flakes, depth of field and motion streaks, here in the
+// window's own top-down coordinates), settling into soft crests on the top edges of the controls that register
+// (`snow_ledge`) and swept off them into the wind by the pointer, and frosted cards (`snow_frost_card`): misted over,
+// their content blurred, wiped clear along the pointer's path, the rest of their frost melting away once most of a
+// card is wiped.
+//
+// Off, nothing of it exists: no node, no GPU object, no frame kept going (`winter_snow_on`). On, one pass-through
+// layer over the window (`winter_snow_overlay_node`) draws it all into one target: a frost pass per 13 cards (a
+// `CustomShader` reading each card's wipe mask tile) and one mesh batch for the crests, the flakes and the frost dust.
+// What a window keeps (the controls registered, each crest's snow and each card's wipe, by key, so a card scrolled away
+// and back keeps them) is that window's (`ui::WindowSlot`).
+
+///|
+let ws_loc : String = "src/sfnoel/winter_snow.pion@stillfail"
+
+///| The snow steps at a fixed 60 Hz, as `SnowSim` does.
+let ws_dt : Double = 0.016666666666666666
+
+let ws_tau : Double = 6.283185307179586
+
+///| Cells of a crest's height field across its control.
+let ws_cells : Int = 48
+
+///| Frosted cards a window keeps wipes for (the mask atlas's tiles).
+let ws_max_frost : Int = 64
+
+///| Wiped share past which a card's remaining frost comes away (never a single stroke's).
+let ws_melt_at : Double = 0.45
+
+///| Seconds the remaining frost takes to melt.
+let ws_melt_s : Double = 0.52
+
+///| Pieces of snow alive at once, at most (a desktop's: WsBudget's).
+let ws_max_bits : Int = 1400
+
+///| Gaussian blur sigma (px at 1x snapshot scale) for a frosted card's offscreen blurred texture.
+let ws_blur_sigma : Double = 3.6
+
+///| How deep (of its most) a crest lies at rest, and fills back to once brushed.
+let ws_crest_rest : Double = 0.8
+
+///|
+/// Whether winter snow is on: `STILLFAIL_SNOW=1` or the 2026 Christmas Recap experiment on (off by default). With
+/// motion reduced it stays on, still: a thin frost the content reads clear through, the crests at rest, nothing falling.
+/// Read untracked (a builder's), as a control registers.
+pub fn winter_snow_on() -> Bool {
+  signals::untracked(fn() { ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get() })
+}
+
+///|
+/// `winter_snow_on`, tracked (a binding's): the layer mounts as the experiment is turned on.
+fn ws_on_tracked() -> Bool {
+  ui::env("STILLFAIL_SNOW") == "1" || sfbase::christmas_recap_feature.get()
+}
+
+///|
+/// The main window's lane: the snow crests on its controls (the composer's).
+let ws_lane_main : String = "main"
+
+///|
+/// The recap's lane: its year summary's frosted cards, kept through one recap and wiped clean as it closes.
+pub let ws_lane_recap : String = "recap"
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pure state: the flakes' wind, crests, wipe masks. No GPU here, so tests drive it directly.
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+/// `ga(t)`: gusts of wind (recap's mascot scarf and snow share it).
+fn ws_gust(i : Double) -> Double {
+  let e = 1.507 * (i - 1.24) + 0.36 * (0.537 * i - 0.26).sin()
+  (2.43 * (e.cos() - 1.0)).exp() * (0.98 + 0.148 * (0.989 * i).cos()) + 0.195 * (5.83 * ((e - 1.57).cos() - 1.0)).exp()
+}
+
+///|
+fn ws_ss(a : Double, b : Double, x : Double) -> Double {
+  let t = ws_clamp((x - a) / (b - a), 0.0, 1.0)
+  t * t * (3.0 - 2.0 * t)
+}
+
+///|
+fn ws_clamp(v : Double, lo : Double, hi : Double) -> Double {
+  if v != v {
+    lo
+  } else if v < lo {
+    lo
+  } else if v > hi {
+    hi
+  } else {
+    v
+  }
+}
+
+///|
+fn ws_ushr(x : Int, n : Int) -> Int {
+  (x.reinterpret_as_uint() >> n).reinterpret_as_int()
+}
+
+///|
+/// The page's seeded generator (`Ft`, a mulberry32 variant), as recap's snow draws its flakes with.
+struct WsRng {
+  mut s : Int
+}
+
+///|
+fn WsRng::next(self : WsRng, lo~ : Double = 0.0, hi~ : Double = 1.0) -> Double {
+  self.s = self.s + 1831565813
+  let i = self.s
+  let mut n = (i ^ ws_ushr(i, 15)) * (1 | i)
+  n = (n + (n ^ ws_ushr(n, 7)) * (61 | n)) ^ n
+  let u = (n ^ ws_ushr(n, 14)).reinterpret_as_uint().to_double()
+  lo + (hi - lo) * (u / 4294967296.0)
+}
+
+///|
+fn ws_hash01(k : Int) -> Double {
+  let r = WsRng::{ s: k * 7919 + 17 }
+  r.next()
+}
+
+///|
+fn ws_key_hash(key : String) -> Int {
+  let mut h = 5381
+  let n = key.length()
+  let mut i = 0
+  while i < n {
+    h = h * 33 + key[i].to_int()
+    i += 1
+  }
+  h
+}
+
+///|
+/// One flake (`Au`'s, its seeds kept for how it is drawn). x across `[0, r]` (r the window's aspect), y up `[0, 1]`
+/// as the original's: drawn at `(x * H, (1 - y) * H)`, so it falls down the window.
+struct WsFlake {
+  mut x : Double
+  mut y : Double
+  mut vx : Double
+  mut vy : Double
+  phase : Double
+  depth : Double
+  persp : Double
+  responds : Double
+  fall : Double
+  flutter : Double
+  sail : Double
+  size : Double
+  seed_x : Double
+  seed_y : Double
+  seed_w : Double
+  axis_x : Double
+  axis_y : Double
+  axis_z : Double
+  cell : Int
+}
+
+///|
+/// `SnowSim` (recap_topper_snow), stepped at 60 Hz: gusts sweeping across, two crossing waves of turbulence, each
+/// flake's flutter and sail, eased by its own inertia (`responds = 1 - exp(-dt / m)`), wrapped round the window.
+struct WsSim {
+  mut r : Double
+  flakes : Array[WsFlake]
+  mut step_n : Int
+  rng : WsRng
+}
+
+///|
+fn ws_flake_count(aspect : Double) -> Int {
+  let n = (149.0 * aspect.pow(0.667) * 2.4).ceil().to_int()
+  if n > 1920 {
+    1920
+  } else if n < 60 {
+    60
+  } else {
+    n
+  }
+}
+
+///|
+fn WsSim::new(aspect : Double) -> WsSim {
+  let sim = WsSim::{ r: aspect, flakes: [], step_n: 0, rng: WsRng::{ s: 289017 } }
+  sim.reset(aspect)
+  sim
+}
+
+///|
+fn WsSim::reset(self : WsSim, aspect : Double) -> Unit {
+  self.r = aspect
+  self.flakes.clear()
+  self.step_n = 0
+  let n = self.rng
+  let count = ws_flake_count(aspect)
+  for _f in 0..<count {
+    let p = n.next()
+    let b = if p < 0.47 { n.next(lo=0.025, hi=0.344) } else if p < 0.93 { n.next(lo=0.327, hi=0.802) } else { n.next(lo=0.779, hi=1.0) }
+    let g = n.next(lo=0.48, hi=1.43)
+    let ox = n.next()
+    let oy = n.next()
+    let e0 = n.next()
+    let e1 = n.next()
+    let e2 = n.next()
+    let e3 = n.next()
+    let t0 = n.next()
+    let t1 = n.next()
+    let t2 = n.next()
+    let cell = n.next(lo=0.0, hi=64.0).floor().to_int()
+    let m = 0.084 + 0.116 * e2 + 0.077 * g
+    self.flakes.push(WsFlake::{
+      x: ox * (aspect + 0.18) - 0.09,
+      y: oy * 1.18 - 0.09,
+      vx: 0.0,
+      vy: 0.0,
+      phase: ws_tau * t0,
+      depth: b,
+      persp: 0.295 + 0.457 * b + 0.424 * b * b,
+      responds: 1.0 - (-ws_dt / m).exp(),
+      fall: 0.114 + 0.081 * t2 + 0.023 * g,
+      flutter: 1.617 + 2.417 * e0,
+      sail: 0.912 + 0.174 * e1,
+      size: g,
+      seed_x: e0,
+      seed_y: e1,
+      seed_w: e3,
+      axis_x: t0,
+      axis_y: t1,
+      axis_z: t2,
+      cell: if cell > 63 { 63 } else if cell < 0 { 0 } else { cell },
+    })
+  }
+}
+
+///|
+/// The sim's clock now (s).
+fn WsSim::time(self : WsSim) -> Double {
+  self.step_n.to_double() * ws_dt
+}
+
+///|
+/// One 60 Hz step of every flake's wind (`SnowSim::step`), the pointer's wake `(px, py, pvx, pvy)` in sim units pushing
+/// the flakes near it.
+fn WsSim::step(self : WsSim, wake : Option[(Double, Double, Double, Double)]) -> Unit {
+  self.step_n += 1
+  let h = self.time()
+  let r = self.r
+  let u = (r * 1.45).sqrt().min(1.0)
+  for d in self.flakes {
+    let f = d.x
+    let p = d.y
+    let b = d.depth
+    let m = d.persp
+    let pp = d.responds
+    let a = h + 0.851 * (f / r - 0.5) + 0.414 * (p - 0.54) - 0.268 * b
+    let mm = ws_gust(a)
+    let s = 6.34 * f + 3.27 * p + 1.494 * h + b * 2.6
+    let l = 4.1 * f - 6.4 * p + 1.086 * h - 0.64 * b
+    let t = d.flutter * h + d.phase
+    let x = -0.049 - 1.122 * mm - 0.081 * l.sin() + 0.063 * s.cos() + 0.069 * t.sin()
+    let dd = mm * (0.322 + 0.211 * (l + 0.936 * h).cos()) + 0.081 * s.cos() + 0.061 * (l + 0.42).sin() + 0.043 * (t * 1.12).cos()
+    d.vx = d.vx + (u * m * d.sail * x - d.vx) * pp
+    d.vy = d.vy + (m * (dd - d.fall) - d.vy) * pp
+    match wake {
+      Some((wx, wy, wvx, wvy)) if b > 0.2 => {
+        let dx = f - wx
+        let dy = p - wy
+        let d2 = dx * dx + dy * dy
+        let reach = 0.16
+        if d2 < reach * reach {
+          let k = 1.0 - d2.sqrt() / reach
+          let push = k * k * b * 0.085
+          // (the air dragged along behind the hand, and a little swirl round it)
+          d.vx = d.vx + wvx * push - dy * k * 0.9 * push * 8.0
+          d.vy = d.vy + wvy * push + dx * k * 0.9 * push * 8.0
+        }
+      }
+      _ => ()
+    }
+    d.x = d.x + d.vx * ws_dt
+    d.y = d.y + d.vy * ws_dt
+    if d.x < -0.09 {
+      d.x = d.x + (r + 0.18)
+    } else if d.x > r + 0.09 {
+      d.x = d.x - (r + 0.18)
+    }
+    if d.y < -0.09 {
+      d.y = d.y + 1.18
+    } else if d.y > 1.09 {
+      d.y = d.y - 1.18
+    }
+  }
+}
+
+///|
+/// The snow on one control's top edge, by its key: a height field (pt) across it, each cell's own lumpiness, and how
+/// deep it may get.
+struct WsCrest {
+  key : String
+  h : FixedArray[Double]
+  lump : FixedArray[Double]
+  mut cap : Double
+  mut fresh : Bool
+}
+
+///|
+fn WsCrest::new(key : String) -> WsCrest {
+  let seed = ws_key_hash(key)
+  let rng = WsRng::{ s: seed }
+  let lump = FixedArray::make(ws_cells, 1.0)
+  // (a few soft swells along it, not noise cell by cell)
+  let ph1 = rng.next(lo=0.0, hi=ws_tau)
+  let ph2 = rng.next(lo=0.0, hi=ws_tau)
+  let f1 = rng.next(lo=1.6, hi=3.2)
+  let f2 = rng.next(lo=4.5, hi=7.5)
+  for i in 0..<ws_cells {
+    let x = i.to_double() / (ws_cells - 1).to_double()
+    lump[i] = 0.84 + 0.18 * (ws_tau * f1 * x + ph1).sin() + 0.06 * (ws_tau * f2 * x + ph2).sin() + rng.next(lo=-0.03, hi=0.03)
+  }
+  WsCrest::{ key, h: FixedArray::make(ws_cells, 0.0), lump, cap: 6.0, fresh: true }
+}
+
+///|
+/// How deep snow may lie on a control `w` pt wide.
+fn ws_crest_cap(w : Double) -> Double {
+  ws_clamp(w * 0.035, 8.0, 14.0)
+}
+
+///|
+/// Whether it still changes (brushed thin, the snow falling on it not yet filled it back in): what keeps frames coming.
+fn WsCrest::moving(self : WsCrest) -> Bool {
+  let rest = self.cap * ws_crest_rest - 0.15
+  for i in 0..<ws_cells {
+    if self.h[i] < rest {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Sets its depth for a control `w` wide; the first time, the snow already lying there at rest.
+fn WsCrest::fit(self : WsCrest, w : Double) -> Unit {
+  self.cap = ws_crest_cap(w)
+  if self.fresh {
+    self.fresh = false
+    for i in 0..<ws_cells {
+      self.h[i] = self.cap * ws_crest_rest
+    }
+  }
+}
+
+///|
+/// The snow settling on it over `dt` s: smoothed between neighbours (it slumps, never stands in spikes), held under its
+/// depth. It grows only by the snow that falls on it (catch_flake_to).
+fn WsCrest::settle(self : WsCrest, dt : Double) -> Unit {
+  let k = ws_clamp(dt * 7.0, 0.0, 0.45)
+  let mut prev = self.h[0]
+  for i in 0..<ws_cells {
+    let cur = self.h[i]
+    let next = if i + 1 < ws_cells { self.h[i + 1] } else { cur }
+    let l = if i == 0 { cur } else { prev }
+    self.h[i] = cur + k * 0.5 * (l + next - 2.0 * cur)
+    prev = cur
+  }
+  for i in 0..<ws_cells {
+    self.h[i] = ws_clamp(self.h[i], 0.0, self.cap)
+  }
+}
+
+///|
+/// A flake landing at `u` (0..1 across): a little more snow there and beside it.
+fn WsCrest::catch_flake(self : WsCrest, u : Double, amount : Double) -> Unit {
+  let c = ws_clamp(u, 0.0, 1.0) * (ws_cells - 1).to_double()
+  let ci = c.floor().to_int()
+  for di in -2..=2 {
+    let i = ci + di
+    if i >= 0 && i < ws_cells {
+      let w = 1.0 - ((i.to_double() - c).abs() / 2.6)
+      if w > 0.0 {
+        self.h[i] = (self.h[i] + amount * w).min(self.cap)
+      }
+    }
+  }
+}
+
+///|
+/// A flake landing at `u` (0..1 across), filling it back in: a little more snow there and beside it, never past
+/// `limit` (nor its depth).
+fn WsCrest::catch_flake_to(self : WsCrest, u : Double, amount : Double, limit : Double) -> Unit {
+  let top = limit.min(self.cap)
+  let c = ws_clamp(u, 0.0, 1.0) * (ws_cells - 1).to_double()
+  let ci = c.floor().to_int()
+  for di in -2..=2 {
+    let i = ci + di
+    if i >= 0 && i < ws_cells {
+      let w = 1.0 - ((i.to_double() - c).abs() / 2.6)
+      if w > 0.0 && self.h[i] < top {
+        self.h[i] = (self.h[i] + amount * w).min(top)
+      }
+    }
+  }
+}
+
+///|
+/// The pointer sweeping across `u` (0..1) at `strength` (0..1), `reach` cells either side: snow brushed off there.
+/// Returns how much (pt summed over cells) was lifted into the air.
+fn WsCrest::brush(self : WsCrest, u : Double, reach : Double, strength : Double) -> Double {
+  let c = ws_clamp(u, 0.0, 1.0) * (ws_cells - 1).to_double()
+  let mut lifted = 0.0
+  for i in 0..<ws_cells {
+    let d = (i.to_double() - c).abs()
+    if d < reach {
+      let f = 1.0 - ws_ss(reach * 0.35, reach, d)
+      let take = self.h[i] * ws_clamp(f * strength, 0.0, 0.92)
+      self.h[i] = self.h[i] - take
+      lifted = lifted + take
+    }
+  }
+  lifted
+}
+
+///|
+/// Its height (pt) at `u` (0..1 across), lumps included, between cells.
+fn WsCrest::height_at(self : WsCrest, u : Double) -> Double {
+  let c = ws_clamp(u, 0.0, 1.0) * (ws_cells - 1).to_double()
+  let i = c.floor().to_int()
+  let j = if i + 1 < ws_cells { i + 1 } else { i }
+  let t = c - i.to_double()
+  let a = self.h[i] * self.lump[i]
+  let b = self.h[j] * self.lump[j]
+  a + (b - a) * t
+}
+
+///|
+/// What one frosted card keeps, by its key: its wipe mask (`ws_mask_tile_w` x `ws_mask_tile_h`, 0 frosted .. 1 wiped,
+/// in the card's own full-box coordinates), its tile in the atlas, how much of it is wiped, and its melt state.
+struct WsFrost {
+  key : String
+  slot : Int
+  mask : FixedArray[Double]
+  mut wiped : Double
+  mut melting : Bool
+  mut melt : Double
+  mut dirty : Bool
+}
+
+///|
+fn WsFrost::new(key : String, slot : Int) -> WsFrost {
+  WsFrost::{
+    key,
+    slot,
+    mask: FixedArray::make(ws_mask_tile_w * ws_mask_tile_h, 0.0),
+    wiped: 0.0,
+    melting: false,
+    melt: 0.0,
+    dirty: true,
+  }
+}
+
+///|
+/// Liang-Barsky clipping of segment `(ax, ay) -> (bx, by)` against axis-aligned rect `(rx, ry, rw, rh)`.
+/// Handles zero-length tap segments inside the rect.
+fn ws_clip_segment(
+  ax : Double,
+  ay : Double,
+  bx : Double,
+  by : Double,
+  rx : Double,
+  ry : Double,
+  rw : Double,
+  rh : Double,
+) -> Option[(Double, Double, Double, Double)] {
+  if rw <= 0.0 || rh <= 0.0 {
+    return None
+  }
+  let x_min = rx
+  let x_max = rx + rw
+  let y_min = ry
+  let y_max = ry + rh
+  let dx = bx - ax
+  let dy = by - ay
+  if dx == 0.0 && dy == 0.0 {
+    if ax >= x_min && ax <= x_max && ay >= y_min && ay <= y_max {
+      return Some((ax, ay, bx, by))
+    }
+    return None
+  }
+  let mut t0 = 0.0
+  let mut t1 = 1.0
+  let clip_edge = fn(p : Double, q : Double) -> Bool {
+    if p == 0.0 {
+      return q >= 0.0
+    }
+    let r = q / p
+    if p < 0.0 {
+      if r > t1 {
+        return false
+      }
+      if r > t0 {
+        t0 = r
+      }
+    } else {
+      if r < t0 {
+        return false
+      }
+      if r < t1 {
+        t1 = r
+      }
+    }
+    true
+  }
+  if !clip_edge(-dx, ax - x_min) || !clip_edge(dx, x_max - ax) || !clip_edge(-dy, ay - y_min) || !clip_edge(dy, y_max - ay) {
+    return None
+  }
+  Some((ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy))
+}
+
+///|
+/// The card's mask wiped by a soft round brush of radius `rad` pt centred at `(cx, cy)`, mapped in the card's full box
+/// `(bx, by, bw, bh)` and clipped to `clip` (defaults to the full box). Returns how much frost it took off.
+fn WsFrost::stamp(
+  self : WsFrost,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  cx : Double,
+  cy : Double,
+  rad : Double,
+  clip? : (Double, Double, Double, Double),
+) -> Double {
+  if bw <= 1.0 || bh <= 1.0 {
+    return 0.0
+  }
+  let (cx0, cy0, cw, ch) = clip.unwrap_or((bx, by, bw, bh))
+  let cx1 = cx0 + cw
+  let cy1 = cy0 + ch
+  let tw = ws_mask_tile_w
+  let th = ws_mask_tile_h
+  let sx = (tw - 1).to_double() / bw
+  let sy = (th - 1).to_double() / bh
+  let i0 = ((cx - rad - bx) * sx).floor().to_int().max(0)
+  let i1 = ((cx + rad - bx) * sx).ceil().to_int().min(tw - 1)
+  let j0 = ((cy - rad - by) * sy).floor().to_int().max(0)
+  let j1 = ((cy + rad - by) * sy).ceil().to_int().min(th - 1)
+  let mut took = 0.0
+  let mut j = j0
+  while j <= j1 {
+    let py = by + j.to_double() / sy
+    if py < cy0 || py > cy1 {
+      j += 1
+      continue
+    }
+    let mut i = i0
+    while i <= i1 {
+      let px = bx + i.to_double() / sx
+      if px < cx0 || px > cx1 {
+        i += 1
+        continue
+      }
+      let dx = px - cx
+      let dy = py - cy
+      let d = (dx * dx + dy * dy).sqrt()
+      if d < rad {
+        let f = 1.0 - ws_ss(rad * 0.25, rad, d)
+        let k = j * tw + i
+        let was = self.mask[k]
+        let now = 1.0 - (1.0 - was) * (1.0 - 0.86 * f)
+        if now > was {
+          self.mask[k] = now
+          took = took + (now - was)
+        }
+      }
+      i += 1
+    }
+    j += 1
+  }
+  if took > 0.0 {
+    self.dirty = true
+  }
+  took
+}
+
+///|
+/// How much of it is wiped (0..1), counted again after a change; past `ws_melt_at` the rest of it comes away.
+fn WsFrost::count(self : WsFrost) -> Double {
+  let n = self.mask.length()
+  let mut s = 0.0
+  for i in 0..<n {
+    s = s + self.mask[i].min(1.0)
+  }
+  self.wiped = s / n.to_double()
+  if !self.melting && self.wiped > ws_melt_at {
+    self.melting = true
+  }
+  self.wiped
+}
+
+///|
+/// A stroke from `(ax, ay)` to `(cx, cy)` of radius `rad` over it (its full box `(bx, by, bw, bh)`), clipped to
+/// `clip`: its mask wiped along the way. Returns how much frost it took off.
+fn WsFrost::rub(
+  self : WsFrost,
+  bx : Double,
+  by : Double,
+  bw : Double,
+  bh : Double,
+  ax : Double,
+  ay : Double,
+  cx : Double,
+  cy : Double,
+  rad : Double,
+  clip? : (Double, Double, Double, Double),
+  jitter? : () -> Double,
+) -> Double {
+  let dx = cx - ax
+  let dy = cy - ay
+  let len = (dx * dx + dy * dy).sqrt()
+  let steps = (len / (rad * 0.22)).ceil().to_int().max(1)
+  let mut took = 0.0
+  for k in 0..=steps {
+    let t = k.to_double() / steps.to_double()
+    let j = match jitter {
+      Some(f) => f()
+      None => 1.0
+    }
+    took = took + self.stamp(bx, by, bw, bh, ax + dx * t, ay + dy * t, rad * j, clip?=clip)
+  }
+  took
+}
+
+///|
+/// Whether the per-card masked blur texture is active: only when the card's blurred snapshot succeeded, motion is not
+/// reduced, and no screen reader is on; otherwise the card falls back to readable text with thin/translucent frost.
+fn ws_card_blur_active(blur_ready : Bool, reduced : Bool, reader : Bool) -> Bool {
+  blur_ready && !reduced && !reader
+}
+
+///|
+/// Its remaining frost melting over `dt` s (once it is melting), all of it in `ws_melt_s`.
+fn WsFrost::thaw(self : WsFrost, dt : Double) -> Unit {
+  self.thaw_shed(dt, []) |> ignore
+}
+
+///|
+/// Its remaining frost coming away over `dt` s (once it is melting) from the top down, a ragged front, all of it in
+/// `ws_melt_s`: how many texels came clear this step, up to 12 of them (card-local `(u, v)`) put in `spots`, where the
+/// frost falls away as snow.
+fn WsFrost::thaw_shed(self : WsFrost, dt : Double, spots : Array[(Double, Double)]) -> Int {
+  guard self.melting && self.melt < 1.35 else { return 0 }
+  self.melt = self.melt + dt / ws_melt_s
+  let tw = ws_mask_tile_w
+  let th = ws_mask_tile_h
+  let n = self.mask.length()
+  let front = self.melt * 1.38
+  let mut shed = 0
+  for i in 0..<n {
+    let jy = i / tw
+    let y_norm = jy.to_double() / (th - 1).to_double()
+    let rough = ws_hash01(i + self.slot * 4099)
+    let to = ws_clamp((front - y_norm * 0.72 - rough * 0.28) * 3.0, 0.0, 1.0)
+    let was = self.mask[i]
+    if to > was {
+      self.mask[i] = to
+      if was < 0.55 && to >= 0.55 {
+        shed += 1
+        // (a few of them, spread through the row the front crosses)
+        if spots.length() < 12 && ws_hash01(i * 7 + self.slot) < 0.35 {
+          spots.push(((i % tw).to_double() / (tw - 1).to_double(), y_norm))
+        }
+      }
+    }
+  }
+  self.dirty = true
+  shed
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// What a window keeps: the controls registered, by key.
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+/// A registered control: its view, its crest's key, its corner radius, and whether it is a frosted card.
+struct WsSite {
+  lane : String
+  view : view::View
+  crest : WsCrest
+  frost : Option[WsFrost]
+  radius : Double
+  mut gone : Bool
+}
+
+///|
+struct WsWorld {
+  sites : Array[WsSite]
+  crests : Array[WsCrest]
+  frosts : Array[WsFrost]
+  // (whether a frost layer is up, its GPU side made: till then the cards draw their content clear)
+  frost_ready : signals::Signal[Bool]
+  // (a finger's or a held pointer's strokes over the frosted cards since the last frame, in order: the card's key, what
+  // it did (0 down, 1 moved, 2 up, 3 off), where in the window; whether one is down; told as one comes)
+  touch_events : Array[(String, Int, Double, Double)]
+  mut touch_down : Bool
+  touch_seq : signals::Signal[Int]
+}
+
+///|
+let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
+  WsWorld::{
+    sites: [],
+    crests: [],
+    frosts: [],
+    frost_ready: signals::signal(false, same=fn(a, b) { a == b }),
+    touch_events: [],
+    touch_down: false,
+    touch_seq: signals::signal(0, same=fn(a, b) { a == b }),
+  }
+})
+
+///|
+fn WsWorld::crest_of(self : WsWorld, key : String) -> WsCrest {
+  for c in self.crests {
+    if c.key == key {
+      return c
+    }
+  }
+  if self.crests.length() >= 256 {
+    collections::arr_remove(self.crests, 0) |> ignore
+  }
+  let c = WsCrest::new(key)
+  self.crests.push(c)
+  c
+}
+
+///|
+fn WsWorld::frost_of(self : WsWorld, key : String) -> Option[WsFrost] {
+  for f in self.frosts {
+    if f.key == key {
+      return Some(f)
+    }
+  }
+  let used = FixedArray::make(ws_max_frost, false)
+  for f in self.frosts {
+    used[f.slot] = true
+  }
+  for s in 0..<ws_max_frost {
+    if !used[s] {
+      let f = WsFrost::new(key, s)
+      self.frosts.push(f)
+      return Some(f)
+    }
+  }
+  None
+}
+
+///|
+fn ws_register(v : view::View, lane : String, key : String, radius : Double, frosted : Bool) -> Option[WsFrost] {
+  let world = ws_world.untracked()
+  let full = lane + "|" + key
+  let crest = world.crest_of(full)
+  let frost = if frosted { world.frost_of(full) } else { None }
+  let site = WsSite::{ lane, view: v, crest, frost, radius, gone: false }
+  world.sites.push(site)
+  v.owns(fn() {
+    site.gone = true
+    let w = world
+    let mut i = 0
+    while i < w.sites.length() {
+      if w.sites[i].gone {
+        collections::arr_remove(w.sites, i) |> ignore
+      } else {
+        i += 1
+      }
+    }
+  })
+  |> ignore
+  frost
+}
+
+///|
+/// Registers `v` (a card, a button, a field's box) to catch snow on its top edge, its corners rounded by `radius`.
+/// Off (`winter_snow_on`), nothing.
+pub fn snow_ledge(v : view::View, key : String, radius? : Double) -> Unit {
+  guard winter_snow_on() else { return }
+  ws_register(v, ws_lane_main, key, radius.unwrap_or(8.0), false) |> ignore
+}
+
+///|
+/// Registers `v` as a frosted card that also catches snow on its top edge: misted over with a per-pixel masked blur
+/// shared with its frost layer, wiped clear where the pointer passes over it, drawn by the frost layer of its `lane`
+/// (`winter_snow_frost_layer_node`). Off (`winter_snow_on`), nothing.
+pub fn snow_frost_card(v : view::View, key : String, radius? : Double, lane? : String) -> Unit {
+  guard winter_snow_on() else { return }
+  let lane = lane.unwrap_or(ws_lane_main)
+  let world = ws_world.untracked()
+  let full = lane + "|" + key
+  match ws_register(v, lane, key, radius.unwrap_or(12.0), true) {
+    Some(f) => {
+      // (a finger wipes it as it strokes across it; a stroke up or down is its list's, scrolling it)
+      v.claims(fn(dx, dy) {
+        !f.melting && world.frost_ready.untracked() && !ui::reduced_motion() && !ui::screen_reader_on() && dx.abs() > ui::touch_slop() && dx.abs() > dy.abs()
+      })
+      |> ignore
+      v.on_drag(fn(d) {
+        let code = match d.kind {
+          .Down => 0
+          .Moved => 1
+          .Up => 2
+          .Off => 3
+        }
+        world.touch_events.push((full, code, d.wx, d.wy))
+        world.touch_down = code == 0 || code == 1
+        world.touch_seq.set(world.touch_seq.untracked() + 1)
+      })
+      |> ignore
+    }
+    None => ()
+  }
+}
+
+///|
+/// Forgets the frost wiped and the snow brushed in `lane` (the recap's, as it opens and closes): its cards frosted over
+/// again the next time.
+pub fn snow_lane_reset(lane : String) -> Unit {
+  let world = ws_world.untracked()
+  let head = lane + "|"
+  let mut i = 0
+  while i < world.frosts.length() {
+    if world.frosts[i].key.starts_with(head) {
+      collections::arr_remove(world.frosts, i) |> ignore
+    } else {
+      i += 1
+    }
+  }
+  i = 0
+  while i < world.crests.length() {
+    if world.crests[i].key.starts_with(head) {
+      collections::arr_remove(world.crests, i) |> ignore
+    } else {
+      i += 1
+    }
+  }
+  for s in world.sites {
+    if s.lane == lane {
+      s.gone = true
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The GPU side, made as the overlay mounts and let go as it unmounts.
+// ---------------------------------------------------------------------------------------------------------------
+
+///|
+/// A piece of snow or frost knocked loose: a fluffy flake (`cell` 0..39) or a thin ragged bit of snow or frost
+/// (`cell` 40..63), falling under its own gravity against the air's drag, a light flake swaying as it tumbles down.
+struct WsBit {
+  mut x : Double
+  mut y : Double
+  mut vx : Double
+  mut vy : Double
+  mut age : Double
+  life : Double
+  size : Double
+  cell : Int
+  spin : Double
+  spin_v : Double
+  tumble : Double
+  tumble_v : Double
+  grav : Double
+  drag : Double
+  sway_amp : Double
+  sway_freq : Double
+  alpha : Double
+  // (how near it falls: far ones small, slow and faint; near ones big, quick and clear)
+  depth : Double
+}
+
+///|
+/// One step of a piece's fall over `dt` s: gravity down (`+y`), the air's drag, a light flake's sway.
+fn WsBit::fall(self : WsBit, dt : Double) -> Unit {
+  self.age = self.age + dt
+  self.vx = self.vx - self.vx * self.drag * dt
+  self.vy = self.vy + (self.grav - self.vy * self.drag) * dt
+  let flutter = if self.sway_amp > 0.0 { (self.age * self.sway_freq + self.tumble).sin() * self.sway_amp } else { 0.0 }
+  self.x = self.x + (self.vx + flutter) * dt
+  self.y = self.y + self.vy * dt
+}
+
+///|
+/// One piece knocked loose, from a draw of `rng`, at its own depth: far (about two in five: tiny, slow, faint), middle
+/// (two in five) or near (one in five: bigger, quick, clear), only a few of each swaying. `scrape` a frost wipe's
+/// (leaving the card straight down), else a crest's sweep (`dir_x` the pointer's way across: tipped up a little or
+/// spilling over the edge).
+fn ws_bit_new(rng : WsRng, x : Double, y : Double, dir_x : Double, scrape : Bool) -> WsBit {
+  let tier = rng.next()
+  let spin = rng.next(lo=0.0, hi=ws_tau)
+  let spin_v = rng.next(lo=-3.5, hi=3.5)
+  let tumble = rng.next(lo=0.0, hi=ws_tau)
+  let tumble_v = rng.next(lo=2.0, hi=4.8)
+  let vx = if scrape {
+    dir_x * rng.next(lo=6.0, hi=24.0) + rng.next(lo=-20.0, hi=20.0)
+  } else {
+    dir_x * rng.next(lo=12.0, hi=55.0) + rng.next(lo=-16.0, hi=16.0)
+  }
+  let sway = fn(p : Double, lo : Double, hi : Double) -> Double { if rng.next() < p { rng.next(lo=lo, hi=hi) } else { 0.0 } }
+  if tier < 0.38 {
+    let cell = if rng.next() < 0.7 { 40 + rng.next(lo=0.0, hi=23.99).to_int() } else { rng.next(lo=0.0, hi=39.99).to_int() }
+    WsBit::{
+      x, y, vx, vy: if scrape { rng.next(lo=0.0, hi=45.0) } else { rng.next(lo=-12.0, hi=30.0) },
+      age: 0.0, life: rng.next(lo=0.95, hi=1.55), size: rng.next(lo=0.9, hi=1.9), cell, spin, spin_v, tumble, tumble_v,
+      grav: rng.next(lo=280.0, hi=440.0), drag: rng.next(lo=0.9, hi=1.35), sway_amp: sway(0.2, 5.0, 10.0),
+      sway_freq: rng.next(lo=3.2, hi=5.4), alpha: rng.next(lo=0.34, hi=0.56), depth: rng.next(lo=0.05, hi=0.35),
+    }
+  } else if tier < 0.8 {
+    WsBit::{
+      x, y, vx, vy: if scrape { rng.next(lo=0.0, hi=45.0) } else { rng.next(lo=-12.0, hi=30.0) },
+      age: 0.0, life: rng.next(lo=0.8, hi=1.35), size: rng.next(lo=1.9, hi=3.3), cell: rng.next(lo=0.0, hi=63.99).to_int(),
+      spin, spin_v, tumble, tumble_v, grav: rng.next(lo=480.0, hi=700.0), drag: rng.next(lo=0.65, hi=1.0),
+      sway_amp: sway(0.25, 10.0, 20.0), sway_freq: rng.next(lo=3.2, hi=5.4), alpha: rng.next(lo=0.68, hi=0.88),
+      depth: rng.next(lo=0.35, hi=0.72),
+    }
+  } else {
+    WsBit::{
+      x, y, vx, vy: if scrape { rng.next(lo=-6.0, hi=32.0) } else { rng.next(lo=-20.0, hi=18.0) },
+      age: 0.0, life: rng.next(lo=0.65, hi=1.15), size: rng.next(lo=3.3, hi=5.2), cell: rng.next(lo=0.0, hi=39.99).to_int(),
+      spin, spin_v, tumble, tumble_v, grav: rng.next(lo=700.0, hi=960.0), drag: rng.next(lo=0.42, hi=0.72),
+      sway_amp: sway(0.3, 12.0, 24.0), sway_freq: rng.next(lo=2.8, hi=4.8), alpha: rng.next(lo=0.84, hi=0.98),
+      depth: rng.next(lo=0.72, hi=1.0),
+    }
+  }
+}
+
+///|
+/// How much snow a layer lets fall at once, for the machine it is on: a desktop's (tier 0) all of it; a phone's, a
+/// browser's or a busier one's (1) less; a slow one's (2, or STILLFAIL_SNOW_LOW=1) least. Frames coming slow take it
+/// down a tier (never above the machine's).
+struct WsBudget {
+  floor : Int
+  mut tier : Int
+  mut ema : Double
+}
+
+///|
+fn WsBudget::for_platform(plat : Int, force_low : Bool) -> WsBudget {
+  let t = if force_low { 2 } else if plat == 1 || plat == 2 || plat == 4 { 1 } else { 0 }
+  WsBudget::{ floor: t, tier: t, ema: 16.7 }
+}
+
+///|
+fn WsBudget::max_bits(self : WsBudget) -> Int {
+  match self.tier {
+    0 => ws_max_bits
+    1 => 640
+    _ => 280
+  }
+}
+
+///|
+fn WsBudget::emit_scale(self : WsBudget) -> Double {
+  match self.tier {
+    0 => 1.0
+    1 => 0.6
+    _ => 0.35
+  }
+}
+
+///|
+fn WsBudget::shed_max(self : WsBudget) -> Int {
+  match self.tier {
+    0 => 9
+    1 => 5
+    _ => 3
+  }
+}
+
+///|
+/// A frame `dt_ms` after the last, while frames come one after another: slow ones take it down a tier.
+fn WsBudget::observe(self : WsBudget, dt_ms : Double, continuous : Bool) -> Unit {
+  guard continuous && dt_ms > 1.0 && dt_ms < 200.0 else { return }
+  self.ema = self.ema * 0.88 + dt_ms * 0.12
+  let want = if self.ema > 38.0 { 2 } else if self.ema > 24.0 { 1 } else { 0 }
+  let t = want.max(self.floor)
+  if t > self.tier {
+    self.tier = t
+  }
+}
+
+///|
+struct WsPlace {
+  view : view::View
+  bx : Double
+  by : Double
+  bw : Double
+  bh : Double
+  sx : Double
+  sy : Double
+  sw : Double
+  sh : Double
+  radius : Double
+  top_seen : Bool
+  crest : WsCrest
+  frost : Option[WsFrost]
+}
+
+///|
+struct WsCardCache {
+  key : String
+  blur_tgt : ui::ShaderTarget
+  frost_tgt : ui::ShaderTarget
+  mut fw : Int
+  mut fh : Int
+  mut bw : Double
+  mut bh : Double
+  mut dark : Bool
+  mut complete : Bool
+  mut retries : Int
+  mut full_alpha : Bool
+  mut blur_ok : Bool
+}
+
+///|
+fn WsCardCache::destroy(self : WsCardCache) -> Unit {
+  self.blur_tgt.destroy()
+  self.frost_tgt.destroy()
+}
+
+///|
+struct WsEngine {
+  atlas_sh : ui::CustomShader
+  bokeh_sh : ui::CustomShader
+  crest_sh : ui::CustomShader
+  pointer_sh : ui::CustomShader
+  blur_sh : ui::CustomShader
+  frost_sh : ui::CustomShader
+  atlas_tgt : ui::ShaderTarget
+  bokeh_tgt : ui::ShaderTarget
+  crest_tgt : ui::ShaderTarget
+  pointer_tgt : ui::ShaderTarget
+  mask_tgt : ui::ShaderTarget
+  blur_tmp : Option[ui::ShaderTarget]
+  card_caches : Array[Option[WsCardCache]]
+  out_tgt : ui::ShaderTarget
+  mask_bytes : Bytes
+  mut sim : WsSim
+  bits : Array[WsBit]
+  rng : WsRng
+  verts : FixedArray[Float]
+  indices : FixedArray[Int]
+  cmds : FixedArray[Float]
+  max_quads : Int
+  max_cmds : Int
+  u_blur : Array[Double]
+  u_frost : Array[Double]
+  ins1 : Array[Int]
+  ins2 : Array[Int]
+  mut nv : Int
+  mut ni : Int
+  mut nc : Int
+  mut cmd_v : Int
+  mut cmd_i : Int
+  mut last_ms : Double
+  mut acc : Double
+  mut ptr : Option[(Double, Double)]
+  mut ptr_prev : Option[(Double, Double)]
+  mut pvx : Double
+  mut pvy : Double
+  mut w : Double
+  mut h : Double
+  mut q : Double
+  mut gone : Bool
+  show_pointer : Bool
+  // (what this layer draws: the lane's controls, their crests, their frost, snow falling)
+  lane : String
+  crests_on : Bool
+  frost_on : Bool
+  flakes_on : Bool
+  layer_opacity : () -> Double
+  // (where the layer stands in the window, and its own clock)
+  mut ox : Double
+  mut oy : Double
+  mut clock : Double
+  // (how much knocked loose has not yet been let fall as a piece: a piece for every so much, a few a frame at most)
+  mut loose : Double
+  // (whether anything still moves: frames are kept coming only while it does)
+  busy : signals::Signal[Bool]
+  // (a finger's or a held pointer's last place in a stroke over the frost; the flakes filling the crests back in; how
+  // much of one is owed; how much snow this machine lets fall)
+  mut touch_prev : Option[(Double, Double)]
+  // (whether a button or finger is down in the window: snow is swept and frost wiped only by a press)
+  mut held : Bool
+  // (the sound of the sweeping: the speed of the hand that swept or wiped something this frame)
+  sound : WsSound
+  mut hand : Double
+  budget : WsBudget
+}
+
+///|
+fn ws_compile(src : String) -> Option[ui::CustomShader] {
+  match ui::CustomShader::compile_portable(src) {
+    Ok(sh) => Some(sh)
+    Err(_) => None
+  }
+}
+
+///|
+fn WsEngine::new(
+  w : Double,
+  h : Double,
+  lane : String,
+  crests_on~ : Bool,
+  frost_on~ : Bool,
+  flakes_on~ : Bool,
+  layer_opacity~ : () -> Double = fn() { 1.0 },
+) -> Option[WsEngine] {
+  let shaders : Array[ui::CustomShader] = []
+  for src in [ws_atlas_shader_src(), ws_bokeh_shader_src(), ws_crest_shader_src(), ws_pointer_shader_src(), ws_blur_shader_src(), ws_frost_shader_src()] {
+    match ws_compile(src) {
+      Some(s) => shaders.push(s)
+      None => {
+        for s in shaders {
+          s.destroy()
+        }
+        return None
+      }
+    }
+  }
+  let q = ws_quality(w, h)
+  let pw = (w * q).ceil().to_int()
+  let ph = (h * q).ceil().to_int()
+  let atlas_tgt = ui::ShaderTarget::new(512, 512, mipmaps=true)
+  let bokeh_tgt = ui::ShaderTarget::new(64, 64)
+  let crest_tgt = ui::ShaderTarget::new(256, 128)
+  let pointer_tgt = ui::ShaderTarget::new(128, 128)
+  let mw = ws_mask_tiles_x * ws_mask_tile_w
+  let mh = ws_mask_tiles_y * ws_mask_tile_h
+  let mask_tgt = ui::ShaderTarget::new(mw, mh)
+  let blur_tmp = if frost_on { Some(ui::ShaderTarget::new(1, 1)) } else { None }
+  let out_tgt = ui::ShaderTarget::new(pw, ph)
+  let targets = [atlas_tgt, bokeh_tgt, crest_tgt, pointer_tgt, mask_tgt, out_tgt]
+  let mut ok = true
+  for t in targets {
+    ok = ok && t.is_alive()
+  }
+  match blur_tmp {
+    Some(bt) => ok = ok && bt.is_alive()
+    None => ()
+  }
+  ok = ok && shaders[0].run(atlas_tgt) && shaders[1].run(bokeh_tgt) && shaders[2].run(crest_tgt) && shaders[3].run(pointer_tgt)
+  if !ok {
+    for s in shaders {
+      s.destroy()
+    }
+    for t in targets {
+      t.destroy()
+    }
+    match blur_tmp {
+      Some(bt) => bt.destroy()
+      None => ()
+    }
+    return None
+  }
+  let max_quads = 16000
+  let max_cmds = 96
+  let u_blur : Array[Double] = [0.0, 0.0, 0.0, 0.0]
+  let u_frost : Array[Double] = []
+  for _i in 0..<12 {
+    u_frost.push(0.0)
+  }
+  let card_caches : Array[Option[WsCardCache]] = []
+  for _i in 0..<ws_max_frost {
+    card_caches.push(None)
+  }
+  Some(WsEngine::{
+    atlas_sh: shaders[0],
+    bokeh_sh: shaders[1],
+    crest_sh: shaders[2],
+    pointer_sh: shaders[3],
+    blur_sh: shaders[4],
+    frost_sh: shaders[5],
+    atlas_tgt,
+    bokeh_tgt,
+    crest_tgt,
+    pointer_tgt,
+    mask_tgt,
+    blur_tmp,
+    card_caches,
+    out_tgt,
+    mask_bytes: Bytes::new(mw * mh * 4),
+    sim: WsSim::new(if h > 0.0 { w / h } else { 1.0 }),
+    bits: [],
+    rng: WsRng::{ s: 90210 },
+    verts: FixedArray::make(max_quads * 4 * hostapi::mesh_vert_stride, Float::from_double(0.0)),
+    indices: FixedArray::make(max_quads * 6, 0),
+    cmds: FixedArray::make(max_cmds * hostapi::mesh_cmd_stride, Float::from_double(0.0)),
+    max_quads,
+    max_cmds,
+    u_blur,
+    u_frost,
+    ins1: [0],
+    ins2: [0, 0],
+    nv: 0,
+    ni: 0,
+    nc: 0,
+    cmd_v: 0,
+    cmd_i: 0,
+    last_ms: -1.0,
+    acc: 0.0,
+    ptr: None,
+    ptr_prev: None,
+    pvx: 0.0,
+    pvy: 0.0,
+    w,
+    h,
+    q,
+    gone: false,
+    show_pointer: ui::env("STILLFAIL_SNOW_POINTER") == "1",
+    lane,
+    crests_on,
+    frost_on,
+    flakes_on,
+    layer_opacity,
+    ox: 0.0,
+    oy: 0.0,
+    clock: 0.0,
+    loose: 0.0,
+    busy: signals::signal(true, same=fn(a, b) { a == b }),
+    touch_prev: None,
+    held: false,
+    sound: WsSound::new(),
+    hand: 0.0,
+    budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
+  })
+}
+
+///|
+/// Physical pixels a point is drawn with (two at most, and no wider than 2560 px).
+fn ws_quality(w : Double, h : Double) -> Double {
+  let by_w = if w > 0.0 { 2560.0 / w } else { 2.0 }
+  let by_h = if h > 0.0 { 1800.0 / h } else { 2.0 }
+  ws_clamp(by_w.min(by_h), 1.0, 2.0)
+}
+
+///|
+fn WsEngine::drop_card_cache(self : WsEngine, slot : Int) -> Unit {
+  if slot >= 0 && slot < self.card_caches.length() {
+    match self.card_caches[slot] {
+      Some(cc) => {
+        cc.destroy()
+        self.card_caches[slot] = None
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+fn WsEngine::dispose(self : WsEngine) -> Unit {
+  guard !self.gone else { return }
+  self.gone = true
+  self.sound.close()
+  self.atlas_sh.destroy()
+  self.bokeh_sh.destroy()
+  self.crest_sh.destroy()
+  self.pointer_sh.destroy()
+  self.blur_sh.destroy()
+  self.frost_sh.destroy()
+  for t in [self.atlas_tgt, self.bokeh_tgt, self.crest_tgt, self.pointer_tgt, self.mask_tgt, self.out_tgt] {
+    t.destroy()
+  }
+  match self.blur_tmp {
+    Some(bt) => bt.destroy()
+    None => ()
+  }
+  for i in 0..<self.card_caches.length() {
+    self.drop_card_cache(i)
+  }
+}
+
+///|
+fn WsEngine::resize(self : WsEngine, w : Double, h : Double) -> Unit {
+  if (w - self.w).abs() < 0.5 && (h - self.h).abs() < 0.5 {
+    return
+  }
+  self.w = w
+  self.h = h
+  self.q = ws_quality(w, h)
+  let pw = (w * self.q).ceil().to_int()
+  let ph = (h * self.q).ceil().to_int()
+  self.out_tgt.resize(pw, ph)
+  if h > 0.0 {
+    self.sim.r = w / h
+  }
+}
+
+// ---- mesh building (window points in, the mesh's top-down NDC out) ----
+
+///|
+fn WsEngine::vert(self : WsEngine, x : Double, y : Double, u : Double, v : Double) -> Unit {
+  let b = self.nv * hostapi::mesh_vert_stride
+  self.verts[b + 0] = Float::from_double(x / self.w * 2.0 - 1.0)
+  self.verts[b + 1] = Float::from_double(y / self.h * 2.0 - 1.0)
+  self.verts[b + 2] = Float::from_double(u)
+  self.verts[b + 3] = Float::from_double(v)
+  self.nv += 1
+}
+
+///|
+/// A quad of four corners (clockwise from top left) and their UVs.
+fn WsEngine::quad(
+  self : WsEngine,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  x3 : Double,
+  y3 : Double,
+  u0 : Double,
+  v0 : Double,
+  u1 : Double,
+  v1 : Double,
+) -> Unit {
+  if self.nv + 4 > self.max_quads * 4 || self.ni + 6 > self.max_quads * 6 {
+    return
+  }
+  let rel = self.nv - self.cmd_v
+  self.vert(x0, y0, u0, v0)
+  self.vert(x1, y1, u1, v0)
+  self.vert(x2, y2, u1, v1)
+  self.vert(x3, y3, u0, v1)
+  self.indices[self.ni + 0] = rel
+  self.indices[self.ni + 1] = rel + 1
+  self.indices[self.ni + 2] = rel + 2
+  self.indices[self.ni + 3] = rel
+  self.indices[self.ni + 4] = rel + 2
+  self.indices[self.ni + 5] = rel + 3
+  self.ni += 6
+}
+
+///|
+/// A quad with each corner's own UV (a strip's piece whose edges are not level).
+fn WsEngine::quad_uv(
+  self : WsEngine,
+  xa : Double,
+  ya : Double,
+  ua : Double,
+  va : Double,
+  xb : Double,
+  yb : Double,
+  ub : Double,
+  vb : Double,
+  xc : Double,
+  yc : Double,
+  uc : Double,
+  vc : Double,
+  xd : Double,
+  yd : Double,
+  ud : Double,
+  vd : Double,
+) -> Unit {
+  if self.nv + 4 > self.max_quads * 4 || self.ni + 6 > self.max_quads * 6 {
+    return
+  }
+  let rel = self.nv - self.cmd_v
+  self.vert(xa, ya, ua, va)
+  self.vert(xb, yb, ub, vb)
+  self.vert(xc, yc, uc, vc)
+  self.vert(xd, yd, ud, vd)
+  self.indices[self.ni + 0] = rel
+  self.indices[self.ni + 1] = rel + 1
+  self.indices[self.ni + 2] = rel + 2
+  self.indices[self.ni + 3] = rel
+  self.indices[self.ni + 4] = rel + 2
+  self.indices[self.ni + 5] = rel + 3
+  self.ni += 6
+}
+
+///|
+fn WsEngine::begin(self : WsEngine) -> Unit {
+  self.cmd_v = self.nv
+  self.cmd_i = self.ni
+}
+
+///|
+/// Ends the command begun last: what was added since drawn with `tex`, `blend`, `alpha` and `tint`.
+fn WsEngine::finish(self : WsEngine, tex : Int, blend : Int, alpha : Double, tr : Double, tg : Double, tb : Double) -> Unit {
+  if self.ni > self.cmd_i && self.nc < self.max_cmds && alpha > 0.002 {
+    hostapi::mesh_write_cmd(
+      self.cmds,
+      self.nc,
+      self.cmd_i,
+      self.ni - self.cmd_i,
+      self.cmd_v,
+      tex,
+      0,
+      blend,
+      hostapi::mesh_mode_normal,
+      alpha,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      tint_r=tr,
+      tint_g=tg,
+      tint_b=tb,
+    )
+    |> ignore
+    self.nc += 1
+  }
+}
+
+// ---- a frame ----
+
+///|
+/// Where the controls registered in `lane` are drawn now, those seen at all, in the layer's own points (its origin at
+/// `(ox, oy)` in the window). Keeps both full layout box `(bx, by, bw, bh)` and visible clipped rect `(sx, sy, sw, sh)`.
+fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
+  let out : Array[WsPlace] = []
+  for s in ws_world.untracked().sites {
+    if s.gone || s.lane != lane || !s.view.alive() {
+      continue
+    }
+    match s.view.seen_place() {
+      Some(sp) =>
+      match sp.seen {
+        Some((sx, sy, sw, sh)) => {
+          let (bx, by, bw, bh) = sp.box
+          let top_seen = sy <= by + 0.5 && (sw - bw).abs() < 1.0
+          if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
+            out.push(WsPlace::{
+              view: s.view,
+              bx: bx - ox,
+              by: by - oy,
+              bw,
+              bh,
+              sx: sx - ox,
+              sy: sy - oy,
+              sw,
+              sh,
+              radius: s.radius.min(bh * 0.5).min(bw * 0.5),
+              top_seen,
+              crest: s.crest,
+              frost: s.frost,
+            })
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+///|
+fn WsEngine::emit_bit(self : WsEngine, x : Double, y : Double, dir_x : Double, scrape : Bool) -> Unit {
+  while self.bits.length() >= self.budget.max_bits() {
+    collections::arr_remove(self.bits, 0) |> ignore
+  }
+  self.bits.push(ws_bit_new(self.rng, x, y, dir_x, scrape))
+}
+
+///|
+/// The pointer's pass since the last frame wiping frost off the cards under it; what it scrapes loose, a few pieces a
+/// frame at most (shavings, small snowflakes), falls away from the wipe.
+fn WsEngine::wipe(self : WsEngine, places : Array[WsPlace], ax : Double, ay : Double, bx : Double, by : Double, speed : Double) -> Unit {
+  let dx = bx - ax
+  let dy = by - ay
+  let len = (dx * dx + dy * dy).sqrt()
+  let rad = 26.0 - 4.0 * ws_clamp(speed / 1500.0, 0.0, 1.0)
+  let dir_x = if len > 0.01 { dx / len } else { 0.0 }
+  for p in places {
+    match p.frost {
+      Some(f) => {
+        if f.melting {
+          continue
+        }
+        match ws_clip_segment(ax, ay, bx, by, p.sx, p.sy, p.sw, p.sh) {
+          Some((cax, cay, cbx, cby)) => {
+            let rng = self.rng
+            let took = f.rub(p.bx, p.by, p.bw, p.bh, cax, cay, cbx, cby, rad, clip=(p.sx, p.sy, p.sw, p.sh), jitter=fn() { rng.next(lo=0.9, hi=1.08) })
+            if took > 0.0 {
+              self.hand = self.hand.max(speed)
+            }
+            // (a piece for every so much scraped off, eight a frame at most, from where the brush just went)
+            self.loose = self.loose + took * 0.095 * self.budget.emit_scale()
+            let n = self.loose.floor().to_int().min(8)
+            self.loose = (self.loose - n.to_double()).min(1.0)
+            let cdx = cbx - cax
+            let cdy = cby - cay
+            for _j in 0..<n {
+              let t = self.rng.next()
+              let ex = cax + cdx * t + self.rng.next(lo=-rad, hi=rad) * 0.7
+              let ey = cay + cdy * t + self.rng.next(lo=-rad, hi=rad) * 0.5
+              if ex >= p.sx && ex <= p.sx + p.sw && ey >= p.sy && ey <= p.sy + p.sh {
+                self.emit_bit(ex, ey, dir_x, true)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+/// The pointer's pass sweeping snow off the crests it crosses: what it knocks loose, a few pieces a frame at most
+/// (clumps, snowflakes), spills over the edge and falls.
+fn WsEngine::sweep(self : WsEngine, places : Array[WsPlace], ax : Double, ay : Double, bx : Double, by : Double, speed : Double) -> Unit {
+  if speed < 40.0 {
+    return
+  }
+  let strength = ws_clamp(speed / 700.0, 0.15, 1.0)
+  let dx = bx - ax
+  let dy = by - ay
+  let len = (dx * dx + dy * dy).sqrt()
+  let steps = (len / 4.0).ceil().to_int().max(1)
+  let dir_x = if len > 0.01 { dx / len } else { 0.0 }
+  for p in places {
+    if !p.top_seen {
+      continue
+    }
+    let cap = p.crest.cap
+    let top = p.by - cap - 12.0
+    let bottom = p.by + 9.0
+    if ax.max(bx) < p.bx - 8.0 || ax.min(bx) > p.bx + p.bw + 8.0 || ay.max(by) < top || ay.min(by) > bottom {
+      continue
+    }
+    let mut lifted = 0.0
+    let mut at_lo = 1.0e9
+    let mut at_hi = -1.0e9
+    let mut at_n = 0
+    for k in 0..=steps {
+      let t = k.to_double() / steps.to_double()
+      let cx = ax + dx * t
+      let cy = ay + dy * t
+      if cy < top || cy > bottom || cx < p.bx - 6.0 || cx > p.bx + p.bw + 6.0 {
+        continue
+      }
+      let u = (cx - p.bx) / p.bw
+      let reach = 15.0 / p.bw * (ws_cells - 1).to_double()
+      lifted = lifted + p.crest.brush(u, reach, strength / steps.to_double() * 3.0)
+      at_lo = at_lo.min(cx)
+      at_hi = at_hi.max(cx)
+      at_n += 1
+    }
+    if at_n == 0 || lifted < 0.3 {
+      continue
+    }
+    self.hand = self.hand.max(speed)
+    // (a piece for every so much swept off, seven a frame at most, off the stretch just swept)
+    self.loose = self.loose + lifted * 0.48 * self.budget.emit_scale()
+    let n = self.loose.floor().to_int().min(7)
+    self.loose = (self.loose - n.to_double()).min(1.0)
+    for _j in 0..<n {
+      // (spread along the whole stretch just swept, not heaped at its middle)
+      let sx = ws_clamp(self.rng.next(lo=at_lo - 8.0, hi=at_hi + 8.0), p.bx + 4.0, p.bx + p.bw - 4.0)
+      let u = (sx - p.bx) / p.bw
+      let sy = p.by - p.crest.height_at(u) * self.rng.next(lo=0.2, hi=0.9)
+      self.emit_bit(sx, sy, dir_x, false)
+    }
+  }
+}
+
+///|
+/// The flakes that land on a crest this step: caught (most of those in the controls' plane) and made anew above the
+/// window.
+fn WsEngine::land(self : WsEngine, places : Array[WsPlace], before : FixedArray[Double]) -> Unit {
+  let hh = self.h
+  let sim = self.sim
+  let mut i = 0
+  for d in sim.flakes {
+    let prev_y = before[i]
+    i += 1
+    if d.depth < 0.3 || d.depth > 0.82 {
+      continue
+    }
+    let sx = d.x * hh
+    let sy = (1.0 - d.y) * hh
+    if sy < prev_y || sy - prev_y > 40.0 {
+      continue
+    }
+    for p in places {
+      if !p.top_seen {
+        continue
+      }
+      let r = p.radius
+      if sx < p.bx + r * 0.6 || sx > p.bx + p.bw - r * 0.6 {
+        continue
+      }
+      let u = (sx - p.bx) / p.bw
+      let surf = p.by - p.crest.height_at(u)
+      if prev_y <= surf && sy >= surf - 0.5 && sy <= p.by + 6.0 {
+        if self.rng.next() < 0.7 {
+          p.crest.catch_flake(u, 0.35 + 0.6 * d.size * d.depth)
+          d.y = 1.09 - self.rng.next() * 0.05
+          d.x = self.rng.next(lo=-0.09, hi=sim.r + 0.09)
+          d.vy = 0.0
+        }
+        break
+      }
+    }
+  }
+}
+
+///|
+fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
+  guard !self.gone else { return }
+  let dt = if self.last_ms < 0.0 { 0.0 } else { ws_clamp((now_ms - self.last_ms) / 1000.0, 0.0, 0.1) }
+  if self.last_ms >= 0.0 {
+    self.budget.observe(now_ms - self.last_ms, self.busy.untracked())
+  }
+  if self.last_ms < 0.0 && self.flakes_on {
+    // (snow already in the air as it starts: four seconds of it)
+    for _k in 0..<240 {
+      self.sim.step(None)
+    }
+  }
+  self.last_ms = now_ms
+  let reduced = ui::reduced_motion()
+  let world = ws_world.untracked()
+  let places = ws_places(self.lane, self.ox, self.oy)
+  for p in places {
+    if p.top_seen {
+      p.crest.fit(p.bw)
+    }
+  }
+
+  // motion reduced: still, a thin frost and the crests at rest, drawn once, nothing falling
+  if reduced {
+    self.bits.clear()
+    world.touch_events.clear()
+    self.touch_prev = None
+    self.ptr_prev = self.ptr
+    if self.crests_on {
+      for p in places {
+        if !p.top_seen {
+          continue
+        }
+        for i in 0..<ws_cells {
+          p.crest.h[i] = p.crest.cap * ws_crest_rest
+        }
+      }
+    }
+    for f in world.frosts {
+      if f.dirty {
+        f.count() |> ignore
+      }
+    }
+    self.draw(places, dark, reduced=true)
+    if self.busy.untracked() {
+      self.busy.set(false)
+    }
+    return
+  }
+  self.clock = self.clock + dt
+
+  // a finger's or a held pointer's strokes over the frost, in order: wiped as they go, a card let go of wiped far
+  // enough coming away
+  let had_touch = world.touch_events.length() > 0
+  if self.frost_on && had_touch {
+    let events = world.touch_events.copy()
+    world.touch_events.clear()
+    self.touch_prev = ws_touch_drain(events, self.touch_prev, self.ox, self.oy, fn(ax, ay, bx, by) {
+      self.wipe(places, ax, ay, bx, by, 200.0)
+    }, fn(key) {
+      for f in world.frosts {
+        if f.key == key {
+          f.count() |> ignore
+        }
+      }
+    })
+  } else if had_touch {
+    world.touch_events.clear()
+  }
+
+  // the pointer, only pressed (a hand passing over wipes and sweeps nothing); not while a stroke over a card is held,
+  // or it would wipe twice
+  let (ptr_speed, seg) = match (self.ptr_prev, self.ptr) {
+    (Some((ax, ay)), Some((bx, by))) => {
+      let dx = bx - ax
+      let dy = by - ay
+      let len = (dx * dx + dy * dy).sqrt()
+      let sp = if dt > 0.0 { len / dt } else { 0.0 }
+      if dt > 0.0 {
+        self.pvx = self.pvx * 0.5 + dx / dt * 0.5
+        self.pvy = self.pvy * 0.5 + dy / dt * 0.5
+      }
+      (sp, if len > 0.25 { Some((ax, ay, bx, by)) } else { None })
+    }
+    _ => {
+      self.pvx = self.pvx * 0.6
+      self.pvy = self.pvy * 0.6
+      (0.0, None)
+    }
+  }
+  self.ptr_prev = self.ptr
+  let seg = if self.held { seg } else { None }
+  match seg {
+    Some((ax, ay, bx, by)) => {
+      if self.frost_on && !world.touch_down && !had_touch {
+        self.wipe(places, ax, ay, bx, by, ptr_speed)
+      }
+      if self.crests_on {
+        self.sweep(places, ax, ay, bx, by, ptr_speed)
+      }
+    }
+    None => ()
+  }
+
+  // the frost: a card that melts sheds its frost as snow falling from the front coming down it
+  let shed_done = FixedArray::make(ws_max_frost, false)
+  let mut frost_alive = false
+  if self.frost_on {
+    for p in places {
+      match p.frost {
+        Some(f) => {
+          if !(f.melting && f.melt >= 1.35) {
+            frost_alive = true
+          }
+          if f.melting && f.melt < 1.35 && !shed_done[f.slot] {
+            shed_done[f.slot] = true
+            let spots : Array[(Double, Double)] = []
+            let shed = f.thaw_shed(dt, spots)
+            if shed > 0 && spots.length() > 0 {
+              let n = (shed.to_double() * 0.16 * self.budget.emit_scale()).ceil().to_int().min(self.budget.shed_max())
+              for k in 0..<n {
+                let (u, v) = spots[k % spots.length()]
+                let jx = self.rng.next(lo=-3.0, hi=3.0)
+                let ex = p.bx + u * p.bw + jx
+                let ey = p.by + v * p.bh
+                if ex >= p.sx && ex <= p.sx + p.sw && ey >= p.sy && ey <= p.sy + p.sh {
+                  self.emit_bit(ex, ey, 0.0, true)
+                }
+              }
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  for f in world.frosts {
+    if f.dirty {
+      f.count() |> ignore
+    }
+    if !shed_done[f.slot] {
+      f.thaw(dt)
+    }
+    if f.melting && f.melt >= 1.35 {
+      self.drop_card_cache(f.slot)
+    }
+  }
+
+  // the flakes, at 60 Hz
+  self.acc = if self.flakes_on { self.acc + dt } else { 0.0 }
+  let hh = self.h
+  let wake = match self.ptr {
+    Some((px, py)) if hh > 0.0 && self.held => Some((px / hh, 1.0 - py / hh, self.pvx / hh, -self.pvy / hh))
+    _ => None
+  }
+  let n = self.sim.flakes.length()
+  let before = FixedArray::make(n, 0.0)
+  while self.acc >= ws_dt {
+    self.acc = self.acc - ws_dt
+    for i in 0..<n {
+      before[i] = (1.0 - self.sim.flakes[i].y) * hh
+    }
+    self.sim.step(wake)
+    self.land(places, before)
+  }
+
+  // the crests: smoothed; where brushed thin, a little snow falling from just above them fills them back in
+  let mut moving = false
+  if self.crests_on {
+    for p in places {
+      if !p.top_seen {
+        continue
+      }
+      p.crest.settle(dt)
+      moving = moving || p.crest.moving()
+    }
+    self.refill(places, dt)
+  }
+
+  // what was knocked loose, falling, melting away at the foot of the layer
+  let mut i = 0
+  while i < self.bits.length() {
+    let b = self.bits[i]
+    b.fall(dt)
+    if b.age >= b.life || b.y >= self.h - 2.0 {
+      collections::arr_remove(self.bits, i) |> ignore
+      continue
+    }
+    i += 1
+  }
+  while self.bits.length() > self.budget.max_bits() {
+    collections::arr_remove(self.bits, 0) |> ignore
+  }
+
+  self.sound.tick(dt, self.hand)
+  self.hand = 0.0
+  self.draw(places, dark, reduced=false)
+
+  // (still: no frames kept coming till the pointer, a finger or the settings stir it again)
+  let still = !self.flakes_on && !frost_alive && !moving && self.bits.length() == 0 && seg is None && !world.touch_down && !self.sound.live
+  if still == self.busy.untracked() {
+    self.busy.set(!still)
+  }
+}
+
+///|
+/// The strokes a finger or a held pointer made (`events`, in window points: down, moved, up, off), from where the last
+/// left off (`prev`), turned into the layer's own points (its origin `(ox, oy)`): each piece of the way `wipe`d, each
+/// let go of (up, off) told to `release` by its card's key. Returns where a stroke still held is now.
+fn ws_touch_drain(
+  events : Array[(String, Int, Double, Double)],
+  prev : Option[(Double, Double)],
+  ox : Double,
+  oy : Double,
+  wipe : (Double, Double, Double, Double) -> Unit,
+  release : (String) -> Unit,
+) -> Option[(Double, Double)] {
+  let mut at = prev
+  for e in events {
+    let (key, code, wx, wy) = e
+    let lx = wx - ox
+    let ly = wy - oy
+    match code {
+      0 => {
+        at = Some((lx, ly))
+        wipe(lx, ly, lx, ly)
+      }
+      1 => {
+        match at {
+          Some((px, py)) => wipe(px, py, lx, ly)
+          None => wipe(lx, ly, lx, ly)
+        }
+        at = Some((lx, ly))
+      }
+      _ => {
+        match at {
+          Some((px, py)) => {
+            let dx = lx - px
+            let dy = ly - py
+            if (dx * dx + dy * dy).sqrt() > 0.25 {
+              wipe(px, py, lx, ly)
+            }
+          }
+          None => ()
+        }
+        at = None
+        release(key)
+      }
+    }
+  }
+  at
+}
+
+///|
+/// The crests brushed thin filling back in where they lie, slowly, as fresh snow settles on them (never snow falling
+/// from above them, never over the window): quicker the thinner, a press still sweeping them holding it off.
+fn WsEngine::refill(self : WsEngine, places : Array[WsPlace], dt : Double) -> Unit {
+  guard !self.held else { return }
+  for p in places {
+    if !p.top_seen {
+      continue
+    }
+    let rest = p.crest.cap * ws_crest_rest
+    let k = ws_clamp(dt * 0.55, 0.0, 0.2)
+    let add = dt * 0.55 * p.crest.cap * 0.05
+    for i in 0..<ws_cells {
+      let g = p.crest.h[i]
+      if g < rest {
+        p.crest.h[i] = (g + (rest - g) * k + add).min(rest)
+      }
+    }
+  }
+}
+
+///|
+fn WsEngine::upload_masks(self : WsEngine) -> Unit {
+  let mut any = false
+  for f in ws_world.untracked().frosts {
+    any = any || f.dirty
+  }
+  guard any else { return }
+  let mw = ws_mask_tiles_x * ws_mask_tile_w
+  let mh = ws_mask_tiles_y * ws_mask_tile_h
+  for f in ws_world.untracked().frosts {
+    if !f.dirty {
+      continue
+    }
+    f.dirty = false
+    let ox = (f.slot % ws_mask_tiles_x) * ws_mask_tile_w
+    let oy = (f.slot / ws_mask_tiles_x) * ws_mask_tile_h
+    for j in 0..<ws_mask_tile_h {
+      for i in 0..<ws_mask_tile_w {
+        let v = (ws_clamp(f.mask[j * ws_mask_tile_w + i], 0.0, 1.0) * 255.0 + 0.5).to_int()
+        let k = ((oy + j) * mw + ox + i) * 4
+        let byte = v.to_byte()
+        self.mask_bytes[k] = byte
+        self.mask_bytes[k + 1] = byte
+        self.mask_bytes[k + 2] = byte
+        self.mask_bytes[k + 3] = byte
+      }
+    }
+  }
+  self.mask_tgt.upload_rgba(self.mask_bytes, mw, mh) |> ignore
+}
+
+///|
+/// Ensures per-card GPU cache (`frost_tgt` + separable Gaussian blurred snapshot `blur_tgt`) for card `p` / `f`.
+fn WsEngine::ensure_card_blur(self : WsEngine, p : WsPlace, f : WsFrost, dark : Bool, reduced : Bool) -> Option[WsCardCache] {
+  if f.slot < 0 || f.slot >= self.card_caches.length() {
+    return None
+  }
+  let fw = (p.bw * self.q).ceil().to_int().max(1)
+  let fh = (p.bh * self.q).ceil().to_int().max(1)
+  let cc = match self.card_caches[f.slot] {
+    Some(c) if c.key == f.key && c.blur_tgt.is_alive() && c.frost_tgt.is_alive() => c
+    _ => {
+      self.drop_card_cache(f.slot)
+      let blur_tgt = ui::ShaderTarget::new(1, 1)
+      let frost_tgt = ui::ShaderTarget::new(fw, fh)
+      if !blur_tgt.is_alive() || !frost_tgt.is_alive() {
+        blur_tgt.destroy()
+        frost_tgt.destroy()
+        return None
+      }
+      let c = WsCardCache::{
+        key: f.key,
+        blur_tgt,
+        frost_tgt,
+        fw,
+        fh,
+        bw: 0.0,
+        bh: 0.0,
+        dark,
+        complete: false,
+        retries: 0,
+        full_alpha: false,
+        blur_ok: false,
+      }
+      self.card_caches[f.slot] = Some(c)
+      c
+    }
+  }
+  if cc.fw != fw || cc.fh != fh {
+    cc.frost_tgt.resize(fw, fh)
+    cc.fw = fw
+    cc.fh = fh
+  }
+  if reduced || ui::screen_reader_on() {
+    return Some(cc)
+  }
+  let op = (self.layer_opacity)()
+  if op < 0.15 {
+    cc.blur_ok = false
+    return Some(cc)
+  }
+  if !cc.blur_ok || (cc.bw - p.bw).abs() > 0.5 || (cc.bh - p.bh).abs() > 0.5 || cc.dark != dark || (!cc.complete && cc.retries < 4) || (!cc.full_alpha && op >= 0.99) {
+    match ui::capture_node_snapshot(p.view, scale=1.0, bg=(0.0, 0.0, 0.0, 0.0)) {
+      Some(snap) => {
+        let (sw, sh) = snap.phys_size()
+        let snap_complete = snap.complete()
+        let mut ok = false
+        match self.blur_tmp {
+          Some(tmp) if sw > 0 && sh > 0 => {
+            tmp.resize(sw, sh)
+            cc.blur_tgt.resize(sw, sh)
+            self.u_blur[0] = 1.0 / sw.to_double()
+            self.u_blur[1] = 0.0
+            self.u_blur[2] = ws_blur_sigma
+            self.u_blur[3] = 0.0
+            self.ins1[0] = snap.texture_id()
+            let ok1 = self.blur_sh.run(tmp, uniforms=self.u_blur, inputs=self.ins1)
+            self.u_blur[0] = 0.0
+            self.u_blur[1] = 1.0 / sh.to_double()
+            self.ins1[0] = tmp.texture_id()
+            let ok2 = ok1 && self.blur_sh.run(cc.blur_tgt, uniforms=self.u_blur, inputs=self.ins1)
+            ok = ok2
+          }
+          _ => ()
+        }
+        snap.release()
+        cc.bw = p.bw
+        cc.bh = p.bh
+        cc.dark = dark
+        cc.complete = snap_complete
+        cc.retries = if snap_complete { 0 } else { cc.retries + 1 }
+        cc.full_alpha = op >= 0.99
+        cc.blur_ok = ok
+      }
+      None => cc.blur_ok = false
+    }
+  }
+  Some(cc)
+}
+
+///|
+fn WsEngine::draw(self : WsEngine, places : Array[WsPlace], dark : Bool, reduced~ : Bool) -> Unit {
+  self.nv = 0
+  self.ni = 0
+  self.nc = 0
+  let w = self.w
+  let h = self.h
+  let premul = hostapi::mesh_blend_premul
+
+  // 1. frost + shared-mask blurred card texture, rendered per card into its own frost_tgt and drawn clipped to seen
+  if self.frost_on {
+    let mut uploaded = false
+    let mw = (ws_mask_tiles_x * ws_mask_tile_w).to_double()
+    let mh = (ws_mask_tiles_y * ws_mask_tile_h).to_double()
+    let reader = ui::screen_reader_on()
+    for p in places {
+      match p.frost {
+        Some(f) if !(f.melting && f.melt >= 1.35) => {
+          if !uploaded {
+            self.upload_masks()
+            uploaded = true
+          }
+          match self.ensure_card_blur(p, f, dark, reduced) {
+            Some(cc) => {
+              let has_blur = ws_card_blur_active(cc.blur_ok, reduced, reader)
+              let u = self.u_frost
+              u[0] = p.bw
+              u[1] = p.bh
+              u[2] = if reduced { 0.0 } else { self.clock }
+              u[3] = (if dark { 1.0 } else { 0.0 }) + (if reduced { 2.0 } else { 0.0 })
+              u[4] = p.radius
+              u[5] = f.slot.to_double()
+              u[6] = self.q
+              u[7] = if has_blur { 1.0 } else { 0.0 }
+              u[8] = mw
+              u[9] = mh
+              u[10] = ws_mask_tile_w.to_double()
+              u[11] = ws_mask_tile_h.to_double()
+              self.ins2[0] = self.mask_tgt.texture_id()
+              self.ins2[1] = if has_blur { cc.blur_tgt.texture_id() } else { self.mask_tgt.texture_id() }
+              if self.frost_sh.run(cc.frost_tgt, uniforms=u, inputs=self.ins2) {
+                let u0 = ws_clamp((p.sx - p.bx) / p.bw, 0.0, 1.0)
+                let v0 = ws_clamp((p.sy - p.by) / p.bh, 0.0, 1.0)
+                let u1 = ws_clamp((p.sx + p.sw - p.bx) / p.bw, 0.0, 1.0)
+                let v1 = ws_clamp((p.sy + p.sh - p.by) / p.bh, 0.0, 1.0)
+                self.begin()
+                self.quad(p.sx, p.sy, p.sx + p.sw, p.sy, p.sx + p.sw, p.sy + p.sh, p.sx, p.sy + p.sh, u0, v0, u1, v1)
+                self.finish(cc.frost_tgt.texture_id(), premul, 1.0, 1.0, 1.0, 1.0)
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+
+  // 2. the crests: their contact shadow, an outline on light grounds, the snow
+  let crest_tid = self.crest_tgt.texture_id()
+  let segs = 96
+  for layer in 0..<3 {
+    if !self.crests_on || (layer == 1 && dark) {
+      continue
+    }
+    self.begin()
+    for p in places {
+      if !p.top_seen {
+        continue
+      }
+      let r = p.radius
+      let x0 = p.bx
+      let x1 = p.bx + p.bw
+      let mut prev : Option[(Double, Double, Double, Double, Double)] = None
+      for j in 0..=segs {
+        let t = j.to_double() / segs.to_double()
+        let x = x0 + p.bw * t
+        // (on the rounded corners the snow sits on the arc, thinning to nothing at the side)
+        let dl = (x0 + r) - x
+        let dr = x - (x1 - r)
+        let drop = if dl > 0.0 && r > 0.0 {
+          r - (r * r - dl * dl).max(0.0).sqrt()
+        } else if dr > 0.0 && r > 0.0 {
+          r - (r * r - dr * dr).max(0.0).sqrt()
+        } else {
+          0.0
+        }
+        let edge = (x - x0).min(x1 - x)
+        let taper = ws_ss(0.0, r * 1.15 + 3.0, edge)
+        let base = p.by + drop
+        let ht = p.crest.height_at(t) * taper
+        let top = base - ht
+        let u = 0.03 + 0.94 * t
+        match prev {
+          Some((px, pbase, ptop, pu, pht)) =>
+          if ht > 0.05 || pht > 0.05 {
+            match layer {
+              0 => {
+                let sa = 1.4 + 2.4 * (pht / p.crest.cap).min(1.0)
+                let sb = 1.4 + 2.4 * (ht / p.crest.cap).min(1.0)
+                self.quad_uv(px, pbase + 0.2, pu, 0.51, x, base + 0.2, u, 0.51, x, base + 0.2 + sb, u, 0.99, px, pbase + 0.2 + sa, pu, 0.99)
+              }
+              1 => self.quad_uv(px, ptop - 0.9, pu, 0.01, x, top - 0.9, u, 0.01, x, base + 0.6, u, 0.49, px, pbase + 0.6, pu, 0.49)
+              _ => self.quad_uv(px, ptop, pu, 0.01, x, top, u, 0.01, x, base + 0.9, u, 0.49, px, pbase + 0.9, pu, 0.49)
+            }
+          }
+          None => ()
+        }
+        prev = Some((x, base, top, u, ht))
+      }
+    }
+    match layer {
+      0 => self.finish(crest_tid, premul, if dark { 0.85 } else { 0.42 }, 1.0, 1.0, 1.0)
+      1 => self.finish(crest_tid, premul, 0.55, 0.50, 0.60, 0.74)
+      _ =>
+      if dark {
+        self.finish(crest_tid, premul, 1.0, 0.97, 0.98, 1.0)
+      } else {
+        self.finish(crest_tid, premul, 1.0, 0.95, 0.97, 1.0)
+      }
+    }
+  }
+
+  // 3. the flakes, by how strongly each shows: crisp ones from the atlas, the blurred (far and near) ones as bokeh
+  let t = self.sim.time()
+  let atlas_tid = self.atlas_tgt.texture_id()
+  let bokeh_tid = self.bokeh_tgt.texture_id()
+  let levels = 6
+  for soft_pass in 0..<(if self.flakes_on { 2 } else { 0 }) {
+    for lv in 0..<levels {
+      for outline in 0..<2 {
+        if outline == 0 && dark {
+          continue
+        }
+        self.begin()
+        for d in self.sim.flakes {
+          let look = ws_flake_look(d, t, h)
+          let is_soft = look.soft > 0.55
+          if is_soft != (soft_pass == 1) {
+            continue
+          }
+          let level = (look.alpha * levels.to_double() / 0.9).floor().to_int()
+          let level = if level >= levels { levels - 1 } else { level }
+          if level != lv || look.alpha < 0.02 {
+            continue
+          }
+          let cx = d.x * h
+          let cy = (1.0 - d.y) * h
+          if cx < -40.0 || cx > w + 40.0 || cy < -40.0 || cy > h + 40.0 {
+            continue
+          }
+          let grow = if outline == 0 { 1.35 } else { 1.0 }
+          self.flake_quad(d, look, cx, cy, grow, is_soft)
+        }
+        let a = (lv.to_double() + 0.5) / levels.to_double() * 0.9
+        let tex = if soft_pass == 1 { bokeh_tid } else { atlas_tid }
+        if outline == 0 {
+          self.finish(tex, premul, a * 0.5, 0.40, 0.50, 0.64)
+        } else if dark {
+          self.finish(tex, premul, a, 0.96, 0.98, 1.0)
+        } else {
+          self.finish(tex, premul, a, 0.99, 0.995, 1.0)
+        }
+      }
+    }
+  }
+
+  // 4. what was knocked loose, from the atlas (fluffy flakes, ragged bits):
+  // turning, tumbling (drawn narrower as it turns edge on), clear all the way down, fading only at the end of its life
+  // or melting away at the foot of the layer; on light grounds the nearer ones
+  // over a faint cold shadow
+  let falling : Array[(WsBit, Double, Double)] = []
+  for b in self.bits {
+    let k = b.age / b.life
+    let edge = 1.0 - ws_ss(h - 42.0, h - 4.0, b.y)
+    falling.push((b, ws_ss(0.0, 0.14, b.age) * (1.0 - ws_ss(0.70, 1.0, k)) * b.alpha * edge, 0.72 + 0.28 * edge))
+  }
+  let fades = 6
+  for lv in 0..<fades {
+    for shadow in 0..<2 {
+      if shadow == 0 && dark {
+        continue
+      }
+      self.begin()
+      for item in falling {
+        let (b, shown, shrink) = item
+        let level = (shown * fades.to_double()).floor().to_int().min(fades - 1)
+        if level != lv || shown < 0.02 || (shadow == 0 && b.depth < 0.35) {
+          continue
+        }
+        let grow = if shadow == 0 { 1.06 } else { 1.0 }
+        let (ox, oy) = if shadow == 0 { (0.5, 0.9) } else { (0.0, 0.0) }
+        let ang = b.spin + b.age * b.spin_v
+        let flat = 0.28 + 0.72 * (b.tumble + b.age * b.tumble_v).cos().abs()
+        let s = b.size * grow * shrink
+        let cs = ang.cos()
+        let sn = ang.sin()
+        let ux = cs * s
+        let uy = sn * s
+        let vx = -sn * s * flat
+        let vy = cs * s * flat
+        let cx = b.x + ox
+        let cy = b.y + oy
+        let c = b.cell
+        let u0 = ((c % 8).to_double() + 0.02) / 8.0
+        let v0 = ((c / 8).to_double() + 0.02) / 8.0
+        self.quad(cx - ux - vx, cy - uy - vy, cx + ux - vx, cy + uy - vy, cx + ux + vx, cy + uy + vy, cx - ux + vx, cy - uy + vy, u0, v0, u0 + 0.96 / 8.0, v0 + 0.96 / 8.0)
+      }
+      let a = (lv.to_double() + 1.0) / fades.to_double()
+      if shadow == 0 {
+        self.finish(atlas_tid, premul, a * 0.36, 0.48, 0.60, 0.76)
+      } else if dark {
+        self.finish(atlas_tid, premul, a, 0.95, 0.98, 1.0)
+      } else {
+        self.finish(atlas_tid, premul, a * 0.96, 0.97, 0.99, 1.0)
+      }
+    }
+  }
+
+  // 5. the pointer (a demo film's: STILLFAIL_SNOW_POINTER=1)
+  if self.show_pointer {
+    match self.ptr {
+      Some((px, py)) => {
+        self.begin()
+        let s = 26.0
+        let ox = px - 3.0
+        let oy = py - 2.0
+        self.quad(ox, oy, ox + s, oy, ox + s, oy + s, ox, oy + s, 0.0, 0.0, 1.0, 1.0)
+        self.finish(self.pointer_tgt.texture_id(), premul, 1.0, 1.0, 1.0, 1.0)
+      }
+      None => ()
+    }
+  }
+
+  self.out_tgt.draw_mesh_batch(true, self.verts, self.nv, self.indices, self.ni, self.cmds, self.nc) |> ignore
+}
+
+///|
+/// How a flake is drawn now (`Lu`'s vertex shader): its size (pt), its spin, how open its tumbling face is, how soft
+/// (out of focus) and how strongly it shows.
+struct WsLook {
+  radius : Double
+  spin : Double
+  stretch : Double
+  soft : Double
+  alpha : Double
+  sweep : Double
+}
+
+///|
+fn ws_flake_look(d : WsFlake, t : Double, h : Double) -> WsLook {
+  let dd = d.depth
+  let z = dd * dd
+  let a = d.axis_x * ws_tau
+  let b = d.axis_y * ws_tau
+  let flutter = t * (1.09 + d.seed_x * 2.121) + a
+  let tumble = t * (0.899 + d.axis_z * 1.742) + b + 0.48 * (flutter * 0.79).sin()
+  let sgn = if d.seed_y - 0.47 >= 0.0 { 1.0 } else { -1.0 }
+  let spin = d.vx * 0.962 + (0.33 + 1.037 * d.seed_w) * t * sgn + a + 0.61 * (flutter * 0.79).sin()
+  let open = tumble.cos().abs()
+  let near = ws_ss(0.747, 0.998, dd)
+  let soft = 0.89 * near + 0.69 * (1.0 - ws_ss(0.087, 0.389, dd)) + 0.16 * d.seed_x
+  let mut diameter = (0.00378 + 0.00657 * dd + 0.00613 * z) * d.size * h * 1.05
+  diameter = diameter * (1.0 + 0.575 * near)
+  let stretch = (0.277 + 0.628 * open) + (0.953 - (0.277 + 0.628 * open)) * ws_clamp(soft, 0.0, 1.0)
+  let radiance = 0.57 + 0.43 * open
+  let contrast = (0.244 + 0.614 * d.seed_y) * (0.67 + 0.377 * ws_ss(0.148, 0.607, dd))
+  let alpha = contrast * radiance * (1.0 - 0.52 * near) * (0.86 + 0.14 * (1.37 * flutter + a).sin())
+  WsLook::{ radius: diameter.max(1.1), spin, stretch, soft, alpha: ws_clamp(alpha * 1.55, 0.0, 0.95), sweep: ws_ss(0.092, 0.854, d.vx.abs() + d.vy.abs() * 0.5) }
+}
+
+///|
+/// One flake's quad: turned by its spin, narrowed by its tumble, drawn out along the way it moves (its streak).
+fn WsEngine::flake_quad(self : WsEngine, d : WsFlake, look : WsLook, cx : Double, cy : Double, grow : Double, soft : Bool) -> Unit {
+  let rad = look.radius * grow
+  let cs = look.spin.cos()
+  let sn = look.spin.sin()
+  // (its way on the screen: y down)
+  let tvx = d.vx
+  let tvy = -d.vy
+  let tl = (tvx * tvx + tvy * tvy).sqrt().max(0.0001)
+  let tx = tvx / tl
+  let ty = tvy / tl
+  let k = look.sweep * 0.57
+  let corner = fn(qx : Double, qy : Double) -> (Double, Double) {
+    let lx = qx
+    let ly = qy * (if soft { 1.0 } else { look.stretch })
+    let mut ox = (lx * cs - ly * sn) * rad
+    let mut oy = (lx * sn + ly * cs) * rad
+    let along = ox * tx + oy * ty
+    ox = ox + tx * along * k
+    oy = oy + ty * along * k
+    (cx + ox, cy + oy)
+  }
+  let (x0, y0) = corner(-1.0, -1.0)
+  let (x1, y1) = corner(1.0, -1.0)
+  let (x2, y2) = corner(1.0, 1.0)
+  let (x3, y3) = corner(-1.0, 1.0)
+  if soft {
+    self.quad(x0, y0, x1, y1, x2, y2, x3, y3, 0.0, 0.0, 1.0, 1.0)
+  } else {
+    let col = (d.cell % 8).to_double()
+    let row = (d.cell / 8).to_double()
+    self.quad(x0, y0, x1, y1, x2, y2, x3, y3, (col + 0.007) / 8.0, (row + 0.007) / 8.0, (col + 0.993) / 8.0, (row + 0.993) / 8.0)
+  }
+}
+
+///|
+/// Mounts a winter snow layer in `n` (laid over what it draws on, every press passing through it): it follows the
+/// pointer anywhere in the window, and draws the controls of `lane` (their crests, their frost) each frame while
+/// anything of it moves, none after.
+fn ws_layer_mount(
+  n : view::View,
+  lane : String,
+  crests_on~ : Bool,
+  frost_on~ : Bool,
+  dark : () -> Bool,
+  opacity~ : () -> Double = fn() { 1.0 },
+) -> Unit {
+  let wid = ui::reactive_window_id()
+  let (_, _, w0, h0) = signals::untracked(fn() { n.rect() })
+  let (w, h) = if w0 > 0.0 && h0 > 0.0 { (w0, h0) } else { signals::untracked(fn() { n.window() }) }
+  let eng = match WsEngine::new(w, h, lane, crests_on=crests_on, frost_on=frost_on, flakes_on=false, layer_opacity=opacity) {
+    Some(e) => e
+    None => return
+  }
+  let world = ws_world.untracked()
+  // (its GPU side made: the cards may draw their content frosted now; let go, clear again)
+  if frost_on {
+    world.frost_ready.set(true)
+    n.reacts(fn() { world.touch_seq.get() }, fn(_) { eng.busy.set(true) })
+    n.reacts(fn() { opacity() }, fn(_) { eng.busy.set(true) })
+  }
+  n.reacts(fn() { ui::reduced_motion() }, fn(_) { eng.busy.set(true) })
+  n.box(fn(img) {
+    img
+    .over(.Is(true), loc=ws_loc)
+    .presses(.Is(false))
+    // (frames kept coming while anything of it moves)
+    .alpha(.By(fn() {
+      if eng.busy.get() {
+        let _ = img.drawn_while(fn(_) { true })
+      }
+      1.0
+    }), loc=ws_loc)
+    |> ignore
+    ui::shader_view(img, eng.out_tgt, fit=2) |> ignore
+  }, loc=ws_loc)
+  |> ignore
+  n.on_window_pointer(fn(at) {
+    eng.ptr = at
+    // (a hover moves nothing here: frames come only while a press is down)
+    if eng.held {
+      eng.busy.set(true)
+    }
+  })
+  |> ignore
+  n.reacts(fn() { n.window_held() }, fn(down) {
+    eng.held = down
+    // (a stroke begins where the press went down, never from where the pointer last was when frames stopped)
+    eng.ptr_prev = eng.ptr
+    eng.busy.set(true)
+  })
+  let hook = ui::on_before_frame(fn() {
+    if ui::current_window_id() != wid || !n.alive() {
+      return
+    }
+    let (x, y, ww, wh) = n.rect()
+    if ww <= 0.0 || wh <= 0.0 {
+      return
+    }
+    eng.ox = x
+    eng.oy = y
+    eng.resize(ww, wh)
+    eng.step(ui::clock_now(), dark())
+  })
+  n.owns(fn() {
+    ui::remove_before_frame(hook)
+    if frost_on {
+      world.frost_ready.set(false)
+    }
+    eng.dispose()
+  })
+  |> ignore
+}
+
+///|
+/// Mounts the winter snow layer over the whole window (in `full_layers_node`, beside the recap's): the crests on the
+/// controls registered with `snow_ledge` (the composer's), brushed off by the pointer into a puff of snow that drifts
+/// away, filling back in slowly. Hidden while the recap is open (it stands over the recap otherwise). Off
+/// (`winter_snow_on`), nothing at all: no node, no GPU object, no frame.
+pub fn winter_snow_overlay_node(root : view::View, sides? : () -> (Double, Double)) -> Unit {
+  ignore(sides)
+  let mount = fn() {
+    root.show(at_once=true, fn() {
+      let (w, h) = root.window()
+      ws_on_tracked() && !recap_open() && w > 0.0 && h > 0.0
+    }, fn(n) {
+      n.over(.Is(true), loc=ws_loc).presses(.Is(false)) |> ignore
+      ws_layer_mount(n, ws_lane_main, crests_on=true, frost_on=false, fn() { sf::theme().dark })
+    }, loc=ws_loc)
+  }
+  let made = signals::ref_new(false)
+  root.reacts(fn() { ws_on_tracked() }, fn(on) {
+    guard on && !made.v else { return }
+    made.v = true
+    mount()
+  })
+}
+
+///|
+/// Mounts the recap's frost layer over `parent` (the year summary's panel): the frost on the cards registered with
+/// `snow_frost_card(…, lane=ws_lane_recap)`, wiped clear where the pointer passes. Off (`winter_snow_on`), nothing.
+pub fn winter_snow_frost_layer_node(parent : view::View, opacity? : () -> Double) -> Unit {
+  guard winter_snow_on() else { return }
+  let op_fn = opacity.unwrap_or(fn() { 1.0 })
+  parent.box(fn(layer) {
+    layer
+    .over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc=ws_loc)
+    .presses(.Is(false))
+    |> ignore
+    ws_layer_mount(layer, ws_lane_recap, crests_on=false, frost_on=true, fn() { true }, opacity=op_fn)
+  }, loc=ws_loc)
+  |> ignore
+}

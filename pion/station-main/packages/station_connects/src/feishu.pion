@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "station_common"
+import "jscase"
 
 pub let FEISHU_OPEN_BASE : String = "https://open.feishu.cn"
 pub let LARK_OPEN_BASE : String = "https://open.larksuite.com"
@@ -863,6 +864,65 @@ pub fn feishu_is_bot_sender(sender_type : String) -> Bool {
   sender_type == "app" || sender_type == "bot"
 }
 
+/// A message as the OpenAPI lists it (`GET /im/v1/messages`) in the shape its event has, what
+/// `feishu_parse_message_for_app` reads (`station/src/feishu/parse.ts` `listedAsEvent`): an app's
+/// sender by its `app_id` (named so, or `cli_…`), anyone else as a user by `open_id`; the item's
+/// fields kept, with its `body.content` as `content`, `msg_type` as `message_type` and each
+/// mention's string `id` as `{ open_id }`.
+pub fn feishu_listed_as_event(item : base_codec::Json) -> base_codec::Json {
+  let sender = base_codec::json_get(item, "sender").unwrap_or(base_codec::json_obj([]))
+  let sender_type = json_str_or(sender, "sender_type")
+  let is_app = feishu_is_bot_sender(sender_type)
+  let sid = json_str_or(sender, "id")
+  let sender_id = if is_app && (json_str_or(sender, "id_type") == "app_id" || sid.starts_with("cli_")) {
+    base_codec::json_obj([("app_id", base_codec::json_str(sid))])
+  } else {
+    base_codec::json_obj([("open_id", base_codec::json_str(sid))])
+  }
+  let message : Array[(String, base_codec::Json)] = []
+  match item {
+    base_codec::Json::Obj(fs) => { for kv in fs { message.push(kv) } }
+    _ => ()
+  }
+  let body = base_codec::json_get(item, "body").unwrap_or(base_codec::json_obj([]))
+  match base_codec::json_get(body, "content") {
+    Some(c) => base_codec::json_obj_set(message, "content", c)
+    None => ()
+  }
+  match base_codec::json_get(item, "msg_type") {
+    Some(t) => base_codec::json_obj_set(message, "message_type", t)
+    None => ()
+  }
+  let mentions : Array[base_codec::Json] = []
+  match base_codec::json_get(item, "mentions") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        let one : Array[(String, base_codec::Json)] = []
+        match base_codec::json_get(x, "key") { Some(k) => one.push(("key", k)); None => () }
+        match base_codec::json_get(x, "name") { Some(n) => one.push(("name", n)); None => () }
+        match base_codec::json_get(x, "id") {
+          Some(base_codec::Json::Str(id)) => one.push(("id", base_codec::json_obj([("open_id", base_codec::json_str(id))])))
+          Some(id) => one.push(("id", id))
+          None => ()
+        }
+        mentions.push(base_codec::json_obj(one))
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj_set(message, "mentions", base_codec::json_arr(mentions))
+  base_codec::json_obj([
+    (
+      "sender",
+      base_codec::json_obj([
+        ("sender_type", base_codec::json_str(if is_app { sender_type } else { "user" })),
+        ("sender_id", sender_id),
+      ]),
+    ),
+    ("message", base_codec::json_obj(message)),
+  ])
+}
+
 /// Parses an `im.message.receive_v1` event payload, substituting `@_user_N`
 /// mentions and `<at>` tags, handling language-wrapped `post` + styles +
 /// `code_block` + `emotion`, extracting attachments, and computing `addressed`,
@@ -926,6 +986,8 @@ pub fn feishu_parse_message_for_app(
   }
 
   let files : Array[InboundFile] = []
+  let cmd = StringBuilder::new()
+  let mut has_non_text_elem = false
   let mut said = ""
   let mut addressed = false
 
@@ -953,12 +1015,14 @@ pub fn feishu_parse_message_for_app(
     let sb = StringBuilder::new()
     let title = station_common::trim_ascii(json_str_or(body, "title"))
     if title != "" {
+      has_non_text_elem = true
       sb.write_string("**" + title + "**")
     }
     match base_codec::json_get(body, "content") {
       Some(base_codec::Json::Arr(paragraphs)) => {
         for p_idx in 0..<paragraphs.length() {
           if title != "" || p_idx > 0 {
+            cmd.write_string("\n")
             sb.write_string("\n")
           }
           match paragraphs[p_idx] {
@@ -970,8 +1034,10 @@ pub fn feishu_parse_message_for_app(
                   Some(base_codec::Json::Arr(sa)) => sa
                   _ => []
                 }
+                if tag != "at" && tag != "text" { has_non_text_elem = true }
                 if tag == "text" {
                   let mut t = json_str_or(el, "text")
+                  cmd.write_string(t)
                   if has_style(styles, "bold") {
                     t = "**" + t + "**"
                   }
@@ -1131,6 +1197,13 @@ pub fn feishu_parse_message_for_app(
     }
   }
   let fresh = !from_bot && (addressed || p2p) && is_new_session_command(strip_at_tokens(bare))
+  if !from_bot && (addressed || p2p) && files.length() == 0 && (msg_type == "text" || (msg_type == "post" && !has_non_text_elem)) {
+    let cmd_bare = jscase::trim(if msg_type == "text" { bare } else { cmd.to_string() })
+    let lower = jscase::lower(cmd_bare)
+    if lower == "-stop" || lower == "-compact" || lower == "-clear" {
+      said = cmd_bare
+    }
+  }
 
   let topic_raw = json_str_or(m, "thread_id")
   let root_raw = json_str_or(m, "root_id")
@@ -1267,7 +1340,6 @@ pub struct FeishuStatusCard {
   pub message_id : Option[String]
   pub mut sequence : Int
   pub started_at_ms : Int64
-  pub mut said : Bool
   pub mut no_entity : Bool
 }
 
@@ -1285,19 +1357,13 @@ pub struct FeishuConnector {
   pub mut throttle : OutboundThrottle
   pub mut threads : FeishuThreadsState
   pub mut last_event_create_time_ms : Int64
-  mut status_cards : Map[String, FeishuStatusCard]
-  mut status_cards_order : Array[String]
-  mut spoke_threads : Map[String, Bool]
-  mut spoke_threads_order : Array[String]
-  mut person_cache : Map[String, (String, String)]
-  mut person_cache_order : Array[String]
+  status_cards : station_common::BoundedFifoMap[FeishuStatusCard]
+  person_cache : station_common::BoundedFifoMap[(String, String)]
   mut chat_topics : Map[String, Bool]
   mut current_threads : Map[String, String]
   mut topic_roots : Map[String, String]
-  mut called : Map[String, Bool]
-  mut called_order : Array[String]
-  mut said : Map[String, Bool]
-  mut said_order : Array[String]
+  called : station_common::BoundedFifoMap[Bool]
+  said : station_common::BoundedFifoMap[Bool]
   mut catch_ups : Map[String, FeishuCatchUpCursor]
 }
 
@@ -1329,19 +1395,13 @@ pub fn FeishuConnector::new(
       throttle: OutboundThrottle::new(4, 30000.to_int64()),
       threads: FeishuThreadsState::new(),
       last_event_create_time_ms: 0.to_int64(),
-      status_cards: Map::new(),
-      status_cards_order: [],
-      spoke_threads: Map::new(),
-      spoke_threads_order: [],
-      person_cache: Map::new(),
-      person_cache_order: [],
+      status_cards: station_common::BoundedFifoMap::new(FEISHU_STATUS_CARDS_MOST),
+      person_cache: station_common::BoundedFifoMap::new(FEISHU_PERSON_CACHE_MOST),
       chat_topics: Map::new(),
       current_threads: Map::new(),
       topic_roots: Map::new(),
-      called: Map::new(),
-      called_order: [],
-      said: Map::new(),
-      said_order: [],
+      called: station_common::BoundedFifoMap::new(FEISHU_RECENT_TRACK_CAP),
+      said: station_common::BoundedFifoMap::new(FEISHU_RECENT_TRACK_CAP),
       catch_ups: Map::new(),
     },
   )
@@ -2367,42 +2427,23 @@ pub fn FeishuConnector::call_api_parsed(
 
 pub let FEISHU_RECENT_TRACK_CAP : Int = 500
 
+/// The status cards and the people's names kept, each the newest this many.
+let FEISHU_STATUS_CARDS_MOST : Int = 500
+
+let FEISHU_PERSON_CACHE_MOST : Int = 500
+
 pub fn FeishuConnector::was_called(self : FeishuConnector, ts : String) -> Unit {
   if ts == "" {
     return
   }
-  if !self.called.contains(ts) {
-    self.called_order.push(ts)
-  }
-  self.called.set(ts, true)
-  while self.called_order.length() > FEISHU_RECENT_TRACK_CAP {
-    let oldest = self.called_order[0]
-    let next : Array[String] = []
-    for i in 1..<self.called_order.length() {
-      next.push(self.called_order[i])
-    }
-    self.called_order = next
-    self.called.remove(oldest)
-  }
+  ignore(self.called.put(ts, true))
 }
 
 pub fn FeishuConnector::was_said(self : FeishuConnector, ts : String) -> Unit {
   if ts == "" {
     return
   }
-  if !self.said.contains(ts) {
-    self.said_order.push(ts)
-  }
-  self.said.set(ts, true)
-  while self.said_order.length() > FEISHU_RECENT_TRACK_CAP {
-    let oldest = self.said_order[0]
-    let next : Array[String] = []
-    for i in 1..<self.said_order.length() {
-      next.push(self.said_order[i])
-    }
-    self.said_order = next
-    self.said.remove(oldest)
-  }
+  ignore(self.said.put(ts, true))
 }
 
 pub fn FeishuConnector::is_called(self : FeishuConnector, ts : String) -> Bool {
@@ -2910,50 +2951,7 @@ pub fn FeishuConnector::catch_up_async(
         Some(base_codec::Json::Arr(items)) => {
           for ii in 0..<items.length() {
             let item = items[ii]
-            let sender = match base_codec::json_get(item, "sender") {
-              Some(s) => s
-              None => base_codec::json_obj([])
-            }
-            let sender_id = json_str_or(sender, "id")
-            let sender_type = json_str_or(sender, "sender_type")
-            let sender_id_type = json_str_or(sender, "id_type")
-            let sender_id_obj = if feishu_is_bot_sender(sender_type) && (sender_id_type == "app_id" || (sender_id.length() >= 4 && sender_id.slice(0, 4) == "cli_")) {
-              base_codec::json_obj([("app_id", base_codec::json_str(sender_id))])
-            } else {
-              base_codec::json_obj([("open_id", base_codec::json_str(sender_id))])
-            }
-            let body_obj = match base_codec::json_get(item, "body") {
-              Some(b) => b
-              None => base_codec::json_obj([])
-            }
-            let ev_body = base_codec::json_obj([
-              (
-                "sender",
-                base_codec::json_obj([
-                  ("sender_type", base_codec::json_str(sender_type)),
-                  ("sender_id", sender_id_obj),
-                ]),
-              ),
-              (
-                "message",
-                base_codec::json_obj([
-                  ("message_id", base_codec::json_str(json_str_or(item, "message_id"))),
-                  ("chat_id", base_codec::json_str(json_str_or(item, "chat_id"))),
-                  ("message_type", base_codec::json_str(json_str_or(item, "msg_type"))),
-                  ("content", base_codec::json_str(json_str_or(body_obj, "content"))),
-                  ("create_time", base_codec::json_str(json_str_or(item, "create_time"))),
-                  ("root_id", base_codec::json_str(json_str_or(item, "root_id"))),
-                  ("parent_id", base_codec::json_str(json_str_or(item, "parent_id"))),
-                  (
-                    "mentions",
-                    match base_codec::json_get(item, "mentions") {
-                      Some(ms) => ms
-                      None => base_codec::json_arr([])
-                    },
-                  ),
-                ]),
-              ),
-            ])
+            let ev_body = feishu_listed_as_event(item)
             match feishu_parse_message_for_app(ev_body, self.bot_open_id, self.tokens.app_id) {
               Some(m) => {
                 if m.create_time_ms > read.since {
@@ -3259,47 +3257,12 @@ pub fn feishu_is_idle_status(status : String, extra_idle : Array[String] = []) -
 }
 
 fn FeishuConnector::store_status_card(self : FeishuConnector, key : String, card : FeishuStatusCard) -> Unit {
-  if !self.status_cards.contains(key) {
-    self.status_cards_order.push(key)
-    if self.status_cards_order.length() > 500 {
-      let oldest = self.status_cards_order[0]
-      let rest : Array[String] = []
-      for i in 1..<self.status_cards_order.length() {
-        rest.push(self.status_cards_order[i])
-      }
-      self.status_cards_order = rest
-      self.status_cards.remove(oldest)
-      self.spoke_threads.remove(oldest)
-    }
-  }
-  self.status_cards.set(key, card)
-}
-
-pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : ThreadRef) -> Unit {
-  let key = thread.channel + "/" + thread.thread_ts
-  match self.status_cards.get(key) {
-    Some(sc) => {
-      sc.said = true
-      if !self.spoke_threads.contains(key) {
-        self.spoke_threads_order.push(key)
-        if self.spoke_threads_order.length() > 500 {
-          let oldest = self.spoke_threads_order[0]
-          let rest : Array[String] = []
-          for i in 1..<self.spoke_threads_order.length() {
-            rest.push(self.spoke_threads_order[i])
-          }
-          self.spoke_threads_order = rest
-          self.spoke_threads.remove(oldest)
-        }
-      }
-      self.spoke_threads.set(key, true)
-    }
-    None => ()
-  }
+  ignore(self.status_cards.put(key, card))
 }
 
 /// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to
 /// inline `PATCH /open-apis/im/v1/messages/<id>` per-thread if `cardkit:card:write` is unavailable.
+/// Cards are never recalled via `DELETE` (FB-145); ending a turn always updates the card to Done.
 pub fn FeishuConnector::update_status_card(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -3312,23 +3275,10 @@ pub fn FeishuConnector::update_status_card(
 ) -> Result[Unit, String] {
   let key = thread.channel + "/" + thread.thread_ts
   if status == "" {
-    let spoke_before = self.spoke_threads.contains(key)
-    self.spoke_threads.remove(key)
     match self.status_cards.get(key) {
       None => return Ok(())
       Some(sc) => {
-        self.status_cards.remove(key)
-        if !sc.said && !spoke_before {
-          match sc.message_id {
-            Some(mid) => {
-              match self.call_api_parsed(transport, "DELETE", "/open-apis/im/v1/messages/" + mid, "", base_codec::json_null()) {
-                Ok(_) => return Ok(())
-                Err(_) => ()
-              }
-            }
-            None => ()
-          }
-        }
+        ignore(self.status_cards.remove(key))
         let elapsed = if now_ms > sc.started_at_ms { now_ms - sc.started_at_ms } else { 1000.to_int64() }
         let done_json = feishu_done_card_json(elapsed, page_url=page_url)
         match sc.card_id {
@@ -3414,9 +3364,6 @@ pub fn FeishuConnector::update_status_card(
       if !called && (!has_msg || !heard || is_idle) {
         return Ok(())
       }
-      // Fresh turn status card: clear any stale spoke flag from a prior turn.
-      self.spoke_threads.remove(key)
-      let already_spoke = false
       let reply_root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
       let create_body = base_codec::json_obj([
         ("type", base_codec::json_str("card_json")),
@@ -3438,7 +3385,6 @@ pub fn FeishuConnector::update_status_card(
                     message_id: Some(mid),
                     sequence: 0,
                     started_at_ms: now_ms,
-                    said: already_spoke,
                     no_entity: false,
                   },
                 )
@@ -3459,7 +3405,6 @@ pub fn FeishuConnector::update_status_card(
               message_id: Some(mid),
               sequence: 0,
               started_at_ms: now_ms,
-              said: already_spoke,
               no_entity: true,
             },
           )
@@ -3552,19 +3497,7 @@ pub fn FeishuConnector::lookup_person(
         None => ()
       }
       if name != "" {
-        if !self.person_cache.contains(uid) {
-          self.person_cache_order.push(uid)
-          if self.person_cache_order.length() > 500 {
-            let oldest = self.person_cache_order[0]
-            let rest : Array[String] = []
-            for i in 1..<self.person_cache_order.length() {
-              rest.push(self.person_cache_order[i])
-            }
-            self.person_cache_order = rest
-            self.person_cache.remove(oldest)
-          }
-        }
-        self.person_cache.set(uid, (name, email))
+        ignore(self.person_cache.put(uid, (name, email)))
         Ok(Some((name, email)))
       } else {
         Ok(None)

@@ -1,0 +1,267 @@
+// Only the previous window's sources. Keep these separate: a manual row
+// can also occur in both ordered reads. Apply deduplication after replay.
+import "base_codec"
+import "store"
+import "sql"
+
+struct GroupPrefix {
+  asked : Int
+  exhausted : Bool
+  rows : Array[store::ChatWindowRow]
+}
+
+struct ManualPrefix {
+  order : Array[String]
+  mut probed : Int
+  rows : Array[(store::ChatWindowRow, Int)]
+}
+
+struct GroupWindow {
+  gen : Int64
+  moved_gen : Int64
+  apart_threads : Array[String]
+  apart_sessions : Array[String]
+  active : Map[String, GroupPrefix]
+  folder : Map[String, GroupPrefix]
+  stopped : Map[String, GroupPrefix]
+  manual : Map[String, ManualPrefix]
+}
+
+fn GroupWindow::new(gen : Int64, moved_gen : Int64, apart_threads : Array[String], apart_sessions : Array[String]) -> GroupWindow {
+  GroupWindow::{
+    gen,
+    moved_gen,
+    apart_threads: apart_threads.copy(),
+    apart_sessions: apart_sessions.copy(),
+    active: Map::new(),
+    folder: Map::new(),
+    stopped: Map::new(),
+    manual: Map::new(),
+  }
+}
+
+/// Detach before shape_for clears the old window. Nothing is installed
+/// until all the reads and projection of the new window have succeeded.
+fn ListReads::take_groups(self : ListReads, db : sql::Sql, gen : Int64, moved_gen : Int64, tag_gen : Int64, stations : Array[String], mine : Bool, hidden : Int, watching : Bool, f : store::ChatListFilter) -> Option[GroupWindow] {
+  let saved = self.group_window
+  self.group_window = None
+  guard saved is Some(old) else { return None }
+  if old.gen != gen || gen < 0L || self.window_gen != gen || self.count_gen != gen ||
+  moved_gen < 0L || old.moved_gen != moved_gen || self.tag_gen != tag_gen || (f.tag.is_some() && tag_gen < 0L) || self.db_id != db.id ||
+  self.window.is_none() || self.refill.is_some() || self.told_overflow || self.told_seen.length() > 0 ||
+  self.has_pending || self.had_outbox || !reuse_trusted(db) { return None }
+  guard self.made is Some(m) && physical_equal(m.db, db) else { return None }
+  guard self.query is Some(q) else { return None }
+  let was = self.filter
+  if q.mine != mine || q.hidden != hidden || q.watching != watching || !same_list_args(q.stations, stations) ||
+  !same_list_args(old.apart_threads, q.apart_threads) || !same_list_args(old.apart_sessions, q.apart_sessions) ||
+  was.unread != f.unread || was.project != f.project || was.tag != f.tag || was.project_mode != f.project_mode { return None }
+  saved
+}
+
+fn parse_group_apart_keys(ts : Array[String], ss : Array[String]) -> Option[(Array[(String, Int)], Array[(String, String)])] {
+  let threads : Array[(String, Int)] = []
+  let sessions : Array[(String, String)] = []
+  for key in ts {
+    let parts = key.split("\u{1}")
+    if parts.length() != 2 || parts[0] == "" || parts[1] == "" { return None }
+    let n = match base_codec::parse_int64_str(parts[1]) { Some(v) => v.to_int(); None => return None }
+    if n.to_string() != parts[1] { return None }
+    threads.push((parts[0], n))
+  }
+  for key in ss {
+    let parts = key.split("\u{1}")
+    if parts.length() != 2 || parts[0] == "" || parts[1] == "" { return None }
+    sessions.push((parts[0], parts[1]))
+  }
+  Some((threads, sessions))
+}
+
+fn filter_group_prefixes(src : Map[String, GroupPrefix], removed : Map[String, Bool]) -> Map[String, GroupPrefix] {
+  let out : Map[String, GroupPrefix] = Map::new()
+  for key in src.keys() {
+    guard src.get(key) is Some(prefix) else { continue }
+    let mut hit = false
+    for r in prefix.rows {
+      if removed.contains(memo_key(r.station, r.id)) { hit = true; break }
+    }
+    if !hit {
+      out.set(key, prefix)
+    } else if prefix.exhausted || prefix.rows.length() < prefix.asked {
+      let kept : Array[store::ChatWindowRow] = []
+      for r in prefix.rows {
+        if !removed.contains(memo_key(r.station, r.id)) { kept.push(r) }
+      }
+      out.set(key, GroupPrefix::{ asked: prefix.asked, exhausted: prefix.exhausted || prefix.rows.length() < prefix.asked, rows: kept })
+    }
+  }
+  out
+}
+
+fn filter_manual_prefixes(src : Map[String, ManualPrefix], removed : Map[String, Bool]) -> Map[String, ManualPrefix] {
+  let out : Map[String, ManualPrefix] = Map::new()
+  for key in src.keys() {
+    guard src.get(key) is Some(mp) else { continue }
+    let mut hit = false
+    for item in mp.rows {
+      if removed.contains(memo_key(item.0.station, item.0.id)) { hit = true; break }
+    }
+    if !hit {
+      out.set(key, mp)
+    } else if mp.probed >= mp.order.length() {
+      let kept : Array[(store::ChatWindowRow, Int)] = []
+      for item in mp.rows {
+        if !removed.contains(memo_key(item.0.station, item.0.id)) { kept.push(item) }
+      }
+      out.set(key, ManualPrefix::{ order: mp.order, probed: mp.probed, rows: kept })
+    }
+  }
+  out
+}
+
+/// Keep untouched group prefixes across optimistic overlay exclusions (`apart_threads`, `apart_sessions`).
+/// Pure additions drop or omit only affected groups; pure removals reuse only when no live row reappears.
+fn adapt_group_window_for_apart(db : sql::Sql, saved : Option[GroupWindow], new_apart_threads : Array[String], new_apart_sessions : Array[String]) -> Option[GroupWindow] {
+  guard saved is Some(old) else { return None }
+  if same_list_args(old.apart_threads, new_apart_threads) && same_list_args(old.apart_sessions, new_apart_sessions) {
+    return saved
+  }
+  if db.indexes_later.contains("chat_thread") || db.indexes_later.contains("chat_session") { return None }
+  if !valid_apart_keys(old.apart_threads) || !valid_apart_keys(old.apart_sessions) ||
+  !valid_apart_keys(new_apart_threads) || !valid_apart_keys(new_apart_sessions) { return None }
+  let undo = old.apart_threads.length() + old.apart_sessions.length() > new_apart_threads.length() + new_apart_sessions.length()
+  let (at, as_, bt, bs) = if undo {
+    (new_apart_threads, new_apart_sessions, old.apart_threads, old.apart_sessions)
+  } else {
+    (old.apart_threads, old.apart_sessions, new_apart_threads, new_apart_sessions)
+  }
+  let ts = match added_apart(at, bt) { Some(v) => v; None => return None }
+  let ss = match added_apart(as_, bs) { Some(v) => v; None => return None }
+  if ts.length() + ss.length() == 0 || ts.length() + ss.length() > 8 { return None }
+  let (threads, sessions) = match parse_group_apart_keys(ts, ss) { Some(v) => v; None => return None }
+  let ids = match store::chat_ids_for_apart(db, threads, sessions) { sql::SqlResult::Ok(v) => v; _ => return None }
+  if undo {
+    return if ids.length() == 0 {
+      Some(GroupWindow::{ ..old, apart_threads: new_apart_threads.copy(), apart_sessions: new_apart_sessions.copy() })
+    } else { None }
+  }
+  if ids.length() == 0 {
+    return Some(GroupWindow::{ ..old, apart_threads: new_apart_threads.copy(), apart_sessions: new_apart_sessions.copy() })
+  }
+  let removed : Map[String, Bool] = Map::new()
+  for id in ids { removed.set(memo_key(id.0, id.1), true) }
+  Some(GroupWindow::{
+    gen: old.gen,
+    moved_gen: old.moved_gen,
+    apart_threads: new_apart_threads.copy(),
+    apart_sessions: new_apart_sessions.copy(),
+    active: filter_group_prefixes(old.active, removed),
+    folder: filter_group_prefixes(old.folder, removed),
+    stopped: filter_group_prefixes(old.stopped, removed),
+    manual: filter_manual_prefixes(old.manual, removed),
+  })
+}
+
+fn take_group_row(key : String, row : store::ChatWindowRow, most : Int, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> Unit {
+  let n = taken.get(key).unwrap_or(0)
+  if n >= most { return }
+  let k = memo_key(row.station, row.id)
+  if seen.contains(k) { return }
+  seen.set(k, true)
+  taken.set(key, n + 1)
+  cands.push((row, false))
+}
+
+fn mark_exhausted_groups(next : GroupWindow, totals : Map[String, GroupCounts]) -> Unit {
+  for key in next.active.keys() {
+    guard next.active.get(key) is Some(p) && totals.get(key) is Some(c) else { continue }
+    if p.rows.length() >= c.active_count { next.active.set(key, GroupPrefix::{ ..p, exhausted: true }) }
+  }
+  for key in next.folder.keys() {
+    guard next.folder.get(key) is Some(p) && totals.get(key) is Some(c) else { continue }
+    if p.rows.length() >= c.chat_count { next.folder.set(key, GroupPrefix::{ ..p, exhausted: true }) }
+  }
+  for key in next.stopped.keys() {
+    guard next.stopped.get(key) is Some(p) && totals.get(key) is Some(c) else { continue }
+    if p.rows.length() >= c.chat_count { next.stopped.set(key, GroupPrefix::{ ..p, exhausted: true }) }
+  }
+}
+
+/// Fewer than the cap proves exhaustion, also for the two unclassified
+/// buckets together. Never replay more than the new request's prefix.
+fn replay_group(key : String, cap : Int, most : Int, old : Option[GroupWindow], next : Map[String, GroupPrefix], active : Bool, seen : Map[String, Bool], taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)], folder~ : Bool = false) -> Bool {
+  let rows : Array[store::ChatWindowRow] = []
+  next.set(key, GroupPrefix::{ asked: cap, exhausted: false, rows })
+  guard old is Some(w) else { return false }
+  let source = if folder { w.folder } else if active { w.active } else { w.stopped }
+  guard source.get(key) is Some(held) else { return false }
+  if held.asked < cap && !held.exhausted && held.rows.length() >= held.asked { return false }
+  for r in held.rows {
+    if rows.length() >= cap { break }
+    rows.push(r)
+    take_group_row(key, r, most, seen, taken, cands)
+  }
+  true
+}
+
+/// Each pass asks for at most the unfilled places of each group, in
+/// folder order. A missing, duplicate or filtered key consumes no place.
+fn manual_candidates(db : sql::Sql, q : store::ChatWindowQuery, f : store::ChatListFilter, pg : GroupPaging,
+  wanted : Map[String, Int], old : Option[GroupWindow], next : GroupWindow, seen : Map[String, Bool],
+  taken : Map[String, Int], cands : Array[(store::ChatWindowRow, Bool)]) -> sql::SqlResult[Unit] {
+  let keys = wanted.keys()
+  for key in keys {
+    let order = pg.manual_of(key)
+    let cap = wanted.get(key).unwrap_or(0)
+    let now = ManualPrefix::{ order, probed: 0, rows: [] }
+    next.manual.set(key, now)
+    if old is Some(w) && w.manual.get(key) is Some(prev) && same_list_args(order, prev.order) {
+      for item in prev.rows {
+        now.rows.push(item)
+        take_group_row(key, item.0, cap, seen, taken, cands)
+        if now.rows.length() >= cap { break }
+      }
+      now.probed = if now.rows.length() == cap { now.rows[cap - 1].1 } else { prev.probed }
+    }
+  }
+  while true {
+    let batch : Array[(String, String, String)] = []
+    let slots : Array[(String, Int)] = []
+    for key in keys {
+      guard next.manual.get(key) is Some(p) else { continue }
+      let project = key.slice(8, key.length())
+      let queued : Map[String, Bool] = Map::new()
+      let mut left = wanted.get(key).unwrap_or(0) - p.rows.length()
+      while left > 0 && p.probed < p.order.length() && batch.length() < store::MANUAL_BATCH {
+        let k = p.order[p.probed]
+        p.probed += 1
+        let mut cut = k.length() - 1
+        while cut >= 0 && k.code_unit_at(cut) != 47 { cut -= 1 }
+        if cut <= 0 { continue }
+        let station = k.slice(0, cut)
+        let id = k.slice(cut + 1, k.length())
+        if !q.stations.contains(station) || seen.contains(memo_key(station, id)) || queued.contains(k) { continue }
+        queued.set(k, true)
+        batch.push((station, id, project))
+        slots.push((key, p.probed))
+        left -= 1
+      }
+      if batch.length() >= store::MANUAL_BATCH { break }
+    }
+    if batch.length() == 0 { break }
+    match store::query_chat_manual_rows(db, q, f, batch) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => {
+        for pair in rs {
+          let (row, i) = pair
+          let (key, pos) = slots[i]
+          if seen.contains(memo_key(row.station, row.id)) { continue }
+          guard next.manual.get(key) is Some(p) else { continue }
+          p.rows.push((row, pos))
+          take_group_row(key, row, wanted.get(key).unwrap_or(0), seen, taken, cands)
+        }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}

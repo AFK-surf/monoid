@@ -1,20 +1,21 @@
 import "host_sessions"
 
-// This station's version (station/src/ops/version.ts `version`): `0.1.<n>` from the BUILD file of the release given
-// as `--app`, else of the release this program runs from (`<app>/station/stillfail-station-pion`, so `<app>` is two
-// up, as Node's `appDir` is from `<app>/station/main.js`), else `0.1.0`. The launcher's `--version` probe gives no
-// `--app`: read from where it was started, it said `0.1.0` for every release.
+// This station's version (station/src/ops/version.ts `version`): `0.1.<n>` from the BUILD file of the release this
+// program runs from (`<app>/station/stillfail-station-pion`, so `<app>` is two up, as Node's `appDir` is from
+// `<app>/station/main.js`), else of the release given as `--app` (for development or test binaries without their own
+// BUILD), else `0.1.0`. Reading this program's own release first keeps a fallback binary (`pion-last-good-prev`)
+// from reporting the newer `--app` release's build number.
 fn version(w : World, args : Array[String]) -> String {
   let builds : Map[String, String] = Map::new()
-  let apps = [opt(args, "--app").unwrap_or(""), match host_sessions::host_self_executable() { Some(exe) => parent_dir(parent_dir(exe)); None => "" }]
+  let apps = [match host_sessions::host_self_executable() { Some(exe) => parent_dir(parent_dir(exe)); None => "" }, opt(args, "--app").unwrap_or("")]
   for app in apps {
     if app != "" { match fs_read(w, app + "/BUILD") { Ok(b) => builds.set(app, b); Err(_) => () } }
   }
   version_of(builds, apps)
 }
 
-// The first of `apps` (the one given, then this program's) whose BUILD (`builds`, by release) is digits alone
-// (version.ts `stationVersion`).
+// The first of `apps` (this program's release, then the one given as `--app`) whose BUILD (`builds`, by release) is
+// digits alone (version.ts `stationVersion`).
 fn version_of(builds : Map[String, String], apps : Array[String]) -> String {
   for app in apps {
     let build = match builds.get(app) { Some(b) => b.trim(); None => continue }

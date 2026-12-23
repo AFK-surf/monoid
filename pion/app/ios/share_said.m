@@ -2,7 +2,7 @@
 // (pion/app/scripts/ios-product-test.sh).
 #import "share_said.h"
 
-// Whether `text` already says the link `url` whole (web/src/mbui/share.ts linkSaid): followed by its end, a sentence's
+// Whether `text` already says the link `url` whole (web/src/app/share.ts linkSaid): followed by its end, a sentence's
 // stops or closing marks then a character no link has, and not just after what goes on a link before it (an opening
 // bracket or quote may be): never part of a longer link (`https://example.org/a` is not said by
 // `https://example.org/abc`, nor by `https://web.archive.org/web/2026/https://example.org/a`).
@@ -25,4 +25,31 @@ BOOL mb_share_link_said(NSString *text, NSString *url) {
     if (starts && [ends firstMatchInString:text options:NSMatchingAnchored range:NSMakeRange(after, text.length - after)]) return YES;
     from = NSMakeRange(at.location + 1, text.length - at.location - 1);
   }
+}
+
+// The native providers can answer in any order. Keep the input order and let a
+// link in the shared words count even if its text provider answered last.
+NSString *mb_share_text(NSDictionary<NSNumber *, id> *parts) {
+  NSArray<NSNumber *> *keys = [parts.allKeys sortedArrayUsingSelector:@selector(compare:)];
+  NSMutableArray<NSString *> *prose = [NSMutableArray new];
+  for (NSNumber *key in keys) {
+    id part = [parts objectForKey:key];
+    if ([part isKindOfClass:NSString.class]) [prose addObject:part];
+  }
+  NSString *words = [prose componentsJoinedByString:@"\n"];
+  NSMutableSet<NSString *> *links = [NSMutableSet new];
+  NSMutableArray<NSString *> *ordered = [NSMutableArray new];
+  for (NSNumber *key in keys) {
+    id part = [parts objectForKey:key];
+    if ([part isKindOfClass:NSString.class]) {
+      [ordered addObject:part];
+    } else if ([part isKindOfClass:NSURL.class]) {
+      NSString *url = [(NSURL *)part absoluteString];
+      if (url.length && ![links containsObject:url] && !mb_share_link_said(words, url)) {
+        [links addObject:url];
+        [ordered addObject:url];
+      }
+    }
+  }
+  return [ordered componentsJoinedByString:@"\n"];
 }

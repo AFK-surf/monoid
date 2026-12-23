@@ -1,0 +1,104 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+import "views"
+
+fn w177_rows(core : ClientCore, stations : Array[String]) -> Array[store::ArcApartRow] {
+  match core.arc_folder_rows(stations) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "w177 personal_arc rereads only the affected station and reuses the combined array" {
+  let (core, shell) = pa_core(effect::Runtime::new(), false)
+  let cw = core.chats_windows
+  let stations : Array[String] = []
+  for i in 0..<30 { stations.push(pa_station(i)) }
+  let st = stations[0]
+  let start = shell.ran.length()
+  let first = w177_rows(core, stations)
+  gp_must(first.length() > 0 && cw.arc_folders.length() == 30, "cold station cache")
+  gp_must(shell.ran.length() == start + 1, "one cold statement")
+  let cold = shell.ran_steps[start]
+  let span = ku_span(core, "UPDATE chat SET unread = 0 WHERE station = ? AND id = 's0c1'", [base_codec::json_str(st)])
+  core.advance_arc_over_untracked(st, Some(span))
+  gp_must(cw.arc_folders.length() == 29, "only one miss")
+  let from = shell.ran.length()
+  let again = w177_rows(core, stations)
+  gp_must(physical_equal(first, again), "non-folder write rebuilt snapshot")
+  gp_must(shell.ran.length() == from + 1 && shell.ran_steps[from] < cold, "single station read")
+  let _ = store::query_personal_folder_rows(core.db, [st])
+  gp_must(shell.ran_steps[from] == shell.ran_steps[from + 1], "same VM work as one bound station")
+  let body = gp_parse("{\"days\":[]}")
+  let doc = core.folder_doc(OPS_WS)
+  let pg = views::group_paging_of("", None, Map::new())
+  let render = fn(rows : Array[store::ArcApartRow]) -> base_codec::Json {
+    views::personal_arc_kept(cw.arc_made, body, doc, pg, "en", true, 30, Map::new(), Some(rows))
+  }
+  match (base_codec::json_get(render(first),"groups"), base_codec::json_get(render(again),"groups")) {
+    (Some(a),Some(b)) => gp_must(physical_equal(a,b), "kept groups")
+    _ => panic("missing groups")
+  }
+  let changed = ku_span(core, "UPDATE chat SET archived = 1 WHERE station = ? AND id = 's0c0'", [base_codec::json_str(st)])
+  core.advance_arc_over_chat_writes(st, [], ArchivedTold::{ touched:true, all:false, keys:["s0c0"] }, Map::new(), changed)
+  gp_must(cw.arc_folders.length() == 29, "archive only drops one station")
+  let next = w177_rows(core, stations)
+  gp_must(next.length() == first.length() - 1 && !physical_equal(next, first), "archive visible")
+  let full = wpk_ok(store::query_personal_folder_rows(core.db, stations), "full folder rows")
+  gp_must(arc_apart_rows_eq(next, full), "all 17 columns in SQL order")
+  core.db.indexes_later.set("chat_pin_folder", true)
+  let later = w177_rows(core, stations)
+  gp_must(cw.arc_folders.length() == 60 && !physical_equal(next, later), "mode isolation")
+  let _ = core.db.indexes_later.remove("chat_pin_folder")
+  let old = core.db
+  core.db = match sql::Sql::open(shell.sh, ":memory:") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let _ = w177_rows(core, [])
+  gp_must(cw.arc_folders_prev.length() == 0 && cw.arc_folders_prev_db == core.db.id, "db switch")
+  core.db.close()
+  core.db = old
+  let _ = w177_rows(core, stations)
+  cw.clear()
+  gp_must(cw.arc_folders_snap.is_none() && cw.arc_folders_prev.length() == 0, "clear")
+}
+
+test "w177 personal_arc folder deletion at fixed generation matches a cold list" {
+  let rt = effect::Runtime::new()
+  let (core, _) = personal_kept(rt, [gp_chat("only", 1, "one", 1790000000000L), gp_chat("other", 2, "two", 1790000001000L)])
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let before = carry_value(core, 40)
+  gp_must(arc_shape(before).contains("folder:one=only"), "filed chat")
+  let gen = core.chat_gen_now()
+  let _ = gp_call(core, 900, "folder.delete", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"one\"}")
+  gp_must(core.chat_gen_now() == gen, "folder deletion changed chat")
+  let after = carry_value(core, 40)
+  let shape = arc_shape(after)
+  gp_must(!shape.contains("folder:one=") && shape.contains("unclassified=only"), shape)
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  gp_must(base_codec::json_stringify(after) == base_codec::json_stringify(carry_value(core, 40)), "stale body")
+}
+
+test "w177 personal_arc keeps at most 128 station entries and reloads evictions" {
+  let (core, shell) = pa_core(effect::Runtime::new(), false)
+  let cw = core.chats_windows
+  let stations : Array[String] = []
+  for i in 0..<132 { stations.push(pa_station(i)) }
+  let all = w177_rows(core, stations)
+  gp_must(cw.arc_folders.length() == 128 && cw.arc_folders_prev.length() <= 128, "bounded")
+  gp_must(arc_apart_rows_eq(all, wpk_ok(store::query_personal_folder_rows(core.db, stations), "full")), "full after eviction")
+  let active = [stations[20]]
+  let evicted = [stations[0]]
+  let start = shell.ran.length()
+  let hot = w177_rows(core, active)
+  gp_must(shell.ran.length() == start, "retained station")
+  let cold = w177_rows(core, evicted)
+  gp_must(shell.ran.length() == start + 1 && cw.arc_folders.length() == 128, "evicted station reread")
+  gp_must(arc_apart_rows_eq(cold, wpk_ok(store::query_personal_folder_rows(core.db, evicted), "cold")), "evicted rows")
+  gp_must(arc_apart_rows_eq(hot, wpk_ok(store::query_personal_folder_rows(core.db, active), "hot")), "active rows")
+  core.db.close()
+  shell.dispose()
+}

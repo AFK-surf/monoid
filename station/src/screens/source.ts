@@ -26,14 +26,14 @@ export const OPUS_MAX = 1275;
 export type Region = { x: number; y: number; w: number; h: number };
 
 /// One encoded frame: H.264 or H.265 as length-prefixed NAL units (AVCC, HVCC), or a whole JPEG. `ts`: microseconds, rising.
-export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array };
+export type Frame = { config?: FrameConfig; key: boolean; ts: number; data: Uint8Array; pageUrl?: string };
 
 /// A person's input; coordinates are 0..1 of the screen (the whole of it, whatever part the frames show). `mods`: bit 0 alt, 1 ctrl, 2 meta, 3 shift (CDP's order).
 /// A move may carry how far the person's pointer moved (`dx`, `dy`: the screen's pixels, -10000..10000), and with
 /// `relative` it is only that: the screen's app holds the pointer (`ScreenView.watchPointerLock`), which goes nowhere
 /// while the move is posted as one of its own; a down or up with `relative` presses where the pointer is, never at x, y.
 export type ScreenInput =
-  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; dx?: number; dy?: number; relative?: boolean }
+  | { t: "pointer"; kind: "down" | "up" | "move"; x: number; y: number; buttons: number; button?: "left" | "right" | "middle"; dx?: number; dy?: number; relative?: boolean }
   | { t: "wheel"; x: number; y: number; dx: number; dy: number }
   | { t: "key"; kind: "down" | "up"; key: string; code: string; mods: number }
   | { t: "text"; text: string }
@@ -75,7 +75,9 @@ export function gamepadReleased(index: number): Gamepad {
 /// `chroma: "444"`: the viewer asked its pictures sharp to the pixel (画质 原画 with text sharp): a source that encodes
 /// full-chroma video (this Mac's desktop, HEVC Main 4:4:4 where the encoder has it) does; the others as without it.
 /// `agent`: opened for an agent's computer-use tool (never uses Windows' privileged screen service).
-export type ViewOptions = { maxWidth: number; maxHeight: number; codecs: Codec[]; control?: boolean; peek?: boolean; agent?: boolean; bitrate?: number; fps?: number; fit?: ViewFit; audio?: boolean; opus?: boolean; gamut?: "p3"; passkeys?: boolean; chroma?: "444"; quality?: "smooth" | "hd" | "qhd" | "uhd" | "original"; gamepadMouse?: boolean };
+/// `by`: the wall time a source that `waits` gives up opening at (an opening is under what its client waits for); `signal`:
+/// it aborts as nobody is there any more to open it for (its client, the station).
+export type ViewOptions = { maxWidth: number; maxHeight: number; codecs: Codec[]; control?: boolean; peek?: boolean; agent?: boolean; bitrate?: number; fps?: number; fit?: ViewFit; audio?: boolean; opus?: boolean; gamut?: "p3"; passkeys?: boolean; chroma?: "444"; quality?: "smooth" | "hd" | "qhd" | "uhd" | "original"; gamepadMouse?: boolean; by?: number; signal?: AbortSignal };
 export type ViewFit = { width: number; height: number; scale: number };
 
 /// The codec a source that makes `own` (best first) sends a view: the first of them the view takes; for a preview
@@ -144,8 +146,16 @@ export interface ScreenView {
   /// Why it ended by itself while its source stays (its capture's own words, once `next` gave null): none where it was
   /// closed, or does not say.
   why?(): string | undefined;
+  /// Asked once, after `next` gave null with its source still listed, of a view whose source tells why it ended by
+  /// itself (an Android device's capture): true, it is opened again by its client (it is ended with no word, as a link
+  /// is); false, it is said with `why` (a run of quick ends). A view without it is ended as `gone`.
+  reopen?(): boolean | undefined;
   /// Stops capturing; a pending `next` resolves null.
   close(): void;
+  /// Whether this view has already ended (so callers do not treat a no-op `input` as confirmed).
+  isEnded?(): boolean;
+  /// Requests a fresh frame directly from the source (e.g. a round-trip after input on one-way streams), or null when ended.
+  freshFrame?(): Promise<Frame | null>;
   /// The source's clipboard set (of a type its `clipboard()` names), then, with `paste`, pasted where its focus is (the
   /// machine's paste key, a tab's insertion). Only a view a person drives is asked.
   setClipboard?(clip: Clip, paste: boolean): Promise<void>;
@@ -171,6 +181,10 @@ export interface ScreenView {
   watchWindows?(heard: (windows: ScreenWindows) => void): () => void;
   /// One window shown alone from now on (one of those `watchWindows` said), or the whole display again (null).
   window?(id: number | null): void;
+  /// Show one of this view's displays, also leaving any single window.
+  display?(id: number): void;
+  /// A batch only for the open desktop picker. Zero cancels an outstanding request.
+  previews?(request: number, receive: (packet: Buffer) => void): void;
   /// Shows a file in the machine's file manager (a file dropped into the view, put on the machine): the source's
   /// `reveal` says it can.
   reveal?(path: string): Promise<void>;
@@ -266,9 +280,25 @@ export const USER_TAB_ID = /^u_[0-9a-f]{12}$/;
 
 /// An app's window on a desktop, as a view may show it alone (`ScreenView.window`): its id (the system's), its app's
 /// name and its title.
-export type ScreenWindow = { id: number; app: string; title: string };
+export type ScreenWindow = { id: number; app: string; title: string; displayId?: number };
 /// A desktop's windows as its view says them, and the one it shows alone (null: the whole display).
-export type ScreenWindows = { windows: ScreenWindow[]; window: number | null };
+export type ScreenWindows = { windows: ScreenWindow[]; window: number | null; displays?: { id: number; name: string }[]; displayId?: number };
+
+export function displayFields(info: Record<string, unknown>): Pick<ScreenWindows, "displays" | "displayId"> {
+  const fields: Pick<ScreenWindows, "displays" | "displayId"> = {};
+  if (Array.isArray(info.displays)) {
+    fields.displays = [];
+    for (const d of info.displays) {
+      if (fields.displays.length >= 16) break;
+      if (Number.isInteger(d?.id) && d.id > 0 && d.id < 2 ** 32 && typeof d.name === "string" && d.name) {
+        fields.displays.push({ id: d.id, name: d.name.slice(0, 200) });
+      }
+    }
+  }
+  const id = info.displayId;
+  if (typeof id === "number" && Number.isInteger(id) && id > 0 && id < 2 ** 32) fields.displayId = id;
+  return fields;
+}
 /// The most windows said (the rest left out), and the longest app's name or title (cut there).
 export const WINDOWS_MOST = 60;
 export const WINDOW_WORDS_MOST = 200;
@@ -280,9 +310,11 @@ export function windowsOf(v: unknown): ScreenWindow[] {
   for (const w of v) {
     if (out.length >= WINDOWS_MOST) break;
     if (w === null || typeof w !== "object") continue;
-    const { id, app, title } = w as Record<string, unknown>;
+    const { id, app, title, displayId } = w as Record<string, unknown>;
     if (typeof id !== "number" || !Number.isInteger(id) || id <= 0) continue;
-    out.push({ id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" });
+    const row: ScreenWindow = { id, app: typeof app === "string" ? app.slice(0, WINDOW_WORDS_MOST) : "", title: typeof title === "string" ? title.slice(0, WINDOW_WORDS_MOST) : "" };
+    if (typeof displayId === "number" && Number.isInteger(displayId) && displayId > 0 && displayId < 2 ** 32) row.displayId = displayId;
+    out.push(row);
   }
   return out;
 }
@@ -335,6 +367,9 @@ export interface ScreenSource {
   readonly reveal?: boolean;
   /// It can be previewed (`ViewOptions.peek`): a tab of the browser, not the desktop (whose view wakes its display).
   readonly peek?: boolean;
+  /// Its opening may wait for its device (one away for the moment, tried again): it is given the opening's one deadline
+  /// and what stops it (`ViewOptions.by`, `signal`).
+  readonly waits?: boolean;
   /// A chat's Farview tab (browser/farview.ts): an app that draws Farview's protocol itself reads it over a stream of
   /// its own (`{"farview": {"screen": id}}`, the host's bytes as they are) instead of a view's pictures.
   readonly farview?: boolean;
@@ -413,6 +448,7 @@ export interface ScreenSource {
 export interface ScreenBrowser {
   available(): boolean;
   openUserTab(url: string, id?: string): Promise<string>;
+  openLoginSiblingTab?(fromTargetId: string, url: string, workspace: string | null): Promise<string | null>;
 }
 
 /// The station's sources: parts add theirs (the desktop at start, the browser per tab) and take them away.

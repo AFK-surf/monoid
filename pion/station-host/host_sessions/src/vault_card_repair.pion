@@ -1,0 +1,131 @@
+// Older stations wrote a locked decision on the original message. A client that had
+// already read that message needs an edit past its cursor. Only replay the same
+// decision on the same closed card. Any later edit takes precedence.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// One request's columns and whether its closed card still lacks the decision. `edit_probe`
+// says the card's message has no edit yet.
+fn vault_card_select(edit_probe : String) -> String {
+  "SELECT max(0,r.rowid-1) AS through_id,r.rowid AS rid,r.session,CAST(r.thread AS TEXT) AS thread,r.card_ts,r.status," +
+  " CASE WHEN r.status IN ('granted','denied') AND r.thread>0 AND r.card_ts<>'' AND r.id<>'' THEN EXISTS (" +
+  " SELECT 1 FROM entries e INDEXED BY entries_ts" +
+  " CROSS JOIN closed_cards c ON c.thread=e.thread AND c.n=e.n" +
+  " WHERE e.thread=r.thread AND e.ts=r.card_ts AND e.kind='message' AND e.author_kind='agent' AND e.author=r.session" +
+  " AND CASE WHEN json_valid(e.card) THEN coalesce(json_extract(e.card,'$.vault.request'),json_extract(e.card,'$.vault.id'))=r.id" +
+  " AND json_extract(e.card,'$.vault.outcome.status')=r.status END" +
+  " AND " + edit_probe + ") END AS repair FROM vault_requests r"
+}
+
+let VAULT_CARD_MERGED_PROBE : String = "EXISTS (SELECT 1 FROM merged m WHERE m.thread=e.thread AND m.n=e.n AND m.edited_at IS NULL)"
+
+// The native merged view's `edited_at` is the newest edit's `at` (never null), so the
+// message is unedited exactly when no entry targets it: one covering-index probe.
+let VAULT_CARD_NATIVE_PROBE : String = "NOT EXISTS (SELECT 1 FROM entries x INDEXED BY entries_edits WHERE x.thread=e.thread AND x.target=e.n AND x.target IS NOT NULL)"
+
+let VAULT_CARD_PAGE_TAIL : String = " WHERE r.rowid<=coalesce(?1,(SELECT max(rowid) FROM vault_requests)) ORDER BY r.rowid DESC LIMIT 32"
+
+// Walk backwards from the newest request. The limit applies before filtering. Each
+// probe uses the message timestamp and the ready edit index.
+let VAULT_CARD_PAGE : String = vault_card_select(VAULT_CARD_MERGED_PROBE) + VAULT_CARD_PAGE_TAIL
+
+let VAULT_CARD_PAGE_NATIVE : String = vault_card_select(VAULT_CARD_NATIVE_PROBE) + VAULT_CARD_PAGE_TAIL
+
+let VAULT_CARD_ROW : String = vault_card_select(VAULT_CARD_MERGED_PROBE) + " WHERE r.rowid=?1"
+
+let VAULT_CARD_ROW_NATIVE : String = vault_card_select(VAULT_CARD_NATIVE_PROBE) + " WHERE r.rowid=?1"
+
+// Whether `merged` is the native view over `entries_edits`, so the edit probe may skip it.
+fn vault_card_can_use_native_edits(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let view = match db.sqlite_master_sql("view", "merged")? {
+    Some(s) => s
+    None => return Ok(false)
+  }
+  if view.contains("legacy_edit_meta") || !view.contains("e.at AS edited_at") ||
+  !view.contains("e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n)") {
+    return Ok(false)
+  }
+  db.has_schema("index", "entries_edits")
+}
+
+enum VaultRepair { Done; More(base_codec::Json); Wait }
+
+fn vault_card_cursor(db : sql_db::Db, through : base_codec::Json) -> Result[Option[base_codec::Json], sql_db::SqlError] {
+  match db.first("SELECT through_id,through_id=0 AS done FROM vault_card_repair WHERE id=1", [])? {
+    Some(row) if sql_db::row_int(row, "done") == 1 => Ok(None)
+    Some(row) => Ok(Some(sql_db::row_val(row, "through_id")))
+    None => Ok(Some(through))
+  }
+}
+
+// Keep the cursor in memory until the first repair. After that, commit it with
+// the outbox entries. Zero means done, even after receipt pruning. A page is read
+// before any write lock: only a page with a repair, or a saved cursor, takes one.
+// A repair is read again under it only when another connection committed since the
+// page was read (`PRAGMA data_version`), so what is queued is what the lock sees.
+fn repair_vault_cards(db : sql_db::Db, through : base_codec::Json) -> Result[VaultRepair, sql_db::SqlError] {
+  if !db.has_schema("table", "vault_requests")? { return Ok(VaultRepair::Done) }
+  let saved = db.has_schema("table", "vault_card_repair")?
+  if !saved && through is base_codec::Json::Null && db.first("SELECT 1 FROM vault_requests LIMIT 1", [])?.is_none() {
+    return Ok(VaultRepair::Done)
+  }
+  station_store::try_now_db(db, fn() -> Result[VaultRepair, sql_db::SqlError] {
+    let cursor = if saved {
+      match vault_card_cursor(db, through)? {
+        Some(c) => c
+        None => return Ok(VaultRepair::Done)
+      }
+    } else { through }
+    if !station_store::legacy_merged_read_ready(db)? { return Ok(VaultRepair::Wait) }
+    let native = vault_card_can_use_native_edits(db)?
+    let seen = db.data_version()?
+    let rows = db.all(if native { VAULT_CARD_PAGE_NATIVE } else { VAULT_CARD_PAGE }, [cursor])?
+    let mut last = base_codec::json_int(0)
+    let repairs : Array[Map[String, base_codec::Json]] = []
+    for r in rows {
+      last = sql_db::row_val(r, "through_id")
+      if sql_db::row_int(r, "repair") == 1 { repairs.push(r) }
+    }
+    let next = if rows.length() == 0 { VaultRepair::Done } else { VaultRepair::More(last) }
+    if repairs.length() == 0 && !saved { return Ok(next) }
+    db.tx(fn(t : sql_db::Db) -> Result[VaultRepair, sql_db::SqlError] {
+      let saved_now = t.has_schema("table", "vault_card_repair")?
+      if saved_now {
+        match vault_card_cursor(t, through)? {
+          None => return Ok(VaultRepair::Done)
+          Some(c) if base_codec::json_stringify(c) != base_codec::json_stringify(cursor) => return Ok(VaultRepair::More(c))
+          Some(_) => ()
+        }
+      }
+      let mut installed = false
+      if repairs.length() > 0 {
+        let stale = t.data_version()? != seen
+        if stale && !station_store::legacy_merged_read_ready(t)? { return Ok(VaultRepair::Wait) }
+        let row_sql = if stale && vault_card_can_use_native_edits(t)? { VAULT_CARD_ROW_NATIVE } else { VAULT_CARD_ROW }
+        for seen_row in repairs {
+          let r = if !stale { seen_row } else {
+            match t.first(row_sql, [sql_db::row_val(seen_row, "rid")])? {
+              Some(r) if sql_db::row_int(r, "repair") == 1 => r
+              _ => continue
+            }
+          }
+          let thread = match sql_db::parse_int64_strict(text_column(r, "thread")) { Some(n) => n; None => continue }
+          if !installed {
+            station_store::install_card_outbox(t)?
+            installed = true
+          }
+          let status = base_codec::json_obj([("status", sql_db::row_val(r, "status"))])
+          let _ = station_store::enqueue_card_outcome(t, thread, text_column(r, "card_ts"), text_column(r, "session"), "vault", true, base_codec::json_stringify(status), dedup=true)?
+        }
+      }
+      if installed || saved_now {
+        if !saved_now {
+          t.exec("CREATE TABLE vault_card_repair(id INTEGER PRIMARY KEY CHECK(id=1), through_id INTEGER NOT NULL)")?
+        }
+        let _ = t.run("INSERT OR REPLACE INTO vault_card_repair VALUES(1,?1)", [last])?
+      }
+      Ok(next)
+    })
+  })
+}

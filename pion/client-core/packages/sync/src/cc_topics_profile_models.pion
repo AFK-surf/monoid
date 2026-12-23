@@ -18,6 +18,7 @@ fn pm_topic_keys(profile : base_codec::Json, field_name : String, key_of : (Stri
 
 fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, delta : Bool, disabled_models : Bool, cursor : Int, lang : String, supported~ : Bool = false) -> base_codec::Json {
   let p = present::present_profile(profile, lang)
+  let kimi = present::kimi_code_profile(profile)
   let allowlist = present::cj_text(p, "modelPolicy") == Some("allowlist")
   let key_of = if allowlist { present::exact_model_key } else { present::model_key }
   let named = pm_topic_keys(p, "named", key_of)
@@ -55,10 +56,12 @@ fn profile_models_page(profile : base_codec::Json, makers : base_codec::Json, de
       let id = present::cj_text_of(item).unwrap_or("")
       let key = key_of(id)
       let said = present::cj_get(makers, id).unwrap_or(present::cj_at(makers, present::devin_fusion_lead(id)))
-      let maker = present::model_maker_said(Some(id), said, lang)
+      let maker = if !kimi || present::cj_text(said, "maker").is_some() || !present::cj_in(present::cj_at(p, "makers"), id) {
+        present::model_maker_said(Some(id), said, lang)
+      } else { present::cj_at(present::cj_at(p, "makers"), id) }
       let fields : Array[(String, base_codec::Json)] = [
         ("id", item),
-        ("name", base_codec::json_str(present::model_name(id, lang))),
+        ("name", base_codec::json_str(match present::qoder_model_title(profile, id) { Some(n) => n; None => present::model_name(id, lang) })),
         ("maker", base_codec::json_str(present::cj_text(maker, "id").unwrap_or(""))),
         ("series", series_name),
       ]
@@ -110,7 +113,7 @@ fn ClientCore::evaluate_profile_models_topic(self : ClientCore, id : Int64, topi
   let bare = fn(state : String) -> Option[protocol::CoreEvent] {
     Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfileModels", base_codec::json_obj([("state", base_codec::json_str(state))])), None))
   }
-  if pd_roster_at(roster, station).is_none() { return bare("absent") }
+  if pd_roster_at(roster, station).is_none() || self.profile_removed(station, pid) { return bare("absent") }
   if !self.can_read_station(station) { return Some(protocol::CoreEvent::Err(id, self.gate_err())) }
   if !self.can_read_station_key(station, "chats:" + station) { return Some(protocol::CoreEvent::Waiting(id)) }
   let (profile, delta, filter, makers, supported) = match store::station_profile_models_source(self.db, station, pid) {

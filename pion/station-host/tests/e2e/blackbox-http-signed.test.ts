@@ -247,6 +247,7 @@ test("blackbox CLI: signed release-sign.ts interop, CI unsigned refusal, update 
       `STILLFAIL_ORIGIN=${origin}/stations`,
       "STILLFAIL_CHANNEL=beta",
       `STILLFAIL_RELEASE_SHA256=${SHA_A}`,
+      "STILLFAIL_RELEASE_BUILD=1310",
       `STILLFAIL_NODE_SHA256=${SHA_B}`,
       "STILLFAIL_INSTALL_LANG=zh",
     ]);

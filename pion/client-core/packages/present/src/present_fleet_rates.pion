@@ -147,7 +147,8 @@ pub struct FleetStation {
   pub station : String
   pub online : Bool
   pub today : Bool
-  pub running : Array[String]
+  pub running_count : Int
+  pub is_running : (String) -> Bool
   pub chat_of : (String) -> Option[String]
   /// Day-bucketed `(moment_ms, count)` pairs directly from SQLite `GROUP BY day` (`count > 0`).
   pub archived : Array[(Int64, Int)]
@@ -379,8 +380,10 @@ pub fn fleet_view(
   }
   let today_day = usage_local_day(now_ms, offset_min)
   let is_today = fn(at : Int64) -> Bool { usage_local_day(at, offset_min) == today_day }
-  let chats : Array[String] = []
-  let used : Array[String] = []
+  let homes : Map[String, FleetStation] = Map::new()
+  let used : Map[String, Bool] = Map::new()
+  let remote : Map[String, Bool] = Map::new()
+  let mut chats = 0
   let push_uniq = fn(xs : Array[String], v : String) -> Unit {
     if !ch_has(xs, v) {
       xs.push(v)
@@ -406,12 +409,10 @@ pub fn fleet_view(
         None => ()
       }
     }
-    if had_today {
-      push_uniq(used, s.station)
-    }
-    for id in s.running {
-      push_uniq(chats, s.station + "\n" + id)
-      push_uniq(used, s.station)
+    if had_today || s.running_count > 0 { used.set(s.station, true) }
+    if !homes.contains(s.station) {
+      homes.set(s.station, s)
+      chats += s.running_count
     }
   }
   for s in online {
@@ -421,19 +422,12 @@ pub fn fleet_view(
       }
       match remote_owner(fl_nonempty(job, "session").unwrap_or("")) {
         Some((owner_st, owner_sess)) => {
-          let mut home_opt : Option[FleetStation] = None
-          for o in online {
-            if o.station == owner_st {
-              home_opt = Some(o)
-              break
-            }
-          }
-          match home_opt {
+          match homes.get(owner_st) {
             Some(home) => {
               let cid = (home.chat_of)(owner_sess).unwrap_or(owner_sess)
-              push_uniq(chats, home.station + "\n" + cid)
-              push_uniq(used, home.station)
-              push_uniq(used, s.station)
+              if !(home.is_running)(cid) { remote.set(home.station + "\n" + cid, true) }
+              used.set(home.station, true)
+              used.set(s.station, true)
             }
             None => ()
           }
@@ -442,6 +436,7 @@ pub fn fleet_view(
       }
     }
   }
+  chats += remote.length()
   let last7 : Array[String] = []
   for i in 0..<7 {
     last7.push(usage_local_day(now_ms - i.to_int64() * 86400000L, offset_min))
@@ -449,8 +444,8 @@ pub fn fleet_view(
   let out : Array[(String, base_codec::Json)] = [
     ("at", base_codec::json_str(fl_date_clock(now_ms, offset_min, lang))),
     ("spent", base_codec::json_arr(spent_of(profiles, online, last7, lang))),
-    ("chats", base_codec::json_int(chats.length())),
-    ("chatsText", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.chats", [("n", chats.length().to_string())]))),
+    ("chats", base_codec::json_int(chats)),
+    ("chatsText", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.chats", [("n", chats.to_string())]))),
     ("where", base_codec::json_str(i18n::tr(lang, "core-logic.fleet.machines", [("n", used.length().to_string())]))),
     ("devices", base_codec::json_int(used.length())),
   ]

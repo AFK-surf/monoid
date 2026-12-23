@@ -1,8 +1,138 @@
+import "tui_words"
 import "codec"
 import "cellbuf"
 import "input"
 import "parity_manifest"
 import "tuitest"
+import "widgets"
+
+// (each test says its own language: the words the assertions pin are English, but for the history inspector's, which are Chinese)
+fn say(lang : tui_words::Lang) -> Unit {
+  let _ = tui_words::set_lang(lang)
+}
+
+fn all_langs() -> Array[tui_words::Lang] {
+  [tui_words::Lang::Zh, tui_words::Lang::ZhTw, tui_words::Lang::En, tui_words::Lang::Ja, tui_words::Lang::Ko]
+}
+
+// A screen holds no catalog key and no placeholder (`{name}`) left unfilled.
+fn clean(snapshot : String, lang : tui_words::Lang, where : String) -> Unit {
+  require(!snapshot.contains("tui.ui."), "a key leaked on " + where + " in " + lang.code())
+  if has_placeholder(snapshot) { panic("a placeholder was left on " + where + " in " + lang.code()) }
+}
+
+fn has_placeholder(text : String) -> Bool {
+  let bytes = text.to_bytes()
+  let n = bytes.length()
+  for i in 0..<n {
+    if bytes[i].to_int() != 123 { continue }
+    let mut j = i + 1
+    if j >= n { continue }
+    let first = bytes[j].to_int()
+    if !(first >= 97 && first <= 122) { continue }
+    while j < n {
+      let c = bytes[j].to_int()
+      if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) { j = j + 1 } else { break }
+    }
+    if j < n && bytes[j].to_int() == 125 { return true }
+  }
+  false
+}
+
+let problems : Array[String] = []
+
+// Every invariant breach of a matrix is listed at the end, so one run shows them all.
+fn note(ok : Bool, message : String) -> Unit {
+  if !ok && !problems.contains(message) { problems.push(message) }
+}
+
+fn report() -> Unit {
+  if problems.length() == 0 { return }
+  let shown : Array[String] = []
+  for i in 0..<(if problems.length() > 80 { 80 } else { problems.length() }) { shown.push(problems[i]) }
+  panic(problems.length().to_string() + " breaches:\n" + shown.join("\n"))
+}
+
+fn edge_rows(snapshot : String) -> Array[String] {
+  let lines = snapshot.split("\n")
+  let rows : Array[String] = []
+  for line in lines { rows.push(line) }
+  let mut last = rows.length() - 1
+  while last > 0 && rows[last].trim() == "" { last = last - 1 }
+  [rows[0], rows[last]]
+}
+
+// Words that stay Latin in every language: key names, brand and product names, protocol names.
+fn latin_allowed(word : String) -> Bool {
+  let allowed = [
+    "Esc", "Enter", "Tab", "Ctrl", "Alt", "Shift", "Space", "Backspace", "PgUp", "PgDn", "Home", "End", "Del",
+    "Monoid", "Drive", "Station", "Hub", "OSC", "URL", "TeX", "MCP", "Profile", "PNG", "JSON", "SSH", "Web", "Skydive",
+    // the scenes' own data (a path, a person, a file) is shown in a title as it is
+    "srv", "build", "release", "toml", "Maya", "MEMORY",
+  ]
+  for known in allowed { if known == word { return true } }
+  false
+}
+
+// The first Latin word of three letters or more that a line holds and no language keeps ("" if none).
+fn foreign_word(line : String) -> String {
+  let bytes = line.to_bytes()
+  let mut word = ""
+  let mut found = ""
+  for i in 0..<bytes.length() + 1 {
+    let c = if i < bytes.length() { bytes[i].to_int() } else { 32 }
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      word = word + c.unsafe_to_char().to_string()
+    } else {
+      if word.length() >= 3 && found == "" && !latin_allowed(word) { found = word }
+      word = ""
+    }
+  }
+  found
+}
+
+fn has_cjk(line : String) -> Bool {
+  let bytes = line.to_bytes()
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() >= 227 { return true }
+  }
+  false
+}
+
+// I1 and I2 (`clean`), I4 (Esc is on the footer from 60 columns when the page has a way back), I5 (the title and
+// footer rows say nothing in another language) and I6 (an ellipsis closes a clipped row).
+fn edges(snapshot : String, lang : tui_words::Lang, where : String, cols : Int, back : Bool) -> Unit {
+  clean(snapshot, lang, where)
+  let rows = edge_rows(snapshot)
+  if back && cols >= 60 {
+    note(rows[1].contains("Esc"), "no Esc on the footer of " + where + " at " + cols.to_string() + " in " + lang.code() + ": " + rows[1].trim())
+  }
+  for row in rows {
+    if lang.code() == "en" {
+      note(!has_cjk(row), "CJK in the English edge of " + where + ": " + row.trim())
+    } else {
+      let word = foreign_word(row)
+      note(word == "", "Latin word " + word + " in the " + lang.code() + " edge of " + where + ": " + row.trim())
+    }
+    let trimmed = row.trim()
+    note(widgets::columns(trimmed) <= cols, "an edge row is wider than the screen on " + where)
+  }
+}
+
+// I3: every wide glyph has its tail cell, and every tail cell its wide glyph.
+fn whole_cells(buf : cellbuf::ScreenBuf, where : String) -> Unit {
+  for y in 0..<buf.rows {
+    for x in 0..<buf.cols {
+      let cell = buf.cell(x, y)
+      if cell.width == 2 {
+        note(x + 1 < buf.cols && buf.cell(x + 1, y).width == 0, "a wide glyph is cut on the right edge or split on " + where)
+      }
+      if cell.width == 0 && cell.glyph == "" && x > 0 {
+        note(buf.cell(x - 1, y).width == 2, "a tail cell without its wide glyph on " + where)
+      }
+    }
+  }
+}
 
 fn require(value : Bool, message : String) -> Unit {
   if !value { panic(message) }
@@ -47,6 +177,7 @@ fn scene_roundtrip(view : Surface, cols : Int, rows : Int) -> String {
       expected.push((cell.glyph, cell.width, cell.style.fg, cell.style.bg, cell.style.attrs))
     }
   }
+  whole_cells(buf, "a surface at " + cols.to_string() + " columns")
   let reference = tuitest::Terminal::new(cols, rows)
   require(reference.apply(buf.diff(false, 3)), "reference terminal rejected ANSI output")
   for y in 0..<rows {
@@ -125,6 +256,7 @@ fn usage_scene(ctx : SettingsContext) -> Settings {
 }
 
 test "remote terminal requires control and snapshot and detaches on a split chord" {
+  say(tui_words::Lang::En)
   let terminal = RemoteTerminal::new("example/station-a", "Station A", "term-test", "view", 90, 20, false)
   let old = terminal.view_id()
   require(terminal.raw_input("pwd".to_bytes()).is_empty(), "observer typed")
@@ -165,6 +297,7 @@ test "remote terminal requires control and snapshot and detaches on a split chor
 }
 
 test "embedded terminal handles CJK, colors, scrollback, and fresh resize snapshots" {
+  say(tui_words::Lang::En)
   let term = terminal_scene()
   let id = term.view_id()
   let buf = cellbuf::ScreenBuf::new(80, 24)
@@ -190,6 +323,7 @@ test "embedded terminal handles CJK, colors, scrollback, and fresh resize snapsh
 }
 
 test "history opening, jump, failures and tool payloads use transcript entries" {
+  say(tui_words::Lang::Zh)
   let history = history_scene()
   let effects = history.handle(press(13), 24)
   require(effects.is_empty(), "already-open step did not collapse")
@@ -237,6 +371,7 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {
+  say(tui_words::Lang::En)
   let drive = drive_scene()
   let read = drive.handle(input::Event::Key(101, 4, 1), 24)
   require(read.length() == 1, "Ctrl+E did not open the full file")
@@ -261,6 +396,7 @@ test "Drive actions stay on the chosen station and respect editor versions" {
 }
 
 test "search emits the real topic and opens the matching message" {
+  say(tui_words::Lang::En)
   let search = Search::new(SearchScope::Workspace("example"), ["example/station-a"])
   let requests = search.handle(press(114), 140, 42)
   require(requests.length() == 2, "edit did not issue both workspace and station topics")
@@ -281,11 +417,21 @@ test "search emits the real topic and opens the matching message" {
   }
 }
 
+// Both sides of every breakpoint of the surfaces and the workbench: 42, 60, 64, 68, 85, 130.
+fn widths_matrix() -> Array[(Int, Int)] {
+  [(40, 16), (59, 24), (60, 24), (64, 16), (80, 24), (84, 24), (85, 24), (129, 42), (130, 42), (140, 42)]
+}
+
+// The pages with a way back (the workbench's own pages are the home and its chats).
+fn back_page(page : Page) -> Bool {
+  !(page is Page::Home || page is Page::Chat || page is Page::NewChat)
+}
+
 fn page_cases() -> Array[Page] {
   [
     Page::Home, Page::Chat, Page::Archived, Page::Settings, Page::Files, Page::Drive,
     Page::DriveRead, Page::DrivePlay, Page::Service, Page::PreviewFile, Page::History,
-    Page::NewChat, Page::Place, Page::Setting, Page::Screen, Page::Terminal, Page::SideTab, Page::WebPage,
+    Page::NewChat, Page::Place, Page::RemoteConnect, Page::Setting, Page::Screen, Page::Terminal, Page::SideTab, Page::WebPage,
   ]
 }
 
@@ -357,7 +503,7 @@ fn settings_samples(settings : Settings) -> Unit {
       ), "") |> ignore
     }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
-    Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
+    Route::LocalStation | Route::StationMove(_) | Route::McpServers => {
       settings.receive("stations", decode(
         "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true,\"stateText\":\"Online\"}]"
       )) |> ignore
@@ -368,8 +514,6 @@ fn settings_samples(settings : Settings) -> Unit {
     Route::NewProfile(_) => settings.receive("profileFlow", decode(
       "{\"step\":\"pick\",\"groups\":[{\"id\":\"labs\",\"providers\":[{\"id\":\"openai\",\"name\":\"OpenAI\"}]}]}"
     )) |> ignore
-    Route::AutoPolicy(_) => settings.receive("policyForm", decode("{\"policy\":\"Archive completed work\",\"options\":[]}")) |> ignore
-    Route::AutoCompletion => settings.receive("decisionForm", decode("{\"enabled\":true,\"model\":\"gpt-6-mini\"}")) |> ignore
     Route::MemoryDoc(_, _, _) | Route::Memory(_) => settings.receive("memory", decode(
       "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"Build with the pinned compiler.\\nKeep the output in the workspace.\"}}"
     )) |> ignore
@@ -383,62 +527,70 @@ fn settings_samples(settings : Settings) -> Unit {
   }
 }
 
-test "all 59 settings routes and 18 page bindings match the manifest at both sizes" {
-  let cases = page_cases()
-  let manifest = parity_manifest::entries()
-  let dimensions = [(140, 42), (80, 24)]
-  let mut pages = 0
-  let mut route_count = 0
-  for entry in manifest {
-    match entry.surface {
-      parity_manifest::Surface::Page => {
-        let mut found = false
-        for page in cases {
-          if page.name() != entry.name { continue }
-          found = true
-          for size in dimensions {
-            let (cols, rows) = size
-            let ctx = test_context(cols, rows)
-            match bind_page(page, page_params(page), ctx) {
-              PageBinding::Professional(view) => {
-                let snapshot = scene_roundtrip(supply_page(view, ctx), cols, rows)
-                require(snapshot.trim() != "", page.name() + " rendered empty")
+test "all 58 settings routes and 19 page bindings match the manifest at both sizes in every language" {
+  problems.clear()
+  for lang in all_langs() {
+    say(lang)
+    let cases = page_cases()
+    let manifest = parity_manifest::entries()
+    let dimensions = widths_matrix()
+    let mut pages = 0
+    let mut route_count = 0
+    for entry in manifest {
+      match entry.surface {
+        parity_manifest::Surface::Page => {
+          let mut found = false
+          for page in cases {
+            if page.name() != entry.name { continue }
+            found = true
+            for size in dimensions {
+              let (cols, rows) = size
+              let ctx = test_context(cols, rows)
+              match bind_page(page, page_params(page), ctx) {
+                PageBinding::Professional(view) => {
+                  let snapshot = scene_roundtrip(supply_page(view, ctx), cols, rows)
+                  require(snapshot.trim() != "", page.name() + " rendered empty")
+                  edges(snapshot, lang, page.name(), cols, back_page(page))
+                }
+                PageBinding::Workbench(other, _) =>
+                require(other.name() == entry.name && (page is Page::Home || page is Page::Chat || page is Page::NewChat),
+                  page.name() + " went to the wrong workbench renderer")
               }
-              PageBinding::Workbench(other, _) =>
-              require(other.name() == entry.name && (page is Page::Home || page is Page::Chat || page is Page::NewChat),
-                page.name() + " went to the wrong workbench renderer")
             }
           }
+          require(found, "missing page " + entry.name)
+          pages = pages + 1
         }
-        require(found, "missing page " + entry.name)
-        pages = pages + 1
-      }
-      parity_manifest::Surface::Route => {
-        let keys = obj([
-          ("route", str(entry.name)), ("station", str("example/station-a")), ("id", str("sample")),
-          ("name", str("Release")), ("vault", str("vault-test")), ("item", str("item-test")),
-          ("path", str("MEMORY.md")), ("thread", num(44)), ("days", num(7)),
-        ])
-        let route = match route_from_params(keys) {
-          Some(route) => route
-          None => panic("missing route " + entry.name)
+        parity_manifest::Surface::Route => {
+          let keys = obj([
+            ("route", str(entry.name)), ("station", str("example/station-a")), ("id", str("sample")),
+            ("name", str("Release")), ("vault", str("vault-test")), ("item", str("item-test")),
+            ("path", str("MEMORY.md")), ("thread", num(44)), ("days", num(7)),
+          ])
+          let route = match route_from_params(keys) {
+            Some(route) => route
+            None => panic("missing route " + entry.name)
+          }
+          require(route.name() == entry.name, "navigation parsed the wrong route")
+          for size in dimensions {
+            let (cols, rows) = size
+            let settings = Settings::new(route, test_context(cols, rows).settings)
+            settings_samples(settings)
+            let snapshot = scene_roundtrip(Surface::Configuration(settings), cols, rows)
+            require(snapshot.contains(route.title()), "missing rendered route title " + entry.name)
+            edges(snapshot, lang, entry.name, cols, true)
+          }
+          route_count = route_count + 1
         }
-        require(route.name() == entry.name, "navigation parsed the wrong route")
-        for size in dimensions {
-          let (cols, rows) = size
-          let settings = Settings::new(route, test_context(cols, rows).settings)
-          settings_samples(settings)
-          let snapshot = scene_roundtrip(Surface::Configuration(settings), cols, rows)
-          require(snapshot.contains(route.title()), "missing rendered route title " + entry.name)
-        }
-        route_count = route_count + 1
       }
     }
+    require(pages == 19 && route_count == 58, "manifest size changed: update the surfaces binding and route list")
   }
-  require(pages == 18 && route_count == 59, "manifest size changed: update the surfaces binding and route list")
+  report()
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
+  say(tui_words::Lang::En)
   let file = FilePeek::new("example/station-a", "agent", "/srv/app.ts", 0)
   file.handle(press(58), 24) |> ignore
   file.handle(press(51), 24) |> ignore
@@ -460,6 +612,7 @@ test "file peek reissues a numbered line and renders Core ink for CJK text" {
 }
 
 test "connect uses Core steps and masks tokens before drawing" {
+  say(tui_words::Lang::En)
   let settings = Settings::new(Route::Connect("example/station-a", ""), test_context(80, 24).settings)
   require(settings.open().length() == 3, "connect did not open both leases and start its draft")
   settings.receive("connectFlow", decode("{\"step\":\"manual\",\"canCreate\":true}")) |> ignore
@@ -477,6 +630,7 @@ test "connect uses Core steps and masks tokens before drawing" {
 }
 
 test "PNG graphics preserve 4096 byte chunk boundaries and clipboard text stays encoded" {
+  say(tui_words::Lang::En)
   // PNG signature and IHDR fields are enough to exercise the wire framing.
   let png = Bytes::new(7000)
   let head = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1]
@@ -492,6 +646,7 @@ test "PNG graphics preserve 4096 byte chunk boundaries and clipboard text stays 
 }
 
 test "fleet and usage snapshots include live projection fields" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings
   let fleet = scene_roundtrip(Surface::Configuration(fleet_scene(ctx)), 140, 42)
   let usage = scene_roundtrip(Surface::Configuration(usage_scene(ctx)), 140, 42)
@@ -500,6 +655,7 @@ test "fleet and usage snapshots include live projection fields" {
 }
 
 test "the Hub page shows its link once, only the stations it reaches and the connects it runs" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings
   let hub = Settings::new(Route::Hub, ctx)
   settings_samples(hub)
@@ -513,6 +669,7 @@ test "the Hub page shows its link once, only the stations it reaches and the con
 }
 
 test "the stations list reads the Hub and links to it only while the workspace has one" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings
   let mut reads_hub = false
   for effect in Route::Stations.reads(ctx) {
@@ -530,6 +687,7 @@ test "the stations list reads the Hub and links to it only while the workspace h
 }
 
 test "screen and job links use Core routes and stop requires a second key" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42)
   let screen = Handoff::new(HandoffKind::Screen, ctx.settings.station, "desktop", "", "", Graphics::Text, app_url=ctx.settings.app_url)
   screen.update(obj([("link", str("/w/example/s/station-a/screen/desktop"))]))
@@ -554,6 +712,7 @@ test "screen and job links use Core routes and stop requires a second key" {
 }
 
 test "safe mode submits the exact six digits and rechecks device ownership" {
+  say(tui_words::Lang::En)
   let settings = Settings::new(Route::Security, test_context(140, 42).settings)
   settings.receive("lock", decode(
     "{\"me\":{\"waiting\":true,\"pair\":{\"state\":\"code\"}},\"members\":[]}"
@@ -581,6 +740,7 @@ test "safe mode submits the exact six digits and rechecks device ownership" {
 }
 
 test "exact integers survive without a decimal text round trip" {
+  say(tui_words::Lang::En)
   require(exact_int64(decode("9007199254740993")) == Some(9007199254740993L), "an id past 2^53 lost its digits")
   require(exact_int64(num64(-9223372036854775807L - 1L)) == Some(-9223372036854775807L - 1L), "Int64 minimum")
   require(exact_int64(num64(9223372036854775807L)) == Some(9223372036854775807L), "Int64 maximum")
@@ -592,6 +752,7 @@ test "exact integers survive without a decimal text round trip" {
 }
 
 test "background jobs read every job and watch, presets list the workspace's own" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings
   let jobs = Settings::new(Route::Jobs, ctx)
   let subs = jobs.subscriptions()
@@ -601,9 +762,16 @@ test "background jobs read every job and watch, presets list the workspace's own
     _ => panic("jobs read the wrong topic")
   }
   jobs.receive("longJobs", decode(
-    "{\"groups\":[{\"key\":\"watches\",\"jobs\":[{\"id\":\"w1\",\"station\":\"example/station-a\",\"name\":\"nightly check\",\"state\":\"running\",\"watch\":true}]}],\"otherGroups\":[]}"
+    "{\"groups\":[{\"key\":\"watches\",\"jobs\":[{\"id\":\"w1\",\"station\":\"example/station-a\",\"name\":\"nightly check\",\"state\":\"running\",\"watch\":true,\"port\":8123}]}],\"otherGroups\":[]}"
   )) |> ignore
-  require(jobs.list.current() is Some(row) && row.label == "nightly check" && row.note == "watching", "the watch is listed")
+  say(tui_words::Lang::En)
+  jobs.receive("longJobs", decode("{\"groups\":[{\"key\":\"watches\",\"jobs\":[{\"id\":\"w1\",\"station\":\"example/station-a\",\"name\":\"nightly check\",\"state\":\"running\",\"watch\":true,\"port\":8123}]}],\"otherGroups\":[]}")) |> ignore
+  require(jobs.list.current() is Some(row) && row.label == "nightly check" && row.note == tui_words::tr("tui.ui.jobs.stateWatching"), "the watch is listed")
+  say(tui_words::Lang::Ja)
+  Surface::Configuration(jobs).relabel()
+  let rendered = scene_roundtrip(Surface::Configuration(jobs), 100, 30)
+  require(!rendered.contains("watching") && rendered.contains(tui_words::tr("tui.ui.jobs.stateWatching")), "the watch state is said in words, not as its code")
+  require(rendered.contains("8123"), "the watch keeps its port")
   let watches = Jobs::new(JobsPage::Watches("example"))
   match watches.subscription() {
     SurfaceEffect::Subscribe("longJobs", params) => require(params.stringify().contains("\"every\":true"), "the global jobs page leaves out watches")
@@ -615,6 +783,7 @@ test "background jobs read every job and watch, presets list the workspace's own
 }
 
 test "the scheduling page asks the policy of the stations up once listed, and says its mode, rules and pools" {
+  say(tui_words::Lang::En)
   let ctx = test_context(140, 42).settings
   let page = Settings::new(Route::Scheduling, ctx)
   let asked = page.receive("stations", decode("[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true},{\"id\":\"station-b\",\"station\":\"example/station-b\",\"name\":\"Station B\",\"online\":false}]"))
@@ -636,6 +805,7 @@ test "the scheduling page asks the policy of the stations up once listed, and sa
 }
 
 test "the kept files page lists every chat: where the core answers the first few alone it asks all of them by their count" {
+  say(tui_words::Lang::En)
   let settings = Settings::new(Route::KeptFiles, test_context(140, 42).settings)
   let chat = fn(i : Int) -> String { "{\"station\":\"example/station-a\",\"thread\":" + i.to_string() + ",\"title\":\"Chat " + i.to_string() + "\",\"bytes\":10,\"files\":[]}" }
   let some : Array[String] = []
@@ -654,4 +824,118 @@ test "the kept files page lists every chat: where the core answers the first few
   // (the page left before the first answer came: nothing more asked)
   let left = Settings::new(Route::Usage, test_context(140, 42).settings)
   require(left.answered("cache.usage", decode("{\"chats\":[" + some.join(",") + "],\"count\":12,\"messages\":120,\"opened\":0,\"drive\":0,\"loose\":[]}"), "").length() == 0, "nothing asked where the page was left")
+}
+
+test "a password is drawn as one dot per character, to at most sixteen, not per byte" {
+  say(tui_words::Lang::En)
+  require(masked("密码密码") == "••••", "CJK characters are one dot each")
+  require(masked("abcdefghijklmnopqrstuvwxyz") == "••••••••••••••••", "sixteen at most")
+  require(masked("") == "", "nothing is nothing")
+  require(masked("é😀") == "••", "multi-byte characters are one dot each")
+}
+
+test "the Drive footer keeps Esc at 80 and 60 columns in every language" {
+  for lang in all_langs() {
+    say(lang)
+    for cols in [80, 60] {
+      let snapshot = scene_roundtrip(Surface::Files(drive_scene()), cols, 24)
+      let lines = snapshot.split("\n")
+      let mut last = ""
+      for line in lines { if line.trim() != "" { last = line } }
+      require(last.contains("Esc"), "no Esc in the footer at " + cols.to_string() + " in " + lang.code() + ": " + last)
+    }
+  }
+}
+
+test "the footer drops whole hints from the end and always keeps the last" {
+  say(tui_words::Lang::En)
+  require(footer(["a One", "b Two", "Esc Back"], 80) == "a One  b Two  Esc Back", "all fit")
+  require(footer(["a One", "b Two", "Esc Back"], 18) == "a One  Esc Back", "the middle one goes")
+  require(footer(["a One", "b Two", "Esc Back"], 4) == "Esc Back", "the last stays even when nothing fits")
+  require(footer(["界面 开", "Esc 返回"], 12) == "Esc 返回", "wide characters are measured in cells")
+}
+
+test "the appearance page offers each language, marks the chosen one, and a language change relabels it in place" {
+  for lang in all_langs() {
+    say(lang)
+    let settings = Settings::new(Route::Appearance, test_context(100, 30).settings)
+    settings.receive("prefs", decode("{\"language\":\"ja\"}")) |> ignore
+    let before = scene_roundtrip(Surface::Configuration(settings), 100, 30)
+    for name in ["日本語", "한국어", "English", "繁體中文", "简体中文"] {
+      require(before.contains(name), "no " + name + " choice in " + lang.code())
+    }
+    require(before.contains("✓"), "the chosen language is marked in " + lang.code())
+    clean(before, lang, "Appearance")
+    say(tui_words::Lang::Ko)
+    Surface::Configuration(settings).relabel()
+    let after = scene_roundtrip(Surface::Configuration(settings), 100, 30)
+    require(edge_rows(after)[0].contains(Route::Appearance.title()) && after.contains("언어"), "relabelled to Korean from " + lang.code() + ": " + after)
+  }
+}
+
+test "following the system clears the language with null, a language is sent as its code" {
+  say(tui_words::Lang::En)
+  let settings = Settings::new(Route::Appearance, test_context(100, 30).settings)
+  settings.receive("prefs", decode("{\"language\":\"ja\"}")) |> ignore
+  let mut nulls = 0
+  let mut codes : Array[String] = []
+  for item in settings.form.actions {
+    match item.effect {
+      SurfaceEffect::Call("prefs.set", params) => {
+        match get(params, "language") {
+          codec::Json::Null => nulls = nulls + 1
+          codec::Json::String(code) => codes.push(code)
+          _ => panic("a language that is neither null nor a code")
+        }
+      }
+      _ => ()
+    }
+  }
+  require(nulls == 1, "following the system sends null once, sent " + nulls.to_string())
+  require(codes.join(",") == "zh,zh-TW,en,ja,ko", "the languages are sent as codes: " + codes.join(","))
+}
+
+test "a language change says again the title of a form route, a document route and a list route, on the title row" {
+  for route in [Route::Appearance, Route::About, Route::General, Route::Usage] {
+    for lang in all_langs() {
+      say(tui_words::Lang::Zh)
+      let settings = Settings::new(route, test_context(100, 30).settings)
+      scene_roundtrip(Surface::Configuration(settings), 100, 30) |> ignore
+      say(lang)
+      Surface::Configuration(settings).relabel()
+      let title = edge_rows(scene_roundtrip(Surface::Configuration(settings), 100, 30))[0]
+      require(title.contains(route.title()), route.name() + " kept its old title after a change to " + lang.code() + ": " + title)
+    }
+  }
+}
+
+test "a prompt line fits every width in every language and keeps the way out whole" {
+  let keys = [
+    "tui.ui.drive.helpNewFolder", "tui.ui.drive.helpRename", "tui.ui.drive.helpRemove", "tui.ui.jobs.stopConfirm",
+    "tui.ui.terminal.confirmEnd",
+  ]
+  for lang in all_langs() {
+    say(lang)
+    for key in keys {
+      let text = tui_words::fill(key, [("name", "release-notes"), ("names", "release-notes")])
+      let parts = text.split("   ")
+      let tail = parts[parts.length() - 1]
+      for width in [40, 60, 64, 80, 140] {
+        let line = prompt_footer(text, width)
+        require(widgets::columns(line) <= width, key + " is wider than " + width.to_string() + " in " + lang.code() + ": " + line)
+        require(line.ends_with(tail) || width < widgets::columns(tail), key + " lost its way out at " + width.to_string() + " in " + lang.code() + ": " + line)
+      }
+    }
+  }
+}
+
+test "a language change says again the kind of each search result, keeping the selection" {
+  say(tui_words::Lang::En)
+  let search = Search::new(SearchScope::Station("example/station-a"), ["example/station-a"])
+  search.receive("example/station-a", decode("{\"groups\":[{\"kind\":\"file\",\"hits\":[{\"path\":\"/srv/a.txt\",\"title\":\"a.txt\"},{\"path\":\"/srv/b.txt\",\"title\":\"b.txt\"}]}]}"))
+  search.list.at = 1
+  say(tui_words::Lang::Ja)
+  Surface::Finder(search).relabel()
+  require(search.list.at == 1, "the selection moved on a language change")
+  require(search.list.current() is Some(row) && row.note.contains(tui_words::tr("tui.ui.search.kindFile")), "the kind is still said in English")
 }

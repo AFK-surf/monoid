@@ -1,0 +1,456 @@
+// Only the inputs to search are shared. Visibility, the title match and results belong to the caller.
+import "base_codec"
+import "sql_db"
+
+fn own_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+fn own_text(v : Option[String]) -> Option[String] {
+  match v { Some(s) => Some(own_str(s)); None => None }
+}
+
+enum WindowAtom {
+  Null
+  Str(String)
+  Num(Double, String)
+}
+
+fn window_atom(v : base_codec::Json) -> Option[WindowAtom] {
+  match v {
+    base_codec::Json::Null => Some(WindowAtom::Null)
+    base_codec::Json::Str(s) => Some(WindowAtom::Str(own_str(s)))
+    base_codec::Json::Num(n, r) if n - n == 0.0 => Some(WindowAtom::Num(n, own_str(r)))
+    _ => None
+  }
+}
+
+fn WindowAtom::unpack(self : WindowAtom) -> base_codec::Json {
+  match self {
+    WindowAtom::Null => base_codec::json_null()
+    WindowAtom::Str(s) => base_codec::json_str(s)
+    WindowAtom::Num(n, r) => base_codec::Json::Num(n, r)
+  }
+}
+
+fn optional_json_text(v : Option[String]) -> base_codec::Json {
+  match v { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+}
+
+struct CachedThreadRow {
+  surface : String
+  channel : WindowAtom
+  title : Option[String]
+  auto_title : Option[String]
+  created_at : Option[Double]
+  home : Option[String]
+  visible : Bool
+}
+
+struct CachedThreadMember {
+  joined_at : WindowAtom
+  rowid : Int64
+  key : String
+  ws : Option[String]
+  active : Bool
+  title : Option[String]
+  model : Option[String]
+  conv : Option[String]
+  runtime : Option[String]
+}
+
+struct CachedThreadEnds {
+  end_n : Option[Int64]
+  low_n : Option[Int64]
+  has_edits : Bool
+  has_letters : Bool
+}
+
+struct CachedThread {
+  row : CachedThreadRow
+  members : Array[CachedThreadMember]
+  first_text_known : Bool
+  first_text : Option[String]
+  ends : Option[CachedThreadEnds]
+}
+
+fn cache_thread(row : ThreadRow, members : Array[ThreadMember]) -> Option[CachedThread] {
+  let surface = match row.surface { base_codec::Json::Str(s) => own_str(s); _ => return None }
+  let channel = match window_atom(row.channel) { Some(a) => a; None => return None }
+  if !json_is_null(row.home) && json_text_of(row.home).is_none() { return None }
+  match row.created_at { Some(n) if n - n != 0.0 => return None; _ => () }
+  let saved : Array[CachedThreadMember] = []
+  for m in members {
+    let key = match m.key { base_codec::Json::Str(k) => own_str(k); _ => return None }
+    let joined = match window_atom(m.joined_at) { Some(a) => a; None => return None }
+    if !json_is_null(m.conv) && json_text_of(m.conv).is_none() { return None }
+    saved.push(CachedThreadMember::{
+      joined_at: joined, rowid: m.rowid, key, ws: own_text(m.ws), active: m.archived_at_is_null,
+      title: own_text(m.title), model: own_text(m.model), conv: own_text(json_text_of(m.conv)), runtime: own_text(m.runtime),
+    })
+  }
+  Some(CachedThread::{
+    row: CachedThreadRow::{
+      surface, channel, title: own_text(row.title), auto_title: own_text(row.auto_title),
+      created_at: row.created_at, home: own_text(json_text_of(row.home)), visible: row.hidden_at_is_null,
+    },
+    members: saved, first_text_known: !needs_first_text(row), first_text: None, ends: None,
+  })
+}
+
+struct WindowStamp {
+  fk : String
+  eg : Int
+  og : Int
+  os : Int
+  vg : Int
+  vs : Int
+  cg : Int
+}
+
+fn WindowStamp::current(self : WindowStamp) -> Bool {
+  !sql_db::outflow_chats_committing() && !sql_db::opened_view_committing() && !sql_db::sessions_conv_committing() &&
+  sql_db::outflow_chats_write_gen() == self.og && sql_db::opened_view_write_gen() == self.vg &&
+  sql_db::sessions_conv_write_gen() == self.cg
+}
+
+fn WindowStamp::valid(self : WindowStamp, db : sql_db::Db) -> Bool {
+  db.external_unchanged(self.fk, self.eg) && self.current()
+}
+
+struct WindowFile {
+  mut stamp : WindowStamp
+  mut populated : Bool
+  mut served_hit : Bool
+  mut cold_wipes : Int
+  probe_seen : Map[Int64, Bool]
+  threads : Map[Int64, CachedThread]
+  threads_by_session : Map[String, Array[Int64]]
+}
+
+struct SearchWindowCacheStore {
+  files : Map[String, WindowFile]
+}
+
+let SEARCH_WINDOWS : Mutex[SearchWindowCacheStore] = Mutex::new(SearchWindowCacheStore::{ files: Map::new() })
+
+fn WindowFile::forget(self : WindowFile, id : Int64) -> Unit {
+  let item = match self.threads.get(id) { Some(t) => t; None => return }
+  let _ = self.threads.remove(id)
+  for m in item.members {
+    let key = m.key
+    let ids = match self.threads_by_session.get(key) { Some(xs) => xs; None => continue }
+    let keep : Array[Int64] = []
+    for x in ids { if x != id { keep.push(x) } }
+    if keep.length() == 0 {
+      let _ = self.threads_by_session.remove(key)
+    } else {
+      self.threads_by_session.set(key, keep)
+    }
+  }
+}
+
+fn WindowFile::forget_session(self : WindowFile, key : String) -> Unit {
+  match self.threads_by_session.get(key) {
+    Some(ids) => { for id in ids { self.forget(id) } }
+    None => ()
+  }
+}
+
+fn WindowFile::put(self : WindowFile, id : Int64, t : CachedThread) -> Unit {
+  if self.threads.length() >= 16384 {
+    self.threads.clear()
+    self.threads_by_session.clear()
+  }
+  self.threads.set(id, t)
+  self.populated = true
+  for m in t.members {
+    let key = m.key
+    match self.threads_by_session.get(key) {
+      Some(ids) => if ids.length() == 0 || ids[ids.length() - 1] != id { ids.push(id) }
+      None => self.threads_by_session.set(key, [id])
+    }
+  }
+}
+
+fn WindowFile::advance(self : WindowFile, next : WindowStamp) -> Bool {
+  let old = self.stamp
+  if old.cg != next.cg || old.fk != next.fk || old.eg != next.eg { return false }
+  if old.og != next.og || old.os != next.os {
+    match sql_db::outflow_threads_touched_since(old.os) {
+      Some((cur, ts)) if cur == next.os => {
+        for id in ts { self.forget(id) }
+      }
+      _ => return false
+    }
+  }
+  if old.vg != next.vg || old.vs != next.vs {
+    match sql_db::opened_view_sessions_touched_since(old.vs) {
+      Some((keys, inserted)) => {
+        if inserted { return false }
+        for key in keys { self.forget_session(key) }
+      }
+      None => return false
+    }
+  }
+  true
+}
+
+fn SearchWindowCacheStore::file(self : SearchWindowCacheStore, path : String, next : WindowStamp) -> WindowFile {
+  let mut cold_wipes = 0
+  match self.files.get(path) {
+    Some(f) => {
+      if f.advance(next) {
+        f.stamp = WindowStamp::{ ..next, fk: f.stamp.fk }
+        return f
+      }
+      if !f.served_hit {
+        if f.cold_wipes >= 2 { cold_wipes = 2 }
+        else if f.populated { cold_wipes = f.cold_wipes + 1 }
+      }
+    }
+    None => ()
+  }
+  let stamp = WindowStamp::{ ..next, fk: own_str(next.fk) }
+  if self.files.length() >= 8 && !self.files.contains(path) {
+    for k in self.files.keys() {
+      let _ = self.files.remove(k)
+      break
+    }
+  }
+  let f = WindowFile::{ stamp, populated: false, served_hit: false, cold_wipes, probe_seen: Map::new(), threads: Map::new(), threads_by_session: Map::new() }
+  self.files.set(own_str(path), f)
+  f
+}
+
+// Stop filling after two invalidations without reuse. Seeing a window again
+// within one generation resumes filling without retaining any search results.
+fn WindowFile::accept(self : WindowFile, first : Int64) -> Bool {
+  if self.cold_wipes < 2 { return true }
+  if self.probe_seen.contains(first) {
+    self.cold_wipes = 0
+    self.probe_seen.clear()
+    return true
+  }
+  if self.probe_seen.length() < 64 { self.probe_seen.set(first, true) }
+  false
+}
+
+// Maps belong to this window. Cached rows and sorted members are immutable.
+struct WindowData {
+  rows : Map[String, ThreadRow]
+  members : Map[String, Array[ThreadMember]]
+  texts : Map[String, Option[String]]
+  ends : Map[String, CachedThreadEnds]
+  skip : Map[String, Bool]
+  hit_rows : Map[String, Bool]
+  dirty_rows : Array[String]
+  dirty_texts : Array[String]
+  dirty_ends : Array[String]
+}
+
+fn WindowData::load(self : WindowData, id : base_codec::Json, k : String, t : CachedThread) -> Unit {
+  let r = t.row
+  self.hit_rows.set(k, true)
+  self.rows.set(k, ThreadRow::{
+    id, surface: base_codec::json_str(r.surface), channel: r.channel.unpack(),
+    title: r.title, auto_title: r.auto_title, created_at: r.created_at,
+    home: optional_json_text(r.home), hidden_at_is_null: r.visible,
+  })
+  let members : Array[ThreadMember] = []
+  for m in t.members {
+    members.push(ThreadMember::{
+      joined_at: m.joined_at.unpack(), rowid: m.rowid, key: base_codec::json_str(m.key),
+      ws: m.ws, archived_at_is_null: m.active, title: m.title,
+      model: m.model, conv: optional_json_text(m.conv), runtime: m.runtime,
+    })
+  }
+  self.members.set(k, members)
+  if t.first_text_known { self.texts.set(k, t.first_text) }
+  match t.ends {
+    Some(e) => self.ends.set(k, e)
+    None => ()
+  }
+}
+
+fn WindowData::lookup(self : WindowData, db : sql_db::Db, ids : Array[base_codec::Json], keys : Array[String]) -> Option[WindowStamp] {
+  let cg = sql_db::sessions_conv_write_gen()
+  let (og, os) = match db.outflow_chats_cache_gen() { Some(v) => v; None => return None }
+  let (vg, vs) = match db.opened_view_cache_gens() { Some(v) => v; None => return None }
+  let mut previous : Option[(String, Int)] = None
+  let path = db.path()
+  SEARCH_WINDOWS.with_lock(fn(store : SearchWindowCacheStore) -> Unit {
+    match store.files.get(path) {
+      Some(f) => previous = Some((f.stamp.fk, f.stamp.eg))
+      None => ()
+    }
+  })
+  let (fk, eg) = match previous {
+    Some((key, epoch)) if db.external_unchanged(key, epoch) => (key, epoch)
+    _ => match db.external_write_token() { Some(v) => v; None => return None }
+  }
+  let stamp = WindowStamp::{ fk, eg, og, os, vg, vs, cg }
+  if !stamp.current() { return None }
+  let mut accept = false
+  SEARCH_WINDOWS.with_lock(fn(store : SearchWindowCacheStore) -> Unit {
+    if !stamp.current() { return }
+    let file = store.file(path, stamp)
+    if file.cold_wipes >= 2 {
+      if ids.length() == 0 { return }
+      let first = match exact_key(ids[0]) { Some(n) => n; None => return }
+      if !file.accept(first) { return }
+    }
+    accept = true
+    if file.threads.length() == 0 { return }
+    for i in 0..<ids.length() {
+      let id = match exact_key(ids[i]) { Some(n) => n; None => continue }
+      match file.threads.get(id) { Some(t) => self.load(ids[i], keys[i], t); None => () }
+    }
+    if self.hit_rows.length() > 0 {
+      file.served_hit = true
+      file.cold_wipes = 0
+      file.probe_seen.clear()
+    }
+  })
+  if accept { Some(stamp) } else { None }
+}
+
+fn WindowData::save(self : WindowData, db : sql_db::Db, stamp : WindowStamp) -> Unit {
+  if self.dirty_rows.length() + self.dirty_texts.length() + self.dirty_ends.length() == 0 || !stamp.valid(db) { return }
+  let rows : Array[(Int64, CachedThread)] = []
+  let texts : Array[(Int64, Option[String])] = []
+  let ends : Array[(Int64, CachedThreadEnds)] = []
+  for k in self.dirty_rows {
+    if self.skip.contains(k) { continue }
+    let row = self.rows[k]
+    let id = match exact_key(row.id) { Some(n) => n; None => continue }
+    match cache_thread(row, self.members.get(k).unwrap_or([])) {
+      Some(item) => rows.push((id, item))
+      None => ()
+    }
+  }
+  for k in self.dirty_texts {
+    match exact_key(self.rows[k].id) {
+      Some(id) => texts.push((id, own_text(self.texts[k])))
+      None => ()
+    }
+  }
+  for k in self.dirty_ends {
+    let e = self.ends[k]
+    match exact_key(self.rows[k].id) {
+      Some(id) => ends.push((id, CachedThreadEnds::{ end_n: e.end_n, low_n: e.low_n, has_edits: e.has_edits, has_letters: e.has_letters }))
+      None => ()
+    }
+  }
+  SEARCH_WINDOWS.with_lock(fn(store : SearchWindowCacheStore) -> Unit {
+    if !stamp.current() { return }
+    let f = match store.files.get(db.path()) {
+      Some(v) if v.stamp.eg == stamp.eg && v.stamp.fk == stamp.fk => v
+      _ => return
+    }
+    for pair in rows {
+      let (id, item) = pair
+      if !f.threads.contains(id) { f.put(id, item) }
+    }
+    for pair in texts {
+      let (id, text) = pair
+      match f.threads.get(id) {
+        Some(t) => f.threads.set(id, CachedThread::{ ..t, first_text: text, first_text_known: true })
+        None => ()
+      }
+    }
+    for pair in ends {
+      let (id, e) = pair
+      match f.threads.get(id) { Some(t) => f.threads.set(id, CachedThread::{ ..t, ends: Some(e) }); None => () }
+    }
+  })
+}
+
+fn window_range(ids : Array[base_codec::Json]) -> Option[(Int64, Int64)] {
+  if ids.length() == 0 { return None }
+  let mut lo = 0L
+  let mut hi = 0L
+  for i in 0..<ids.length() {
+    let n = match exact_key(ids[i]) { Some(n) => n; None => return None }
+    if i == 0 || n < lo { lo = n }
+    if i == 0 || n > hi { hi = n }
+  }
+  Some((lo, hi))
+}
+
+fn window_any(tx : sql_db::Db, sql : String, lo : Int64, hi : Int64) -> Result[Bool, String] {
+  let mut found = false
+  match tx.each_row(sql, [sql_db::int64_to_json(lo), sql_db::int64_to_json(hi)], fn(_c : sql_db::RowCursor) -> Unit {
+    found = true
+  }) {
+    Ok(_) => Ok(found)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn restore_end(st : ThreadMsgState, e : CachedThreadEnds) -> Unit {
+  st.end = match e.end_n { Some(n) => sql_db::int64_to_json(n); None => base_codec::json_null() }
+  st.low_n = e.low_n
+  st.has_edits = Some(e.has_edits)
+  st.has_letters = Some(e.has_letters)
+}
+
+fn ReadingStepper::cold_ends(
+  self : ReadingStepper, tx : sql_db::Db, win : Map[String, ThreadPrep], ids : Array[base_codec::Json],
+  data : WindowData, full : Bool, edits : Bool, letters : Bool,
+) -> Result[Unit, String] {
+  if ids.length() == 0 { return Ok(()) }
+  let bounds = if self.legacy { None } else { window_range(ids) }
+  let mut edit_hits : Option[Bool] = None
+  let mut letter_hits : Option[Bool] = None
+  match bounds {
+    Some((lo, hi)) => {
+      if edits && self.edits_index {
+        match window_any(tx, entries_edits_window_any_sql(), lo, hi) {
+          Ok(h) => edit_hits = Some(h)
+          Err(e) if e.contains("no such index: entries_edits") => self.edits_index = false
+          Err(e) => return Err(e)
+        }
+      }
+      if letters && self.letters_index {
+        match window_any(tx, entries_letters_window_any_sql(), lo, hi) {
+          Ok(h) => letter_hits = Some(h)
+          Err(e) if e.contains("no such index: entries_letters") => self.letters_index = false
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    None => ()
+  }
+  let batch = self.batch_messages || full
+  let ask_edits = edits && self.edits_index && edit_hits != Some(false)
+  let ask_letters = letters && self.letters_index && letter_hits != Some(false)
+  let (sql, params) = if bounds.is_none() {
+    let (marks, args) = in_list(ids)
+    (thread_ends_sql(marks, batch, letters=ask_letters, edits=Some(ask_edits)), args)
+  } else {
+    (thread_ends_json_sql(batch, edits=ask_edits, letters=ask_letters), [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(ids)))])
+  }
+  match tx.each_row(sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    let k = thread_key(c.json(0))
+    let st = match win.get(k) { Some(ThreadPrep::Ready(t)) => t; _ => return }
+    st.end = c.json(1)
+    let col = if batch { 3 } else { 2 }
+    st.has_edits = if ask_edits { Some(c.is_one(col)) } else { edit_hits }
+    st.has_letters = if ask_letters { Some(c.is_one(col + (if ask_edits { 1 } else { 0 }))) } else { letter_hits }
+    if !batch { return }
+    st.low_n = exact_key(c.json(2))
+    if !full || bounds.is_none() { return }
+    let high = exact_key(st.end)
+    if (high.is_none() && !c.is_null(1)) || (st.low_n.is_none() && !c.is_null(2)) { return }
+    match (st.has_edits, st.has_letters) {
+      (Some(a), Some(b)) => { data.ends.set(k, CachedThreadEnds::{ end_n: high, low_n: st.low_n, has_edits: a, has_letters: b }); data.dirty_ends.push(k) }
+      _ => ()
+    }
+  }) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}

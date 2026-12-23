@@ -95,9 +95,9 @@ fn FsStation::new(ws : String = FS_WS) -> FsStation {
     station_store::install_usage_compactions(store.db), station_store::install_remote_runs(store.db),
     station_store::install_job_ends(store.db), station_store::install_session_up_jobs(store.db),
     station_store::install_workspace_up_jobs(store.db), station_store::install_workspace_activity(store.db),
-    station_store::install_recover_waits(store.db), station_store::install_decision_check_indexes(store.db),
+    station_store::install_recover_waits(store.db),
     station_store::install_job_name_first(store.db), station_store::install_widget_sources(store.db),
-    station_store::install_archive_policy_index(store.db), station_store::install_latest_thread_index(store.db),
+    station_store::install_latest_thread_index(store.db),
   ]
   for r in made {
     match r {

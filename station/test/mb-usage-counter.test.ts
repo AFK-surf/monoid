@@ -10,6 +10,9 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { pionBinary } from "../src/read/mb-reader.ts";
+import { readerTelemetry } from "../src/read/reader-telemetry.ts";
+import { allTranscriptHints } from "../src/read/transcript.ts";
+import { MbUsageCounter } from "../src/usage/counter-mb.ts";
 import { iso, rememberCodexRollout } from "./reference/transcript-paths.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
@@ -21,9 +24,10 @@ import { paceView } from "../src/accounts/pace.ts";
 import { HOUR_MS } from "../src/store/profile-hours.ts";
 import { keepUsage } from "../src/usage/module.ts";
 import { testClock } from "./hub-fakes.ts";
+import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();
-const skip = binary === null && "stillfail-pion is not built here (pion/station/scripts/build.sh)";
+const skip = readerSkip(binary, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];
@@ -369,7 +373,8 @@ test("Antigravity calls settle speed at turn end across chunks with crossing too
   pack(transcript);
   w.each((s) => {
     s.db.exec("UPDATE usage SET gen_ms = 0, gen_output = 0; UPDATE usage_files SET speed = ',,,'");
-    s.db.prepare("UPDATE usage_counter SET through = ? WHERE id = 1").run(t0 + 120_000);
+    // As a station from before timing left it: its startup pass has not looked back yet.
+    s.db.prepare("UPDATE usage_counter SET through = ?, timed_v = 0 WHERE id = 1").run(t0 + 120_000);
   });
   const ts2 = new ReferenceUsageCounter({ store: w.ts, config: () => ({ dataDir: w.data, profiles }), clock: w.time.clock });
   const mb2 = new UsageCounter({ store: w.mb, config: () => ({ dataDir: w.data, profiles }), clock: w.time.clock, mb: binary });
@@ -691,6 +696,30 @@ test("the program starts at its first read, is let go when trimmed or idle, and 
   append(path, [claudeLine("x3", store.now() + 3, "claude-opus-5-5", usage(3, 0, 0, 0, 1))]);
   assert.equal(await counter.read(new Set(["k"])), 1);
   assert.deepEqual(store.db.prepare("SELECT id FROM usage ORDER BY id").all().map((r) => r.id), ["x1", "x2", "x3"]);
+});
+
+test("the program's answer says the thread CPU it took, counted for the engine summary and kept out of what the read answers", { skip }, async () => {
+  const time = await today();
+  const data = mkdtempSync(join(tmpdir(), "mb-usage-cpu-"));
+  dirs.push(data);
+  const store = Store.open(join(data, "stillfail.db"), null, time.clock);
+  cleanup.push(() => { try { store.close(); } catch {} });
+  const workspace = join(data, "w");
+  store.insertSession({ key: "k", connect: "ember", createdBy: "c@x", runtime: "claude", profile: "cc", workspace, token: "t-k", createdAt: store.now() - 1, lastActiveAt: store.now() });
+  store.setRuntimeSessionId("k", "r");
+  store.startTurn("t", "k", "input");
+  append(join(data, "transcripts/claude", claudeProject(workspace), "r.jsonl"), [claudeLine("x1", store.now() + 1, "claude-opus-5-5", usage(1, 0, 0, 0, 1))]);
+  const mb = new MbUsageCounter(binary!, join(data, "stillfail.db"));
+  cleanup.unshift(() => mb.close());
+  readerTelemetry.flushWindow();
+  const answer = await mb.read({ only: null, started: store.now(), last: 0, dataDir: data, homes: [], hints: allTranscriptHints() });
+  assert.equal(answer.added, 1);
+  assert.equal("cpuMs" in answer, false, "cpuMs never reaches the read's answer");
+  const [summary] = readerTelemetry.flushWindow().filter((s) => s.mode === "usage-counter");
+  assert.ok(summary);
+  assert.equal(summary.ops, 1);
+  assert.equal(typeof summary.cpuMsTotal, "number");
+  assert.ok(summary.cpuMsTotal! >= 0);
 });
 
 test("there is no counter without the program: in memory, or where it was not built, it says so", () => {

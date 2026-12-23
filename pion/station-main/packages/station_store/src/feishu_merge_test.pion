@@ -1,0 +1,10 @@
+test "FB-220 fm_surface_tenant distinguishes tenant keys from connect IDs and bare feishu" {
+  expect(fm_surface_tenant("feishu", ["my-bot"]) is None, "bare feishu")
+  expect(fm_surface_tenant("feishu@ws1", ["my-bot"]) is None, "bare ws-scoped feishu")
+  expect(fm_surface_tenant("feishu:my-bot", ["my-bot"]) is None, "exact connect id")
+  expect(fm_surface_tenant("feishu:my-bot@st1", ["my-bot@st1"]) is None, "connect id with origin")
+  expect(fm_surface_tenant("feishu:my-bot@st1", ["my-bot"]) is None, "connect id prefix with origin")
+  expect(fm_surface_tenant("feishu:my-bot", ["my-bot@st1"]) is None, "bare connect head matching origin connect")
+  expect(fm_surface_tenant("feishu:113cb8b3b8cad75d", ["my-bot@st1"]) is Some("113cb8b3b8cad75d"), "real tenant key")
+  expect(fm_surface_tenant("feishu:113cb8b3b8cad75d@ws1", ["my-bot@st1"]) is Some("113cb8b3b8cad75d"), "ws-scoped real tenant key")
+}

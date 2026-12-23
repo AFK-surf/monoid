@@ -22,3 +22,62 @@ test "more contrast asked: quiet words half way to the words' ink, lines twice a
 test "a colour twice as seen: its opacity doubled, opaque at most" {
   if !((twice_seen(0x11223340L), twice_seen(0x112233A0L)) == (0x11223380L, 0x112233FFL)) { panic("assert_eq failed at contrast_theme_wbtest.mbt:26") }
 }
+
+///|
+test "dark grounds lit: hover and chosen stand off every ground they lie on by their floors, in every palette; a light theme is untouched" {
+  let mut palettes : Array[Palette] = [dark_palette, comma_palette(true)]
+  for a in accents {
+    palettes.push(accented(dark_palette, true, a.key))
+  }
+  let mut at = 0
+  for p in palettes {
+    // (Comma's sidebar rows lie on the page's and the sidebar's grounds as they are: palettes[1])
+    let comma = at == 1
+    at += 1
+    let lit = lit_grounds(p, true, comma~)
+    for g in (if comma { [lit.bg, lit.sidebar, lit.list, lit.raised, lit.card, lit.card2, lit.canvas] } else { [lit.list, lit.raised, lit.card, lit.card2, lit.canvas] }) {
+      let hovered = ui::contrast_ratio(g, over(g, lit.hover))
+      let chosen = ui::contrast_ratio(g, lit.selected)
+      if !(hovered >= hover_floor) { panic("hover \{hovered} under \{hover_floor} on \{g}") }
+      if !(chosen >= chosen_floor) { panic("chosen \{chosen} under \{chosen_floor} on \{g}") }
+      // (the quiet words and the accent's ink read on the chosen ground as they do on the grounds)
+      for ink in [lit.muted, lit.accent_text] {
+        if !(ui::contrast_ratio(ink, lit.selected) >= 4.5) { panic("inks on chosen on \{g}") }
+      }
+      // (the words stay readable on both)
+      if !(ui::contrast_ratio(lit.text, over(g, lit.hover)) >= 7.0) { panic("words on hover on \{g}") }
+      if !(ui::contrast_ratio(lit.text, lit.selected) >= 7.0) { panic("words on chosen on \{g}") }
+    }
+    // (a chosen row stands off one hovered, never under it)
+    if !(ui::contrast_ratio(lit.list, lit.selected) >= ui::contrast_ratio(lit.list, over(lit.list, lit.hover))) { panic("chosen under hover") }
+  }
+  let light = light_palette
+  if lit_grounds(light, false).hover != light.hover || lit_grounds(light, false).selected != light.selected { panic("light theme changed") }
+}
+
+///|
+test "a press's ink: a light theme's is Material's black, a dark theme's the words' ink, seen over the dark grounds" {
+  let dark = theme_of(true, false)
+  let ink = alpha(dark.p.text, press_share_dark)
+  if ink == motion::ripple_ink { panic("a dark press shows the light theme's black") }
+  if (ink & 0xFFFFFF00L) != (dark.p.text & 0xFFFFFF00L) { panic("a dark press is not the words' ink") }
+  if !(ui::contrast_ratio(dark.p.raised, over(dark.p.raised, ink)) >= 1.1) { panic("a dark press is not seen on raised") }
+}
+
+///|
+test "a film's and a song's hand on its dark list and bar: the hover and chosen inks stand off their ground by the dark floors too" {
+  let ground = player_list_dark
+  let hover = ui::contrast_ratio(ground, over(ground, alpha(media_dark_text, media_hot_share)))
+  let chosen = ui::contrast_ratio(ground, over(ground, alpha(media_dark_text, player_dark_chosen)))
+  if !(hover >= hover_floor) { panic("film hover \{hover} under \{hover_floor}") }
+  if !(chosen >= chosen_floor) { panic("film chosen \{chosen} under \{chosen_floor}") }
+}
+
+///|
+test "a dark floating panel's row hovers in the theme's own hover, never a softer tint of its own" {
+  set_dark(Some(true))
+  let t = theme()
+  let ground = t.p.raised
+  if !(ui::contrast_ratio(ground, over(ground, t.p.hover)) >= hover_floor) { panic("hover under the floor") }
+  set_dark(Option::None)
+}

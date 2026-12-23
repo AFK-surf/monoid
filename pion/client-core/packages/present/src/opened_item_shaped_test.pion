@@ -1,0 +1,532 @@
+import "base_codec"
+
+test "opened direct items preserve the exact wire bytes and unshaped rank" {
+  let ctx = OpenedItemCtx::of("zh")
+  let origin = pst_parse("{\"title\":\"fallback\",\"led\":true}")
+  let place = OpenedPlace::{ name: "station", emoji: Some("X"), icon: Some("i"), several: true }
+  let variants : Array[Option[OpenedPlace]] = [None, Some(place)]
+  let cases = [
+    "{}", "{\"process\":\"running\"}", "{\"pending\":1}",
+    "{\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+    "{\"watch\":{},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+    "{\"lastTurn\":{\"ending\":\"need_help\",\"need\":\"reply\"}}",
+    "{\"lastTurn\":{\"outcome\":\"failed\"},\"statusLead\":\"wait\",\"statusRest\":\"old\"}",
+    "{\"lastTurn\":{}}", "{\"lastTurn\":{\"outcome\":\"aborted\"}}",
+    "{\"lastTurn\":{\"ending\":\"all_done\",\"need\":\"done\"}}",
+    "{\"lastTurn\":{\"ending\":\"all_done\"}}",
+    "{\"lastTurn\":{\"startedAt\":11,\"endedAt\":null}}",
+    "{\"lastTurn\":{\"startedAt\":1.5}}", "{\"lastTurn\":{\"startedAt\":1e24}}",
+  ]
+  for spec in cases {
+    for runtime in ["codex", "unknown"] {
+      let a = op_with(pst_parse(spec), "runtime", base_codec::json_str(runtime))
+      let b = pst_parse("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"lastTurn\":{\"outcome\":\"failed\"}}")
+      for extra in ["{}", "{\"card\":{\"seq\":1,\"card\":{}}}", "{\"decision\":{\"seq\":1}}", "{\"need\":{\"seq\":1,\"message\":{}}}"] {
+        for dismissed in [false, true] {
+          let mut row = pst_parse(extra)
+          for key in ["card", "decision", "need"] {
+            match base_codec::json_get(row, key) {
+              Some(v) => row = op_with(row, key, op_with(v, "dismissed", base_codec::json_bool(dismissed)))
+              None => ()
+            }
+          }
+          let agents = if dismissed && extra == "{}" { [a, b] } else { [a] }
+          row = op_with(row, "agents", base_codec::json_arr(agents))
+          row = op_with(row, "unread", base_codec::json_bool(true))
+          for last in ["{\"seq\":1,\"text\":\"\"}", "{\"seq\":2,\"text\":\"01234567890123456789012345678901234567890\"}", "{\"seq\":1.5}", "{\"seq\":1e24}", "{}"] {
+            let r = op_with(row, "last", pst_parse(last))
+            let f = OpenedFound::{ row: Some(r), title: None, thread: None, archived: dismissed && extra != "{}" }
+            for p in variants {
+              let raw = opened_item(origin, "at", "s", Some(f), p, "zh")
+              let expected = base_codec::json_stringify(as_shaped("OpenedChat", raw))
+              let (item, rank) = opened_item_shaped(origin, "at", "s", Some(f), p, "zh")
+              let cached = opened_item_shaped_ctx(origin, "at", "s", Some(f), p, ctx, Some(opened_row_view(r, ctx)))
+              if cached.1 != rank || base_codec::json_stringify(cached.0) != expected { panic("batch parity") }
+              if base_codec::json_stringify(item) != expected || rank != opened_rank(raw) {
+                panic("opened mismatch " + spec + extra + last + runtime + expected)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "opened fast checks agree with generated shapes" {
+  if sh_kind_of("i64") != SH_KIND_I64 { panic("i64") }
+  match shape_of("Badge") {
+    Some(Shape::Words(words, _, _)) => {
+      let expected = ["run", "block", "failed"]
+      if words.length() != expected.length() || op_badge("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_badge(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
+  }
+  match shape_of("StateLead") {
+    Some(Shape::Words(words, _, _)) => {
+      let expected = ["need", "done", "wait", "watch", "decision", "dismissed"]
+      if words.length() != expected.length() || op_state_lead("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_state_lead(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
+  }
+  match shape_of("RuntimeKind") {
+    Some(Shape::Words(words, _, _)) => {
+      let expected = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
+      if words.length() != expected.length() || op_runtime_kind("unknown") { panic("word count") }
+      for i in 0..<words.length() {
+        if words[i] != expected[i] || !op_runtime_kind(words[i]) { panic(words[i]) }
+      }
+    }
+    _ => panic("expected words")
+  }
+}
+
+// ── what the opened list said before its line was read in one pass (the code it replaced, as it was), to hold the
+// single pass (`op_stood`, `op_asks`, `OpenedItemCtx`'s shaped agents) to it byte for byte ──
+
+fn ref_pending(row : base_codec::Json) -> Option[base_codec::Json] {
+  match op_of_row(row) {
+    Some(c) => if op_dismissed(c) { None } else { Some(c) }
+    None => None
+  }
+}
+
+fn ref_tone(row : base_codec::Json) -> Option[String] {
+  ref_row_tone(row, hw_str(row, "state"), hw_is(row, "unread", true))
+}
+
+fn ref_row_tone(row : base_codec::Json, state : Option[String], unread : Bool) -> Option[String] {
+  if state == Some("failed") {
+    return Some("alert")
+  }
+  if ref_pending(row).is_some() || (state == Some("block") && !op_let_go(row)) {
+    return Some("wait")
+  }
+  if state == Some("run") {
+    return Some("busy")
+  }
+  if unread { Some("done") } else { None }
+}
+
+fn ref_present_row(row : base_codec::Json, lang : String) -> base_codec::Json {
+  let card = op_of_row(row)
+  let mut out = op_without(op_without(row, "card"), "decision")
+  if hw_str(out, "state") == Some("block") && op_let_go(row) {
+    out = op_without(out, "state")
+  }
+  match card {
+    Some(c) => {
+      let fields : Array[(String, base_codec::Json)] = [("seq", hw_at(c, "seq"))]
+      if op_dismissed(c) {
+        fields.push(("dismissed", base_codec::json_bool(true)))
+      } else {
+        fields.push(("text", base_codec::json_str(views::decision_line(hw_s(hw_at(c, "message"), "text"), lang))))
+      }
+      out = op_with(out, "decision", base_codec::json_obj(fields))
+    }
+    None => ()
+  }
+  match ref_tone(out) {
+    Some(t) => op_with(out, "tone", base_codec::json_str(t))
+    None => out
+  }
+}
+
+fn ref_settled(row : base_codec::Json, agents : Array[session_state::RawSession], opened : Bool) -> Bool {
+  if agents.length() == 0 || ref_pending(row).is_some() || (!opened && hw_is(row, "unread", true)) {
+    return false
+  }
+  for i in 0..<agents.length() {
+    if session_state::shown_status(agents[i]) != "final" {
+      return false
+    }
+  }
+  true
+}
+
+fn ref_row_state_line(
+  row : base_codec::Json,
+  agents : Array[session_state::RawSession],
+  lang : String,
+  keep_card : Bool = true,
+  opened : Bool = false,
+  ctx : Option[OpenedItemCtx] = None,
+  hide_failure : (session_state::RawSession) -> Bool = fn(_) { false },
+) -> Option[(String, Option[OpLead])] {
+  let p = if keep_card { ref_pending(row) } else { None }
+  let card : Option[(String, Option[OpLead])] = match p {
+    Some(c) => {
+      let line = match hw_str(c, "text") {
+        Some(g) => g
+        None => views::decision_line(hw_s(hw_at(c, "message"), "text"), lang)
+      }
+      let word = i18n::tr(lang, "core-logic.decisions.line.empty")
+      let lead = if line.starts_with(word) {
+        Some(OpLead::{ kind: "decision", text: Some(word), rest: line.slice(word.length(), line.length()) })
+      } else {
+        None
+      }
+      Some((line, lead))
+    }
+    None => None
+  }
+  let said = fn(raw : session_state::RawSession) -> Option[(String, Option[OpLead])] {
+    let a = raw.as_json()
+    if opened && op_obj(a) {
+      let (text, lead, rest) = views::agent_status(raw, lang)
+      return Some((text, match lead {
+        Some(k) => Some(OpLead::{ kind: k, text: None, rest })
+        None => op_lead_of(a)
+      }))
+    }
+    match hw_str(a, "statusText") {
+      Some(t) => Some((t, op_lead_of(a)))
+      None => None
+    }
+  }
+  let mut at_work = false
+  for i in 0..<agents.length() {
+    if agents[i].at_work() {
+      at_work = true
+      break
+    }
+  }
+  if !at_work {
+    // (what it asks let go by the viewer: its agent asking says nothing on their row)
+    if !op_let_go(row) {
+      for i in 0..<agents.length() {
+        if session_state::shown_status(agents[i]) == "block" {
+          let need = op_turn_said(agents[i].as_json(), "need").is_some()
+          if card.is_some() && !need {
+            return card
+          }
+          return said(agents[i])
+        }
+      }
+    }
+    for i in 0..<agents.length() {
+      let st = session_state::shown_status(agents[i])
+      if (st == "failed" || st == "unexpected" || st == "aborted") && !hide_failure(agents[i]) {
+        return said(agents[i])
+      }
+    }
+  }
+  if card.is_some() {
+    return card
+  }
+  if at_work {
+    return None
+  }
+  for i in 0..<agents.length() {
+    if session_state::is_session_waiting(agents[i]) {
+      return said(agents[i])
+    }
+  }
+  if !ref_settled(row, agents, opened) {
+    return None
+  }
+  let mut done : Option[session_state::RawSession] = None
+  for i in 0..<agents.length() {
+    if op_turn_said(agents[i].as_json(), "need").is_some() {
+      done = Some(agents[i])
+      break
+    }
+  }
+  let (text, detail) = match done {
+    Some(d) => match said(d) {
+      Some(line) => line
+      None => (match ctx { Some(c) => c.done_label; None => i18n::tr(lang, "core-views.present.done") }, None)
+    }
+    None => (match ctx { Some(c) => c.done_label; None => i18n::tr(lang, "core-views.present.done") }, None)
+  }
+  let lead = detail.unwrap_or(OpLead::{ kind: "done", text: None, rest: "" })
+  Some((text, Some(lead)))
+}
+
+fn ref_end_state(view : base_codec::Json, row : base_codec::Json, lang : String, sending~ : Option[Bool] = None) -> base_codec::Json {
+  // The chat projection gives an open need its footer and viewer-specific ask.
+  if hw_str(view, "stateLead").is_some() { return view }
+  let messages = hw_arr(view, "messages")
+  let mut sent_at = 0L
+  match sending {
+    Some(true) => return view
+    Some(false) => ()
+    None => {
+      for item in hw_arr(view, "outbox") {
+        if hw_s(item, "state") != "failed" { return view }
+      }
+    }
+  }
+  for m in messages {
+    if hw_str(m, "outgoing").is_some() {
+      let at = op_u64(m, "createdAt").unwrap_or(0L)
+      if at > sent_at { sent_at = at }
+    }
+  }
+
+  let agents : Array[session_state::RawSession] = []
+  let shown_agents = views::shown_chat_agents_of_view(view)
+  let raw_agents = session_state::raw_sessions_of_row(row)
+  let mut any_working = false
+  for row_agent in raw_agents {
+    let key = row_agent.key()
+    for a in shown_agents {
+      if a.key() != key { continue }
+      if a.at_work() { any_working = true }
+      break
+    }
+    agents.push(agent_stated(row_agent, lang))
+  }
+  if sent_at > 0L {
+    let mut heard = false
+    for a in agents {
+      let turn = hw_at(a.as_json(), "lastTurn")
+      if op_u64(turn, "startedAt").unwrap_or(0L) >= sent_at || op_u64(turn, "endedAt").unwrap_or(0L) >= sent_at {
+        heard = true
+        break
+      }
+    }
+    if !heard { return view }
+  }
+
+  if op_let_go(row) {
+    for a in agents {
+      if any_working {
+        let key = a.key()
+        let mut working = false
+        for sa in shown_agents {
+          if sa.key() != key { continue }
+          working = sa.at_work()
+          break
+        }
+        if working { continue }
+      }
+      if session_state::shown_status(a) == "block" {
+        match op_turn_said(a.as_json(), "need") {
+          Some(text) => return op_with(
+            op_with(op_with(view, "stateText", base_codec::json_str(i18n::tr(lang, "core-logic.decisions.dismissedNeed", [("text", text)]))),
+              "stateLead", base_codec::json_str("dismissed")),
+            "stateRest", base_codec::json_str(text),
+          )
+          None => ()
+        }
+      }
+    }
+  }
+  if any_working { return view }
+  // (its agents stated as a row's line reads them, handed beside it: `row.agents` is not read again)
+  let seen = op_with(row, "unread", base_codec::json_bool(false))
+  let thread = hw_at(hw_at(view, "thread"), "id")
+  let line = ref_row_state_line(seen, agents, lang, keep_card=false, hide_failure=fn(a) {
+    if session_state::shown_status(a) == "aborted" { return true }
+    let about = hw_at(hw_at(a.as_json(), "lastTurn"), "about")
+    let seq = op_u64(about, "seq").unwrap_or(0L)
+    if seq == 0L || !base_codec::json_eq(hw_at(about, "thread"), thread) { return false }
+    for m in messages {
+      let notice = hw_at(m, "notice")
+      let first = op_u64(m, "seq").unwrap_or(0L)
+      let last = op_u64(notice, "lastSeq").unwrap_or(first)
+      if first <= seq && seq <= last && hw_flag(notice, "failed") { return true }
+    }
+    false
+  })
+  match line {
+    Some((_, Some(lead))) if lead.kind == "wait" => view
+    Some((text, lead)) => {
+      let mut out = op_with(view, "stateText", base_codec::json_str(text))
+      match lead {
+        Some(l) => {
+          out = op_with(op_with(out, "stateLead", base_codec::json_str(l.kind)), "stateRest", base_codec::json_str(l.rest))
+        }
+        None => ()
+      }
+      out
+    }
+    None => view
+  }
+}
+
+fn ref_state(row : base_codec::Json, lang : String, shaped : Bool, ctx : Option[OpenedItemCtx] = None) -> OpenedState {
+  let agents = hw_arr(row, "agents")
+  let raw_agents = session_state::raw_sessions(agents)
+  let state = session_state::row_state(raw_agents)
+  let carded = base_codec::json_get(row, "card").is_some() || base_codec::json_get(row, "decision").is_some()
+  let (line, tone) = if carded {
+    let read = op_with(row, "unread", base_codec::json_bool(false))
+    let shown = ref_present_row(op_with(read, "state", match state { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null }), lang)
+    (ref_row_state_line(shown, raw_agents, lang, opened=true, ctx=ctx), hw_str(shown, "tone"))
+  } else {
+    (ref_row_state_line(row, raw_agents, lang, opened=true, ctx=ctx), ref_row_tone(row, state, false))
+  }
+  let last = match base_codec::json_get(row, "last") {
+    Some(raw) if op_obj(raw) => {
+      let text = views::plain_text_preview(hw_s(raw, "text"), lang=lang)
+      let cut = if cp_len(text) > OPENED_LAST_MOST { cp_head(text, OPENED_LAST_MOST) + "…" } else { text }
+      let fields : Array[(String, base_codec::Json)] = []
+      match base_codec::json_get(raw, "seq") {
+        Some(seq) => fields.push(("seq", seq))
+        None => ()
+      }
+      fields.push(("preview", base_codec::json_str(if cut.length() == 0 { match ctx { Some(c) => c.file_label; None => i18n::tr(lang, "core-views.file") } } else { cut })))
+      Some(base_codec::json_obj(fields))
+    }
+    _ => None
+  }
+  let listed : Array[base_codec::Json] = []
+  for i in 0..<agents.length() {
+    listed.push(if shaped { op_shaped_agent(agents[i], lang) } else { listed_agent(agents[i], lang) })
+  }
+  let (text, lead) = match line {
+    Some((t, l)) => (Some(t), l)
+    None => (None, None)
+  }
+  OpenedState::{
+    mark: state,
+    tone,
+    text,
+    lead: match lead { Some(l) => Some(l.kind); None => None },
+    lead_text: match lead { Some(l) => l.text; None => None },
+    rest: match lead { Some(l) => Some(l.rest); None => None },
+    last,
+    agents: listed,
+  }
+}
+
+let OST_AGENTS : Array[String] = [
+  "{}", "1", "\"x\"", "{\"process\":\"running\"}", "{\"pending\":1}",
+  "{\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+  "{\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3,\"waitFor\":\" CI \"}}",
+  "{\"watch\":{},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3}}",
+  "{\"watch\":{},\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3,\"waitWatch\":false}}",
+  "{\"watch\":[],\"lastTurn\":{\"ending\":\"waiting\",\"endedAt\":3.5}}",
+  "{\"lastTurn\":{\"ending\":\"need_help\",\"need\":\"reply\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"ending\":\"block\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"declared\":\"need_decision\",\"need\":\"pick one\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"rate_limit: You have reached your Opus limit\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"other: session_cap\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"outcome\":\"failed\",\"endedAt\":4},\"statusText\":\"old\",\"statusLead\":\"wait\",\"statusRest\":\"old\"}",
+  "{\"lastTurn\":{\"outcome\":\"aborted\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"outcome\":\"weird\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"ending\":\"all_done\",\"need\":\"  shipped \\u3000\",\"endedAt\":4,\"startedAt\":2}}",
+  "{\"lastTurn\":{\"ending\":\"all_done\",\"need\":\" \\u00a0 \",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"ending\":\"final\",\"endedAt\":4}}",
+  "{\"lastTurn\":{\"declared\":\"final\",\"need\":\"merged\",\"endedAt\":4},\"statusLead\":\"done\",\"statusRest\":\"r\"}",
+  "{\"lastTurn\":{\"startedAt\":11,\"endedAt\":null}}",
+  "{\"startFailed\":true,\"pending\":1}",
+  "{\"startFailed\":true,\"pending\":0,\"lastTurn\":{\"ending\":\"all_done\",\"endedAt\":4}}",
+  "{\"lastTurn\":{}}",
+]
+
+let OST_MODELS : Array[String] = [
+  "{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"}",
+  "{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\"}",
+  "{\"runtime\":\"claude\",\"model\":\"\",\"effort\":\"\"}",
+  "{\"runtime\":\"claude\"}",
+  "{\"runtime\":\"unknown\",\"model\":\"claude-opus-5-5\"}",
+]
+
+fn ost_agent(i : Int, m : Int) -> base_codec::Json {
+  let a = pst_parse(OST_AGENTS[i])
+  match a {
+    base_codec::Json::Obj(_) => {
+      let mut out = a
+      match pst_parse(OST_MODELS[m % OST_MODELS.length()]) {
+        base_codec::Json::Obj(fs) => { for f in fs { out = op_with(out, f.0, f.1) } }
+        _ => ()
+      }
+      out
+    }
+    _ => a
+  }
+}
+
+test "opened_state in one pass says what reading each agent and card again and again said, in every state" {
+  let extras = [
+    "{}", "{\"card\":{\"seq\":1,\"card\":{},\"message\":{\"text\":\"决定：合入吗\"}}}", "{\"card\":{\"seq\":1,\"text\":\"given\",\"card\":{}}}",
+    "{\"decision\":{\"seq\":2,\"message\":{\"text\":\"pick\"}}}", "{\"need\":{\"seq\":3,\"message\":{\"text\":\"key\"}}}",
+    "{\"need\":{\"seq\":3,\"message\":\"plain\"},\"state\":\"block\"}",
+  ]
+  let views = [
+    pst_parse("{\"thread\":{\"id\":7},\"messages\":[]}"),
+    pst_parse("{\"thread\":{\"id\":7},\"messages\":[{\"seq\":1,\"outgoing\":\"x\",\"createdAt\":3}]}"),
+  ]
+  let sets : Array[Array[base_codec::Json]] = []
+  for i in 0..<OST_AGENTS.length() {
+    sets.push([ost_agent(i, i)])
+    for j in 0..<OST_AGENTS.length() { sets.push([ost_agent(i, j + 1), ost_agent(j, i + j)]) }
+  }
+  let mut rows = 0
+  for lang in ["zh", "en"] {
+    let ctx = OpenedItemCtx::of(lang)
+    for agents in sets {
+      for extra in extras {
+        for dismissed in [false, true] {
+          for unread in [false, true] {
+            let mut row = pst_parse(extra)
+            for key in ["card", "decision", "need"] {
+              match base_codec::json_get(row, key) {
+                Some(v) => row = op_with(row, key, op_with(v, "dismissed", base_codec::json_bool(dismissed)))
+                None => ()
+              }
+            }
+            row = op_with(op_with(row, "agents", base_codec::json_arr(agents)), "unread", base_codec::json_bool(unread))
+            row = op_with(row, "last", pst_parse("{\"seq\":4,\"text\":\"x\"}"))
+            rows += 1
+            let want = base_codec::json_stringify(opened_state_json(ref_state(row, lang, false)))
+            let got = base_codec::json_stringify(opened_state_json(opened_state(row, lang)))
+            if got != want { panic("opened_state " + base_codec::json_stringify(row) + " " + lang + "\n" + want + "\n" + got) }
+            let want_shaped = base_codec::json_stringify(opened_state_json(ref_state(row, lang, true, ctx=Some(OpenedItemCtx::of(lang)))))
+            let got_shaped = base_codec::json_stringify(opened_state_json(opened_row_view(row, ctx).state))
+            if got_shaped != want_shaped { panic("shaped " + base_codec::json_stringify(row) + " " + lang + "\n" + want_shaped + "\n" + got_shaped) }
+            for v in views {
+              let want_end = base_codec::json_stringify(ref_end_state(v, row, lang))
+              let got_end = base_codec::json_stringify(chat_end_state(v, row, lang))
+              if got_end != want_end { panic("chat_end_state " + base_codec::json_stringify(row) + " " + lang + "\n" + want_end + "\n" + got_end) }
+            }
+          }
+        }
+      }
+    }
+    // (one agent shaped once a runtime, model and effort: every row shares it)
+    if ctx.shaped_agents.length() == 0 || ctx.shaped_agents.length() > OST_MODELS.length() * 2 { panic("shaped once each: " + ctx.shaped_agents.length().to_string()) }
+  }
+  if rows < 20000 { panic("rows " + rows.to_string()) }
+}
+
+test "opened shaped agents held once a runtime, model and effort: no model or effort reads as another's, whatever it holds" {
+  let ctx = OpenedItemCtx::of("en")
+  // (said with their parts run together, these two were one key)
+  let a = pst_parse("{\"runtime\":\"claude\",\"model\":\"m\\u0001\\u0003x\"}")
+  let b = pst_parse("{\"runtime\":\"claude\",\"model\":\"m\",\"effort\":\"x\\u0001\\u0002\"}")
+  let c = pst_parse("{\"runtime\":\"claude\",\"model\":\"1:m\",\"effort\":\"\"}")
+  let d = pst_parse("{\"runtime\":\"claude\",\"model\":\"\",\"effort\":\"1:m\"}")
+  for round in 0..<2 {
+    for x in [a, b, c, d] {
+      let held = base_codec::json_stringify(op_shaped_agent_in(x, "en", Some(ctx)))
+      let made = base_codec::json_stringify(op_shaped_agent(x, "en"))
+      if held != made { panic("round " + round.to_string() + ": " + held + " vs " + made) }
+    }
+  }
+  if ctx.shaped_agents.length() != 4 { panic("four kept apart: " + ctx.shaped_agents.length().to_string()) }
+}
+
+test "opened item honors raw archived when local row is absent and lets local row win when present" {
+  let ctx = OpenedItemCtx::of("en")
+  let arch_origin = pst_parse("{\"title\":\"Old child\",\"led\":true,\"archived\":true}")
+  let raw_none = opened_item(arch_origin, "at", "s-arch", None, None, "en")
+  let (shaped_none, rank_none) = opened_item_shaped_ctx(arch_origin, "at", "s-arch", None, None, ctx, None)
+  let want_none = base_codec::json_stringify(as_shaped("OpenedChat", raw_none))
+  if rank_none != 4 || opened_rank(raw_none) != 4 { panic("raw archived must have rank 4") }
+  if !hw_is(raw_none, "archived", true) || hw_str(raw_none, "note") != Some(ctx.archived_note) { panic("raw archived missing archived/note") }
+  if base_codec::json_stringify(shaped_none) != want_none { panic("raw archived shaped mismatch: " + base_codec::json_stringify(shaped_none) + " vs " + want_none) }
+  let active_local = OpenedFound::{ row: None, title: Some("Restored child"), thread: None, archived: false }
+  let raw_local = opened_item(arch_origin, "at", "s-arch", Some(active_local), None, "en")
+  let (shaped_local, rank_local) = opened_item_shaped_ctx(arch_origin, "at", "s-arch", Some(active_local), None, ctx, None)
+  if rank_local == 4 || hw_is(raw_local, "archived", true) || hw_is(shaped_local, "archived", true) { panic("local active row must override stale raw archived") }
+}

@@ -1,0 +1,480 @@
+// The personal Arc list's reads over real SQLite: its folders' chats read for every station in one statement and its
+// top's pins in two at most, both kept by `chat`'s generation (`arc_folder_rows`, `arc_top_named`); the rows those read
+// handed to the list's counts and rows read apart, which read none of them again; a folder folded keeping the flat
+// list's rows and body (`ListReads::shape_for`), and a window grown taking the rows it held first. Each value is checked
+// byte for byte against the list made of nothing held (a fresh `views::RowsMemo`, the Arc's caches let go of).
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn pa_station(k : Int) -> String { OPS_WS + "/st" + (k + 1).to_string() }
+
+/// Station `k`'s chats: every 7th of the workspace filed in one of three folders, the first four unclassified with
+/// `g % 7 == 1` pinned on the top (their keys in `pinned`).
+fn pa_rows(k : Int, per : Int, pinned : Array[String]) -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  let out : Array[base_codec::Json] = []
+  for i in 0..<per {
+    let g = i * 3 + k
+    let project = if g % 7 == 0 { "f" + (g / 7 % 3).to_string() } else { "" }
+    let pin = project == "" && g % 7 == 1 && pinned.length() < 4
+    let id = "s" + k.to_string() + "c" + i.to_string()
+    if pin { pinned.push(pa_station(k) + "/" + id) }
+    out.push(personal_row(gp_chat(id, i + 1, project, now - g.to_int64() * 1000L, running=g % 5 == 0, pinned=if pin { Some(now + g.to_int64()) } else { None }, mine=g % 4 != 0, unread=g % 6 == 0)))
+  }
+  out
+}
+
+/// Three stations of 40 chats each, three folders and four pins on the top; with `changing`, a rename and a pin of
+/// this device's still unanswered and a chat moved away, beside them.
+fn pa_core(rt : effect::Runtime, changing : Bool) -> (ClientCore, sqlite_shell::SqliteShell) {
+  let pinned : Array[String] = []
+  let all : Array[Array[base_codec::Json]] = []
+  for k in 0..<3 { all.push(pa_rows(k, 40, pinned)) }
+  let (core, shell) = ok_core(rt, all[0])
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"st3\",\"online\":true}]}", confirmed=Some(2000L))
+  for k in 1..<3 {
+    core.attach_station_transport(pa_station(k), FileStation::new().transport(), workspace=OPS_WS)
+    match core.station_events(pa_station(k)) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(all[k]))])) }
+      None => panic("no station " + k.to_string())
+    }
+  }
+  for f in 0..<3 {
+    let _ = gp_call(core, 800 + f, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f" + f.to_string() + "\",\"name\":\"f" + f.to_string() + "\"}")
+  }
+  let order : Array[base_codec::Json] = []
+  for k in pinned { order.push(base_codec::json_str(k)) }
+  let v = gp_call(core, 820, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"top\":" + base_codec::json_stringify(base_codec::json_arr(order)) + "}")
+  gp_must(base_codec::json_get(v, "ok").is_some(), "top: " + base_codec::json_stringify(v))
+  if changing {
+    // (online, so the renames go out and show at once rather than wait as unsent)
+    core.set_online(true)
+    let _ = core.handle_wire("{\"id\":830,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + pa_station(0) + "\",\"session\":\"s0c0\",\"thread\":1,\"title\":\"renamed\"}}")
+    let _ = core.handle_wire("{\"id\":831,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + pa_station(1) + "\",\"session\":\"s1c1\",\"thread\":2,\"title\":\"renamed too\"}}")
+    let _ = core.handle_wire("{\"id\":832,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + pa_station(2) + "\",\"session\":\"s2c3\",\"thread\":4,\"pinned\":true}}")
+    let _ = store::put_moved(core.db, pa_station(1), "s1c2", Some(store::MovedTo::{ station: pa_station(2), thread: Some(999), there: None, at: Some(1L), came: false }))
+  }
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  (core, shell)
+}
+
+/// What was read since `from`: `(statements reading chats, sql_chat_overlaid, CHAT_COUNTS_APART, folder rows)`.
+fn pa_reads(shell : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int) {
+  let mut list = 0
+  let mut over = 0
+  let mut apart = 0
+  let mut folders = 0
+  for i in from..<shell.ran.length() {
+    let q = shell.ran[i]
+    if !q.starts_with("SELECT") { continue }
+    if q.contains("FROM chat") || q.contains("JOIN chat") || q.contains("FROM chat_counts") { list += 1 }
+    if q.starts_with("SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FROM chat AS c\n      WHERE c.rowid IN (") { over += 1 }
+    if q.contains("FROM json_each(?8) AS k CROSS JOIN chat AS c INDEXED BY chat_thread") { apart += 1 }
+    if q.contains("FROM json_each(?1) AS s CROSS JOIN chat AS c") { folders += 1 }
+  }
+  (list, over, apart, folders)
+}
+
+/// The Arc list (`rows` of it) as told now, held as it is.
+fn pa_value(core : ClientCore, id : Int, rows : Int) -> String {
+  base_codec::json_stringify(arc_groups_of(core, id, rows))
+}
+
+/// The Arc list as told now and as one made of nothing held tells it: the same bytes (what is held kept after).
+fn pa_same(core : ClientCore, id : Int, rows : Int, what : String) -> String {
+  let held = pa_value(core, id, rows)
+  let kept = core.rows_memo
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.forget_made()
+  let fresh = pa_value(core, id + 2, rows)
+  core.rows_memo = kept
+  gp_must(held == fresh, what + ": told " + held + "\n made anew " + fresh)
+  held
+}
+
+fn pa_subscribe(core : ClientCore, rows : Int) -> String {
+  let _ = gp_call(core, 900, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":" + rows.to_string() + "}")
+  match core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}") {
+    Some((t, _)) => t
+    None => panic("subscribe answered later")
+  }
+}
+
+fn pa_collapse(core : ClientCore, id : Int, x : String) -> Unit {
+  let _ = gp_call(core, id, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":false,\\\"x\\\":[" + x + "]}\"}}")
+}
+
+test "personal Arc: a cold list reads its folders once and none of their rows again, the warm one less, both alike" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let from = shell.ran.length()
+  let cold = pa_value(core, 1, 30)
+  let (list, over, apart, folders) = pa_reads(shell, from)
+  gp_must(over == 0 && apart == 0, "rows read apart read again: overlaid " + over.to_string() + ", counts " + apart.to_string())
+  gp_must(folders == 1, "folders in one statement: " + folders.to_string())
+  gp_must(list <= 10, "cold list statements: " + list.to_string())
+  let at = shell.ran.length()
+  let warm = pa_value(core, 4, 30)
+  let (wlist, _, _, wfolders) = pa_reads(shell, at)
+  gp_must(warm == cold, "warm list: " + warm + "\n cold " + cold)
+  gp_must(wfolders == 0 && wlist < list, "warm reads " + wlist.to_string() + " of cold " + list.to_string())
+  let _ = pa_same(core, 7, 30, "cold")
+  gp_must(cold.contains("folder:f0") && cold.contains("folder:f2"), cold)
+}
+
+test "personal Arc: folding a folder tells the list again reading nothing" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let _ = pa_subscribe(core, 30)
+  let _ = core.drain_pending_wire_events()
+  for x in ["\\\"folder:f0\\\"", "\\\"folder:f0\\\",\\\"folder:f1\\\"", ""] {
+    let from = shell.ran.length()
+    pa_collapse(core, 910, x)
+    rt.run_ready()
+    let _ = core.drain_frame()
+    let (list, _, _, _) = pa_reads(shell, from)
+    gp_must(list == 0, "fold " + x + " read " + list.to_string())
+    let mut told = false
+    for ev in core.drain_pending_wire_events() { if ev.0.contains("\"id\":9") { told = true } }
+    gp_must(told, "fold " + x + " told")
+    let _ = pa_same(core, 20, 30, "folded " + x)
+  }
+}
+
+test "personal Arc: a window grown takes the rows it held first and reads less than one made anew" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let _ = pa_subscribe(core, 30)
+  let _ = core.drain_pending_wire_events()
+  let from = shell.ran.length()
+  let _ = gp_call(core, 920, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":60}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let (grown, _, _, gfolders) = pa_reads(shell, from)
+  gp_must(gfolders == 0, "folders read again as the window grows")
+  let held = pa_same(core, 30, 60, "grown")
+  let rt2 = effect::Runtime::new()
+  let (core2, shell2) = pa_core(rt2, false)
+  let at = shell2.ran.length()
+  let fresh = pa_value(core2, 40, 60)
+  let (cold, _, _, _) = pa_reads(shell2, at)
+  gp_must(fresh == held, "grown " + held + "\n cold " + fresh)
+  gp_must(grown < cold, "grown read " + grown.to_string() + " of cold " + cold.to_string())
+}
+
+test "personal Arc: a chat written and a deferred commit lost are read again" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let before = pa_same(core, 1, 30, "before")
+  // (a filed chat moved to another folder, a pin of the top unpinned)
+  let changed = personal_row(gp_chat("s0c0", 1, "f2", 1790000000500L, running=true, mine=false))
+  match core.station_events(pa_station(0)) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(changed) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  // (the write committed, so a commit lost after it takes back only what came after)
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "the write committed")
+  let after = pa_same(core, 10, 30, "written")
+  gp_must(after != before, "the write shows")
+  let db = core.db
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let _ = dns_ok(db.run_soon("UPDATE chat SET pin_folder = NULL WHERE pin_folder IS NOT NULL", [], schedule))
+  let pending = pa_value(core, 20, 30)
+  gp_must(pending != after, "pending write read")
+  let losses = db.soon_rollback_count()
+  shell.fail_commits = 1
+  gp_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "lost commit")
+  let lost = carry_check(core, shell, 30, 1, true, "commit lost")
+  gp_must(lost == after, "back as committed: " + lost + "\n was " + after)
+}
+
+test "personal Arc: before chat_pin_folder is made its folders are read of the record, as they are after" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let made = pa_same(core, 1, 30, "index made")
+  core.db.indexes_later.set("chat_pin_folder", true)
+  let from = shell.ran.length()
+  let later = pa_value(core, 10, 30)
+  gp_must(later == made, "later " + later + "\n made " + made)
+  let mut named = false
+  let mut read = false
+  for i in from..<shell.ran.length() {
+    if shell.ran[i].contains("FROM json_each(?1) AS s CROSS JOIN chat AS c") {
+      read = true
+      if shell.ran[i].contains("INDEXED BY chat_pin_folder") { named = true }
+    }
+  }
+  gp_must(read && !named, "read without the index named")
+  core.db.indexes_later.remove("chat_pin_folder")
+  let again = pa_same(core, 20, 30, "made again")
+  gp_must(again == made, "made again")
+}
+
+test "personal Arc: changes from here, a move, pins and folders together, each chat once" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pa_core(rt, true)
+  let v = pa_same(core, 1, 200, "changing")
+  gp_must(v.contains("renamed") && v.contains("renamed too"), "renames shown")
+  let ids : Map[String, Bool] = Map::new()
+  let parsed = gp_parse(v)
+  let mut n = 0
+  for g in present::cj_arr(parsed, "groups") {
+    for r in present::cj_arr(g, "items") {
+      let k = present::cj_string(r, "station").unwrap_or("") + "/" + present::cj_string(r, "id").unwrap_or("?")
+      gp_must(!ids.contains(k), "twice: " + k)
+      ids.set(k, true)
+      n += 1
+    }
+  }
+  gp_must(!ids.contains(pa_station(1) + "/s1c2"), "the chat moved away")
+  // (every listed chat but the one moved away: 3 x 40 - 1)
+  gp_must(n == 119, "each listed chat once: " + n.to_string())
+  match base_codec::json_get(parsed, "total") {
+    Some(base_codec::Json::Num(t, _)) => gp_must(t.to_int() == 119, "total " + t.to_int().to_string())
+    _ => ()
+  }
+}
+
+test "personal Arc: the chat open moved keeps the list after a folder is folded" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let _ = pa_subscribe(core, 30)
+  pa_collapse(core, 910, "\\\"folder:f1\\\"")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  for s in ["s0c0", "s0c7"] {
+    let from = shell.ran.length()
+    let _ = core.handle_wire("{\"id\":950,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + pa_station(0) + "\",\"session\":\"" + s + "\"}}}")
+    rt.run_ready()
+    let _ = core.drain_frame()
+    let _ = core.drain_pending_wire_events()
+    let (list, _, _, folders) = pa_reads(shell, from)
+    gp_must(folders == 0 && list <= 2, "focus " + s + " read " + list.to_string())
+    let _ = pa_same(core, 960, 30, "focus " + s)
+  }
+}
+
+fn pa_int(j : base_codec::Json, k : String) -> Int {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+}
+
+fn pa_i64(j : base_codec::Json, k : String) -> Int64 {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+}
+
+fn pa_bool(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) { Some(base_codec::Json::Bool(b)) => b; _ => false }
+}
+
+test "personal Arc: collapsed unclassified uses full-scope aggregates, loads old openChat apart, keeps unnamed pins, and skips hidden window rows" {
+  let rt = effect::Runtime::new()
+  let (core, shell) = pa_core(rt, false)
+  let st0 = pa_station(0)
+  // Mark old unclassified chats well beyond window=30:
+  // s0c36 (g=108): unclassified -> running
+  // s0c37 (g=111): unclassified -> failed (tone: alert)
+  // s0c38 (g=114): unclassified -> asking
+  // s0c39 (g=117): unclassified -> openChat
+  // s0c34 (g=102): unclassified -> unnamed top pin (NOT in doc.order.top)
+  let now = 1790000000000L
+  let failed_chat = present::cj_with(
+    gp_chat("s0c37", 38, "", now - 910000L),
+    "agents",
+    base_codec::json_arr([base_codec::json_obj([
+      ("key", base_codec::json_str("ag-s0c37")),
+      ("process", base_codec::json_str("cold")),
+      ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("failed"))])),
+    ])]),
+  )
+  match core.station_events(st0) {
+    Some(ev) => {
+      let _ = ev.apply_sse_batch([
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c36", 37, "", now - 900000L, running=true))) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(failed_chat)) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c38", 39, "", now - 920000L, asking=true))) },
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c34", 35, "", now - 890000L, pinned=Some(now - 10L)))) },
+      ])
+    }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "seed old marks committed")
+  // Compute exact expected unclassified full-scope aggregates by reading expanded window=200 (all 120 rows).
+  let full = arc_groups_of(core, 100, 200)
+  let mut exp_u = base_codec::Json::Null
+  for g in present::cj_arr(full, "groups") {
+    if present::cj_string(g, "key") == Some("unclassified") { exp_u = g }
+  }
+  let exp_count = pa_int(exp_u, "chatCount")
+  let exp_run = pa_int(exp_u, "runningCount")
+  let exp_alert = pa_int(exp_u, "alertCount")
+  let exp_unread = pa_int(exp_u, "unreadCount")
+  gp_must(exp_count > 90 && exp_run > 0 && exp_alert == 1 && exp_unread > 0, "expected full-scope marks: " + base_codec::json_stringify(exp_u))
+  // Collapse unclassified and open an old unclassified chat beyond window=30 (`s0c39`, thread 40).
+  pa_collapse(core, 110, "\\\"unclassified\\\"")
+  let _ = core.handle_wire("{\"id\":112,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"s0c39\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  // Cold collapsed read at window=30 (reset window/memo/caches since set_chats_window only grows) must match exact
+  // full-scope aggregates, retain `s0c39` beyond window=30, include unnamed pin `s0c34`, and skip hidden window rows.
+  core.rows_memo = views::RowsMemo::new()
+  core.chats_windows.rows.clear()
+  core.chats_windows.bases.clear()
+  core.chats_windows.made.clear()
+  core.chats_windows.forget_made()
+  let cold = arc_groups_of(core, 120, 30)
+  let reads_cold = core.rows_memo.json_reads
+  gp_must(pa_int(cold, "more") == -1, "collapsed unclassified must suppress more: " + base_codec::json_stringify(cold))
+  let mut got_u = base_codec::Json::Null
+  let mut saw_unnamed_pin = false
+  for g in present::cj_arr(cold, "groups") {
+    let k = present::cj_string(g, "key").unwrap_or("")
+    if k == "unclassified" { got_u = g }
+    if k == "pin:" + st0 + "/s0c34" { saw_unnamed_pin = true }
+  }
+  gp_must(saw_unnamed_pin, "unnamed pin kept at top")
+  gp_must(pa_bool(got_u, "collapsed"), "collapsed flag")
+  gp_must(pa_int(got_u, "chatCount") == exp_count, "chatCount mismatch: " + base_codec::json_stringify(got_u) + " vs " + exp_count.to_string())
+  gp_must(pa_int(got_u, "runningCount") == exp_run, "runningCount mismatch")
+  gp_must(pa_int(got_u, "alertCount") == exp_alert, "alertCount mismatch")
+  gp_must(pa_int(got_u, "askingCount") == 1, "askingCount from SQLite asks mismatch: " + pa_int(got_u, "askingCount").to_string())
+  gp_must(pa_int(got_u, "unreadCount") == exp_unread, "unreadCount mismatch")
+  // s0c0 (g=0, now) is filed in folder f0; s1c0 (g=1, now-1000) is the newest unclassified chat.
+  gp_must(pa_i64(got_u, "latestActiveAt") == now - 1000L, "latestActiveAt mismatch: " + pa_i64(got_u, "latestActiveAt").to_string())
+  let u_items = present::cj_arr(got_u, "items")
+  gp_must(u_items.length() == 1 && present::cj_string(u_items[0], "id") == Some("s0c39"), "old openChat retained: " + base_codec::json_stringify(got_u))
+  let u_breaks = present::cj_arr(got_u, "dayBreaks")
+  gp_must(u_breaks.length() == 1 && pa_int(u_breaks[0], "at") == 0, "old openChat preserves dayBreak: " + base_codec::json_stringify(got_u))
+  // 18 folder rows + 4 named top pins + 1 unnamed pin + 1 openChat = 24 rows (0 of the 90+ hidden unclassified rows read!).
+  gp_must(reads_cold <= 25, "collapsed unclassified must not read hidden window rows, read " + reads_cold.to_string())
+  // Warm == cold byte-for-byte.
+  let _ = pa_same(core, 130, 30, "collapsed unclassified warm==cold")
+  // Switching openChat to another old unclassified chat updates the retained row cleanly.
+  let _ = core.handle_wire("{\"id\":135,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"chat\":{\"station\":\"" + st0 + "\",\"session\":\"s0c38\"}}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let switched = arc_groups_of(core, 136, 30)
+  let mut sw_u = base_codec::Json::Null
+  for g in present::cj_arr(switched, "groups") { if present::cj_string(g, "key") == Some("unclassified") { sw_u = g } }
+  let sw_items = present::cj_arr(sw_u, "items")
+  gp_must(sw_items.length() == 1 && present::cj_string(sw_items[0], "id") == Some("s0c38"), "switched old openChat retained: " + base_codec::json_stringify(sw_u))
+  // Folding a folder while unclassified stays collapsed reads 0 SQL statements.
+  let _ = pa_subscribe(core, 30)
+  let _ = core.drain_pending_wire_events()
+  let from_fold = shell.ran.length()
+  pa_collapse(core, 140, "\\\"unclassified\\\",\\\"folder:f0\\\"")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let (fold_reads, _, _, _) = pa_reads(shell, from_fold)
+  gp_must(fold_reads == 0, "folding folder while unclassified collapsed read " + fold_reads.to_string())
+  // Title-only (non-aggregate) live SSE update to a hidden unclassified chat (s0c31, g=93: mine=true, unread=false,
+  // running=false) while old unclassified openChat `s0c38` is retained must reuse list.body with 0 SQL reads.
+  let hidden_renamed = present::cj_with(personal_row(gp_chat("s0c31", 32, "", now - 93000L, running=false, mine=true, unread=false)), "title", base_codec::json_str("Hidden Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(hidden_renamed) }]) }
+    None => panic("no stream")
+  }
+  let from_hidden_sse = shell.ran.length()
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  let (hidden_sse_reads, _, _, _) = pa_reads(shell, from_hidden_sse)
+  gp_must(hidden_sse_reads == 0, "title-only SSE on hidden unclassified chat must reuse list.body with 0 SQL reads, got " + hidden_sse_reads.to_string())
+  // Title-only live SSE update to the retained openChat `s0c38` itself must invalidate list.body and immediately update its title.
+  let open_renamed = present::cj_with(personal_row(gp_chat("s0c38", 39, "", now - 920000L, asking=true)), "title", base_codec::json_str("Open Renamed"))
+  match core.station_events(st0) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(open_renamed) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let mut saw_open_renamed = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":9") && ev.0.contains("Open Renamed") { saw_open_renamed = true }
+  }
+  gp_must(saw_open_renamed, "title-only SSE on retained openChat must invalidate list.body and emit updated title")
+  let after_rename = arc_groups_of(core, 145, 30)
+  let mut rn_u = base_codec::Json::Null
+  for g in present::cj_arr(after_rename, "groups") { if present::cj_string(g, "key") == Some("unclassified") { rn_u = g } }
+  let rn_items = present::cj_arr(rn_u, "items")
+  gp_must(rn_items.length() == 1 && present::cj_string(rn_items[0], "title") == Some("Open Renamed"), "retained openChat title updated: " + base_codec::json_stringify(rn_u))
+  // Live SSE updating an old unclassified chat beyond window updates runningCount immediately.
+  match core.station_events(st0) {
+    Some(ev) => {
+      let _ = ev.apply_sse_batch([
+        wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(personal_row(gp_chat("s0c33", 34, "", now - 930000L, running=true))) },
+      ])
+    }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "live SSE committed")
+  let after_sse = arc_groups_of(core, 150, 30)
+  let mut sse_u = base_codec::Json::Null
+  for g in present::cj_arr(after_sse, "groups") { if present::cj_string(g, "key") == Some("unclassified") { sse_u = g } }
+  gp_must(pa_int(sse_u, "runningCount") == exp_run + 1, "live SSE updated runningCount")
+  // Expanding unclassified loads its window rows and restores more.
+  pa_collapse(core, 160, "")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let expanded = arc_groups_of(core, 170, 30)
+  gp_must(pa_int(expanded, "more") > 0, "expanding unclassified restores more")
+}
+
+test "personal Arc: collapsed unclassified read work stays O(1) as unclassified grows 3x and lone bare stays open" {
+  let build = fn(n_loose : Int) -> (Int, Int) {
+    let rt = effect::Runtime::new()
+    let now = 1790000000000L
+    let rows : Array[base_codec::Json] = []
+    for i in 0..<n_loose {
+      rows.push(personal_row(gp_chat("u" + i.to_string(), i + 1, "", now - i.to_int64() * 1000L, running=i == n_loose - 1)))
+    }
+    let (core, shell) = ok_core(rt, rows)
+    let _ = gp_call(core, 10, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"empty1\",\"name\":\"Empty\"}")
+    let _ = gp_call(core, 11, "prefs.set", "{\"groupCollapsed\":{\"" + OPS_WS + "\":\"{\\\"d\\\":true,\\\"x\\\":[]}\"}}")
+    rt.run_ready()
+    let _ = core.drain_frame()
+    core.rows_memo = views::RowsMemo::new()
+    core.chats_windows.forget_made()
+    let from = shell.ran.length()
+    let v = arc_groups_of(core, 20, 40)
+    let (stmts, _, _, _) = pa_reads(shell, from)
+    let mut u = base_codec::Json::Null
+    for g in present::cj_arr(v, "groups") { if present::cj_string(g, "key") == Some("unclassified") { u = g } }
+    gp_must(pa_bool(u, "collapsed"), "collapsed under empty folder")
+    gp_must(pa_int(u, "chatCount") == n_loose, "exact full count")
+    gp_must(pa_int(u, "runningCount") == 1, "oldest running chat counted")
+    gp_must(present::cj_arr(u, "items").length() == 0, "no hidden items emitted")
+    gp_must(core.rows_memo.json_reads == 0, "zero hidden payloads read: " + core.rows_memo.json_reads.to_string())
+    // Delete the empty folder so unclassified is lone bare -> must stay expanded despite d:true!
+    let _ = gp_call(core, 30, "folder.delete", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"empty1\"}")
+    rt.run_ready()
+    let _ = core.drain_frame()
+    let bare = arc_groups_of(core, 40, 40)
+    let bare_gs = present::cj_arr(bare, "groups")
+    gp_must(bare_gs.length() == 1 && present::cj_string(bare_gs[0], "key") == Some("unclassified"), "lone bare group")
+    gp_must(base_codec::json_get(bare_gs[0], "collapsed").is_none(), "lone bare stays expanded")
+    gp_must(present::cj_arr(bare_gs[0], "items").length() == 40, "lone bare loads window rows")
+    (stmts, core.rows_memo.json_reads)
+  }
+  let (s1, _) = build(100)
+  let (s3, _) = build(300)
+  gp_must(s3 <= s1, "SQL statement count grew at 3x: 1x=" + s1.to_string() + ", 3x=" + s3.to_string())
+}

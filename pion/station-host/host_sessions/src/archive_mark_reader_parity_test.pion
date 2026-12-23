@@ -75,7 +75,8 @@ fn amr_drain_steps(b : ReadIndexBuilder, db : sql_db::Db) -> Int {
   steps
 }
 
-test "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel" {
+test "parity(archive-mark-reader): requests wait for handover, share preparation, and allow one to cancel" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("share")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel_abandoned = host_runtime::CancelToken::new()
@@ -122,7 +123,8 @@ test "parity(archive-mark-reader): requests wait for handover, share preparation
   amr_cleanup(base, db)
 }
 
-test "parity(archive-mark-reader): abandoned check does not start preparing marks after handover" {
+test "parity(archive-mark-reader): abandoned check does not start preparing marks after handover" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("abandoned")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel = host_runtime::CancelToken::new()
@@ -150,7 +152,7 @@ test "parity(archive-mark-reader): abandoned check does not start preparing mark
   let owner = wt_test_owner(base)
   let jobs = station_jobs::JobManager::new(base, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let mut prep_requested = false
-  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, false, 10L * 86400000L, fn() -> Unit { prep_requested = true })
+  autoarchive_pass_with_hooks(db, jobs, owner, 1.0, 10L * 86400000L, fn() -> Unit { prep_requested = true })
   debug_assert(prep_requested, "handover-gated autoarchive_pass_core requests prep instead of writing synchronously")
   let pin_count2 = match db.first("SELECT COUNT(*) AS n FROM archive_pin_rows", []) {
     Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(v, _) => v.to_int64(); _ => -1L }
@@ -168,7 +170,8 @@ test "parity(archive-mark-reader): abandoned check does not start preparing mark
   amr_cleanup(base, db)
 }
 
-test "parity(archive-mark-reader): stopped archive mark worker resumes its pending request" {
+test "parity(archive-mark-reader): stopped archive mark worker resumes its pending request" (w : World) {
+  station_sys::set_world(w)
   let (base, db_path, db) = amr_fixture("resume")
   let parent_stop = host_runtime::CancelToken::new()
   let cancel = host_runtime::CancelToken::new()
@@ -199,4 +202,17 @@ test "parity(archive-mark-reader): stopped archive mark worker resumes its pendi
   debug_assert(amr_ready(db), "resumed worker completes archive_marks_ready")
   b2.stop()
   amr_cleanup(base, db)
+}
+
+test "autoarchive reads once across shell completions and follows both local and external writes" {
+  let interval = ArchiveInterval::new()
+  let mut reads = 0
+  let days = fn() -> Double { reads += 1; 0.005 }
+  for _ in 0..<1000 {
+    debug_assert(interval.get(0, Some("a"), days) == 500L, "short interval")
+  }
+  debug_assert(reads == 1, "one read for one revision")
+  debug_assert(interval.get(1, Some("a"), fn() -> Double { 1.0 }) == 5000L, "local write")
+  debug_assert(interval.get(1, Some("b"), fn() -> Double { 0.0 }) == -1L, "external edit disables archiving")
+  debug_assert(interval.get(1, None, days) == 500L && reads == 2, "file replaced")
 }

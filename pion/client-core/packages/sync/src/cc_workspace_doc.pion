@@ -9,13 +9,14 @@
 // it. Kept a workspace; let go of with the database it was read of, and as the workspace is dropped.
 
 import "base_codec"
+import "form"
 import "present"
 import "sql"
 import "store"
 
 /// A workspace's record as read last: its text (none kept: none), what it parses to (none where it is not JSON), the
 /// database and the `workspace` table's generation it was read at, its revision (one more each time it parses anew)
-/// and its members' index once asked (`workspace_members`).
+/// and the indexes built on first use for members, station names, station ids and project confirmations.
 struct KeptWorkspace {
   text : Option[String]
   doc : Option[base_codec::Json]
@@ -23,11 +24,16 @@ struct KeptWorkspace {
   mut gen : Int64
   rev : Int64
   mut members : Option[views::Members]
+  mut display_names : Option[Map[String, String]]
+  mut project_roster : Option[form::OrderedMap[Bool]]
+  mut station_ids : Option[Map[String, Bool]]
+  mut offline_stations : Option[Map[String, Bool]]
+  mut endpoint_stations : Option[Array[String]]
 }
 
 /// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
 /// kept). The value is shared by every reader of it and never written.
-fn ClientCore::workspace_doc(self : ClientCore, ws : String) -> sql::SqlResult[Option[base_codec::Json]] {
+pub fn ClientCore::workspace_doc(self : ClientCore, ws : String) -> sql::SqlResult[Option[base_codec::Json]] {
   match self.workspace_kept(ws) {
     sql::SqlResult::Ok(k) => sql::SqlResult::Ok(k.doc)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -43,8 +49,8 @@ fn ClientCore::workspace_kept(self : ClientCore, ws : String) -> sql::SqlResult[
 
 /// `ws`'s record as `db` keeps it, as read now: the one read last where `db` is trusted to have written every change
 /// of its table and it is not written since, or where its text is the same; else read and parsed anew.
-fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : String) -> sql::SqlResult[KeptWorkspace] {
-  let trusted = self.workspace_docs_held > 0 || workspace_db_trusted(db)
+fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : String, use_held : Bool = true) -> sql::SqlResult[KeptWorkspace] {
+  let trusted = !db.is_closed() && ((use_held && self.workspace_docs_held > 0) || workspace_db_trusted(db))
   let gen = db.table_generation("workspace")
   match self.workspace_docs.get(ws) {
     Some(k) if trusted && k.db_id == db.id && k.gen == gen => return sql::SqlResult::Ok(k)
@@ -63,9 +69,98 @@ fn StationSearches::workspace_kept(self : StationSearches, db : sql::Sql, ws : S
     _ => ()
   }
   self.workspace_parses += 1L
-  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None }
+  let k = KeptWorkspace::{ text, doc: workspace_doc_of(text), db_id: db.id, gen, rev: self.workspace_parses, members: None, display_names: None, project_roster: None, station_ids: None, offline_stations: None, endpoint_stations: None }
   self.workspace_docs.set(ws, k)
   sql::SqlResult::Ok(k)
+}
+
+/// Keep only the first nonempty name for each id. Use the id as listed,
+/// including any workspace prefix, just as a scan of the station list does.
+fn KeptWorkspace::display_name(self : KeptWorkspace, ws : String, sid : String) -> String {
+  match self.display_names {
+    Some(names) => return names.get(sid).unwrap_or(sid)
+    None => ()
+  }
+  let doc = match self.doc { Some(j) => j; None => return sid }
+  let listed = match stations_from_workspace_doc(ws, doc) { Some(xs) => xs; None => return sid }
+  let names : Map[String, String] = Map::new()
+  for station in listed {
+    if station.name.length() > 0 && !names.contains(station.id) {
+      names.set(station.id, station.name)
+    }
+  }
+  self.display_names = Some(names)
+  names.get(sid).unwrap_or(sid)
+}
+
+/// The first row's joined flag, absent for an unlisted id. Callers check access before every lookup.
+fn KeptWorkspace::station_joined(self : KeptWorkspace, id : String) -> Option[Bool] {
+  match self.station_ids {
+    Some(ids) => ids.get(id)
+    None => {
+      let doc = match self.doc { Some(d) => d; None => return None }
+      let ids : Map[String, Bool] = Map::new()
+      for row in present::cj_arr(doc, "stations") {
+        match cj_string(row, "id") {
+          Some(key) if !ids.contains(key) => ids.set(key, present::cj_true(row, "joined"))
+          _ => ()
+        }
+      }
+      self.station_ids = Some(ids)
+      ids.get(id)
+    }
+  }
+}
+
+/// Whether the first station row matching `sid` explicitly carries `"online": false` (false when absent or unreadable).
+fn KeptWorkspace::station_cloud_offline(self : KeptWorkspace, sid : String) -> Bool {
+  match self.offline_stations {
+    Some(flags) => flags.get(sid).unwrap_or(false)
+    None => {
+      let doc = match self.doc { Some(d) => d; None => return false }
+      let flags : Map[String, Bool] = Map::new()
+      match base_codec::json_get(doc, "stations") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match cj_string(xs[i], "id") {
+              Some(key) if !flags.contains(key) =>
+              flags.set(key, base_codec::json_get(xs[i], "online") is Some(base_codec::Json::Bool(false)))
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      self.offline_stations = Some(flags)
+      flags.get(sid).unwrap_or(false)
+    }
+  }
+}
+
+/// Station IDs in `"stations"` order that satisfy `is_station_endpoint_id`.
+fn KeptWorkspace::endpoint_station_ids(self : KeptWorkspace) -> Array[String] {
+  match self.endpoint_stations {
+    Some(ids) => ids
+    None => {
+      let ids : Array[String] = []
+      match self.doc {
+        Some(doc) => match base_codec::json_get(doc, "stations") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for i in 0..<xs.length() {
+              match base_codec::json_get(xs[i], "id") {
+                Some(base_codec::Json::Str(sid)) => if is_station_endpoint_id(sid) { ids.push(sid) }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      self.endpoint_stations = Some(ids)
+      ids
+    }
+  }
 }
 
 /// `ws`'s members found by e-mail (`views::Members`), made once of its record as read and kept with it; none where
@@ -92,7 +187,7 @@ fn StationSearches::workspace_members(self : StationSearches, db : sql::Sql, ws 
 /// Whether `db` is trusted to have written every change of its `workspace` table (`Sql::table_generation`): its tables
 /// checked and written to.
 fn workspace_db_trusted(db : sql::Sql) -> Bool {
-  db.verified_tables.contains("station_fit") && !db.is_read_only()
+  db.verified_tables.contains("station_fit") && !db.is_read_only() && !db.is_closed()
 }
 
 /// No `workspace` table's generation: what a kept record read by a handle not trusted is put at as a page begins to be

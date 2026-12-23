@@ -36,6 +36,22 @@ struct Client {
   mut cancel : Option[host_runtime::CancelToken]
 }
 
+// The route starts its worker with concrete captures. Run the body there so
+// early returns always release the descriptor and the admission slot together.
+pub struct HijackConn {
+  w : World
+  fd : Int
+  initial : ImmArray[Byte]
+  token : host_runtime::CancelToken
+  active : AtomicInt
+}
+
+pub fn HijackConn::serve(self : HijackConn, body : (World, Int, Bytes, host_runtime::CancelToken) -> Unit) -> Unit {
+  body(self.w, self.fd, host_runtime::local_bytes(self.initial), self.token)
+  tcp_close(self.w, self.fd)
+  let _ = self.active.fetch_add(-1)
+}
+
 let max_hijacks : Int = 64
 // How long a client has to send its request, and an answer to send anything more (Node keeps no limit on a reply's
 // writes, only on a request's headers: an answer given late by a `Later` handler is sent whole however late it came).
@@ -122,13 +138,7 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
           return false
         }
         self.detach_client(w, fd)
-        let tok = self.token
-        let active = self.active_hijacks
-        spawn(workers, fn() -> Unit {
-          (move handler)(w, fd, move leftover, tok)
-          tcp_close(w, fd)
-          let _ = active.fetch_add(-1)
-        })
+        handler(workers, HijackConn::{ w, fd, initial: host_runtime::shared_bytes(leftover), token: self.token, active: self.active_hijacks })
         return true
       }
     }
@@ -354,6 +364,8 @@ fn Server::answered(self : Server, w : World) -> Unit {
   }
 }
 
+extern "C" fn pion_rt_trim_thread() -> Unit
+
 fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) || !self.reactor.add(w, self.answers.fd, Answers, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
@@ -374,7 +386,8 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         if left <= 0 { self.drop_client(w, fd) } else if timeout < 0 || left < timeout { timeout = left }
       }
     }
-    for event in self.reactor.wait(w, timeout)? {
+    let wait_ms = if timeout < 0 || timeout > 30000 { 30000 } else { timeout }
+    for event in self.reactor.wait(w, wait_ms)? {
       match event {
         Cancelled => return Ok(())
         Timeout => if self.status_dirty && clock_monotonic_us() >= self.status_due_us { self.flush_status_watch(w, status) }
@@ -404,6 +417,7 @@ fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox 
         }
       }
     }
+    pion_rt_trim_thread()
   }
   Ok(())
 }
@@ -423,7 +437,7 @@ fn Server::has_flushing(self : Server) -> Bool {
   false
 }
 
-fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, drain_ms : Int64) -> Unit {
+fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64) -> Unit {
   self.closing = true
   if !self.has_held() { return }
   let drain_token = host_runtime::CancelToken::new()
@@ -479,9 +493,8 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
   }
-  let deadline_us = clock_monotonic_us() + drain_ms * 1000L
   while self.has_held() || self.has_flushing() {
-    let left_ms = ((deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+    let left_ms = ((grace_deadline_us - (self.now)() + 999L) / 1000L).to_int()
     if left_ms <= 0 { break }
     match self.reactor.wait(w, left_ms) {
       Err(_) => break
@@ -512,9 +525,10 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
     }
   }
   if any_503 {
-    let flush_deadline_us = clock_monotonic_us() + 500000L
+    let cap_us = (self.now)() + 500_000L
+    let flush_deadline_us = if hard_deadline_us > 0L && hard_deadline_us < cap_us { hard_deadline_us } else { cap_us }
     while self.clients.length() > 0 {
-      let left_ms = ((flush_deadline_us - clock_monotonic_us() + 999L) / 1000L).to_int()
+      let left_ms = ((flush_deadline_us - (self.now)() + 999L) / 1000L).to_int()
       if left_ms <= 0 { break }
       match self.reactor.wait(w, left_ms) {
         Err(_) => break
@@ -542,7 +556,7 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
 // connections here), taken as this door's authority too.
 // `unix_socket`: when true, `listener` is a station-owned `0600` AF_UNIX socket (such as `<data>/run/mcp.sock`) so
 // TCP loopback port checks are skipped and only the caller's explicitly registered routes are served.
-pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }) -> Result[Unit, String] {
+pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::CancelToken, listener : Int, door : Door, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool], routes : Routes, shown : Int = -1, unix_socket : Bool = false, drain_ms : Int64 = 0L, drain_deadlines : Option[Mutex[(Int64, Int64)]] = None, clock : () -> Int64 = fn() -> Int64 { clock_monotonic_us() }, write_carry : (String, Bytes) -> Result[Unit, String] = fn(path : String, bytes : Bytes) -> Result[Unit, String] { fs_write_atomic_bytes(path, bytes) }) -> Result[Unit, String] {
   let history = match carry {
     Some(path) => if fs_exists(w,path) {
       let loaded = match fs_read(w,path) { Ok(text) => from_snapshot(text); Err(_) => Err("cannot read event snapshot") }
@@ -582,7 +596,21 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   scope(w, fn(workers : Scope) -> Unit {
     let s = Server::{ reactor: reactor, answers: answers, serial: 0L, clients: Map::new(), routes: routes, history: history, port: port, shown: shown, token: token, active_hijacks: AtomicInt::new(0), last_overview: None, status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: door is Agents, now: clock, write_idle_us: client_idle_us }
     result = s.run(w, workers, listener, inbox, status, ready)
-    if drain_ms > 0L { s.drain(w, workers, status, drain_ms) }
+    let (grace_us, hard_us) = match drain_deadlines {
+      Some(cell) => {
+        let pair = cell.lock()
+        cell.unlock()
+        pair
+      }
+      None => if drain_ms > 0L {
+        let now = (s.now)()
+        let g = now + drain_ms * 1000L
+        (g, g + 500_000L)
+      } else {
+        (0L, 0L)
+      }
+    }
+    if grace_us > 0L || hard_us > 0L { s.drain(w, workers, status, grace_us, hard_us) }
     for fd in s.clients.keys() { s.drop_client(w, fd) }
     answers.stop()
     host_runtime::cancel(token)
@@ -590,7 +618,7 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   reactor.close(w)
   answers.release(w)
   match (result, carry) {
-    (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())
+    (Ok(_), Some(path)) => write_carry(path, history.snapshot().to_bytes())
     _ => result
   }
 }

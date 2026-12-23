@@ -1,0 +1,367 @@
+// A search's rows made of what its evaluation reads once (`SearchWholeCtx`, `cc_search_output.pion`), on real SQLite:
+// each row as reading its station's and its own again for it alone makes it, byte for byte (drafts with words, empty and
+// none, unread marks set and not, a rename, a pin and an archiving asked from here, pending rows, two stations); each
+// station's overview part and `changing`, and the drafts and unread marks of the rows by their keys, read once a search
+// rather than once a row; and
+// nothing kept past the evaluation, so a mark, draft or change written after shows in the next.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn swx_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("search_whole_ctx_test: " + msg)
+  }
+}
+
+let SWX_A : String = CF_WS + "/s0"
+let SWX_B : String = CF_WS + "/s1"
+
+fn swx_station(i : Int) -> String {
+  if i % 2 == 0 { SWX_A } else { SWX_B }
+}
+
+fn swx_put(core : ClientCore, i : Int) -> Unit {
+  let id = "c-" + i.to_string()
+  let title = (if i % 3 == 0 { "deploy " } else { "plan " }) + i.to_string()
+  let pending = if i == 35 { ",\"pending\":true" } else { "" }
+  let json = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title +
+  "\",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\"}]" + pending + "}"
+  match core.db.run(sql_chat_upsert(), params=[
+    base_codec::json_str(swx_station(i)), base_codec::json_str(id), base_codec::json_int(0), base_codec::json_int(i),
+    base_codec::json_int(i), base_codec::json_str(id), base_codec::json_null(), base_codec::json_int(1000 + i * 10),
+    if i % 13 == 5 { base_codec::json_int(500 + i) } else { base_codec::json_null() },
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(),
+    base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str(json),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: put: " + e.message)
+    _ => ()
+  }
+}
+
+fn swx_changing(core : ClientCore, station : String, n : Int, json : String) -> Unit {
+  match core.db.run("INSERT OR REPLACE INTO changing (station, id, json) VALUES (?, ?, ?)", params=[
+    base_codec::json_str(station), base_codec::json_int(n), base_codec::json_str(json),
+  ]) {
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: changing: " + e.message)
+    _ => ()
+  }
+}
+
+fn swx_unread(core : ClientCore, i : Int, n : Int) -> Unit {
+  let _ = core.db.run("UPDATE chat SET unread = ? WHERE station = ? AND archived = 0 AND id = ?", params=[
+    base_codec::json_int(n), base_codec::json_str(swx_station(i)), base_codec::json_str("c-" + i.to_string()),
+  ])
+}
+
+/// Two stations' 40 chats: drafts with words and empty ones, unread marks, a rename, a pin and an archiving asked from
+/// here, a pending chat, a few pinned.
+fn swx_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientCore {
+  let core = cf_core(rt, s, "acct-search-whole")
+  core.set_viewer("lin@example.com", sub="s1", role="owner")
+  let _ = core.commit_cloud_me(mt_make_me("s1", "lin@example.com", [(CF_WS, "W", "owner")]), req_seq=1L)
+  let _ = store::upsert_workspace(core.db, CF_WS, "{\"id\":\"" + CF_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":[{\"id\":\"s0\",\"name\":\"Zero\",\"online\":true},{\"id\":\"s1\",\"name\":\"One\",\"online\":true}]}", confirmed=Some(1000L))
+  let _ = core.db.exec("BEGIN")
+  for i in 0..<40 {
+    swx_put(core, i)
+    let st = swx_station(i)
+    let id = "c-" + i.to_string()
+    if i % 4 == 0 { let _ = store::put_draft(core.db, st, id, "{\"text\":\"draft " + i.to_string() + "\"}") }
+    if i % 6 == 1 { let _ = store::put_draft(core.db, st, id, "{}") }
+    if i % 5 == 2 { swx_unread(core, i, i) }
+  }
+  swx_changing(core, SWX_B, 1, "{\"kind\":\"chat.rename\",\"id\":\"c-37\",\"title\":\"renamed 37\"}")
+  swx_changing(core, SWX_A, 2, "{\"kind\":\"chat.pin\",\"id\":\"c-36\",\"pinned\":true,\"pinnedAt\":77}")
+  swx_changing(core, SWX_A, 3, "{\"kind\":\"chat.archive\",\"id\":\"c-38\",\"archived\":true}")
+  let _ = core.db.exec("COMMIT")
+  let _ = cf_made(core)
+  core
+}
+
+/// Each chat's row as a row reads what it needs for itself alone: a fresh `SearchWholeCtx` each.
+fn swx_alone(core : ClientCore) -> (store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json {
+  fn(hit : store::SearchChatHit, raw : base_codec::Json, item : base_codec::Json) -> base_codec::Json {
+    (core.search_chat_output(Map::new(), core.search_whole_ctx()))(hit, raw, item)
+  }
+}
+
+fn swx_s(v : base_codec::Json) -> String {
+  base_codec::json_stringify(v)
+}
+
+fn swx_items(out : String) -> Array[base_codec::Json] {
+  match base_codec::json_parse(out) {
+    base_codec::JsonParseResult::Ok(frame) => present::cj_arr(present::cj_at(frame, "value"), "items")
+    _ => panic("search_whole_ctx_test: frame " + out)
+  }
+}
+
+fn swx_item(out : String, id : String) -> base_codec::Json {
+  for item in swx_items(out) {
+    if present::cj_text(item, "id") == Some(id) { return item }
+  }
+  panic("search_whole_ctx_test: no " + id + " in " + out)
+}
+
+test "a search's rows read together are the rows each read alone" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = swx_core(rt, s)
+  let briefs = core.confirmed_station_briefs(CF_WS)
+  swx_must(briefs.length() >= 2, "the stations: " + briefs.length().to_string())
+  for q in ["", "deploy", "plan 3"] {
+    let terms = Some(present::search_terms(q))
+    let ctx = core.search_whole_ctx()
+    let together = match views::project_search(core.db, CF_WS, briefs, q, limit=30, include_messages=false, lang=core.lang, terms~,
+      show_chat=Some(core.search_chat_output(Map::new(), ctx)), prepare_chats=Some(core.search_chat_prepare(ctx))) {
+      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Err(e) => panic("search_whole_ctx_test: search: " + e.message)
+    }
+    let alone = match views::project_search(core.db, CF_WS, briefs, q, limit=30, include_messages=false, lang=core.lang, terms~, show_chat=Some(swx_alone(core))) {
+      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Err(e) => panic("search_whole_ctx_test: search alone: " + e.message)
+    }
+    swx_must(together == alone, "search q=" + q + "\n together " + together + "\n alone    " + alone)
+    let picked = core.search_whole_ctx()
+    let menu = match views::project_chat_search(core.db, CF_WS, briefs, q, limit=20, include_messages=false, lang=core.lang, terms~, exclude="c-6",
+      show_chat=Some(core.search_chat_output(Map::new(), picked)), prepare_chats=Some(core.search_chat_prepare(picked))) {
+      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Err(e) => panic("search_whole_ctx_test: chatSearch: " + e.message)
+    }
+    let menu_alone = match views::project_chat_search(core.db, CF_WS, briefs, q, limit=20, include_messages=false, lang=core.lang, terms~, exclude="c-6", show_chat=Some(swx_alone(core))) {
+      sql::SqlResult::Ok(v) => swx_s(v)
+      sql::SqlResult::Err(e) => panic("search_whole_ctx_test: chatSearch alone: " + e.message)
+    }
+    swx_must(menu == menu_alone, "chatSearch q=" + q + "\n together " + menu + "\n alone    " + menu_alone)
+    if q == "" {
+      // (the archiving asked here takes c-38's whole row: its menu)
+      swx_must(together.contains("\"id\":\"c-36\",") && together.contains("\"id\":\"c-38\","), "both shown: " + together)
+      let rows = present::cj_arr(match base_codec::json_parse(together) { base_codec::JsonParseResult::Ok(v) => v; _ => base_codec::Json::Null }, "items")
+      for row in rows {
+        match present::cj_text(row, "id") {
+          Some("c-38") => swx_must(present::cj_get(row, "mayMove").is_none(), "c-38 archived here: " + swx_s(row))
+          Some("c-36") => swx_must(present::cj_true(row, "mayMove"), "c-36 whole: " + swx_s(row))
+          _ => ()
+        }
+      }
+    }
+  }
+  // (every chat as a message's chat or a station's hit is shown, the hit saying no mark: read together beforehand, read
+  // of its station lazily, and alone)
+  let rows = match core.db.all("SELECT station, id, json, pinned_at, last_active FROM chat WHERE archived = 0 ORDER BY station, id") {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: rows: " + e.message)
+  }
+  let prepared = core.search_whole_ctx()
+  let shown : Array[(String, Int, String, Option[Int], base_codec::Json)] = []
+  for r in rows { shown.push((sql::col_text(r, 0), 0, sql::col_text(r, 1), None, search_decode(sql::col_text(r, 2)))) }
+  core.search_ctx_prepare(prepared, shown)
+  let lazy = core.search_whole_ctx()
+  for r in rows {
+    let st = sql::col_text(r, 0)
+    let id = sql::col_text(r, 1)
+    let doc = search_decode(sql::col_text(r, 2))
+    let pinned = sql::col_opt_int64(r, 3)
+    let la = sql::col_int64(r, 4)
+    let alone = core.search_listed_whole(core.search_whole_ctx(), briefs, st, 0, id, doc, pinned, la, None)
+    for pair in [("prepared", prepared), ("lazy", lazy)] {
+      let (name, ctx) = pair
+      let got = core.search_listed_whole(ctx, briefs, st, 0, id, doc, pinned, la, None)
+      let (a, b) = match (got, alone) {
+        (Some(x), Some(y)) => (swx_s(x), swx_s(y))
+        (None, None) => ("", "")
+        _ => ("some", "none")
+      }
+      swx_must(a == b, name + " " + st + "/" + id + "\n got   " + a + "\n alone " + b)
+    }
+  }
+  core.stop()
+}
+
+/// The statements one subscription's answer runs, those of `what` counted.
+fn swx_counted(s : sqlite_shell::SqliteShell, core : ClientCore, id : Int, body : String) -> (String, Map[String, Int]) {
+  let from = s.ran.length()
+  let out = cfp_wire(core, "{\"id\":" + id.to_string() + ",\"subscribe\":" + body + "}")
+  let counts : Map[String, Int] = Map::new()
+  for k in from..<s.ran.length() {
+    let q = s.ran[k]
+    let kind = if q.contains("JOIN draft") { "draft" } else if q.contains("FROM draft") { "draft station" } else if q.contains("FROM changing") { "changing" } else if q.contains("c.unread FROM json_each") { "unreads" } else if q.starts_with("SELECT unread FROM chat") { "unread" } else if q.contains("FROM station_part") { "part" } else { "other" }
+    counts.set(kind, counts.get(kind).unwrap_or(0) + 1)
+    counts.set("all", counts.get("all").unwrap_or(0) + 1)
+  }
+  let _ = cfp_wire(core, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  let _ = core.drain_pending_wire_events()
+  (out, counts)
+}
+
+test "a search reads each station's changes and part once, and the drafts and unread marks together" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = swx_core(rt, s)
+  let bodies = [
+    "{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"\"}",
+    "{\"topic\":\"chatSearch\",\"scope\":\"" + CF_WS + "\",\"query\":\"\",\"exclude\":\"c-6\",\"limit\":20}",
+    "{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"plan\",\"kind\":\"chat\"}",
+  ]
+  for i in 0..<bodies.length() {
+    let (out, n) = swx_counted(s, core, 10 + i, bodies[i])
+    let items = swx_items(out).length()
+    let c = fn(k : String) -> Int { n.get(k).unwrap_or(0) }
+    swx_must(items >= 10, "rows shown: " + out)
+    swx_must(c("draft") == 1 && c("draft station") == 0 && c("changing") == 1 && c("unreads") <= 1 && c("unread") == 0 && c("part") <= 2,
+      "each read once of " + items.to_string() + " rows: draft=" + c("draft").to_string() + " changing=" + c("changing").to_string() +
+      " unreads=" + c("unreads").to_string() + " unread=" + c("unread").to_string() + " part=" + c("part").to_string() + " all=" + c("all").to_string())
+  }
+  // (the drafts and unread marks found by their tables' keys, never a walk of them)
+  let draft_plan = match core.db.all("EXPLAIN QUERY PLAN " + store::sql_drafts_by_keys(), params=[base_codec::json_str("[[\"" + SWX_A + "\",\"c-0\"]]")]) {
+    sql::SqlResult::Ok(rows) => {
+      let parts : Array[String] = []
+      for r in rows { parts.push(sql::col_text(r, 3)) }
+      parts.join(" ; ")
+    }
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: draft plan: " + e.message)
+  }
+  swx_must(draft_plan.contains("SEARCH d USING INDEX sqlite_autoindex_draft_1 (station=? AND chat=?)"), "drafts by key: " + draft_plan)
+  // (records of a few characters, astral ones among them, counted as `get_draft`'s are)
+  let _ = store::put_draft(core.db, SWX_B, "c-3", "\u{1F600}\u{1F600}")
+  let _ = store::put_draft(core.db, SWX_B, "c-5", "\u{1F600}")
+  let asked = [(SWX_A, "c-0"), (SWX_B, "c-1"), (SWX_A, "c-2"), (SWX_A, "nobody"), (SWX_B, "c-3"), (SWX_B, "c-5")]
+  match store::get_drafts(core.db, asked) {
+    sql::SqlResult::Ok(m) => {
+      swx_must(m.length() == 4, "drafts: " + m.length().to_string())
+      for k in asked {
+        let alone = match store::get_draft(core.db, k.0, k.1) { sql::SqlResult::Ok(Some(d)) => Some(d.json.length() > 2); sql::SqlResult::Ok(None) => None; _ => panic("search_whole_ctx_test: draft") }
+        swx_must(m.get(k.0 + "\u{1}" + k.1) == alone, "drafts as alone: " + k.1)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: drafts: " + e.message)
+  }
+  // (the unread marks found by `chat`'s key, never a walk of the table)
+  let plan = match core.db.all("EXPLAIN QUERY PLAN " + store::sql_chat_unreads(), params=[base_codec::json_str("[[\"" + SWX_A + "\",0,\"c-2\"]]")]) {
+    sql::SqlResult::Ok(rows) => {
+      let parts : Array[String] = []
+      for r in rows { parts.push(sql::col_text(r, 3)) }
+      parts.join(" ; ")
+    }
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: plan: " + e.message)
+  }
+  swx_must(plan.contains("SEARCH c USING INDEX sqlite_autoindex_chat_1 (station=? AND archived=? AND id=?)"), "unreads by key: " + plan)
+  // (as each read alone: a mark set, one of none, a chat absent, an archived key)
+  let _ = core.db.run("UPDATE chat SET unread = NULL WHERE station = ? AND id = 'c-4'", params=[base_codec::json_str(SWX_A)])
+  let keys = [(SWX_A, 0, "c-2"), (SWX_A, 0, "c-0"), (SWX_A, 0, "c-4"), (SWX_B, 0, "c-7"), (SWX_B, 0, "nobody"), (SWX_A, 1, "c-2")]
+  match store::get_chat_unreads(core.db, keys) {
+    sql::SqlResult::Ok(m) => {
+      swx_must(m.get(store::chat_unread_key(SWX_A, 0, "c-2")) == Some(2) && m.get(store::chat_unread_key(SWX_B, 0, "c-7")) == Some(7), "unreads set")
+      for k in keys {
+        let alone = match store::get_chat_unread(core.db, k.0, k.1, k.2) { sql::SqlResult::Ok(n) => n; _ => panic("search_whole_ctx_test: unread") }
+        swx_must(m.get(store::chat_unread_key(k.0, k.1, k.2)) == alone, "unreads as alone: " + k.2)
+      }
+    }
+    sql::SqlResult::Err(e) => panic("search_whole_ctx_test: unreads: " + e.message)
+  }
+  core.stop()
+}
+
+test "what a search read is let go of with its answer: a mark, draft or change written after shows next" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = swx_core(rt, s)
+  let body = "{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"\"}"
+  let before = cfp_wire(core, "{\"id\":1,\"subscribe\":" + body + "}")
+  // (c-33 unread none, c-31 its own title, c-29 no draft: each in the latest 30)
+  swx_must(present::cj_true(swx_item(before, "c-33"), "unread") == false, "c-33 read before: " + before)
+  swx_must(present::cj_true(swx_item(before, "c-31"), "mayMove"), "c-31 whole before")
+  let held = core.search_whole_ctx()
+  swx_must(core.search_ctx_has_draft(held, SWX_B, "c-29") == Some(false), "c-29 no draft before")
+  // (and kept by the topic: asked again unchanged, as it was)
+  let again = cfp_wire(core, "{\"id\":2,\"subscribe\":" + body + "}")
+  swx_must(present::cj_true(swx_item(again, "c-33"), "unread") == false, "unchanged again")
+  swx_unread(core, 33, 5)
+  swx_changing(core, SWX_B, 40, "{\"kind\":\"chat.archive\",\"id\":\"c-31\",\"archived\":true}")
+  let _ = store::put_draft(core.db, SWX_B, "c-29", "{\"text\":\"later\"}")
+  let after = cfp_wire(core, "{\"id\":3,\"subscribe\":" + body + "}")
+  swx_must(present::cj_true(swx_item(after, "c-33"), "unread"), "c-33 unread after: " + after)
+  swx_must(present::cj_get(swx_item(after, "c-31"), "mayMove").is_none(), "c-31 archived here after: " + after)
+  swx_must(core.search_ctx_has_draft(core.search_whole_ctx(), SWX_B, "c-29") == Some(true), "c-29 drafted after")
+  // (one evaluation's own read stays its own: what it held is never taken by the next)
+  swx_must(core.search_ctx_has_draft(held, SWX_B, "c-29") == Some(false), "held ctx is its evaluation's")
+  core.stop()
+}
+
+test "station messages read the first chat and its session draft together and fill missing clocks once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = swx_core(rt, s)
+  let briefs = core.confirmed_station_briefs(CF_WS)
+  let ctx = core.search_whole_ctx()
+  let remote : Map[String, (views::StationBrief, Array[base_codec::Json])] = Map::new()
+  let items : Array[base_codec::Json] = []
+  let keys = [(SWX_A, 2), (SWX_B, 1), (SWX_A, 4), (SWX_B, 3)]
+  // An absent draft, two ASCII characters, two astral characters, and a longer draft.
+  let sessions = ["c-2", "c-1", "agent", "session"]
+  let _ = core.db.exec("UPDATE chat SET json = json_remove(json, '$.session') WHERE id = 'c-2'; UPDATE chat SET json = json_set(json, '$.session', '') WHERE id = 'c-1'; UPDATE chat SET json = json_set(json, '$.session', 'agent') WHERE id = 'c-4'; UPDATE chat SET json = json_set(json, '$.session', 'session') WHERE id = 'c-3'")
+  let _ = store::put_draft(core.db, SWX_A, "agent", "\u{1F600}\u{1F600}")
+  let _ = store::put_draft(core.db, SWX_B, "session", "{\"text\":\"long\"}")
+  let expected : Array[String] = []
+  for k in keys {
+    let (st, th) = k
+    let row = match store::search_chat_thread(core.db, st, th) { Some(r) => r; None => panic("missing chat") }
+    let doc = views::with_search_thread(search_decode(row.json), th)
+    let whole = core.search_listed_whole(core.search_whole_ctx(), briefs, st, 0, row.id, doc, row.pinned_at, row.last_active, row.unread).unwrap_or(base_codec::json_null())
+    expected.push(swx_s(present::as_shaped("ChatItem", present::present_times(whole, core.station_clock()), tolerant=true)))
+    let hit = base_codec::json_obj([("station", base_codec::json_str(st)), ("thread", base_codec::json_int(th)), ("seq", base_codec::json_int(1))])
+    for b in briefs {
+      if b.address == st { remote.set(search_message_key(st, th.to_double(), 1.0), (b, [hit])) }
+    }
+    items.push(hit)
+  }
+  let from = s.ran.length()
+  let active : Map[String, Int64] = Map::new()
+  core.search_station_messages(items, remote, briefs, ["plan"], ctx, active)
+  let mut reads = 0
+  for i in from..<s.ran.length() {
+    let q = s.ran[i]
+    if q == store::sql_search_chat_threads() { reads += 1 }
+    swx_must(q != store::sql_draft_one() && q != store::sql_drafts_by_keys() && q != store::sql_search_chat_thread(), "redundant query: " + q)
+  }
+  swx_must(reads == 1, "one thread batch")
+  for i in 0..<keys.length() {
+    let chat = present::cj_at(items[i], "chat")
+    swx_must(swx_s(chat) == expected[i], "same chat: " + swx_s(chat))
+    swx_must(ctx.has_draft_of.get(keys[i].0 + "\u{1}" + sessions[i]) == Some(i >= 2), "draft: " + sessions[i])
+    swx_must(active.get(search_chat_key(chat)) == Some(1000L + keys[i].1.to_int64() * 10L), "message time")
+  }
+  items.push(items[0])
+  let value = base_codec::json_obj([("messages", base_codec::json_arr(items))])
+  let times : Map[String, Int64] = Map::new()
+  let mark = s.ran.length()
+  let _ = core.search_out(71L, value, times)
+  let mut batches = 0
+  for i in mark..<s.ran.length() {
+    if s.ran[i] == store::sql_search_chat_threads_last_active() { batches += 1 }
+    swx_must(s.ran[i] != store::sql_search_chat_thread(), "no single clock lookup")
+  }
+  swx_must(batches == 1, "one time batch")
+  for k in active.keys() { swx_must(times.get(k) == active.get(k), "same last activity") }
+  for stmt in [store::sql_search_chat_threads(), store::sql_search_chat_threads_last_active()] {
+    let plan = match core.db.all("EXPLAIN QUERY PLAN " + stmt, params=[base_codec::json_str("[[\"st\",2]]")]) {
+      sql::SqlResult::Ok(rows) => {
+        let parts : Array[String] = []
+        for r in rows { parts.push(sql::col_text(r, 3)) }
+        parts.join(" ; ")
+      }
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    swx_must(plan.contains("INDEX chat_thread (station=? AND thread=? AND archived=?)") && !plan.contains("TEMP B-TREE") && !plan.contains("SCAN c"), plan)
+    if stmt == store::sql_search_chat_threads() {
+      swx_must(plan.contains("SEARCH d USING INDEX sqlite_autoindex_draft_1 (station=? AND chat=?)"), plan)
+    }
+  }
+  core.stop()
+}

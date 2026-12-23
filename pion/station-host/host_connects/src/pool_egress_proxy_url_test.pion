@@ -1,0 +1,150 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+import "url"
+
+fn pepu_listen_fake_upstream(
+  sc : Scope,
+  stop : host_runtime::CancelToken,
+  mode : String,
+  seen : Mutex[Array[String]],
+) -> (Int, Int, Int) {
+  let pp = ptr_alloc(4L)
+  ptr_write_i32(pp, 0L, 0)
+  let lfd = hc_tcp_listen_loopback(pp)
+  let port = ptr_read_i32(pp, 0L)
+  ptr_free(pp)
+  debug_assert(lfd >= 0 && port > 0, "listen fake upstream")
+  spawn(sc, fn() -> Unit {
+    while !host_runtime::cancelled(stop) {
+      let cfd = hc_unix_accept(lfd, -1, 100)
+      if cfd < 0 { continue }
+      let c_mode = mode
+      let c_seen = seen
+      spawn(sc, fn() -> Unit {
+        match pool_egress_read_head(cfd, -1) {
+          Ok((head, _)) => {
+            let _ = c_seen.with_lock(fn(xs) { xs.push(head); 0 })
+            if c_mode == "407" {
+              let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else if c_mode == "drop" {
+              ()
+            } else {
+              let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n")
+              let buf = ptr_alloc(1024L)
+              let n = hc_unix_read_wait(cfd, -1, 2000, buf, 1024)
+              if n > 0 {
+                let got = bytes_from_ptr(buf, n).to_string()
+                let _ = pool_egress_write_str(cfd, -1, "UPSTREAM:" + got)
+              }
+              ptr_free(buf)
+            }
+          }
+          Err(_) => ()
+        }
+        hc_unix_close(cfd)
+      })
+    }
+    hc_unix_close(lfd)
+  })
+  (lfd, port, -1)
+}
+
+fn pepu_connect_tcp_proxy(port : Int, target : String, auth : String, payload : String) -> (String, String) {
+  let fd = hc_tcp_dial_bound("".as_cstr(), "127.0.0.1".as_cstr(), port, -1, 3000)
+  debug_assert(fd >= 0, "dial local proxy")
+  let req = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\nProxy-Authorization: " + auth + "\r\n\r\n"
+  debug_assert(pool_egress_write_str(fd, -1, req), "write CONNECT")
+  let (head, rest) = match pool_egress_read_head(fd, -1) {
+    Ok(x) => x
+    Err(_) => { hc_unix_close(fd); return ("", "") }
+  }
+  let line = head.split("\r\n")[0]
+  let mut body = rest.to_string()
+  if line.contains(" 200 ") && payload != "" {
+    let _ = pool_egress_write_str(fd, -1, payload)
+    let buf = ptr_alloc(1024L)
+    let n = hc_unix_read_wait(fd, -1, 3000, buf, 1024)
+    if n > 0 { body = body + bytes_from_ptr(buf, n).to_string() }
+    ptr_free(buf)
+  }
+  hc_unix_close(fd)
+  (line, body)
+}
+
+test "PoolEgressTcpProxy upstream proxy_url mode: CONNECT passthrough, 403 private, 502 on 407/drop, hosts split" (w : World) {
+  station_sys::set_world(w)
+  scope(w, fn(sc : Scope) -> Unit {
+    // 1. Normal upstream OK + strict hosts=[]
+    let stop_ok = host_runtime::CancelToken::new()
+    let seen_ok : Mutex[Array[String]] = Mutex::new([])
+    let (_, up_port, _) = pepu_listen_fake_upstream(sc, stop_ok, "ok", seen_ok)
+    let upstream_url = "http://slot-42:super-secret-slot-token@127.0.0.1:" + up_port.to_string()
+    let proxy = match PoolEgressTcpProxy::start_upstream(w, sc, upstream_url, []) {
+      Ok(p) => p
+      Err(e) => panic("start_upstream failed: " + e)
+    }
+    let local_url = proxy.url
+    debug_assert(!local_url.contains("super-secret-slot-token"), "local proxy URL must not expose upstream secret")
+    let parsed_local = match url::Url::parse(local_url) { Ok(u) => u; Err(_) => panic("bad local url") }
+    let lport = parsed_local.port().unwrap_or(0)
+    let lauth = "Basic " + base_codec::base64_encode((parsed_local.username() + ":" + parsed_local.password_str()).to_bytes())
+
+    // Private/loopback/metadata blocked with 403
+    for priv_target in ["127.0.0.1:443", "169.254.169.254:80", "10.0.0.1:443"] {
+      let (st, _) = pepu_connect_tcp_proxy(lport, priv_target, lauth, "")
+      debug_assert(st.contains(" 403 "), "expected 403 for " + priv_target + ", got: " + st)
+    }
+    let hits_before = seen_ok.with_lock(fn(xs) { xs.length() })
+    debug_assert(hits_before == 0, "private targets must not hit upstream")
+
+    // Public unresolvable domain forwarded with upstream Basic auth (zero local DNS)
+    let (st_ok, body_ok) = pepu_connect_tcp_proxy(lport, "api.nonexistent.example:443", lauth, "hello")
+    debug_assert(st_ok.contains(" 200 "), "expected 200, got: " + st_ok)
+    debug_assert(body_ok == "UPSTREAM:hello", "expected echoed payload, got: " + body_ok)
+    let expected_up_auth = "Basic " + base_codec::base64_encode("slot-42:super-secret-slot-token".to_bytes())
+    let first_head = seen_ok.with_lock(fn(xs) { if xs.length() > 0 { xs[0] } else { "" } })
+    debug_assert(first_head.contains("CONNECT api.nonexistent.example:443 HTTP/1.1"), "upstream CONNECT line: " + first_head)
+    debug_assert(first_head.contains(expected_up_auth), "upstream Basic auth forwarded")
+
+    proxy.close()
+    host_runtime::cancel(stop_ok)
+
+    // 2. Upstream 407 -> Fail-Closed 502
+    let stop_407 = host_runtime::CancelToken::new()
+    let seen_407 : Mutex[Array[String]] = Mutex::new([])
+    let (_, up_407_port, _) = pepu_listen_fake_upstream(sc, stop_407, "407", seen_407)
+    let proxy407 = match PoolEgressTcpProxy::start_upstream(w, sc, "http://s:t@127.0.0.1:" + up_407_port.to_string(), []) {
+      Ok(p) => p
+      Err(e) => panic(e)
+    }
+    let p407_u = match url::Url::parse(proxy407.url) { Ok(u) => u; Err(_) => panic("bad url") }
+    let p407_auth = "Basic " + base_codec::base64_encode((p407_u.username() + ":" + p407_u.password_str()).to_bytes())
+    let (st_407, _) = pepu_connect_tcp_proxy(p407_u.port().unwrap_or(0), "api.anthropic.com:443", p407_auth, "")
+    debug_assert(st_407.contains(" 502 "), "upstream 407 must yield 502, got: " + st_407)
+    proxy407.close()
+    host_runtime::cancel(stop_407)
+
+    // 3. Upstream drop -> Fail-Closed 502
+    let stop_drop = host_runtime::CancelToken::new()
+    let seen_drop : Mutex[Array[String]] = Mutex::new([])
+    let (_, up_drop_port, _) = pepu_listen_fake_upstream(sc, stop_drop, "drop", seen_drop)
+    let proxyd = match PoolEgressTcpProxy::start_upstream(w, sc, "http://s:t@127.0.0.1:" + up_drop_port.to_string(), []) {
+      Ok(p) => p
+      Err(e) => panic(e)
+    }
+    let pd_u = match url::Url::parse(proxyd.url) { Ok(u) => u; Err(_) => panic("bad url") }
+    let pd_auth = "Basic " + base_codec::base64_encode((pd_u.username() + ":" + pd_u.password_str()).to_bytes())
+    let (st_drop, _) = pepu_connect_tcp_proxy(pd_u.port().unwrap_or(0), "api.anthropic.com:443", pd_auth, "")
+    debug_assert(st_drop.contains(" 502 "), "upstream drop must yield 502, got: " + st_drop)
+    proxyd.close()
+    host_runtime::cancel(stop_drop)
+  })
+}
+
+test "pool_browser_egress_refusal enforces egress_strict when neither egress_proxy_url nor egress_source_ip is set" {
+  debug_assert(pool_browser_egress_refusal(true, None, egress_proxy_url=None, egress_strict=true).is_some(), "strict mode without egress refused")
+  debug_assert(pool_browser_egress_refusal(true, None, egress_proxy_url=Some("http://s:t@10.77.1.1:12360"), egress_strict=true).is_none(), "strict mode with egress_proxy_url allowed on X11")
+  debug_assert(pool_browser_egress_refusal(false, None, egress_proxy_url=Some("http://s:t@10.77.1.1:12360"), egress_strict=true).is_some(), "egress_proxy_url without X11 refused")
+  debug_assert(pool_browser_egress_refusal(true, None, egress_proxy_url=None, egress_strict=false).is_none(), "non-strict mode without egress allowed")
+}

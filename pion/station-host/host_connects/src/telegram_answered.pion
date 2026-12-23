@@ -1,0 +1,152 @@
+// The Telegram cards answered or ended (station/src/telegram/surface.ts `answered`, `wasAnswered`): one set for the
+// whole station, by connect and `<chat>:<message>`, because a button pressed (the live loop's thread) and a card that
+// stopped waiting (host_sessions' pool) both close a card, and a card closed by one is refused by the other. The oldest
+// go once there are many: their cards have changed long since.
+
+let TG_ANSWERED_MOST : Int = 500
+let TG_PICKS_MOST : Int = 500
+
+// What each multi-select card's presses last set (station/src/telegram/surface.ts `picks`), by connect and `<chat>:<message>`:
+// only so that presses quicker than Telegram's edits build on each other. The card's own keyboard is its state (a restart,
+// or the other station, reads that), so nothing here is kept on disk. Kept under the answered set's one lock, so a card
+// is claimed as answered and let go of its picks together, and a press that lands after keeps nothing back. The oldest go
+// once there are many.
+struct TgCards {
+  answered : Array[String]
+  picks : Array[(String, Int, String)]
+}
+
+let TG_CARDS : Mutex[TgCards] = Mutex::new(TgCards::{ answered: [], picks: [] })
+
+fn tg_card_key(connect : String, chat : String, message : String) -> String {
+  connect + "|" + chat + ":" + message
+}
+
+fn tg_picks_drop(cards : TgCards, key : String) -> Unit {
+  let next : Array[(String, Int, String)] = []
+  for k in cards.picks {
+    if k.0 != key { next.push(k) }
+  }
+  cards.picks.clear()
+  for k in next { cards.picks.push(k) }
+}
+
+fn tg_is_answered(cards : TgCards, key : String) -> Bool {
+  let mut found = false
+  for k in cards.answered {
+    if k == key { found = true }
+  }
+  found
+}
+
+/// Whether the card (`message` in `chat`) of the connect was answered or ended before.
+pub fn telegram_was_answered(connect : String, chat : String, message : String) -> Bool {
+  let key = tg_card_key(connect, chat, message)
+  let found = TG_CARDS.with_lock(fn(cards) { tg_is_answered(cards, key) })
+  found
+}
+
+/// Takes the card as answered, once: true for the one caller that finds it not answered (it alone then takes the keyboard off
+/// and says the answer or the end), false for every later one. The oldest are let go once there are many, and the card's
+/// picks go with it, in the same step.
+pub fn telegram_claim_answered(connect : String, chat : String, message : String) -> Bool {
+  let key = tg_card_key(connect, chat, message)
+  let claimed = TG_CARDS.with_lock(fn(cards) {
+    if tg_is_answered(cards, key) { return false }
+    let next : Array[String] = []
+    let start = if cards.answered.length() >= TG_ANSWERED_MOST { cards.answered.length() - TG_ANSWERED_MOST + 1 } else { 0 }
+    let mut i = start
+    while i < cards.answered.length() {
+      next.push(cards.answered[i])
+      i = i + 1
+    }
+    next.push(key)
+    cards.answered.clear()
+    for k in next { cards.answered.push(k) }
+    tg_picks_drop(cards, key)
+    true
+  })
+  claimed
+}
+
+/// The options (as a mask) the last press of the card set, if this process saw one and `user` set it: what another person
+/// ticked is not on the keyboard `user` sees, so it is no base for a toggle or an answer of theirs.
+pub fn telegram_picks_shown(connect : String, chat : String, message : String, user : String) -> Option[Int] {
+  let key = tg_card_key(connect, chat, message)
+  TG_CARDS.with_lock(fn(cards) {
+    let mut found : Option[Int] = None
+    for k in cards.picks {
+      if k.0 == key && k.2 == user { found = Some(k.1) }
+    }
+    found
+  })
+}
+
+/// Keeps what `user`'s press set the card to (the oldest let go once there are many); nothing for a card answered.
+pub fn telegram_picks_keep(connect : String, chat : String, message : String, mask : Int, user : String) -> Unit {
+  let key = tg_card_key(connect, chat, message)
+  TG_CARDS.with_lock(fn(cards) {
+    if tg_is_answered(cards, key) { return }
+    tg_picks_drop(cards, key)
+    if cards.picks.length() >= TG_PICKS_MOST { let _ = cards.picks.remove(0) }
+    cards.picks.push((key, mask, user))
+  })
+}
+
+/// Lets go of what a press of the card set (its edit's outcome is not known: the keyboard alone is its state).
+pub fn telegram_picks_forget(connect : String, chat : String, message : String) -> Unit {
+  let key = tg_card_key(connect, chat, message)
+  TG_CARDS.with_lock(fn(cards) { tg_picks_drop(cards, key) })
+}
+
+/// Lets go of every card's picks of the connect (its worker starts or ends: what was kept may be old).
+pub fn telegram_picks_clear_connect(connect : String) -> Unit {
+  let prefix = connect + "|"
+  TG_CARDS.with_lock(fn(cards) {
+    let next : Array[(String, Int, String)] = []
+    for k in cards.picks {
+      if !k.0.starts_with(prefix) { next.push(k) }
+    }
+    cards.picks.clear()
+    for k in next { cards.picks.push(k) }
+  })
+}
+
+// The buttons' presses the sessions actor passed after repeated failures (`host_sessions` telegram_passed.pion), by connect
+// and the press's `cb-<id>`: its reader answers the press alone, and leaves the card unanswered, so the button can be
+// pressed again. The oldest go once there are many.
+let TG_PASSED_PRESSES_MOST : Int = 500
+let TG_PASSED_PRESSES : Mutex[Array[String]] = Mutex::new([])
+
+/// Keeps the press `message_ts` (`cb-<id>`) of the connect as passed, to be taken once by its reader.
+pub fn telegram_mark_passed(connect : String, message_ts : String) -> Unit {
+  let key = connect + "|" + message_ts
+  TG_PASSED_PRESSES.with_lock(fn(kept) {
+    let next : Array[String] = []
+    let start = if kept.length() >= TG_PASSED_PRESSES_MOST { kept.length() - TG_PASSED_PRESSES_MOST + 1 } else { 0 }
+    let mut i = start
+    while i < kept.length() {
+      next.push(kept[i])
+      i = i + 1
+    }
+    next.push(key)
+    kept.clear()
+    for k in next { kept.push(k) }
+  })
+}
+
+/// Whether the press was passed (and forgets it: told once).
+pub fn telegram_take_passed(connect : String, message_ts : String) -> Bool {
+  let key = connect + "|" + message_ts
+  let found = TG_PASSED_PRESSES.with_lock(fn(kept) {
+    let next : Array[String] = []
+    let mut found = false
+    for k in kept {
+      if k == key && !found { found = true } else { next.push(k) }
+    }
+    kept.clear()
+    for k in next { kept.push(k) }
+    found
+  })
+  found
+}

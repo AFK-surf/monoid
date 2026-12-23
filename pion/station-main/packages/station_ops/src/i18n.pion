@@ -312,17 +312,17 @@ struct LangCell {
   pub mut current : Lang
 }
 
-let g_station_lang : LangCell = LangCell::{ current: Lang::Zh }
+let g_station_lang : Mutex[LangCell] = Mutex::new(LangCell::{ current: Lang::Zh })
 
 /// Current process-wide station language (updated by `I18nState::set_station_lang`
 /// and `set_station_lang`).
 pub fn station_lang() -> Lang {
-  g_station_lang.current
+  g_station_lang.with_lock(fn(c : LangCell) -> Lang { c.current })
 }
 
 pub fn set_station_lang(language : Option[String]) -> Lang {
   let l = lang_of(language)
-  g_station_lang.current = l
+  g_station_lang.with_lock(fn(c : LangCell) -> Unit { c.current = l })
   l
 }
 
@@ -330,14 +330,14 @@ struct ProductCell {
   pub mut current : Product
 }
 
-let g_station_product : ProductCell = ProductCell::{ current: stillfail_product() }
+let g_station_product : Mutex[ProductCell] = Mutex::new(ProductCell::{ current: stillfail_product() })
 
 pub fn set_station_cloud(origin : Option[String]) -> Product {
   let p = match origin {
     Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
     None => stillfail_product()
   }
-  g_station_product.current = p
+  g_station_product.with_lock(fn(c : ProductCell) -> Unit { c.current = p })
   p
 }
 
@@ -360,6 +360,112 @@ pub fn I18nState::set_station_cloud(self : I18nState, origin : Option[String]) -
   self.product
 }
 
+/// The cache holds only known keys. Only immutable strings or a Bool leave the lock. Two threads can
+/// decode the same key outside the lock, and the first one to insert it wins.
+let G_STATION_CATALOG_CACHE : Mutex[Map[String, LangEntries]] = Mutex::new(Map::new())
+
+/// Keep `found` as `key`'s words unless another thread kept its own first.
+fn keep_catalog(key : String, found : LangEntries) -> Unit {
+  G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Unit {
+    if !m.contains(key) {
+      m.set(key, found)
+    }
+  })
+}
+
+/// Whether the catalog holds `key`, kept as first asked.
+fn catalog_has(key : String) -> Bool {
+  if G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Bool { m.contains(key) }) {
+    return true
+  }
+  match catalog_entries(key) {
+    Some(found) => {
+      keep_catalog(key, found)
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether `args` say the number 1 (`n`), which picks the `one` words of a plural.
+fn args_is_one(args : Array[(String, String)]) -> Bool {
+  for i in 0..<args.length() {
+    let (k, v) = args[i]
+    if k == "n" && (v == "1" || station_common::trim_ascii(v) == "1") {
+      return true
+    }
+  }
+  false
+}
+
+/// `e`'s words in `lang`, the `one` form where `is_one` and there is one.
+fn pick_template(e : LangEntries, lang : Lang, is_one : Bool) -> String {
+  let entry = match lang {
+    Lang::Zh => e.zh
+    Lang::ZhTw => e.zh_tw
+    Lang::En => e.en
+    Lang::Ja => e.ja
+    Lang::Ko => e.ko
+  }
+  match entry {
+    CatalogEntry::Plain(s) => s
+    CatalogEntry::Plural(one, other) => if is_one { one.unwrap_or(other) } else { other }
+  }
+}
+
+/// The catalog's words for `key` in `lang` (`catalog_entries`), decoded once and cached across languages.
+fn lookup_catalog_template(lang : Lang, key : String, is_one : Bool) -> Option[String] {
+  let held = G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[String] {
+    match m.get(key) {
+      Some(e) => Some(pick_template(e, lang, is_one))
+      None => None
+    }
+  })
+  match held {
+    Some(_) => return held
+    None => ()
+  }
+  match catalog_entries(key) {
+    Some(found) => {
+      let s = pick_template(found, lang, is_one)
+      keep_catalog(key, found)
+      Some(s)
+    }
+    None => None
+  }
+}
+
+/// Each form of `e`'s en words.
+fn en_texts(e : LangEntries) -> Array[String] {
+  match e.en {
+    CatalogEntry::Plain(s) => [s]
+    CatalogEntry::Plural(Some(one), other) => [one, other]
+    CatalogEntry::Plural(None, other) => [other]
+  }
+}
+
+/// Each form of the catalog's en words for `key` (none where the catalog lacks it), kept as first asked.
+fn lookup_catalog_en_texts(key : String) -> Array[String] {
+  let held = G_STATION_CATALOG_CACHE.with_lock(fn(m : Map[String, LangEntries]) -> Option[Array[String]] {
+    match m.get(key) {
+      Some(e) => Some(en_texts(e))
+      None => None
+    }
+  })
+  match held {
+    Some(texts) => return texts
+    None => ()
+  }
+  match catalog_entries(key) {
+    Some(found) => {
+      let texts = en_texts(found)
+      keep_catalog(key, found)
+      texts
+    }
+    None => []
+  }
+}
+
 pub fn tr_with_product(
   lang : Lang,
   product : Product,
@@ -367,35 +473,7 @@ pub fn tr_with_product(
   args : Array[(String, String)] = [],
 ) -> String {
   // Every key holds all five languages (`catalog_entries`; the generator refuses drifted key sets).
-  let entry = match catalog_entries(key) {
-    Some(e) => Some(match lang {
-      Lang::Zh => e.zh
-      Lang::ZhTw => e.zh_tw
-      Lang::En => e.en
-      Lang::Ja => e.ja
-      Lang::Ko => e.ko
-    })
-    None => None
-  }
-  let text = match entry {
-    Some(CatalogEntry::Plain(s)) => s
-    Some(CatalogEntry::Plural(one_opt, other)) => {
-      let mut is_one = false
-      for i in 0..<args.length() {
-        let (k, v) = args[i]
-        if k == "n" && station_common::trim_ascii(v) == "1" {
-          is_one = true
-          break
-        }
-      }
-      if is_one {
-        one_opt.unwrap_or(other)
-      } else {
-        other
-      }
-    }
-    None => key
-  }
+  let text = lookup_catalog_template(lang, key, args_is_one(args)).unwrap_or(key)
   fill_template(branded(text, product), args)
 }
 
@@ -409,7 +487,7 @@ pub fn I18nState::tr(
 }
 
 pub fn tr(lang : Lang, key : String, args : Array[(String, String)] = []) -> String {
-  tr_with_product(lang, g_station_product.current, key, args)
+  tr_with_product(lang, g_station_product.with_lock(fn(c : ProductCell) -> Product { c.current }), key, args)
 }
 
 /// The language a core asks in (api/request.ts `langOfCore`): the `stillfail-lang` of its request's headers (`headers`:

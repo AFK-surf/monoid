@@ -3,7 +3,7 @@
 // idle process ended, the session archived and answered with its summary. Under scripts/native.ts run (mesh runner), as
 // drive-members.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -37,6 +37,8 @@ done
   return dir;
 }
 
+// Each case owns its station, data, grant keys, fake bin directory and loopback ports.
+describe("hub actions", { concurrency: 2 }, () => {
 test("a member stops a session's turn under way, ends its idle process and archives it", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({
@@ -403,4 +405,5 @@ test("a Claude TUI session (POST /sessions tui:true) runs a full turn end-to-end
   } finally {
     ep.close();
   }
+});
 });

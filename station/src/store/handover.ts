@@ -6,7 +6,7 @@
 // log handed back goes on from where it was left (n kept), and one both followed meanwhile (a platform's thread two
 // bots are in) takes what it lacks by ts, numbered on. What was put in is said (`Made`), so that a hand-over that fails
 // takes it out again, and counted, so that the station it leaves can compare it with what it sent.
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { join } from "node:path";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "./rows.ts";
 import { USAGE_FILES_PAGE_FALLBACK, USAGE_FILES_PAGE_INDEXED, usageFilesSessionReady } from "./usage-files-session.ts";
@@ -17,7 +17,7 @@ type Row = Record<string, unknown>;
 /// The tables a chat's rows are in, in the order they are put in (what a row names before it).
 /// What its agents spent (`usage`, `usage_files`, `session_usage`) last, sent only to a station that says it takes them
 /// (`handover.begin`'s `usage`).
-export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "cut_off_let_be", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
+export const CHAT_TABLES = ["threads", "sessions", "thread_sessions", "entries", "letters", "turns", "cut_off_let_be", "runtime_sessions", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files", "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed", "pins", "opened_chats", "deliveries", "usage", "usage_files", "session_usage"] as const;
 export type ChatTable = (typeof CHAT_TABLES)[number];
 /// Of each thread: its own rows (by its log's number), and each viewer's marks of it.
 export const BY_N: readonly ChatTable[] = ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes", "deferred_files"];
@@ -25,6 +25,8 @@ export const MARKS: readonly ChatTable[] = ["reads", "hidden_chats", "muted_chat
 /// A viewer's showing of a chat its connect hid (`shown_chats`): a mark sent only to a station that says it keeps them
 /// (`handover.begin`'s `shownChats`).
 export const SHOWN_MARKS: readonly ChatTable[] = ["shown_chats"];
+/// Unread `@`-mention marks (`thread_mentions`): sent only to a station that advertises `threadMentions`.
+export const MENTION_MARKS: readonly ChatTable[] = ["thread_mentions"];
 /// A person's letting be of a chat a restart cut off (`cut_off_let_be`, by session and the turn let be): sent after its
 /// turns, only to a station that says it keeps them (`handover.begin`'s `cutOffLetBe`). Without it, a chat let be here
 /// was offered again there after that station's next restart.
@@ -51,7 +53,8 @@ const viewers = (table: string) => `WITH RECURSIVE viewers(viewer) AS MATERIALIZ
 /// A page of `table`'s rows of thread `thread` (BY_N, MARKS, thread_sessions of `keys`) or of session `key` (the rest),
 /// after `after` (a key of the last row of the page before; null: the first), at most `limit`, by an index.
 export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string, after: After, limit = PAGE, keys: readonly string[] = []): Row[] {
-  const all = (sql: string, ...args: SQLInputValue[]) => db.prepare(sql).all(...args) as Row[];
+  const cache = cacheFor(db);
+  const all = (sql: string, ...args: SQLInputValue[]) => prep(db, cache, sql).all(...args) as Row[];
   switch (table) {
     case "threads":
       return all("SELECT * FROM threads WHERE id = ?", of as number);
@@ -74,6 +77,7 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
     case "hidden_chats":
     case "shown_chats":
     case "muted_chats":
+    case "thread_mentions":
     case "kept_chats":
       return all(`${viewers(table)} SELECT * FROM ${table} WHERE viewer IN (SELECT viewer FROM viewers WHERE viewer IS NOT NULL) AND thread = ? AND viewer > ? ORDER BY viewer LIMIT ?`, of as number, (after as string | null) ?? "", limit);
     case "dismissed": {
@@ -104,12 +108,12 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
     }
     case "deliveries": {
       const [t, n] = (after as [number, number] | null) ?? [-1, -1];
-      return all("SELECT * FROM deliveries WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
+      return all("SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session = ? AND delivered_at IS NULL AND (thread > ? OR (thread = ? AND n > ?)) ORDER BY thread, n LIMIT ?", of as string, t, t, n, limit);
     }
     case "usage": {
       // (by its session's index, usage_session (session, at), then its id)
       const [at, id] = (after as [number, string] | null) ?? [Number.MIN_SAFE_INTEGER, ""];
-      const have = columnsOf(db, "usage");
+      const have = columnsOf(db, "usage", cache);
       const cols = USAGE_COLUMNS.filter((c) => have.has(c)).join(", ");
       return all(`SELECT ${cols} FROM usage INDEXED BY usage_session WHERE session = ? AND (at > ? OR (at = ? AND id > ?)) ORDER BY at, id LIMIT ?`, of as string, at, at, id, limit);
     }
@@ -142,6 +146,7 @@ export function afterOf(table: ChatTable, row: Row): After {
     case "hidden_chats":
     case "shown_chats":
     case "muted_chats":
+    case "thread_mentions":
     case "kept_chats":
     case "pins":
       return row.viewer;
@@ -214,6 +219,8 @@ export type ImportCtx = {
   toData: string;
   connects: Record<string, string>;
   profiles: Record<string, string>;
+  consoleRebound?: string[];
+  consoleRuntimeProfiles?: Record<string, string>;
   ws: string;
   threads: Record<string, ThreadThere>;
   made: Made;
@@ -254,15 +261,56 @@ export function surfaceHere(surface: string, connects: Record<string, string>): 
   return connects[id] !== undefined ? `${surface.slice(0, at + 1)}${connects[id]}` : surface;
 }
 
-/// The columns `table` has here.
-function columnsOf(db: DatabaseSync, table: string): Set<string> {
-  return new Set((db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((x) => x.name));
+type HandoverCache = {
+  schemaVersion: number;
+  schemaStmt: StatementSync;
+  cols: Map<string, Set<string>>;
+  stmts: Map<string, StatementSync>;
+};
+
+const MAX_CACHED_STMTS = 256;
+const caches = new WeakMap<DatabaseSync, HandoverCache>();
+
+function cacheFor(db: DatabaseSync): HandoverCache {
+  let cache = caches.get(db);
+  if (cache === undefined) {
+    const schemaStmt = db.prepare("PRAGMA schema_version");
+    const schemaVersion = Number((schemaStmt.get() as { schema_version: number } | undefined)?.schema_version ?? 0);
+    cache = { schemaVersion, schemaStmt, cols: new Map(), stmts: new Map() };
+    caches.set(db, cache);
+    return cache;
+  }
+  const version = Number((cache.schemaStmt.get() as { schema_version: number } | undefined)?.schema_version ?? 0);
+  if (version !== cache.schemaVersion) {
+    cache.schemaVersion = version;
+    cache.cols.clear();
+    cache.stmts.clear();
+  }
+  return cache;
 }
 
-function insert(db: DatabaseSync, table: string, row: Row, or: "" | " OR IGNORE" = ""): { changes: number; id: number } {
-  const have = columnsOf(db, table);
+function prep(db: DatabaseSync, cache: HandoverCache, sql: string): StatementSync {
+  let stmt = cache.stmts.get(sql);
+  if (stmt !== undefined) return stmt;
+  if (cache.stmts.size >= MAX_CACHED_STMTS) cache.stmts.clear();
+  stmt = db.prepare(sql);
+  cache.stmts.set(sql, stmt);
+  return stmt;
+}
+
+/// The columns `table` has here.
+function columnsOf(db: DatabaseSync, table: string, cache: HandoverCache = cacheFor(db)): Set<string> {
+  let cols = cache.cols.get(table);
+  if (cols !== undefined) return cols;
+  cols = new Set((prep(db, cache, `SELECT name FROM pragma_table_info('${table}')`).all() as { name: string }[]).map((x) => x.name));
+  cache.cols.set(table, cols);
+  return cols;
+}
+
+function insert(db: DatabaseSync, table: string, row: Row, or: "" | " OR IGNORE" = "", cache: HandoverCache = cacheFor(db)): { changes: number; id: number } {
+  const have = columnsOf(db, table, cache);
   const cols = Object.keys(row).filter((c) => have.has(c));
-  const r = db.prepare(`INSERT${or} INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c] as SQLInputValue));
+  const r = prep(db, cache, `INSERT${or} INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...cols.map((c) => row[c] as SQLInputValue));
   return { changes: Number(r.changes), id: Number(r.lastInsertRowid) };
 }
 
@@ -279,6 +327,9 @@ export type Touched = { sessions: Set<string>; threads: Set<number>; marks?: Jso
 
 /// A page of `table`'s rows of the copy put in (inside a transaction of the store's): what it touched.
 export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, rows: Row[], touched: Touched): void {
+  if (rows.length === 0) return;
+  const cache = cacheFor(db);
+  const p = (sql: string) => prep(db, cache, sql);
   const thread = (was: unknown): ThreadThere | undefined => ctx.threads[String(was)];
   const n = (t: ThreadThere | undefined, was: unknown) => (t === undefined ? undefined : t.ns[String(was)] ?? (was as number));
   const told = (change: Json) => void (touched.marks ??= []).push(change);
@@ -290,6 +341,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
     else if (table === "hidden_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: true });
     else if (table === "shown_chats") told({ type: "hidden", viewer: k.viewer, thread: k.thread, hidden: false });
     else if (table === "muted_chats") told({ type: "muted", viewer: k.viewer, thread: k.thread, muted: true });
+    else if (table === "thread_mentions") told({ type: "mentioned", viewer: k.viewer, thread: k.thread, n: null });
     else if (table === "kept_chats") told({ type: "dismissed", viewer: k.viewer, kept: { thread: k.thread, kept: true } });
     else if (table === "dismissed") told({ type: "dismissed", viewer: k.viewer, card: { thread: k.thread, n: k.n } });
     else if (table === "pins") told({ type: "pins", viewer: k.viewer, session: k.session, at: null });
@@ -309,9 +361,9 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           // Skip if target was already locked before round 1 (`preLocked`), OR if a target member newly locked/changed
           // classification during handover (`curLocked === 1` and differs from our post-round-1 snapshot).
           if (already.preLocked !== true) {
-            const have = columnsOf(db, "threads");
+            const have = columnsOf(db, "threads", cache);
             if (have.has("project") && have.has("project_locked") && have.has("tags")) {
-              const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(already.id) as Row | undefined;
+              const cur = p("SELECT * FROM threads WHERE id = ?").get(already.id) as Row | undefined;
               if (cur !== undefined) {
                 const curLocked = Number(cur.project_locked ?? 0) === 1 ? 1 : 0;
                 const curProject = cur.project === undefined ? null : (cur.project as string | null);
@@ -327,7 +379,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
                   const inTags = typeof r.tags === "string" && r.tags !== "" ? r.tags : null;
                   if (inProject !== curProject || inLocked !== curLocked || inTags !== curTags) {
                     if (!already.fresh) madeBefore(ctx, "threads", "id", cur);
-                    db.prepare("UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?").run(inProject, inLocked, inTags, already.id);
+                    p("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?").run(inProject, inLocked, inTags, already.id);
                   }
                   already.lastProject = inProject;
                   already.lastLocked = inLocked;
@@ -340,7 +392,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           break;
         }
         r.surface = surfaceHere(String(r.surface), ctx.connects);
-        const at = (ts: unknown) => db.prepare("SELECT id, home FROM threads WHERE surface = ? AND channel = ? AND thread_ts = ?").get(r.surface as string, r.channel as string, ts as string) as { id: number; home: string | null } | undefined;
+        const at = (ts: unknown) => p("SELECT id, home FROM threads WHERE surface = ? AND channel = ? AND thread_ts = ?").get(r.surface as string, r.channel as string, ts as string) as { id: number; home: string | null } | undefined;
         let here = at(r.thread_ts);
         // (a still.fail chat is each station's own: one of the same ts there that is another's is not it)
         if (here !== undefined && r.surface === STILLFAIL_SURFACE && here.home !== r.home) {
@@ -356,9 +408,9 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           let lastProject: string | null = null;
           let lastLocked = 0;
           let lastTags: string | null = null;
-          const have = columnsOf(db, "threads");
+          const have = columnsOf(db, "threads", cache);
           if (have.has("project") && have.has("project_locked") && have.has("tags")) {
-            const cur = db.prepare("SELECT * FROM threads WHERE id = ?").get(here.id) as Row | undefined;
+            const cur = p("SELECT * FROM threads WHERE id = ?").get(here.id) as Row | undefined;
             if (cur !== undefined) {
               const curLocked = Number(cur.project_locked ?? 0) === 1;
               preLocked = curLocked;
@@ -373,7 +425,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
               const nextTags = curLocked ? curTags : (inLocked ? inTags : (curTags ?? inTags));
               if (nextProject !== curProject || nextLocked !== (curLocked ? 1 : 0) || nextTags !== curTags) {
                 madeBefore(ctx, "threads", "id", cur);
-                db.prepare("UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?").run(nextProject, nextLocked, nextTags, here.id);
+                p("UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?").run(nextProject, nextLocked, nextTags, here.id);
               }
               lastProject = nextProject;
               lastLocked = nextLocked;
@@ -382,7 +434,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           }
           ctx.threads[String(was)] = { id: here.id, fresh: false, linear: true, lettersLinear: true, preLocked, lastProject, lastLocked, lastTags, ns: {}, ls: {} };
         } else {
-          const made = insert(db, "threads", r);
+          const made = insert(db, "threads", r, "", cache);
           const lastProject = r.project === undefined ? null : (r.project as string | null);
           const lastLocked = Number(r.project_locked ?? 0) === 1 ? 1 : 0;
           const lastTags = typeof r.tags === "string" && r.tags !== "" ? r.tags : null;
@@ -406,22 +458,41 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           r.began_on = began;
           r.came_from = ctx.from;
         }
-        if (typeof r.profile === "string" && ctx.profiles[r.profile] !== undefined) r.profile = ctx.profiles[r.profile];
-        if (typeof r.profiles === "string") {
-          try {
-            const list = JSON.parse(r.profiles);
-            if (Array.isArray(list)) r.profiles = JSON.stringify(list.map((p) => ctx.profiles[p] ?? p));
-          } catch {}
+        const reboundSet = Array.isArray(ctx.consoleRebound) && ctx.consoleRebound.length > 0 ? new Set(ctx.consoleRebound) : null;
+        const srcProf = typeof r.profile === "string" ? r.profile : null;
+        const srcRt = typeof r.runtime === "string" ? r.runtime : "";
+        const reboundActive = srcProf !== null && reboundSet !== null && reboundSet.has(srcProf);
+        if (reboundActive) {
+          const mapped = (srcRt !== "" ? ctx.consoleRuntimeProfiles?.[srcRt] : undefined) ?? ctx.profiles[srcProf!];
+          if (mapped !== undefined) r.profile = mapped;
+          r.profile_pinned = 0;
+          r.profiles = null;
+        } else {
+          if (srcProf !== null && ctx.profiles[srcProf] !== undefined) r.profile = ctx.profiles[srcProf];
+          if (typeof r.profiles === "string") {
+            try {
+              const list = JSON.parse(r.profiles);
+              if (Array.isArray(list)) {
+                if (reboundSet !== null && list.some((p) => typeof p === "string" && reboundSet.has(p))) {
+                  r.profiles = null;
+                  const hasRemaining = list.some((p) => typeof p === "string" && !reboundSet.has(p) && ctx.profiles[p] !== undefined);
+                  if (Number(r.profile_pinned ?? 0) === 1 && !hasRemaining) r.profile_pinned = 0;
+                } else {
+                  r.profiles = JSON.stringify(list.map((p) => ctx.profiles[p] ?? p));
+                }
+              }
+            } catch {}
+          }
         }
-        const before = db.prepare("SELECT * FROM sessions WHERE key = ?").get(r.key as string) as Row | undefined;
-        if (before === undefined) insert(db, "sessions", r);
+        const before = p("SELECT * FROM sessions WHERE key = ?").get(r.key as string) as Row | undefined;
+        if (before === undefined) insert(db, "sessions", r, "", cache);
         else {
-          const have = columnsOf(db, "sessions");
+          const have = columnsOf(db, "sessions", cache);
           const cols = Object.keys(r).filter((c) => have.has(c) && c !== "key");
-          db.prepare(`UPDATE sessions SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE key = ?`).run(...cols.map((c) => r[c] as SQLInputValue), r.key as string);
+          p(`UPDATE sessions SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE key = ?`).run(...cols.map((c) => r[c] as SQLInputValue), r.key as string);
         }
         // (marked put in here, whatever the packet said of where it began: schema.ts moved_in_sessions)
-        db.prepare("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?)").run(String(r.key));
+        p("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?)").run(String(r.key));
         if (!ctx.made.sessions.some((s) => s.key === r.key)) ctx.made.sessions.push({ key: String(r.key), before: before ?? null });
         ctx.counts.sessions++;
         touched.sessions.add(String(r.key));
@@ -432,7 +503,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (t === undefined) break;
         r.thread = t.id;
         if (typeof r.connect === "string") r.connect = connectHere(r.connect, ctx.connects);
-        if (insert(db, "thread_sessions", r, " OR IGNORE").changes > 0) ctx.made.members.push([t.id, String(r.session)]);
+        if (insert(db, "thread_sessions", r, " OR IGNORE", cache).changes > 0) ctx.made.members.push([t.id, String(r.session)]);
         ctx.counts.rows.thread_sessions = (ctx.counts.rows.thread_sessions ?? 0) + 1;
         touched.threads.add(t.id);
         touched.sessions.add(String(r.session));
@@ -444,8 +515,8 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (t === undefined) break;
         const was = Number(r.n);
         const map = table === "entries" ? t.ns : t.ls;
-        const last = (db.prepare(`SELECT MAX(n) AS n FROM ${table} WHERE thread = ?`).get(t.id) as { n: number | null }).n ?? 0;
-        const same = db.prepare(`SELECT ts, author FROM ${table} WHERE thread = ? AND n = ?`).get(t.id, was) as { ts: string | null; author: string } | undefined;
+        const last = (p(`SELECT MAX(n) AS n FROM ${table} WHERE thread = ?`).get(t.id) as { n: number | null }).n ?? 0;
+        const same = p(`SELECT ts, author FROM ${table} WHERE thread = ? AND n = ?`).get(t.id, was) as { ts: string | null; author: string } | undefined;
         const counts = table === "entries" ? ctx.counts.entries : ctx.counts.letters;
         counts[String(r0.thread)] = (counts[String(r0.thread)] ?? 0) + 1;
         const linear = table === "entries" ? t.linear : t.lettersLinear;
@@ -458,7 +529,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         // pays nothing for it. Not a letter: two of one ts are two (another machine's clock), kept by number)
         const onward = linear && same === undefined && was === last + 1;
         const there = onward && table === "entries" && !t.fresh && r.ts !== null && r.ts !== undefined
-          ? (db.prepare("SELECT n FROM entries WHERE thread = ? AND ts = ?").get(t.id, r.ts as string) as { n: number } | undefined)
+          ? (p("SELECT n FROM entries WHERE thread = ? AND ts = ?").get(t.id, r.ts as string) as { n: number } | undefined)
           : undefined;
         if (there !== undefined) {
           // (the copy's numbers are not this log's from here: what follows is found as off the linear path)
@@ -475,9 +546,9 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           // always have one, store.ts insertLetter)
           const target = table === "entries" && typeof r.target === "number" ? n(t, r.target) : undefined;
           const byTs = r.ts !== null && r.ts !== undefined
-            ? (db.prepare(`SELECT n FROM ${table} WHERE thread = ? AND ts = ?`).get(t.id, r.ts as string) as { n: number } | undefined)
+            ? (p(`SELECT n FROM ${table} WHERE thread = ? AND ts = ?`).get(t.id, r.ts as string) as { n: number } | undefined)
             : target === undefined ? undefined
-            : (db.prepare("SELECT n FROM entries WHERE thread = ? AND target = ? AND ts IS NULL AND kind IS ? AND author = ? AND at IS ? AND text IS ? LIMIT 1")
+            : (p("SELECT n FROM entries WHERE thread = ? AND target = ? AND ts IS NULL AND kind IS ? AND author = ? AND at IS ? AND text IS ? LIMIT 1")
               .get(t.id, target, (r.kind ?? null) as SQLInputValue, String(r.author), (r.at ?? null) as SQLInputValue, (r.text ?? null) as SQLInputValue) as { n: number } | undefined);
           if (byTs !== undefined) {
             map[String(was)] = byTs.n;
@@ -495,7 +566,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
             if (Array.isArray(list)) r.attachments = JSON.stringify(list.map((a) => (a !== null && typeof a === "object" && typeof a.path === "string" ? { ...a, path: moved(a.path, ctx.fromData, ctx.toData) } : a)));
           } catch {}
         }
-        insert(db, table, r);
+        insert(db, table, r, "", cache);
         const ranges = table === "entries" ? ctx.made.entries : ctx.made.letters;
         const end = ranges.at(-1);
         if (end !== undefined && end[0] === t.id && end[2] === to - 1) end[2] = to;
@@ -509,7 +580,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
           if (t === undefined) (r.about_thread = null), (r.about_n = null);
           else (r.about_n = n(t, r.about_n) ?? null), (r.about_thread = t.id);
         }
-        if (insert(db, "turns", r, " OR IGNORE").changes > 0) keep({ id: r.id, session_key: r.session_key });
+        if (insert(db, "turns", r, " OR IGNORE", cache).changes > 0) keep({ id: r.id, session_key: r.session_key });
         else ctx.counts.rows.turns = (ctx.counts.rows.turns ?? 0) + 1;
         touched.sessions.add(String(r.session_key));
         break;
@@ -517,9 +588,9 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
       case "cut_off_let_be": {
         // (the one of its session, as it was let be there: what was here of it before put back if this fails)
         if (typeof r.session !== "string" || typeof r.turn !== "string" || typeof r.at !== "number") break;
-        const was = db.prepare("SELECT * FROM cut_off_let_be WHERE session = ?").get(r.session) as Row | undefined;
+        const was = p("SELECT * FROM cut_off_let_be WHERE session = ?").get(r.session) as Row | undefined;
         if (was?.turn !== r.turn || was?.at !== r.at) {
-          db.prepare("INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) VALUES (?1, ?2, ?3)").run(r.session, r.turn, r.at);
+          p("INSERT OR REPLACE INTO cut_off_let_be (session, turn, at) VALUES (?1, ?2, ?3)").run(r.session, r.turn, r.at);
           if (was === undefined) (ctx.made.rows.cut_off_let_be ??= []).push({ session: r.session });
           else madeBefore(ctx, "cut_off_let_be", "session", was);
         }
@@ -528,10 +599,29 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         break;
       }
       case "runtime_sessions": {
-        if (typeof r.profile === "string" && ctx.profiles[r.profile] !== undefined) r.profile = ctx.profiles[r.profile];
-        if (insert(db, "runtime_sessions", r, " OR IGNORE").changes > 0) keep({ session_key: r.session_key, id: r.id });
+        let explicitClear = false;
+        if (typeof r.profile === "string") {
+          const srcRt = typeof r.runtime === "string" ? r.runtime : "";
+          const rebound = Array.isArray(ctx.consoleRebound) && ctx.consoleRebound.includes(r.profile);
+          if (rebound && srcRt !== "") {
+            const mapped = ctx.consoleRuntimeProfiles?.[srcRt];
+            if (mapped !== undefined) {
+              r.profile = mapped;
+            } else {
+              r.profile = null;
+              explicitClear = true;
+            }
+          } else if (ctx.profiles[r.profile] !== undefined) {
+            r.profile = ctx.profiles[r.profile];
+          }
+        }
+        if (insert(db, "runtime_sessions", r, " OR IGNORE", cache).changes > 0) keep({ session_key: r.session_key, id: r.id });
         else {
-          db.prepare("UPDATE runtime_sessions SET profile = COALESCE(?, profile) WHERE session_key = ? AND id = ?").run(r.profile as string | null, r.session_key as string, r.id as string);
+          if (explicitClear) {
+            p("UPDATE runtime_sessions SET profile = NULL WHERE session_key = ? AND id = ?").run(r.session_key as string, r.id as string);
+          } else {
+            p("UPDATE runtime_sessions SET profile = COALESCE(?, profile) WHERE session_key = ? AND id = ?").run(r.profile as string | null, r.session_key as string, r.id as string);
+          }
           ctx.counts.rows.runtime_sessions = (ctx.counts.rows.runtime_sessions ?? 0) + 1;
         }
         break;
@@ -544,10 +634,10 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (t === undefined) break;
         r.thread = t.id;
         r.n = n(t, r.n);
-        if (insert(db, table, r, " OR IGNORE").changes > 0) keep(table === "dismissed" ? { viewer: r.viewer, thread: r.thread, n: r.n } : { thread: r.thread, n: r.n });
+        if (insert(db, table, r, " OR IGNORE", cache).changes > 0) keep(table === "dismissed" ? { viewer: r.viewer, thread: r.thread, n: r.n } : { thread: r.thread, n: r.n });
         else {
-          if (table === "proposal_outcomes" && Number(r.info_synced ?? 0) === 1 && columnsOf(db, "proposal_outcomes").has("info_synced")) {
-            const existing = db.prepare("SELECT * FROM proposal_outcomes WHERE thread = ? AND n = ?").get(r.thread as number, r.n as number) as Row | undefined;
+          if (table === "proposal_outcomes" && Number(r.info_synced ?? 0) === 1 && columnsOf(db, "proposal_outcomes", cache).has("info_synced")) {
+            const existing = p("SELECT * FROM proposal_outcomes WHERE thread = ? AND n = ?").get(r.thread as number, r.n as number) as Row | undefined;
             if (
               existing !== undefined
               && Number(existing.info_synced ?? 0) === 0
@@ -564,7 +654,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
               const sameDecision = existingOpId !== null || incomingOpId !== null ? existingOpId === incomingOpId : true;
               if (sameDecision) {
                 madeBeforeKeys(ctx, "proposal_outcomes", ["thread", "n"], existing);
-                db.prepare("UPDATE proposal_outcomes SET info_synced = 1 WHERE thread = ? AND n = ? AND info_synced = 0").run(r.thread as number, r.n as number);
+                p("UPDATE proposal_outcomes SET info_synced = 1 WHERE thread = ? AND n = ? AND info_synced = 0").run(r.thread as number, r.n as number);
               }
             }
           }
@@ -577,7 +667,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (t === undefined) break;
         r.thread = t.id;
         r.n = n(t, r.n);
-        if (insert(db, "deferred_files", r, " OR IGNORE").changes > 0) keep({ thread: r.thread, n: r.n, file_id: r.file_id });
+        if (insert(db, "deferred_files", r, " OR IGNORE", cache).changes > 0) keep({ thread: r.thread, n: r.n, file_id: r.file_id });
         else ctx.counts.rows.deferred_files = (ctx.counts.rows.deferred_files ?? 0) + 1;
         break;
       }
@@ -586,11 +676,36 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (t === undefined) break;
         r.thread = t.id;
         r.n = n(t, r.n);
-        if (insert(db, "reads", r, " OR IGNORE").changes > 0) keep({ viewer: r.viewer, thread: r.thread });
+        if (insert(db, "reads", r, " OR IGNORE", cache).changes > 0) keep({ viewer: r.viewer, thread: r.thread });
         else {
           told({ type: "read", viewer: r.viewer, thread: r.thread, n: r.n });
-          db.prepare("UPDATE reads SET n = MAX(n, ?) WHERE viewer = ? AND thread = ?").run(r.n as number, r.viewer as string, r.thread as number);
+          p("UPDATE reads SET n = MAX(n, ?) WHERE viewer = ? AND thread = ?").run(r.n as number, r.viewer as string, r.thread as number);
           ctx.counts.rows.reads = (ctx.counts.rows.reads ?? 0) + 1;
+        }
+        break;
+      }
+      case "thread_mentions": {
+        const t = thread(r.thread);
+        if (t === undefined || typeof r.viewer !== "string") break;
+        const email = r.viewer.toLowerCase();
+        r.viewer = email;
+        r.thread = t.id;
+        r.n = n(t, r.n);
+        const rn = r.n as number;
+        const was = p("SELECT * FROM thread_mentions WHERE viewer = ? AND thread = ?").get(email, t.id) as Row | undefined;
+        if (was === undefined) {
+          if (insert(db, "thread_mentions", r, " OR IGNORE", cache).changes > 0) {
+            (ctx.made.rows.thread_mentions ??= []).push({ viewer: email, thread: t.id });
+            ctx.counts.rows.thread_mentions = (ctx.counts.rows.thread_mentions ?? 0) + 1;
+            told({ type: "mentioned", viewer: email, thread: t.id, n: rn });
+          }
+        } else {
+          if (Number(was.n) < rn) {
+            madeBeforeKeys(ctx, "thread_mentions", ["viewer", "thread"], { ...was });
+            p("UPDATE thread_mentions SET n = ?, at = ? WHERE viewer = ? AND thread = ?").run(rn, r.at as number, email, t.id);
+            told({ type: "mentioned", viewer: email, thread: t.id, n: rn });
+          }
+          ctx.counts.rows.thread_mentions = (ctx.counts.rows.thread_mentions ?? 0) + 1;
         }
         break;
       }
@@ -601,12 +716,12 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         const t = thread(r.thread);
         if (t === undefined) break;
         r.thread = t.id;
-        if (insert(db, table, r, " OR IGNORE").changes > 0) keep({ viewer: r.viewer, thread: r.thread });
+        if (insert(db, table, r, " OR IGNORE", cache).changes > 0) keep({ viewer: r.viewer, thread: r.thread });
         else ctx.counts.rows[table] = (ctx.counts.rows[table] ?? 0) + 1;
         break;
       }
       case "pins":
-        if (insert(db, "pins", r, " OR IGNORE").changes > 0) keep({ viewer: r.viewer, session: r.session });
+        if (insert(db, "pins", r, " OR IGNORE", cache).changes > 0) keep({ viewer: r.viewer, session: r.session });
         else ctx.counts.rows.pins = (ctx.counts.rows.pins ?? 0) + 1;
         break;
       case "opened_chats": {
@@ -617,7 +732,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         const ours = (station: unknown) => ctx.here !== undefined && station === ctx.here;
         // (a row here as it was before this put it so, put back if it fails: dropImport)
         const before = (sql: string, ...args: SQLInputValue[]) => {
-          const was = db.prepare(`SELECT * FROM opened_chats WHERE ${sql}`).get(...args) as Row | undefined;
+          const was = p(`SELECT * FROM opened_chats WHERE ${sql}`).get(...args) as Row | undefined;
           if (was !== undefined) madeBeforeKeys(ctx, "opened_chats", ["child_station", "child"], was);
           return was;
         };
@@ -627,21 +742,21 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
             // (come to its opener's station: the row its opener kept of it, on the station it left, is this one now)
             r.parent_station = "";
             if (before("child_station = ? AND child = ? AND parent_station = '' AND parent = ?", ctx.from, r.child as string, r.parent as string) !== undefined) {
-              db.prepare("DELETE FROM opened_chats WHERE child_station = ? AND child = ?").run(ctx.from, r.child as string);
+              p("DELETE FROM opened_chats WHERE child_station = ? AND child = ?").run(ctx.from, r.child as string);
             }
           }
         } else if (r.parent_station === "" && coming(r.parent)) {
           if (ours(r.child_station)) {
             // (opened on this station: its own row here names the station its opener was on, this one now)
             if (before("child_station = '' AND child = ? AND parent = ? AND parent_station <> ''", r.child as string, r.parent as string) !== undefined) {
-              db.prepare("UPDATE opened_chats SET parent_station = '' WHERE child_station = '' AND child = ?").run(r.child as string);
+              p("UPDATE opened_chats SET parent_station = '' WHERE child_station = '' AND child = ?").run(r.child as string);
             }
             ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
             break;
           }
           if (r.child_station === "") r.child_station = ctx.from;
         } else if (r.parent_station === "") r.parent_station = ctx.from;
-        if (insert(db, "opened_chats", r, " OR IGNORE").changes > 0) keep({ child_station: r.child_station, child: r.child });
+        if (insert(db, "opened_chats", r, " OR IGNORE", cache).changes > 0) keep({ child_station: r.child_station, child: r.child });
         else ctx.counts.rows.opened_chats = (ctx.counts.rows.opened_chats ?? 0) + 1;
         break;
       }
@@ -651,7 +766,7 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         r.thread = t.id;
         r.n = n(t, r.n);
         r.delivered_at = null;
-        if (insert(db, "deliveries", r, " OR IGNORE").changes > 0) keep({ thread: r.thread, n: r.n, session: r.session });
+        if (insert(db, "deliveries", r, " OR IGNORE", cache).changes > 0) keep({ thread: r.thread, n: r.n, session: r.session });
         else ctx.counts.rows.deliveries = (ctx.counts.rows.deliveries ?? 0) + 1;
         touched.sessions.add(String(r.session));
         break;
@@ -661,22 +776,22 @@ export function importRows(db: DatabaseSync, ctx: ImportCtx, table: ChatTable, r
         if (r.thread !== null && r.thread !== undefined) r.thread = thread(r.thread)?.id ?? null;
         if (typeof r.profile === "string" && ctx.profiles[r.profile] !== undefined) r.profile = ctx.profiles[r.profile];
         // (only what this put in is taken out as it fails: a call here already, of a chat handed back, stays)
-        if (putUsage(db, r)) (ctx.made.rows.usage ??= []).push({ id: r.id });
+        if (putUsage(db, r, cache)) (ctx.made.rows.usage ??= []).push({ id: r.id });
         ctx.counts.rows.usage = (ctx.counts.rows.usage ?? 0) + 1;
         break;
       }
       case "usage_files": {
         r.path = moved(r.path, ctx.fromData, ctx.toData);
-        const was = putUsageFile(db, r);
+        const was = putUsageFile(db, r, cache);
         if (was === null) (ctx.made.rows.usage_files ??= []).push({ path: r.path });
         else if (was !== false) madeBefore(ctx, "usage_files", "path", was);
         ctx.counts.rows.usage_files = (ctx.counts.rows.usage_files ?? 0) + 1;
         break;
       }
       case "session_usage": {
-        const was = db.prepare("SELECT * FROM session_usage WHERE session = ?").get(r.session as string) as Row | undefined;
+        const was = p("SELECT * FROM session_usage WHERE session = ?").get(r.session as string) as Row | undefined;
         if (typeof r.session === "string" && typeof r.usage === "string" && was?.usage !== r.usage) {
-          db.prepare("INSERT INTO session_usage (session, usage) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET usage = excluded.usage").run(r.session, r.usage);
+          p("INSERT INTO session_usage (session, usage) VALUES (?1, ?2) ON CONFLICT (session) DO UPDATE SET usage = excluded.usage").run(r.session, r.usage);
           if (was === undefined) (ctx.made.rows.session_usage ??= []).push({ session: r.session });
           else madeBefore(ctx, "session_usage", "session", was);
         }
@@ -704,29 +819,29 @@ function madeBeforeKeys(ctx: ImportCtx, table: string, keys: readonly string[], 
 /// only, so that the marks of how this station counts it are its own defaults and its triggers count it (one that
 /// rewrites a plain insert into its own, as usage-compact.ts `usage_compact_legacy_insert` does, says no change of the
 /// statement's: so it is looked for after).
-export function putUsage(db: DatabaseSync, r: Row): boolean {
+export function putUsage(db: DatabaseSync, r: Row, cache: HandoverCache = cacheFor(db)): boolean {
   if (typeof r.id !== "string" || typeof r.session !== "string" || typeof r.at !== "number" || typeof r.runtime !== "string") return false;
-  if (db.prepare("SELECT 1 FROM usage WHERE id = ?").get(r.id) !== undefined) return false;
-  const have = columnsOf(db, "usage");
+  if (prep(db, cache, "SELECT 1 FROM usage WHERE id = ?").get(r.id) !== undefined) return false;
+  const have = columnsOf(db, "usage", cache);
   const cols = USAGE_COLUMNS.filter((c) => have.has(c) && r[c] !== undefined);
-  db.prepare(`INSERT INTO usage (${cols.join(", ")}) SELECT ${cols.map(() => "?").join(", ")} WHERE NOT EXISTS (SELECT 1 FROM usage WHERE id = ?)`)
+  prep(db, cache, `INSERT INTO usage (${cols.join(", ")}) SELECT ${cols.map(() => "?").join(", ")} WHERE NOT EXISTS (SELECT 1 FROM usage WHERE id = ?)`)
     .run(...cols.map((c) => r[c] as SQLInputValue), r.id);
-  return db.prepare("SELECT 1 FROM usage WHERE id = ?").get(r.id) !== undefined;
+  return prep(db, cache, "SELECT 1 FROM usage WHERE id = ?").get(r.id) !== undefined;
 }
 
 /// How far a transcript was read (`usage_files`), put in: never back from further than it was read here. Null: put in
 /// anew; false: here already as far or further; else the row as it was before.
-export function putUsageFile(db: DatabaseSync, r: Row): Row | null | false {
+export function putUsageFile(db: DatabaseSync, r: Row, cache: HandoverCache = cacheFor(db)): Row | null | false {
   if (typeof r.path !== "string" || typeof r.offset !== "number") return false;
-  const was = db.prepare("SELECT * FROM usage_files WHERE path = ?").get(r.path) as Row | undefined;
+  const was = prep(db, cache, "SELECT * FROM usage_files WHERE path = ?").get(r.path) as Row | undefined;
   if (was !== undefined && Number(was.offset) >= r.offset) return false;
   if (was === undefined) {
-    insert(db, "usage_files", r);
+    insert(db, "usage_files", r, "", cache);
     return null;
   }
-  const have = columnsOf(db, "usage_files");
+  const have = columnsOf(db, "usage_files", cache);
   const cols = Object.keys(r).filter((c) => have.has(c) && c !== "path");
-  db.prepare(`UPDATE usage_files SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE path = ?`).run(...cols.map((c) => r[c] as SQLInputValue), r.path);
+  prep(db, cache, `UPDATE usage_files SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE path = ?`).run(...cols.map((c) => r[c] as SQLInputValue), r.path);
   return was;
 }
 
@@ -760,7 +875,7 @@ export function dropImport(db: DatabaseSync, ctx: ImportCtx): string[] {
             && curTags === (meta.lastTags ?? null);
           if (untouchedLocally) {
             run(
-              "UPDATE threads SET project = ?, project_locked = ?, tags = ? WHERE id = ?",
+              "UPDATE threads SET project_rev = project_rev + 1, project = ?, project_locked = ?, tags = ? WHERE id = ?",
               (row.project ?? null) as SQLInputValue,
               Number(row.project_locked ?? 0),
               (row.tags ?? null) as SQLInputValue,
@@ -851,18 +966,20 @@ export function hasUsage(db: DatabaseSync, session: string): boolean {
 /// directories). Its usage as kept there is the caller's (replica/handover.ts `#takeUsage`).
 export function importHandedUsage(db: DatabaseSync, a: { session: string; threads: Record<string, number | null>; profiles: Record<string, string>; fromData: string; toData: string; usage: Row[]; files: Row[] }): HandedImport {
   const out: HandedImport = { added: 0, files: 0 };
+  if (a.usage.length === 0 && a.files.length === 0) return out;
+  const cache = cacheFor(db);
   const run = () => {
     for (const r0 of a.usage) {
       if (r0?.session !== a.session) continue;
       const r: Row = { ...r0 };
       if (r.thread !== null && r.thread !== undefined) r.thread = a.threads[String(r.thread)] ?? null;
       if (typeof r.profile === "string" && a.profiles[r.profile] !== undefined) r.profile = a.profiles[r.profile];
-      if (putUsage(db, r)) out.added++;
+      if (putUsage(db, r, cache)) out.added++;
     }
     for (const f0 of a.files) {
       if (f0?.session !== a.session) continue;
       const f: Row = { ...f0, path: moved(f0.path, a.fromData, a.toData) };
-      if (putUsageFile(db, f) !== false) out.files++;
+      if (putUsageFile(db, f, cache) !== false) out.files++;
     }
   };
   if (db.isTransaction) {

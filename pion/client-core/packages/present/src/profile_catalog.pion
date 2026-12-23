@@ -1,0 +1,150 @@
+// One overview and one language. IDs keep their spelling and order, even when model_key would merge them.
+import "base_codec"
+import "i18n"
+
+struct ProfileCatalogs {
+  entries : Map[String, ProfileCatalog]
+  makers : Map[String, base_codec::Json]
+  names : Map[String, base_codec::Json]
+}
+
+struct ProfileCatalog {
+  allowlist : Bool
+  enabled : Array[String]
+  disabled : Array[String]
+  makers : base_codec::Json
+  names : base_codec::Json
+  index : Map[String, Int]
+  series : base_codec::Json
+  text : base_codec::Json
+  available : base_codec::Json
+  disabled_models : base_codec::Json
+}
+
+fn pp_same_ids(a : Array[String], b : Array[String]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn pp_maker(id : String, lang : String, catalogs : Option[ProfileCatalogs]) -> base_codec::Json {
+  match catalogs {
+    Some(cache) => match cache.makers.get(id) { Some(m) => return m; None => () }
+    None => ()
+  }
+  let m = model_maker_said(Some(id), base_codec::Json::Null, lang)
+  match catalogs { Some(cache) => cache.makers.set(id, m); None => () }
+  m
+}
+
+fn pp_model_name(id : String, lang : String, catalogs : Option[ProfileCatalogs]) -> base_codec::Json {
+  match catalogs {
+    Some(cache) => match cache.names.get(id) { Some(n) => return n; None => () }
+    None => ()
+  }
+  let n = base_codec::json_str(model_name(id, lang))
+  match catalogs { Some(cache) => cache.names.set(id, n); None => () }
+  n
+}
+
+fn pp_put_catalog(entry : ProfileCatalog, selected : String, lang : String, catalogs : Option[ProfileCatalogs], put : (String, base_codec::Json) -> Unit) -> Unit {
+  // A profile can name a model outside its catalog. Only that profile gets the extra name.
+  let names = if selected != "" && !entry.index.contains(selected) {
+    cj_with(entry.names, selected, pp_model_name(selected, lang, catalogs))
+  } else { entry.names }
+  put("makers", entry.makers)
+  put("names", names)
+  put("series", entry.series)
+  put("modelsText", entry.text)
+  put("available", entry.available)
+  put("disabledModels", entry.disabled_models)
+}
+
+fn pp_models(o : base_codec::Json, lang : String, allowlist : Bool, key_of : (String) -> String, catalogs : Option[ProfileCatalogs], put : (String, base_codec::Json) -> Unit) -> Unit {
+  // The shared cache keys only on IDs. Two profiles with the same IDs
+  // can report different names or manufacturers.
+  let qoder = qoder_profile_edition(o).is_some()
+  let kimi = kimi_code_profile(o)
+  let catalogs = if qoder || kimi { None } else { catalogs }
+  let display_name = fn(id : String) -> base_codec::Json {
+    if qoder && qoder_model_title(o, id) is Some(name) { return base_codec::json_str(name) }
+    pp_model_name(id, lang, catalogs)
+  }
+  let enabled = pp_strs(cj_at(o, "models"))
+  let disabled = pp_strs(cj_at(o, "disabledModels"))
+  // The index can collide (including separators in IDs). Check both lists before sharing.
+  let key = match catalogs {
+    Some(_) => (if allowlist { "a" } else { "d" }) + enabled.join("\u{0}") + "\u{1}" + disabled.join("\u{0}")
+    None => ""
+  }
+  let selected = cj_string(o, "model").unwrap_or("")
+  match catalogs {
+    Some(cache) =>
+    match cache.entries.get(key) {
+      Some(entry) if entry.allowlist == allowlist && pp_same_ids(entry.enabled, enabled) && pp_same_ids(entry.disabled, disabled) => {
+        pp_put_catalog(entry, selected, lang, catalogs, put)
+        return
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let all : Array[String] = []
+  for i in 0..<enabled.length() {
+    seen.set(key_of(enabled[i]), true)
+    all.push(enabled[i])
+  }
+  for i in 0..<disabled.length() {
+    let k = key_of(disabled[i])
+    if disabled[i] == "" || seen.contains(k) {
+      continue
+    }
+    seen.set(k, true)
+    all.push(disabled[i])
+  }
+  let makers_index : Map[String, Int] = Map::new()
+  let makers : Array[(String, base_codec::Json)] = []
+  for i in 0..<all.length() {
+    let id = all[i]
+    pp_index_set(makers, makers_index, id, pp_maker(if kimi && kimi_code_model(id) { "kimi" } else { id }, lang, catalogs))
+  }
+  let models_text = if allowlist {
+    i18n::tr(lang, "core-views.present.profile.models_allowlist", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
+  } else if all.length() == 0 {
+    i18n::tr(lang, "core-views.present.profile.no_models")
+  } else if enabled.length() == all.length() {
+    i18n::tr(lang, "core-views.present.profile.models", args=[("n", all.length().to_string())])
+  } else {
+    i18n::tr(lang, "core-views.present.profile.models_enabled", args=[("enabled", enabled.length().to_string()), ("total", all.length().to_string())])
+  }
+  let by_series = present_series(sorted_set_all(all), lang)
+  let index : Map[String, Int] = Map::new()
+  let names : Array[(String, base_codec::Json)] = []
+  for id in all {
+    if id != "" && !index.contains(id) {
+      index.set(id, names.length())
+      names.push((id, display_name(id)))
+    }
+  }
+  match catalogs {
+    None => {
+      if selected != "" && !index.contains(selected) {
+        names.push((selected, display_name(selected)))
+      }
+      put("makers", base_codec::json_obj(makers))
+      put("names", base_codec::json_obj(names))
+      put("series", by_series)
+      put("modelsText", base_codec::json_str(models_text))
+      put("available", ch_str_arr(all))
+      put("disabledModels", ch_str_arr(disabled))
+    }
+    Some(cache) => {
+      let entry = ProfileCatalog::{ allowlist, enabled, disabled, makers: base_codec::json_obj(makers), names: base_codec::json_obj(names), index, series: by_series, text: base_codec::json_str(models_text), available: ch_str_arr(all), disabled_models: ch_str_arr(disabled) }
+      cache.entries.set(key, entry)
+      pp_put_catalog(entry, selected, lang, catalogs, put)
+    }
+  }
+}

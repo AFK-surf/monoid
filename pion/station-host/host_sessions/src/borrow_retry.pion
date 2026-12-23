@@ -1,0 +1,276 @@
+import "base_codec"
+import "sql_db"
+
+// Only the sessions actor for a data directory advances its retries. Snapshot the
+// queues before consulting SQLite or launching anything that may enqueue again.
+let BORROW_RETRIES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let BORROW_STARTS : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let BORROW_AUTO_RESUMES : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let BORROW_TRIED : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+let BORROW_DELAYS : ImmArray[Int64] = [15L, 30L, 60L]
+
+struct BorrowRetry {
+  key : String
+  host : String
+  cache : String
+  turn : String
+  tid : Int64
+  due_mono_ms : Int64
+}
+
+let BORROW_REDELIVER : Mutex[Map[String, BorrowRetry]] = Mutex::new(Map::new())
+let BORROW_AUTO_RESUME_QUEUE : Mutex[Map[String, BorrowRetry]] = Mutex::new(Map::new())
+
+fn borrow_cancel_wait(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  BORROW_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+}
+
+fn borrow_drop_resume(sk : String) -> Unit {
+  BORROW_TRIED.with_lock(fn(m : Map[String, Array[String]]) -> Unit { let _ = m.remove(sk) })
+  BORROW_AUTO_RESUMES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+}
+
+// A background turn can finish while an unrelated message still awaits redelivery.
+fn borrow_turn_finished(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  borrow_cancel_wait(owner, key)
+  if !BORROW_REDELIVER.with_lock(fn(m) { m.contains(sk) }) {
+    BORROW_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+  }
+  if !BORROW_AUTO_RESUME_QUEUE.with_lock(fn(m) { m.contains(sk) }) { borrow_drop_resume(sk) }
+}
+
+// A discarded timer must not leave its message held. Explicit stops and
+// retry cancellations use borrow_forget directly to keep the user's hold.
+fn borrow_abandon(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  if BORROW_REDELIVER.with_lock(fn(m) { m.contains(sk) }) {
+    clear_failed_input(owner, key)
+    owner.inbox_changed = true
+  }
+  borrow_forget(owner, key)
+}
+
+// A move rolled back or arrived here. The move handler drains the inbox next.
+// Keep the original retry budget and any independent restart.
+fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  let cache = BORROW_REDELIVER.with_lock(fn(m : Map[String, BorrowRetry]) -> Option[String] {
+    let item = match m.get(sk) { Some(i) => i; None => return None }
+    let _ = m.remove(sk)
+    Some(item.cache)
+  })
+  if cache is Some(k) {
+    borrow_clear_error(owner, k)
+    clear_failed_input(owner, key)
+  }
+}
+
+fn borrow_forget(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  borrow_cancel_wait(owner, key)
+  borrow_drop_resume(sk)
+  BORROW_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+  for q in [BORROW_REDELIVER, BORROW_AUTO_RESUME_QUEUE] {
+    q.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { let _ = m.remove(sk) })
+  }
+}
+
+fn borrow_next(owner : TurnOwner, key : String, counts : Mutex[Map[String, Int]]) -> Int64 {
+  let n = net_count_of(counts, owner, key)
+  if n >= BORROW_DELAYS.length() { borrow_forget(owner, key); return 0L }
+  let sk = carry_slot_key(owner.data, key)
+  counts.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, n + 1) })
+  BORROW_DELAYS[n]
+}
+
+fn borrow_resume_tried(owner : TurnOwner, key : String, profile : String) -> Array[String] {
+  let sk = carry_slot_key(owner.data, key)
+  let out : Array[String] = []
+  BORROW_TRIED.with_lock(fn(m : Map[String, Array[String]]) -> Unit {
+    let tried = m.get(sk).unwrap_or([])
+    if !has_name(tried, profile) { tried.push(profile) }
+    m.set(sk, tried)
+    for id in tried { out.push(id) }
+  })
+  out
+}
+
+fn borrow_session(db : sql_db::Db, key : String) -> Option[Map[String, base_codec::Json]] {
+  match db.first("SELECT profile,ws FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) {
+    Ok(row) => row
+    _ => None
+  }
+}
+
+fn borrow_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(String, String)] {
+  let row = match borrow_session(db, key) { Some(r) => r; None => return None }
+  let id = text_column(row, "profile")
+  match profile_from_config(w, owner.data, id) {
+    Some(p) if !(prop(p, "enabled") is Bool(false)) && borrows_login(p) && borrowed_host_of(p) != "" => Some((borrowed_host_of(p), lend_key(id, text_column(row, "ws"))))
+    _ => None
+  }
+}
+
+fn borrow_clear_error(owner : TurnOwner, k : String) -> Unit {
+  if owner.borrow.lent.get(k) is Some(Err(err)) && is_transient_borrow_not_lent_error(err) {
+    let _ = owner.borrow.lent.remove(k)
+    let _ = owner.borrow.lent_expiry.remove(k)
+    let _ = owner.borrow.lent_at.remove(k)
+  }
+}
+
+fn borrow_schedule_auto_resume(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64, now : Int64) -> Bool {
+  let (host, cache) = match borrow_target(w, db, owner, key) { Some(target) => target; None => return false }
+  let secs = borrow_next(owner, key, BORROW_AUTO_RESUMES)
+  if secs == 0L { return false }
+  let sk = carry_slot_key(owner.data, key)
+  let item = BorrowRetry::{ key, host, cache, turn, tid, due_mono_ms: now + secs * 1000L }
+  BORROW_AUTO_RESUME_QUEUE.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
+  true
+}
+
+fn borrow_open_failed(
+  w : Option[World], engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String,
+  turn : String, pending : Option[PendingInput], err : String, at : Int64, now : Int64,
+) -> Bool {
+  if !is_transient_borrow_not_lent_error(err) { return false }
+  let (host, cache) = match borrow_target(w, db, owner, key) { Some(target) => target; None => { borrow_forget(owner, key); return false } }
+  let secs = borrow_next(owner, key, if pending.is_some() { BORROW_STARTS } else { BORROW_RETRIES })
+  if secs == 0L { return false }
+  net_tell(w, db, owner, key, turn, at)
+  engine.app.gen().counters.now = at.to_double()
+  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, "station.wait.network")), base_codec::json_bool(false)])
+  if engine.end_turn(turn, "failed", base_codec::json_str("borrow_not_lent: " + err), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) {
+    borrow_forget(owner, key)
+    return false
+  }
+  owner.release_slot(key)
+  owner.borrow.sync_local_active(owner)
+  let due = now + secs * 1000L
+  match pending {
+    Some(p) => {
+      fail_input(owner, key, p.newest)
+      let sk = carry_slot_key(owner.data, key)
+      let item = BorrowRetry::{ key, host, cache, turn, tid: 0L, due_mono_ms: due }
+      BORROW_REDELIVER.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, item) })
+    }
+    None => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+  }
+  true
+}
+
+fn borrow_items(owner : TurnOwner, queue : Mutex[Map[String, BorrowRetry]]) -> Array[BorrowRetry] {
+  let prefix = canonical_db_path(owner.data) + "\u{0}"
+  let items : Array[BorrowRetry] = []
+  queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit {
+    for sk in m.keys() { if sk.starts_with(prefix) { items.push(m[sk]) } }
+  })
+  items
+}
+
+fn borrow_retry_delay_ms(owner : TurnOwner, now : Int64) -> Int64 {
+  let mut best = -1L
+  for queue in [BORROW_REDELIVER, BORROW_AUTO_RESUME_QUEUE] {
+    for item in borrow_items(owner, queue) {
+      if owner.rooms.held(item.key) || moving_here(owner, item.key) { continue }
+      let left = item.due_mono_ms - now
+      if left <= 0L { return 0L }
+      if best < 0L || left < best { best = left }
+    }
+  }
+  best
+}
+
+fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Mutex[Map[String, BorrowRetry]], now : Int64) -> Array[BorrowRetry] {
+  let due : Array[BorrowRetry] = []
+  for item in borrow_items(owner, queue) {
+    let key = item.key
+    if item.due_mono_ms > now || owner.rooms.held(key) || moving_here(owner, key) { continue }
+    let sk = carry_slot_key(owner.data, key)
+    // Check ownership before removing the entry so a temporary handover
+    // can still release the held message if it rolls back.
+    let row = match borrow_session(db, key) {
+      Some(r) => r
+      None => { borrow_abandon(owner, key); continue }
+    }
+    queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { let _ = m.remove(sk) })
+    if item.tid > 0L && (owner.active.contains(key) || has_suspended_turn(owner, key)) {
+      borrow_drop_resume(sk)
+      continue
+    }
+    borrow_clear_error(owner, item.cache)
+    let current = lend_key(text_column(row, "profile"), text_column(row, "ws"))
+    if current != item.cache { borrow_clear_error(owner, current) }
+    due.push(item)
+  }
+  due
+}
+
+fn borrow_redeliver_due(w : Option[World], db : sql_db::Db, owner : TurnOwner, now : Int64) -> Array[String] {
+  let keys : Array[String] = []
+  for item in borrow_due(w, db, owner, BORROW_REDELIVER, now) {
+    clear_failed_input(owner, item.key)
+    keys.push(item.key)
+  }
+  keys
+}
+
+fn borrow_host_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, host : String, now : Int64) -> Unit {
+  if host == "" { return }
+  let stale : Array[String] = []
+  for k in owner.borrow.lent.keys() {
+    if owner.borrow.lent[k] is Err(_) && borrowed_host_in_config(owner.data, k.split("\n")[0]) == host { stale.push(k) }
+  }
+  for k in stale { borrow_clear_error(owner, k) }
+  let mut due = now
+  for queue in [BORROW_AUTO_RESUME_QUEUE, BORROW_REDELIVER] {
+    for item in borrow_items(owner, queue) {
+      if item.host != host || item.due_mono_ms <= due { continue }
+      if borrow_target(w, db, owner, item.key) is Some((h, _)) && h == host {
+        let sk = carry_slot_key(owner.data, item.key)
+        queue.with_lock(fn(m : Map[String, BorrowRetry]) -> Unit { m.set(sk, BorrowRetry::{ ..item, due_mono_ms: due }) })
+        due += 500L
+      }
+    }
+  }
+  for key in owner.waiting.keys() {
+    let timer = owner.waiting[key]
+    if timer.due_mono_ms <= due { continue }
+    match db.first("SELECT detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) if text_column(r, "detail").starts_with("borrow_not_lent:") => {
+        if borrow_target(w, db, owner, key) is Some((h, _)) && h == host {
+          owner.waiting.set(key, WaitingTimer::{ ..timer, due_mono_ms: due })
+          due += 500L
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+fn borrow_retry_wait_ready(owner : TurnOwner, row : Map[String, base_codec::Json], ended : Int64) -> Unit {
+  // A wake can re-enter after its async loan. Consume that fresh answer, even on failure.
+  let cache = lend_key(text_column(row, "profile"), text_column(row, "ws"))
+  if owner.borrow.lent_at.get(cache).unwrap_or(0L) <= ended { borrow_clear_error(owner, cache) }
+}
+
+// The persisted wait duration identifies the attempt even after a handover.
+fn borrow_wait_taken(owner : TurnOwner, key : String) -> Unit {
+  let secs = owner.waiting[key].seconds
+  let sk = carry_slot_key(owner.data, key)
+  for i in 0..<BORROW_DELAYS.length() {
+    if secs == BORROW_DELAYS[i] {
+      BORROW_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(sk, i + 1) })
+      return
+    }
+  }
+}
+
+// Starting a retry consumes the timer but preserves its budget until the outcome is known.
+fn disarm_waiting(owner : TurnOwner, key : String) -> Unit {
+  owner.unclaim(key)
+  let _ = owner.waiting.remove(key)
+  let _ = owner.failover.allowance_reset_turns.remove(key)
+}

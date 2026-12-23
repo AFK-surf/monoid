@@ -1,4 +1,4 @@
-// Native parity test for `apps/mbui/src/core/core_js_test.mbt`:
+// Native parity test for `core/core_js_test.mbt`:
 // when no core engine is attached via `pion_mbc_use`, `start()` returns false and `fatal()` stays None.
 
 test "no engine given by the host: start says so" {
@@ -15,5 +15,24 @@ test "natively a service's sign-in page goes through the system's browser sessio
   // (the web's is apart: its `signIn` is the account's own page alone, wasm.pion `ffi_has_service_auth`)
   if has_service_session() != has_browser_session() {
     panic("a native host's service session differs from its browser session")
+  }
+}
+
+test "clamp_screen_ack_wait_us rounds half-up and preserves full u32 range without 32-bit signed truncation" {
+  if clamp_screen_ack_wait_us(-5.0) != 0L {
+    panic("negative waitUs must clamp to 0")
+  }
+  if clamp_screen_ack_wait_us(12.6) != 13L {
+    panic("12.6 must round to 13, matching screen_frames.pion")
+  }
+  if clamp_screen_ack_wait_us(12.4) != 12L {
+    panic("12.4 must round to 12")
+  }
+  // Above signed 32-bit i32::MAX (2_147_483_647): must not overflow/wrap negative.
+  if clamp_screen_ack_wait_us(3000000000.0) != 3000000000L {
+    panic("3_000_000_000 must stay 3_000_000_000 without i32 truncation")
+  }
+  if clamp_screen_ack_wait_us(5000000000.0) != 4294967295L {
+    panic("values above u32::MAX must clamp to 4294967295")
   }
 }

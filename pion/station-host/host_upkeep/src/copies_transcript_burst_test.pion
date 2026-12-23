@@ -1,0 +1,307 @@
+import "station_sys"
+// A burst of transcript changes while a head is large (copies.ts `#gatherTranscripts`, `#transcriptBurstLeft`): the
+// next transcript pass waits what is left of TRANSCRIPT_BURST_MIN_MS since the last whole transcript pass, where a small
+// head, the first change after a quiet, a deletion, a whole sweep wanted and the clock gone back go as before. Node holds
+// the same in station/test/replica-transcript-burst.test.ts.
+
+import "base_codec"
+
+// The export's answers to come, in order (`true`: more; `false`: whole; none left: whole), and whether the next fails.
+struct TbExport {
+  more : Array[Bool]
+  mut at : Int
+  mut fail : Bool
+}
+
+// A pass as the copies' thread asks it as `gather_at` comes; what it was told kept.
+fn tb_pass(c : Copies, now : Int64, ex : TbExport, told : Array[(Int64, base_codec::Json)]) -> Unit {
+  let _ = c.pass_export_with(fn() -> Int64 { now }, fn(ask) {
+    told.push((now, jget(ask, "told")))
+    if ex.fail {
+      ex.fail = false
+      return Err("database is locked")
+    }
+    let more = if ex.at < ex.more.length() { ex.more[ex.at] } else { false }
+    ex.at = ex.at + 1
+    Ok(base_codec::json_obj([("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(more))]))
+  }, fn(_) { () })
+}
+
+fn tb_tells_transcripts(t : base_codec::Json) -> Bool {
+  jtrue(t, "transcripts") || json_strings(jget(t, "transcriptSessions")).length() > 0
+}
+
+// The times of the passes told the transcripts.
+fn tb_transcript_passes(told : Array[(Int64, base_codec::Json)]) -> Array[Int64] {
+  let at : Array[Int64] = []
+  for x in told {
+    let (now, t) = x
+    if tb_tells_transcripts(t) { at.push(now) }
+  }
+  at
+}
+
+fn tb_session(key : String) -> String {
+  "[{\"type\":\"session\",\"key\":\"" + key + "\"}]"
+}
+
+// What the copies' thread does at `now` (copies.pion's loop): the transcript gathering come, then a pass as
+// `gather_at` comes.
+fn tb_tick(c : Copies, now : Int64, ex : TbExport, told : Array[(Int64, base_codec::Json)]) -> Unit {
+  if c.transcripts_at >= 0L && c.transcripts_at <= now { c.transcripts_come(now) }
+  if c.gather_at >= 0L && c.gather_at <= now { tb_pass(c, now, ex, told) }
+}
+
+// A session's transcript changed each second for `seconds` seconds from `from`, the thread ticking each second.
+fn tb_every_second(c : Copies, from : Int64, seconds : Int, ex : TbExport, told : Array[(Int64, base_codec::Json)]) -> Unit {
+  for i in 0..=seconds {
+    let now = from + i.to_int64() * 1000L
+    tb_tick(c, now, ex, told)
+    if i < seconds { c.told(tb_session("chat:a"), now) }
+  }
+}
+
+fn tb_copies(tag : String, files : Int) -> (Copies, String, String) {
+  let (parent, base) = rw3_tmp("w27-tburst-" + tag)
+  let c = rw20_copies(base)
+  c.heads.set("ws1", cb_head(files))
+  (c, parent, base)
+}
+
+test "W27 copies: the transcript burst's wait is what S3 takes at most" {
+  debug_assert(TRANSCRIPT_BURST_MIN_MS == S3_LEVEL_MIN_MS && TRANSCRIPT_BURST_MIN_MS == 60000L, "TRANSCRIPT_BURST_MIN_MS")
+  debug_assert(TRANSCRIPT_GATHER_MS == 30000L, "TRANSCRIPT_GATHER_MS")
+}
+
+test "W27 copies: a large head, a transcript change a second for 300 s, is told a transcript pass a minute" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("large", 300)
+  let ex = TbExport::{ more: [], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  tb_every_second(c, 0L, 300, ex, told)
+  debug_assert(tb_transcript_passes(told) == [30000L, 90000L, 150000L, 210000L, 270000L], "a transcript pass each TRANSCRIPT_BURST_MIN_MS")
+  debug_assert(c.last_transcript_pass_at == 270000L && !c.transcript_passing, "the last one's end kept")
+  // The first a whole sweep, the rest the session changed alone.
+  for x in told {
+    let (at, t) = x
+    if at == 30000L { debug_assert(jtrue(t, "transcripts"), "the run's first: whole") }
+  }
+  for x in told {
+    let (at, t) = x
+    if at > 30000L && tb_tells_transcripts(t) {
+      debug_assert(!jtrue(t, "transcripts") && json_strings(jget(t, "transcriptSessions")) == ["chat:a"], "the session alone")
+    }
+  }
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a small head, a transcript change a second, is told a transcript pass each 30 s as before" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("small", 2)
+  let ex = TbExport::{ more: [], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  tb_every_second(c, 0L, 300, ex, told)
+  debug_assert(tb_transcript_passes(told) == [30000L, 60000L, 90000L, 120000L, 150000L, 180000L, 210000L, 240000L, 270000L, 300000L], "TRANSCRIPT_GATHER_MS")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: after TRANSCRIPT_BURST_MIN_MS of quiet a transcript change waits TRANSCRIPT_GATHER_MS; less quiet, what is left" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("quiet", 300)
+  let last = 1000L
+  c.last_transcript_pass_at = last
+  c.told(tb_session("chat:a"), last + TRANSCRIPT_BURST_MIN_MS)
+  debug_assert(c.transcripts_at == last + TRANSCRIPT_BURST_MIN_MS + TRANSCRIPT_GATHER_MS, "quiet: TRANSCRIPT_GATHER_MS")
+  c.transcripts_at = -1L
+  c.told(tb_session("chat:a"), last + 10000L)
+  debug_assert(c.transcripts_at == last + TRANSCRIPT_BURST_MIN_MS, "less quiet: what is left")
+  c.transcripts_at = -1L
+  c.told(tb_session("chat:a"), last + 50000L)
+  debug_assert(c.transcripts_at == last + 50000L + TRANSCRIPT_GATHER_MS, "never less than TRANSCRIPT_GATHER_MS")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a burst's wait is cut short by the clock gone back, a whole sweep wanted and a deletion" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("shorter", 300)
+  let last = 100000L
+  c.last_transcript_pass_at = last
+  c.told(tb_session("chat:a"), last + 1000L)
+  debug_assert(c.transcripts_at == last + TRANSCRIPT_BURST_MIN_MS, "the burst waits")
+  // The clock gone back: TRANSCRIPT_GATHER_MS from now.
+  c.told(tb_session("chat:a"), last - 50000L)
+  debug_assert(c.transcripts_at == last - 50000L + TRANSCRIPT_GATHER_MS, "the clock gone back")
+  // A whole sweep wanted (what places want changed): no burst's wait.
+  c.transcripts_at = -1L
+  c.told(tb_session("chat:a"), last + 2000L)
+  debug_assert(c.transcripts_at == last + TRANSCRIPT_BURST_MIN_MS, "the burst waits again")
+  c.want_transcripts = true
+  c.gather_transcripts(last + 3000L)
+  debug_assert(c.transcripts_at == last + 3000L + TRANSCRIPT_GATHER_MS, "a whole sweep wanted: TRANSCRIPT_GATHER_MS")
+  c.want_transcripts = false
+  // A deletion told: TRANSCRIPT_GATHER_MS, its whole pass at once with the chats'.
+  c.transcripts_at = -1L
+  c.told(tb_session("chat:a"), last + 4000L)
+  debug_assert(c.transcripts_at == last + TRANSCRIPT_BURST_MIN_MS, "the burst waits again")
+  c.told("[{\"type\":\"sessionRemoved\",\"key\":\"chat:x\",\"ws\":\"ws1\"}]", last + 5000L)
+  debug_assert(c.transcripts_at == last + 5000L + TRANSCRIPT_GATHER_MS, "a deletion: TRANSCRIPT_GATHER_MS")
+  let ex = TbExport::{ more: [], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  tb_pass(c, c.gather_at, ex, told)
+  let (_, t) = told[0]
+  debug_assert(jtrue(t, "transcripts"), "the deletion's pass tells the transcripts whole")
+  debug_assert(c.transcripts_at == -1L, "and takes the gathering")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a transcript pass ended while a gathering waited: it comes what is left of the burst after" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("ended", 300)
+  let ex = TbExport::{ more: [], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.told(tb_session("chat:a"), 0L)
+  debug_assert(c.transcripts_at == TRANSCRIPT_GATHER_MS, "the first: TRANSCRIPT_GATHER_MS")
+  // A transcript pass (the deletion's) ends at 20 s while it waits.
+  c.removed_sessions.push(base_codec::json_obj([("key", base_codec::json_str("chat:x")), ("ws", base_codec::json_str("ws1"))]))
+  tb_pass(c, 20000L, ex, told)
+  debug_assert(c.last_transcript_pass_at == 20000L, "its end kept")
+  c.told(tb_session("chat:a"), 25000L)
+  debug_assert(c.transcripts_at == 20000L + TRANSCRIPT_BURST_MIN_MS, "the gathering waits from it")
+  // A gathering armed before it (as `transcripts_at` had been) comes late, not early.
+  c.transcripts_at = TRANSCRIPT_GATHER_MS
+  c.transcripts_come(TRANSCRIPT_GATHER_MS)
+  debug_assert(c.transcripts_at == 20000L + TRANSCRIPT_BURST_MIN_MS, "rescheduled from the pass's end")
+  debug_assert(c.gather_at < 0L || c.gather_at > TRANSCRIPT_GATHER_MS, "no pass now")
+  c.transcripts_come(20000L + TRANSCRIPT_BURST_MIN_MS)
+  debug_assert(c.transcripts_at == -1L && c.gather_at == 20000L + TRANSCRIPT_BURST_MIN_MS, "then told")
+  tb_pass(c, c.gather_at, ex, told)
+  let (_, t) = told[told.length() - 1]
+  debug_assert(json_strings(jget(t, "transcriptSessions")) == ["chat:a"], "the session")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a transcript pass over passes with more is timed from the whole one's end; a failed one sets nothing" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("more", 300)
+  let ex = TbExport::{ more: [true, true], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.want_transcripts = true
+  c.gather_at = 1000L
+  tb_pass(c, 1000L, ex, told)
+  debug_assert(c.transcript_passing && c.last_transcript_pass_at < 0L, "more: under way")
+  // The pass going on is told no transcripts itself.
+  tb_pass(c, 2000L, ex, told)
+  let (_, t) = told[1]
+  debug_assert(!tb_tells_transcripts(t), "the next pass tells none")
+  debug_assert(c.transcript_passing && c.last_transcript_pass_at < 0L, "still under way")
+  tb_pass(c, 9000L, ex, told)
+  debug_assert(!c.transcript_passing && c.last_transcript_pass_at == 9000L, "the whole one's end")
+  // A chat pass alone leaves it.
+  tb_pass(c, 20000L, ex, told)
+  debug_assert(c.last_transcript_pass_at == 9000L, "a chat pass is no transcript pass")
+  // A failed transcript pass: nothing timed, the sessions told again after.
+  c.transcript_session("chat:b")
+  c.transcript_sessions_due = true
+  ex.fail = true
+  tb_pass(c, 30000L, ex, told)
+  debug_assert(!c.transcript_passing && c.last_transcript_pass_at == 9000L, "a failure times nothing")
+  debug_assert(c.transcript_sessions_due && c.transcript_sessions == ["chat:b"], "kept for the retry")
+  let retry = c.retry_at
+  debug_assert(retry > 30000L, "a retry after the failure")
+  tb_pass(c, retry, ex, told)
+  debug_assert(c.last_transcript_pass_at == retry && !c.transcript_passing, "the retry timed")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: the run's first whole sweep unasked is a transcript pass; mid-sweep the sessions are told alone" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("sweep", 300)
+  rw22_with_transcripts(c)
+  let ex = TbExport::{ more: [true, true, true], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.told("[{\"type\":\"read\",\"viewer\":\"lin@example.com\",\"thread\":1}]", 0L)
+  tb_pass(c, 1000L, ex, told)
+  debug_assert(c.sweeping && c.transcript_passing, "the first sweep under way")
+  // A session changed mid-sweep: told alone, at TRANSCRIPT_GATHER_MS (no whole transcript pass ended yet).
+  c.told(tb_session("chat:a"), 2000L)
+  debug_assert(c.transcripts_at == 2000L + TRANSCRIPT_GATHER_MS, "TRANSCRIPT_GATHER_MS")
+  c.transcripts_come(c.transcripts_at)
+  tb_pass(c, c.gather_at, ex, told)
+  let (_, t) = told[1]
+  debug_assert(!jtrue(t, "transcripts") && json_strings(jget(t, "transcriptSessions")) == ["chat:a"], "alone, mid-sweep")
+  tb_pass(c, 40000L, ex, told)
+  tb_pass(c, 50000L, ex, told)
+  debug_assert(!c.sweeping && c.full_transcripts_at == 50000L && c.last_transcript_pass_at == 50000L, "its end timed both")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: sessions changed while a retry waits gather a transcript pass once the retry passes" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("retry-sessions", 2)
+  let ex = TbExport::{ more: [], at: 0, fail: true }
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.told("[{\"type\":\"read\",\"viewer\":\"lin@example.com\",\"thread\":1}]", 0L)
+  tb_pass(c, 1000L, ex, told)
+  debug_assert(c.retry_at > 1000L, "the chats' pass failed: a retry waits")
+  c.told(tb_session("chat:a"), 2000L)
+  debug_assert(c.transcripts_at < 0L, "no transcript gathering while the retry waits")
+  let retry = c.retry_at
+  tb_pass(c, retry, ex, told)
+  debug_assert(c.retry_at < 0L && c.transcripts_at == retry + TRANSCRIPT_GATHER_MS, "gathered as the retry passed")
+  c.transcripts_come(c.transcripts_at)
+  tb_pass(c, c.gather_at, ex, told)
+  let (_, t) = told[told.length() - 1]
+  debug_assert(tb_tells_transcripts(t), "the session's transcripts told, not left behind")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a gathering come early waits only what is left of the burst, never TRANSCRIPT_GATHER_MS more" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("left-short", 300)
+  // Gathered while the head was small (TRANSCRIPT_GATHER_MS), the last transcript pass 25 s before.
+  c.last_transcript_pass_at = 30000L
+  c.transcripts_at = 85000L
+  c.transcripts_come(85000L)
+  debug_assert(c.transcripts_at == 90000L, "5 s left: at 90 s, not 115 s")
+  c.transcripts_come(90000L)
+  debug_assert(c.transcripts_at == -1L && c.gather_at == 90000L, "then told")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: while a whole sweep goes on a transcript change waits TRANSCRIPT_GATHER_MS, whatever ended last" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("sweeping", 300)
+  c.last_transcript_pass_at = 100000L
+  c.sweeping = true
+  c.told(tb_session("chat:a"), 105000L)
+  debug_assert(c.transcripts_at == 105000L + TRANSCRIPT_GATHER_MS, "mid-sweep: TRANSCRIPT_GATHER_MS")
+  c.transcripts_at = -1L
+  c.sweeping = false
+  c.told(tb_session("chat:a"), 105000L)
+  debug_assert(c.transcripts_at == 100000L + TRANSCRIPT_BURST_MIN_MS, "the sweep over: the burst waits")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W27 copies: a pass going on after more failing keeps the transcript pass under way, timed as its retry ends" (w : World) {
+  station_sys::set_world(w)
+  let (c, parent, base) = tb_copies("more-fail", 300)
+  let ex = TbExport::{ more: [true], at: 0, fail: false }
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.want_transcripts = true
+  tb_pass(c, 1000L, ex, told)
+  debug_assert(c.transcript_passing, "more: under way")
+  ex.fail = true
+  tb_pass(c, 2000L, ex, told)
+  debug_assert(c.transcript_passing && c.last_transcript_pass_at < 0L, "the pass going on failed: still under way")
+  let retry = c.retry_at
+  tb_pass(c, retry, ex, told)
+  debug_assert(!c.transcript_passing && c.last_transcript_pass_at == retry, "its end timed as the retry ends")
+  // The first pass failing leaves none under way (its retry, told again, starts it).
+  let (c2, parent2, base2) = tb_copies("first-fail", 300)
+  let ex2 = TbExport::{ more: [], at: 0, fail: true }
+  c2.want_transcripts = true
+  tb_pass(c2, 1000L, ex2, told)
+  debug_assert(!c2.transcript_passing && c2.want_transcripts, "the first failing: none under way, told again")
+  let _ = remove_tree_under_root(parent, base)
+  let _ = remove_tree_under_root(parent2, base2)
+}

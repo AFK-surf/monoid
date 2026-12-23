@@ -1,0 +1,607 @@
+// The share and diff fast paths (kinds matched in turn, fields found by index, nothing made where nothing changed)
+// held to what they replaced: `diff_at`, `json_equal` and the field walk before them, kept here as the oracle (`dfo_*`),
+// over drawn trees and the edges by hand: the same ops, the same work counted, the same nodes shared.
+import "base_codec"
+
+fn sdf_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("share_diff_fastpath: " + what)
+  }
+}
+
+fn dfo_json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  if physical_equal(a, b) { return true }
+  match (a, b) {
+    (base_codec::Json::Null, base_codec::Json::Null) => true
+    (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
+    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x == y
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
+    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for i in 0..<xs.length() {
+        if !dfo_json_equal(xs[i], ys[i]) {
+          return false
+        }
+      }
+      true
+    }
+    (base_codec::Json::Obj(xf), base_codec::Json::Obj(yf)) => {
+      let n = xf.length()
+      if n != yf.length() {
+        return false
+      }
+      let mut mismatch = n
+      for i in 0..<n {
+        if xf[i].0 != yf[i].0 {
+          mismatch = i
+          break
+        }
+        if !dfo_json_equal(xf[i].1, yf[i].1) {
+          return false
+        }
+      }
+      if mismatch == n {
+        return true
+      }
+      // Common prefix [0, mismatch) has identical keys and equal values, so its per-key counts are identical on both
+      // sides. Match the remaining suffix [mismatch, n) 1-to-1 by per-key occurrence index without revisiting the prefix.
+      for i in mismatch..<n {
+        let k = xf[i].0
+        let mut occ = 0
+        for p in mismatch..<i {
+          if xf[p].0 == k {
+            occ += 1
+          }
+        }
+        let mut seen = 0
+        let mut matched = false
+        for j in mismatch..<n {
+          if yf[j].0 == k {
+            if seen == occ {
+              if !dfo_json_equal(xf[i].1, yf[j].1) {
+                return false
+              }
+              matched = true
+              break
+            }
+            seen += 1
+          }
+        }
+        if !matched {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn dfo_grown(
+  path : Array[base_codec::Json],
+  oa : Array[base_codec::Json],
+  na : Array[base_codec::Json],
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Bool {
+  let last = oa.length() - 1
+  for i in 0..<last {
+    if !dfo_json_equal(oa[i], na[i]) {
+      return false
+    }
+  }
+  if last < 0 || dfo_json_equal(oa[last], na[last]) {
+    ops.push(grown_append(path, oa, na))
+    return true
+  }
+  if last == 0 {
+    return false
+  }
+  // As the same-length arm: a keyed list here had a key twice, so its items go by place for this diff alone.
+  let positions = match spec {
+    Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
+    None => node
+  }
+  let item_spec = match spec {
+    Some(sp) => sp.item
+    None => None
+  }
+  // (the ops go straight into `ops` and are taken back off it if the array goes whole: weighed as `larger_than` weighs
+  // them, as a list of their own)
+  let mark = ops.length()
+  path.push(base_codec::json_int(last))
+  dfo_unequal(path, oa[last], na[last], item_spec, ops, work, positions.child(last.to_string(), item_spec))
+  let _ = path.pop()
+  ops.push(grown_append(path, oa, na))
+  let mut size = 2 + ops.length() - mark - 1
+  for i in mark..<ops.length() {
+    size += json_length(ops[i])
+  }
+  if json_length(base_codec::json_arr(na), limit=size) <= size {
+    while ops.length() > mark {
+      let _ = ops.pop()
+    }
+    return false
+  }
+  true
+}
+
+struct DfoFieldChange {
+  key : String
+  ov : Option[base_codec::Json]
+  nv : base_codec::Json
+  plain : Bool
+}
+
+/// The ops of one changed field `c` of `next`'s fields `nf`, at `path`.
+fn dfo_field(
+  path : Array[base_codec::Json],
+  c : DfoFieldChange,
+  nf : Array[(String, base_codec::Json)],
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  let k = c.key
+  // (a field after the first of its key is diffed as that first, which may be the same as before)
+  let nv = if c.plain {
+    c.nv
+  } else {
+    match base_codec::json_obj_get(nf, k) {
+      Some(v) => v
+      None => base_codec::json_null()
+    }
+  }
+  path.push(base_codec::json_str(k))
+  match c.ov {
+    Some(ov) => {
+      let child_spec = match spec {
+        Some(sp) => spec_field_get(sp, k)
+        None => None
+      }
+      if c.plain {
+        dfo_unequal(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
+      } else {
+        dfo_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
+      }
+    }
+    None => {
+      ops.push(base_codec::json_obj([
+        ("path", base_codec::json_arr(copy_path(path))),
+        ("set", nv),
+      ]))
+    }
+  }
+  let _ = path.pop()
+}
+
+fn dfo_at(
+  path : Array[base_codec::Json],
+  old : base_codec::Json,
+  next : base_codec::Json,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  if dfo_json_equal(old, next) {
+    return
+  }
+  dfo_unequal(path, old, next, spec, ops, work, node)
+}
+
+/// `dfo_at` of two values already known to differ (`!dfo_json_equal(old, next)`): not compared whole again.
+fn dfo_unequal(
+  path : Array[base_codec::Json],
+  old : base_codec::Json,
+  next : base_codec::Json,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  match (old, next) {
+    (base_codec::Json::Arr(oa), base_codec::Json::Arr(na)) => {
+      match spec {
+        Some(sp) => {
+          if sp.key.length() > 0 && diff_keyed_list(path, oa, na, sp, ops, work, node) {
+            return
+          }
+        }
+        None => ()
+      }
+      if oa.length() == na.length() {
+        // Duplicate keys fall back to positions for this diff only. A positional
+        // index cannot identify the same item when the keys become unique again.
+        let positions = match spec {
+          Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
+          None => node
+        }
+        let item_spec = match spec {
+          Some(sp) => sp.item
+          None => None
+        }
+        for i in 0..<oa.length() {
+          path.push(base_codec::json_int(i))
+          if !physical_equal(oa[i], na[i]) {
+            dfo_at(path, oa[i], na[i], item_spec, ops, work, positions.child(i.to_string(), item_spec))
+          }
+          let _ = path.pop()
+        }
+        return
+      }
+      if oa.length() < na.length() && dfo_grown(path, oa, na, spec, ops, work, node) {
+        return
+      }
+      if spec.is_some() { node.clear_children(); node.list = None }
+      ops.push(base_codec::json_obj([
+        ("path", base_codec::json_arr(copy_path(path))),
+        ("set", next),
+      ]))
+    }
+    (base_codec::Json::Obj(of), base_codec::Json::Obj(nf)) => {
+      // (each field of `next` compared with `old`'s first of its key, found at the field's own place while both have
+      // the fields' keys in the fields' order and the key was not one before (a 64-bit mask of the keys before, as
+      // `share_node` tells them), else looked for; the fields that differ kept with what was found of them, so each is
+      // compared whole once. Where one differs alone, nothing is made of the list of them)
+      let mut lined = true
+      let mut seen = 0L
+      let mut first = -1
+      let mut first_ov : Option[base_codec::Json] = None
+      let mut first_plain = false
+      let mut more : Option[Array[DfoFieldChange]] = None
+      for i in 0..<nf.length() {
+        let (k, nv) = nf[i]
+        let bit = 1L << share_key_bit(k)
+        let fresh = (seen & bit) == 0L
+        seen = seen | bit
+        if lined && !(i < of.length() && of[i].0 == k) {
+          lined = false
+        }
+        let ov = if lined && fresh { Some(of[i].1) } else { base_codec::json_obj_get(of, k) }
+        let differs = match ov {
+          Some(o) => !dfo_json_equal(o, nv)
+          None => true
+        }
+        if !differs {
+          continue
+        }
+        // (`plain`: this field is the first of its key, the one `json_obj_get(nf, k)` finds)
+        let plain = fresh || !share_key_before(nf, i, k)
+        if first < 0 {
+          first = i
+          first_ov = ov
+          first_plain = plain
+        } else {
+          let xs = match more {
+            Some(xs) => xs
+            None => {
+              let xs : Array[DfoFieldChange] = []
+              xs.push(DfoFieldChange::{ key: nf[first].0, ov: first_ov, nv: nf[first].1, plain: first_plain })
+              more = Some(xs)
+              xs
+            }
+          }
+          xs.push(DfoFieldChange::{ key: k, ov, nv, plain })
+        }
+      }
+      match more {
+        None => if first >= 0 {
+          dfo_field(path, DfoFieldChange::{ key: nf[first].0, ov: first_ov, nv: nf[first].1, plain: first_plain }, nf, spec, ops, work, node)
+        }
+        Some(changed) => {
+          // (by key, as `sort_strings_utf8` orders them: a stable insertion sort)
+          for i in 1..<changed.length() {
+            let cur = changed[i]
+            let mut j = i - 1
+            while j >= 0 && compare_keys(changed[j].key, cur.key) > 0 {
+              changed[j + 1] = changed[j]
+              j -= 1
+            }
+            changed[j + 1] = cur
+          }
+          for c in changed {
+            dfo_field(path, c, nf, spec, ops, work, node)
+          }
+        }
+      }
+      // (every key `old` has is one of `next`'s where both have the same keys in the same order; else the list of keys
+      // gone is made only where one is: most objects that changed lost none)
+      if lined && of.length() == nf.length() {
+        return
+      }
+      let mut first_gone = 0
+      while first_gone < of.length() && base_codec::json_obj_get(nf, of[first_gone].0).is_some() {
+        first_gone += 1
+      }
+      if first_gone == of.length() {
+        return
+      }
+      let gone : Array[String] = []
+      for i in first_gone..<of.length() {
+        let (k, _) = of[i]
+        if base_codec::json_obj_get(nf, k).is_none() {
+          gone.push(k)
+        }
+      }
+      if gone.length() > 1 {
+        sort_strings_utf8(gone)
+      }
+      for i in 0..<gone.length() {
+        let k = gone[i]
+        if spec.is_some() { node.remove_child(k) }
+        path.push(base_codec::json_str(k))
+        ops.push(base_codec::json_obj([
+          ("path", base_codec::json_arr(copy_path(path))),
+          ("remove", base_codec::json_bool(true)),
+        ]))
+        let _ = path.pop()
+      }
+    }
+    (base_codec::Json::Str(os), base_codec::Json::Str(ns)) => {
+      // A long string that grew at its end (`delta.ts grownString`): an append of its new end, not all of it again.
+      if ns.length() > os.length() && str_appendable(os) && ns.starts_with(os) {
+        ops.push(base_codec::json_obj([
+          ("path", base_codec::json_arr(copy_path(path))),
+          ("append", base_codec::json_str(ns.slice(os.length(), ns.length()))),
+        ]))
+        return
+      }
+      if spec.is_some() { node.clear_children(); node.list = None }
+      ops.push(base_codec::json_obj([
+        ("path", base_codec::json_arr(copy_path(path))),
+        ("set", next),
+      ]))
+    }
+    _ => {
+      if spec.is_some() { node.clear_children(); node.list = None }
+      ops.push(base_codec::json_obj([
+        ("path", base_codec::json_arr(copy_path(path))),
+        ("set", next),
+      ]))
+    }
+  }
+}
+
+/// What `DiffWork::changes` made before: the oracle's ops, on `work`'s own index.
+fn dfo_changes(work : DiffWork, old : base_codec::Json, next : base_codec::Json, spec : Option[KeyedSpec]) -> Array[base_codec::Json] {
+  work.same = 0
+  work.diffed = 0
+  work.indexed = 0
+  let ops : Array[base_codec::Json] = []
+  dfo_at([], old, next, spec, ops, work, work.root)
+  ops
+}
+
+fn sdf_ops(ops : Array[base_codec::Json]) -> String {
+  base_codec::json_stringify(base_codec::json_arr(ops))
+}
+
+fn sdf_specs() -> Array[Option[KeyedSpec]] {
+  let rows = KeyedSpec::{ key: ["id"], item: None, fields: [] }
+  let nested = KeyedSpec::{ key: ["id"], item: Some(KeyedSpec::{ key: [], item: None, fields: [("n", rows)] }), fields: [] }
+  [
+    None,
+    Some(rows),
+    Some(KeyedSpec::{ key: [], item: Some(rows), fields: [("items", rows), ("tags", rows)] }),
+    Some(KeyedSpec::{ key: [], item: Some(nested), fields: [("items", nested), ("x", rows)] }),
+    spec_for_topic("chats"),
+  ]
+}
+
+test "diff and DiffWork::changes say of every drawn change what the walk before them said, counting the same work" {
+  let seed = [9191]
+  let specs = sdf_specs()
+  let mut said = 0
+  let mut none = 0
+  for round in 0..<400 {
+    // (one subscription's values one after another, its index kept across them)
+    let spec = specs[csw_rand(seed, specs.length())]
+    let wn = DiffWork::new()
+    let wo = DiffWork::new()
+    let mut held = csw_tree(seed, 4)
+    for step in 0..<6 {
+      let next = if csw_rand(seed, 4) == 0 { csw_copy(held) } else { csw_next(seed, held, 4) }
+      let what = "round " + round.to_string() + " step " + step.to_string()
+      let a = dfo_changes(wo, held, next, spec)
+      let b = wn.changes(held, next, spec)
+      sdf_must(sdf_ops(a) == sdf_ops(b), what + ": " + sdf_ops(a) + " became " + sdf_ops(b))
+      sdf_must(wo.same == wn.same && wo.diffed == wn.diffed && wo.indexed == wn.indexed, "work of " + what)
+      sdf_must(sdf_ops(diff_keyed(held, next, spec)) == sdf_ops(a), "diff_keyed of " + what)
+      let c = dfo_changes(DiffWork::new(), held, next, None)
+      sdf_must(sdf_ops(diff(held, next)) == sdf_ops(c), "diff of " + what)
+      if a.length() > 0 { said += 1 } else { none += 1 }
+      held = next
+    }
+  }
+  sdf_must(said > 300 && none > 100, "both kinds met: " + said.to_string() + " / " + none.to_string())
+}
+
+fn sdf_num(d : Double) -> base_codec::Json {
+  base_codec::Json::Num(d, "")
+}
+
+test "json_equal answers every drawn pair and every edge as the match of pairs before it" {
+  let seed = [777]
+  let nan = 0.0 / 0.0
+  let edges : Array[base_codec::Json] = [
+    base_codec::Json::Null, base_codec::json_bool(true), base_codec::json_bool(false), sdf_num(nan), sdf_num(0.0),
+    sdf_num(-0.0), sdf_num(1.0), base_codec::Json::Num(1.0, "1.0"), base_codec::json_str(""), base_codec::json_str("1"),
+    base_codec::json_arr([]), base_codec::json_obj([]), base_codec::json_arr([sdf_num(nan)]),
+    base_codec::json_obj([("a", sdf_num(1.0)), ("a", sdf_num(2.0))]),
+    base_codec::json_obj([("a", sdf_num(2.0)), ("a", sdf_num(1.0))]),
+    base_codec::json_obj([("b", sdf_num(0.0)), ("a", sdf_num(1.0)), ("a", sdf_num(2.0))]),
+    base_codec::json_obj([("a", sdf_num(1.0)), ("b", sdf_num(-0.0)), ("a", sdf_num(2.0))]),
+    base_codec::json_obj([("a", sdf_num(1.0)), ("b", sdf_num(0.0)), ("c", sdf_num(2.0))]),
+  ]
+  for x in edges {
+    for y in edges {
+      sdf_must(json_equal(x, y) == dfo_json_equal(x, y), base_codec::json_stringify(x) + " vs " + base_codec::json_stringify(y))
+    }
+    // (a NaN is no number it equals, not even itself where not the very same node)
+    sdf_must(json_equal(x, x), "the very same node")
+  }
+  sdf_must(!json_equal(sdf_num(nan), sdf_num(nan)), "NaN")
+  sdf_must(json_equal(sdf_num(0.0), sdf_num(-0.0)), "zero's signs")
+  sdf_must(json_equal(edges[13], edges[16]) == false && json_equal(edges[15], edges[16]), "keys again, out of order")
+  let mut equal = 0
+  for _ in 0..<3000 {
+    let a = csw_tree(seed, 5)
+    let b = match csw_rand(seed, 3) {
+      0 => csw_copy(a)
+      1 => csw_next(seed, a, 5)
+      _ => csw_tree(seed, 5)
+    }
+    sdf_must(json_equal(a, b) == dfo_json_equal(a, b), base_codec::json_stringify(a) + " vs " + base_codec::json_stringify(b))
+    if json_equal(a, b) { equal += 1 }
+  }
+  sdf_must(equal > 500, "equal pairs met: " + equal.to_string())
+  // (deep: a chain of 300 arrays, one leaf apart)
+  let mut da = sdf_num(1.0)
+  let mut db = sdf_num(1.0)
+  let mut dc = sdf_num(2.0)
+  for _ in 0..<300 {
+    da = base_codec::json_arr([da])
+    db = base_codec::json_obj([("x", base_codec::json_arr([db]))])
+    dc = base_codec::json_obj([("x", base_codec::json_arr([dc]))])
+  }
+  sdf_must(!json_equal(db, dc) && !dfo_json_equal(db, dc) && json_equal(db, csw_copy(db)), "deep")
+}
+
+test "diff of nothing changed makes no op, and an array of shared items diffs only the one that changed" {
+  let v = csw_tree([5], 4)
+  sdf_must(diff(v, v).length() == 0 && diff(v, csw_copy(v)).length() == 0, "the same")
+  sdf_must(diff_keyed(v, csw_copy(v), spec_for_topic("chats")).length() == 0, "the same, keyed")
+  let items : Array[base_codec::Json] = []
+  for i in 0..<1000 {
+    items.push(base_codec::json_obj([("id", base_codec::json_str("r" + i.to_string())), ("n", base_codec::json_int(i))]))
+  }
+  let changed : Array[base_codec::Json] = []
+  for i in 0..<1000 {
+    // (all the very same items but 500, and 700 a new node of the same value)
+    changed.push(if i == 500 {
+      base_codec::json_obj([("id", base_codec::json_str("r500")), ("n", base_codec::json_int(-1))])
+    } else if i == 700 { csw_copy(items[i]) } else { items[i] })
+  }
+  let old = base_codec::json_obj([("items", base_codec::json_arr(items))])
+  let next = base_codec::json_obj([("items", base_codec::json_arr(changed))])
+  let ops = diff(old, next)
+  sdf_must(sdf_ops(ops) == "[{\"path\":[\"items\",500,\"n\"],\"set\":-1}]", sdf_ops(ops))
+  sdf_must(sdf_ops(ops) == sdf_ops(dfo_changes(DiffWork::new(), old, next, None)), "as before")
+  sdf_must(json_equal(apply(old, ops), next), "applied")
+  let rows = KeyedSpec::{ key: ["id"], item: None, fields: [] }
+  let spec = Some(spec_fields([("items", rows)]))
+  let kops = diff_keyed(old, next, spec)
+  sdf_must(sdf_ops(kops) == sdf_ops(dfo_changes(DiffWork::new(), old, next, spec)), "keyed as before: " + sdf_ops(kops))
+  sdf_must(json_equal(apply_keyed(old, kops), next), "keyed applied")
+}
+
+test "an object's changed fields are said as before: one alone, several by key, a key again by its first, keys gone" {
+  let o = base_codec::json_obj([("b", base_codec::json_int(1)), ("a", base_codec::json_int(2)), ("c", base_codec::json_int(3))])
+  let cases : Array[base_codec::Json] = [
+    base_codec::json_obj([("b", base_codec::json_int(1)), ("a", base_codec::json_int(9)), ("c", base_codec::json_int(3))]),
+    base_codec::json_obj([("c", base_codec::json_int(8)), ("b", base_codec::json_int(7)), ("a", base_codec::json_int(9))]),
+    base_codec::json_obj([("b", base_codec::json_int(1)), ("d", base_codec::json_int(4))]),
+    base_codec::json_obj([("b", base_codec::json_int(5)), ("a", base_codec::json_int(2)), ("b", base_codec::json_int(6))]),
+    base_codec::json_obj([("a", base_codec::json_int(2)), ("a", base_codec::json_int(3)), ("z", base_codec::json_arr([]))]),
+    base_codec::json_obj([]),
+    base_codec::json_arr([o]),
+    base_codec::json_str("b"),
+  ]
+  let o2 = base_codec::json_obj([("a", base_codec::json_int(1)), ("a", base_codec::json_int(2)), ("b", base_codec::json_int(3))])
+  for old in [o, o2] {
+    for next in cases {
+      let a = dfo_changes(DiffWork::new(), old, next, None)
+      let b = diff(old, next)
+      sdf_must(sdf_ops(a) == sdf_ops(b), base_codec::json_stringify(next) + ": " + sdf_ops(a) + " became " + sdf_ops(b))
+    }
+  }
+  let ops = diff(o, cases[1])
+  sdf_must(sdf_ops(ops) == "[{\"path\":[\"a\"],\"set\":9},{\"path\":[\"b\"],\"set\":7},{\"path\":[\"c\"],\"set\":8}]", sdf_ops(ops))
+  sdf_must(json_equal(apply(o, diff(o, cases[2])), cases[2]), "a key gone and one come")
+  // (an array grown at its end, its last item changed: that item's op and the append, as before)
+  let long = base_codec::json_str("a long streamed block of a reply, past 32 bytes")
+  let ga = base_codec::json_arr([base_codec::json_str("x"), long])
+  let gb = base_codec::json_arr([base_codec::json_str("x"), base_codec::json_str(base_codec::json_stringify(long) + "!"), base_codec::json_int(1)])
+  sdf_must(sdf_ops(diff(ga, gb)) == sdf_ops(dfo_changes(DiffWork::new(), ga, gb, None)), "grown: " + sdf_ops(diff(ga, gb)))
+}
+
+test "share_node keeps old's nodes where nothing changed and counts its work as the walk before it, over keyed and nested lists" {
+  let row = fn(id : String, n : Int) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str(id)), ("n", base_codec::json_int(n))])
+  }
+  let rows = KeyedSpec::{ key: ["id"], item: None, fields: [] }
+  let spec = Some(spec_fields([("items", rows)]))
+  let r1 = row("a", 1)
+  let r2 = row("b", 2)
+  let r3 = row("c", 3)
+  let old = base_codec::json_obj([("items", base_codec::json_arr([r1, r2, r3])), ("t", base_codec::json_str("x"))])
+  let nexts : Array[base_codec::Json] = [
+    csw_copy(old),
+    base_codec::json_obj([("items", base_codec::json_arr([row("c", 3), row("a", 1), row("b", 2)])), ("t", base_codec::json_str("x"))]),
+    base_codec::json_obj([("t", base_codec::json_str("x")), ("items", base_codec::json_arr([row("a", 1), row("b", 9)]))]),
+    base_codec::json_obj([("items", base_codec::json_arr([row("a", 1), row("d", 4), row("b", 2), row("c", 3)])), ("u", base_codec::Json::Null)]),
+    base_codec::json_obj([("items", base_codec::json_arr([row("a", 1), row("a", 1)])), ("t", base_codec::json_str("y")), ("t", base_codec::json_str("x"))]),
+  ]
+  for i in 0..<nexts.length() {
+    for sp in [None, spec] {
+      let next = nexts[i]
+      let wa = ShareWork::new()
+      let wb = ShareWork::new()
+      let a = csw_before(old, old, next, sp, wa)
+      let b = SharedValue::{ source: old, value: old }.next(next, sp, wb).value
+      let known : Array[base_codec::Json] = []
+      csw_collect(old, known)
+      csw_collect(next, known)
+      sdf_must(csw_said(a, known) == csw_said(b, known), "case " + i.to_string() + ": " + csw_said(a, known) + " became " + csw_said(b, known))
+      sdf_must(wa.same == wb.same && wa.shared == wb.shared, "work of case " + i.to_string())
+      sdf_must(json_equal(b, next), "the value of case " + i.to_string())
+    }
+  }
+  let w = ShareWork::new()
+  sdf_must(physical_equal(share_node(old, old, nexts[0], spec, w), old), "old itself where all is the same")
+  // (a list moved round, keyed: each row old's own)
+  let moved = share_node(old, old, nexts[1], spec, ShareWork::new())
+  match base_codec::json_get(moved, "items") {
+    Some(base_codec::Json::Arr(xs)) => sdf_must(physical_equal(xs[0], r3) && physical_equal(xs[1], r1) && physical_equal(xs[2], r2), "rows kept")
+    _ => sdf_must(false, "items")
+  }
+}
+
+test "short keyed ranges keep the last duplicate and count the same work as the index" {
+  let row = fn(id : base_codec::Json) -> base_codec::Json {
+    base_codec::json_obj([("id", id)])
+  }
+  let first = row(base_codec::json_int(7))
+  let last = row(base_codec::json_int(7))
+  let missing = base_codec::json_obj([])
+  let flag = row(base_codec::json_bool(true))
+  let nested = row(base_codec::json_arr([base_codec::json_str("x")]))
+  let old = base_codec::json_arr([missing, first, flag, last, nested])
+  let moved = base_codec::json_arr([csw_copy(nested), csw_copy(first), row(base_codec::Json::Null), csw_copy(flag)])
+  let spec = Some(KeyedSpec::{ key: ["station", "id"], item: None, fields: [] })
+  let empty = base_codec::json_arr([])
+  for item in [(old, moved), (empty, old), (old, empty)] {
+    let (prev, next) = item
+    let wa = ShareWork::new()
+    let wb = ShareWork::new()
+    let a = csw_before(prev, prev, next, spec, wa)
+    let b = share_node(prev, prev, next, spec, wb)
+    let known : Array[base_codec::Json] = []
+    csw_collect(prev, known)
+    csw_collect(next, known)
+    sdf_must(csw_said(a, known) == csw_said(b, known) && json_equal(b, next), "same nodes")
+    sdf_must(wa.same == wb.same && wa.shared == wb.shared, "same work")
+  }
+  match share_node(old, old, moved, spec, ShareWork::new()) {
+    base_codec::Json::Arr(xs) => sdf_must(physical_equal(xs[1], last) && !physical_equal(xs[1], first), "last duplicate")
+    _ => sdf_must(false, "expected rows")
+  }
+  let nan = row(sdf_num(0.0 / 0.0))
+  sdf_must(share_same_key(missing, nan, ["id"]) && share_same_key(nan, missing, ["id"]), "null number token")
+}

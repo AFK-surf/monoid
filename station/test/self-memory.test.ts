@@ -17,6 +17,7 @@ import { sep } from "node:path";
 import { frontIn, programsIn } from "../src/resources/module.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
+import { readerSkip } from "./prereq.ts";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
@@ -79,7 +80,7 @@ test("a program falling behind its stdin is said once, and its end says what it 
   }
 });
 
-test("trimming lets idle readers go and never a read under way", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("trimming lets idle readers go and never a read under way", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "self-memory-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const thread = store.openThread("ember", "CHAT", "t", "T", null).id;
@@ -114,7 +115,7 @@ test("trimming lets idle readers go and never a read under way", { skip: binary 
   }
 });
 
-test("asks written faster than the reader reads are all answered, in order, its queue of stdin bounded", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("asks written faster than the reader reads are all answered, in order, its queue of stdin bounded", { skip: readerSkip(binary, "the reader is not built here") }, async () => {
   const data = mkdtempSync(join(tmpdir(), "self-memory-stdin-"));
   const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
   const thread = store.openThread("ember", "CHAT", "t", "T", null).id;

@@ -1,0 +1,286 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// 待处理's page put by at rest as a phone's place is (sfapp's covered_parked: View::each's `keeps`) and taken back:
+// at rest it is no panel open and reads none of the marks' items (the core's changes to them wake nothing of it);
+// taken back while the core is asked them again, it shows what it showed, its foot's 全部已读 too
+// (attention_marks_items_reader), and makes nothing anew, the core's answer then shown in its place; never what it held
+// across an auth boundary of a workspace in it, nor the core's value from before one said still.
+
+///|
+struct AprSource {
+  marks : signals::Signal[codec::Json]
+  // (the version the core says the marks' items at: one more each time they are said anew)
+  version : signals::Signal[Int]
+  // (the marks' items asked again and not answered yet: none said, the core waiting)
+  waiting : signals::Signal[Bool]
+  // (the marks' items answered with an error)
+  failing : signals::Signal[Bool]
+  // (how many times the marks' items were read)
+  reads : signals::Ref[Int]
+  src : sfbase::Source
+}
+
+///|
+/// The marks' items said anew by the core: `marks`, at its next version.
+fn apr_say(s : AprSource, marks : codec::Json) -> Unit {
+  s.marks.set(marks)
+  s.version.set(signals::untracked(fn() { s.version.get() }) + 1)
+}
+
+///|
+/// The `i`th of workspace `ws`'s 待处理 (apv_item's, of that workspace and its station st1) titled `title`.
+fn apr_item(ws : String, i : Int, title : String) -> codec::Json {
+  let kind = match i % 4 {
+    0 => "alert"
+    1 => "wait"
+    _ => "done"
+  }
+  apv_obj([
+    ("kind", apv_s(kind)),
+    ("workspace", apv_s(ws)),
+    ("station", apv_s(ws + "/st1")),
+    ("stationName", apv_s("st1")),
+    ("session", apv_s("\{ws}-s-\{i}")),
+    ("thread", apv_n((i + 1).to_double())),
+    ("title", apv_s(title)),
+    ("what", apv_s("第 \{i + 1} 条要看的")),
+    ("seq", apv_n((10 + i).to_double())),
+    ("at", apv_n(-((i + 1).to_double() * 60000.0))),
+  ])
+}
+
+///|
+fn apr_title(head : String, i : Int) -> String {
+  head + " 0" + (if i < 9 { "0" } else { "" }) + (i + 1).to_string()
+}
+
+///|
+/// The core's marks: each of `of` a workspace, its name and how many it lists titled by its head.
+fn apr_marks(of : Array[(String, String, String, Int)]) -> codec::Json {
+  let by : Array[(String, codec::Json)] = []
+  for x in of {
+    let (ws, name, head, n) = x
+    let items = collections::arr_makei(n, fn(i) { apr_item(ws, i, apr_title(head, i)) })
+    by.push((ws, apv_obj([("workspaceName", apv_s(name)), ("items", codec::Json::Array(items)), ("snoozedItems", codec::Json::Array([]))])))
+  }
+  apv_obj([("workspaces", apv_obj(by))])
+}
+
+///|
+fn apr_source(inbox : Bool, marks : codec::Json) -> AprSource {
+  let marks = signals::signal(marks)
+  let version = signals::signal(1)
+  let waiting = signals::signal(false)
+  let failing = signals::signal(false)
+  let reads = signals::ref_new(0)
+  let prefs = if inbox {
+    apv_obj([("workspace", apv_s("ws1")), ("features", apv_obj([("inbox", codec::Json::True)]))])
+  } else {
+    apv_obj([("workspace", apv_s("ws1"))])
+  }
+  let spaces = codec::Json::Array([apv_obj([("loaded", codec::Json::True), ("account", apv_obj([("email", apv_s("lin@example.com"))])), ("workspaces", codec::Json::Array([apv_obj([("id", apv_s("ws1")), ("name", apv_s("家"))])]))])])
+  let items_asked = fn(name : String, params : collections::OrderedMap[String, codec::Json]) {
+    name == "workspaceMarks" && collections::ordered_map_get_mapkey(params, "summary") is Option::None
+  }
+  let base = sfbase::made_source(topic=fn(name, _) {
+    match name {
+      "workspaceMarks" => Some(marks.get())
+      "prefs" => Some(prefs)
+      "notices" => Some(apv_obj([("items", codec::Json::Array([]))]))
+      "workspaces" => Some(spaces)
+      _ => Option::None
+    }
+  })
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if items_asked(name, params) {
+        reads.v += 1
+        if failing.get() {
+          return sfbase::Topic::{ value: Option::None, error: Some(apv_obj([("code", apv_s("unreachable"))])), version: version.get() }
+        }
+        if waiting.get() {
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        return sfbase::Topic::{ value: Some(marks.get()), error: Option::None, version: version.get() }
+      }
+      (base.topic_read)(name, params)
+    },
+    waits: fn(name, params) { items_asked(name, params) && waiting.get() },
+    now: fn() { ui::wall_ms() },
+  }
+  AprSource::{ marks, version, waiting, failing, reads, src }
+}
+
+///|
+/// 待处理's page over `s` in a phone's window, shown while `shown` holds and put by at rest (kept) while it does not.
+fn apr_open(s : AprSource, shown : signals::Signal[Bool]) -> ui::Tester {
+  sfbase::reset()
+  attention_reset()
+  sf::set_words(sfbase::fill)
+  wide.attention_tab.set("all")
+  wide.attention_ws.set("")
+  wide.attention_snoozed_open.set(false)
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.each(fn() { if shown.get() { [1] } else { [] } }, fn(k) { k }, fn(p, _) {
+      p.grow(.Is(1.0), loc="src/sfdesk/attention_page_rest_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_page_rest_wbtest_test.pion@stillfail") |> ignore
+      attention_page_node(p, s.src, apv_ws(), on_back=fn() { }, frame=fn() { sf::no_frame })
+    }, at_once=true, keeps=fn() { [1] }, loc="src/sfdesk/attention_page_rest_wbtest_test.pion@stillfail")
+    sf::presented_nodes(root, loc="src/sfdesk/attention_page_rest_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfdesk/attention_page_rest_wbtest_test.pion:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn apr_made(t : ui::Tester) -> Int {
+  collections::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
+}
+
+///|
+fn apr_rest(t : ui::Tester, shown : signals::Signal[Bool]) -> Unit {
+  shown.set(false)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+fn apr_shows(t : ui::Tester, words : String) -> Bool {
+  t.find(words) is Some(_)
+}
+
+///|
+fn apr_walk(inbox : Bool) -> Unit {
+  let tag = if inbox { "收件箱 on" } else { "收件箱 off" }
+  let s = apr_source(inbox, apr_marks([("ws1", "家", "甲", 12)]))
+  let shown = signals::signal(true)
+  let t = apr_open(s, shown)
+  let read_all = sf::t("web-main.attention.readAll")
+  if sfbase::inbox_on(s.src) != inbox { panic("\{tag}: 收件箱 \{sfbase::inbox_on(s.src)}") }
+  if !apr_shows(t, apr_title("甲", 0)) { panic("\{tag}: its first row not drawn") }
+  if !inbox && !apr_shows(t, read_all) { panic("\{tag}: no 全部已读 at its foot") }
+  if attention_panels_shown() != 1 { panic("\{tag}: shown, \{attention_panels_shown()} panels open") }
+  // (put by at rest: no panel open, and the core's marks said anew, other titles, read by nothing of it)
+  apr_rest(t, shown)
+  if attention_panels_shown() != 0 { panic("\{tag}: at rest, \{attention_panels_shown()} panels open") }
+  let reads_rest = s.reads.v
+  apr_say(s, apr_marks([("ws1", "家", "乙", 12)]))
+  t.run_for(ui::move_most_ms)
+  if s.reads.v != reads_rest { panic("\{tag}: at rest, the marks' items read \{s.reads.v - reads_rest} times") }
+  // (taken back while the core is asked again: what it showed, its foot's too, nothing made anew)
+  s.waiting.set(true)
+  t.tree_frames_from_now()
+  shown.set(true)
+  t.frame()
+  if !apr_shows(t, apr_title("甲", 0)) || apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: taken back waiting, not what it showed") }
+  if !inbox && !apr_shows(t, read_all) { panic("\{tag}: taken back waiting, 全部已读 gone from its foot") }
+  if attention_panels_shown() != 1 { panic("\{tag}: taken back, \{attention_panels_shown()} panels open") }
+  t.run_for(ui::move_most_ms)
+  let made_back = apr_made(t)
+  if made_back > 1 { panic("\{tag}: taken back made \{made_back}") }
+  // (the core's answer: what it says now in place of what was shown)
+  s.waiting.set(false)
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("乙", 0)) || apr_shows(t, apr_title("甲", 0)) { panic("\{tag}: answered, not what the core says now") }
+  // (the core's marks said empty: none listed, nothing held shown)
+  apr_say(s, apv_obj([("workspaces", apv_obj([]))]))
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: said empty, a row still shown") }
+  // (an answer that fails: nothing held shown, the rows back once the core answers)
+  apr_say(s, apr_marks([("ws1", "家", "乙", 12)]))
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: said again, its rows not drawn") }
+  s.failing.set(true)
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: the answer failed, a row still shown") }
+  s.failing.set(false)
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: answered after it failed, its rows not drawn") }
+  // (an auth boundary of its workspace passed while it rested: taken back waiting, none of what it held on show)
+  apr_rest(t, shown)
+  s.waiting.set(true)
+  sfbase::invalidate_auth_scope(s.src, fn(name, params) {
+    name == "chat" && collections::ordered_map_get_mapkey(params, "station") == Some(codec::Json::String("ws1/"))
+  })
+  shown.set(true)
+  t.frame()
+  if apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: taken back across an auth boundary, the marks held before shown") }
+  s.waiting.set(false)
+  apr_say(s, apr_marks([("ws1", "家", "乙", 12)]))
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("乙", 0)) { panic("\{tag}: answered after the boundary, its rows not drawn") }
+  // (let go: no panel left open)
+  apr_rest(t, shown)
+  ui::run_let_go()
+  if attention_panels_shown() != 0 { panic("\{tag}: let go, \{attention_panels_shown()} panels open") }
+  apv_done()
+}
+
+///|
+/// Two workspaces listed, an auth boundary of the second's passing as the page shows while the core still says the
+/// marks as before it (they name no workspace: nothing of the topic let go): neither shown from then, nor as the page
+/// is taken back from rest while the core is asked again, nor as the core says that same value again; what a
+/// subscription made anew first says (its version 1 again) is, and what it says anew after.
+fn apr_two(inbox : Bool) -> Unit {
+  let tag = if inbox { "收件箱 on" } else { "收件箱 off" }
+  let s = apr_source(inbox, apr_marks([("ws1", "家", "丙", 2), ("ws2", "公司", "丁", 2)]))
+  let shown = signals::signal(true)
+  let t = apr_open(s, shown)
+  if !apr_shows(t, apr_title("丙", 0)) || !apr_shows(t, apr_title("丁", 0)) { panic("\{tag}: both workspaces' rows not drawn") }
+  sfbase::invalidate_auth_scope(s.src, fn(name, params) {
+    name == "chat" && collections::ordered_map_get_mapkey(params, "station") == Some(codec::Json::String("ws2/"))
+  })
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("丁", 0)) { panic("\{tag}: the second's rows shown past its auth boundary") }
+  apr_rest(t, shown)
+  s.waiting.set(true)
+  shown.set(true)
+  t.frame()
+  if apr_shows(t, apr_title("丁", 0)) || apr_shows(t, apr_title("丙", 0)) { panic("\{tag}: taken back waiting, what was said before the boundary shown") }
+  // (the core says what it said before the boundary again, the same value at the same version: still not shown)
+  s.waiting.set(false)
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("丁", 0)) { panic("\{tag}: the value from before the boundary shown again") }
+  // (said by a subscription made anew: another value, its versions counted from 1 again: shown)
+  apr_rest(t, shown)
+  s.waiting.set(true)
+  shown.set(true)
+  t.frame()
+  s.marks.set(apr_marks([("ws1", "家", "己", 2)]))
+  s.version.set(1)
+  s.waiting.set(false)
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("己", 0)) || apr_shows(t, apr_title("丁", 0)) { panic("\{tag}: a subscription's first answer after the boundary not drawn") }
+  // (said anew by the same subscription, its next version: shown)
+  apr_say(s, apr_marks([("ws1", "家", "丙", 2), ("ws2", "公司", "戊", 2)]))
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("戊", 0)) || !apr_shows(t, apr_title("丙", 0)) { panic("\{tag}: said anew after the boundary, its rows not drawn") }
+  apr_rest(t, shown)
+  ui::run_let_go()
+  apv_done()
+}
+
+///|
+test "待处理 at rest reads none of the marks' items, comes back as it was while they are asked again, never across an auth boundary (收件箱 off)" {
+  apr_walk(false)
+}
+
+///|
+test "待处理 at rest reads none of the marks' items, comes back as it was while they are asked again, never across an auth boundary (收件箱 on)" {
+  apr_walk(true)
+}
+
+///|
+test "待处理 of two workspaces shows neither as one's auth boundary passes while the core says the marks as before (收件箱 off)" {
+  apr_two(false)
+}
+
+///|
+test "待处理 of two workspaces shows neither as one's auth boundary passes while the core says the marks as before (收件箱 on)" {
+  apr_two(true)
+}

@@ -12,7 +12,7 @@
 // changed, as its stations keep them (`views/ways-stations.ts` `keep`, else the workspace's view), is told them at once
 // (`mesh.setWays`), not dialled again (`retune_station_ways`); the relays and entries `/v1/me` names retune the
 // stations' one mesh (`retune_station_mesh`, `Mesh.retune`), never dial a station again.
-// Off on a loopback test cloud (no mesh there).
+// Off on a loopback test cloud unless `/v1/me` advertises mesh relays (e.g. `e2e-local.sh`).
 
 import "base_codec"
 import "effect"
@@ -22,7 +22,7 @@ import "sync"
 import "views"
 
 fn autodial_enabled(sess : RuntimeSession) -> Bool {
-  !sess.stopped && !is_loopback_http_url(sess.origin)
+  !sess.stopped && !sess.core.push_only && (!is_loopback_http_url(sess.origin) || sess.core.station_mesh_ways().0.length() > 0)
 }
 
 /// What a station is dialled with: its endpoint id, the mesh's relays, the workspace's own relays and the
@@ -55,9 +55,33 @@ fn let_go_autodialed(sess : RuntimeSession, addr : String) -> Unit {
   }
 }
 
+/// A notification carries an address, never a route or permission. Only
+/// install the cached target. Its first GET drives the transport without SSE.
+fn ensure_push_station_attached(sess : RuntimeSession, address : String) -> Unit {
+  let slash = address.index_of("/")
+  if slash <= 0 || !sess.core.push_only || sess.stopped || sess.mesh_transports.contains(address) { return }
+  let ws = address.slice(0, slash)
+  let dev = slot_dev(sess)
+  if dev.accounts.length() > 1 && slots_owner_of(dev, ws) != Some(slot_sub(sess)) { return }
+  for t in sess.core.autodial_targets(only_workspace=Some(ws)) {
+    if t.address != address { continue }
+    if sess.core.membership.bind_station_checked(ws, address) is Ok(canon) && canon == address {
+      retune_station_mesh(sess)
+      let (theirs, off) = workspace_ways(sess, ws)
+      runtime_attach_mesh_station(sess, ws, address, t.peer_id, t.relays)
+      sess.autodialed.set(address, autodial_sig(t.peer_id, t.relays, theirs, off))
+    }
+    return
+  }
+}
+
 /// Link every station the cloud lists that is not linked yet (again where its ways changed), and let go of
-/// those this linked that it no longer lists. Returns how many it dialled.
-fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
+/// those this linked that it no longer lists. Returns how many it dialled. `frame_alone`: inside a message whose drain
+/// says its frame alone (`client.focus`), what the links set going left to the wake after it (`drain_frame_alone`).
+fn reconcile_station_autodial(sess : RuntimeSession, frame_alone : Bool = false) -> Int {
+  if sess.core.push_only { return 0 }
+  if sess.core.attend_shown_now() { sess.autodial_paused_hidden = false }
+  sess.autodial_runs += 1
   if !autodial_enabled(sess) {
     reconcile_hub_routes(sess)
     return 0
@@ -68,13 +92,32 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   reconcile_hub_routes(sess, owners=Some(owners))
   let targets = slot_owned_targets(sess, sess.core.autodial_targets(), owners)
   // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
-  keep_pair_mesh(sess)
+  keep_pair_mesh(sess, retune=!physical_equal(sess, slot_dev(sess)))
   // (the stations' one mesh on the relays and entries `/v1/me` names now, fewer or others too: `cloud.ts` `onRelays`)
   retune_station_mesh(sess)
   let wanted : Map[String, Bool] = Map::new()
-  for i in 0..<targets.length() {
-    wanted.set(targets[i].address, true)
+  let by_workspace : Map[String, Array[String]] = Map::new()
+  for t in targets {
+    wanted.set(t.address, true)
+    let keys = match by_workspace.get(t.workspace) {
+      Some(held) => held
+      None => {
+        let fresh = sync::workspace_start_keys()
+        by_workspace.set(t.workspace, fresh)
+        fresh
+      }
+    }
+    keys.push(store::heard_pref_key(t.address))
+    keys.push("memberships:" + t.address)
   }
+  // Workspace marks also read preferences for workspaces without a station.
+  for ws in sess.core.membership.known_workspaces() {
+    if !by_workspace.contains(ws) && sess.core.can_read_workspace(ws) {
+      by_workspace.set(ws, sync::workspace_marks_start_keys())
+    }
+  }
+  // Targets already carry canonical addresses. A failed batch leaves each read on its normal path.
+  let _ = store::preload_workspace_prefs_many(sess.db, by_workspace)
   let mine = sess.autodialed.keys()
   for i in 0..<mine.length() {
     // (one the host connected itself since, `station.connect`, is the host's: forgotten here, never let go)
@@ -86,6 +129,10 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   }
   let mut dialled = 0
   let mut waits_moved = false
+  // (a workspace's ways read once, however many of its stations are dialled)
+  let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
+  let pending : Array[(sync::AutodialTarget, String, Array[String], Array[String], String)] = []
+  let addrs : Array[String] = []
   for i in 0..<targets.length() {
     let t = targets[i]
     let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
@@ -96,7 +143,14 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     if sess.desired_mesh_stations.get(canon).is_some() {
       continue
     }
-    let (theirs, off) = workspace_ways(sess, t.workspace)
+    let (theirs, off) = match ways_of.get(t.workspace) {
+      Some(w) => w
+      None => {
+        let w = workspace_ways(sess, t.workspace)
+        ways_of.set(t.workspace, w)
+        w
+      }
+    }
     let sig = autodial_sig(t.peer_id, t.relays, theirs, off)
     match (sess.mesh_transports.get(canon), sess.autodialed.get(canon)) {
       (Some(ctrl), Some(was)) => if was == sig {
@@ -121,7 +175,18 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
       sess.autodial_waiting.remove(canon)
       waits_moved = true
     }
-    runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+    if !addrs.contains(canon) {
+      pending.push((t, canon, theirs, off, sig))
+      addrs.push(canon)
+    }
+  }
+  let last_seen = if pending.length() > 1 { sess.core.preload_contact_last_seen(addrs) } else { Map::new() }
+  for p in pending {
+    let (t, canon, theirs, off, sig) = p
+    if sess.core.is_default_placeholder() && t.workspace == sess.core.workspace && canon != "st-local" {
+      sess.core.rebind_default_station(canon, t.workspace)
+    }
+    runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays, batched=true, ws_ways=Some((theirs, off)), kept_last_seen=last_seen.get(canon))
     sess.autodialed.set(canon, sig)
     dialled += 1
   }
@@ -138,12 +203,17 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   }
   if dialled > 0 {
     let _ = sess.core.membership.persist_station_bindings(sess.db)
+    sess.core.host_wants_again_all()
     sess.desired_live_sync = true
     if !sess.live_sync_enabled {
       sess.live_sync_enabled = true
       sess.core.start()
     }
-    let _ = drain_and_emit(sess)
+    if frame_alone {
+      drain_frame_alone(sess)
+    } else {
+      let _ = drain_and_emit(sess)
+    }
   }
   dialled
 }
@@ -203,7 +273,9 @@ fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
 /// then, the session and the account it waited under stand, and the cloud still lists it: dialed as listed then
 /// (its endpoint and relays read again), never as it was when the wait began.
 fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
-  if sess.autodial_waiting.get(canon).is_some() {
+  if sess.core.push_only || sess.autodial_waiting.get(canon).is_some() { return }
+  if !sess.core.attend_shown_now() {
+    sess.autodial_paused_hidden = true
     return
   }
   sess.autodial_wait_turn += 1
@@ -218,31 +290,44 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
       if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
         return
       }
+      if !sess.core.attend_shown_now() {
+        sess.autodial_waiting.remove(canon)
+        sess.autodial_paused_hidden = true
+        sess.core.dialed_changed()
+        return
+      }
       // (then, as long as the workspace in view is still having its first round, until it has had it: never past
       // OTHER_WORKSPACE_MOST_MS in all, `link.ts` `reconcile`'s `#behindInView`)
       // (its own workspace named: switched to meanwhile, by `client.focus` too, its wait ends at once, `focus_changed`)
       let slash = canon.index_of("/")
       let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
       sess.core.behind_in_view_k(Some(ws), views::OTHER_WORKSPACE_MOST_MS - views::OTHER_WORKSPACE_DELAY_MS, fn() {
-        autodial_waited(sess, canon, turn, gen, epoch)
+        let _ = autodial_waited(sess, canon, turn, gen, epoch)
       })
     })
   })
 }
 
 /// Station `canon`'s wait behind the workspace in view ended: dialed where its wait is the latest still, the session
-/// and the account it waited under stand and the cloud still lists it, as listed then.
-fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64) -> Unit {
+/// and the account it waited under stand and the cloud still lists it, as listed then. `batched`: one of several the
+/// caller dials together, its bindings kept and its drain made once by the caller after the last (`autodial_focus_moved`).
+/// Answers whether it dialed it.
+fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64, batched : Bool = false, targets_opt : Option[Array[sync::AutodialTarget]] = None, ways_opt : Option[Map[String, (Array[String], Array[String])]] = None, kept_last_seen : Option[Option[Int64]] = None) -> Bool {
   if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
-    return
+    return false
   }
   sess.autodial_waiting.remove(canon)
   // (those waiting for it to be dialed told only once it is, or once it will not be: never before its link is up)
+  if !sess.core.attend_shown_now() {
+    sess.autodial_paused_hidden = true
+    sess.core.dialed_changed()
+    return false
+  }
   if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
     sess.core.dialed_changed()
-    return
+    return false
   }
-  let targets = sess.core.autodial_targets()
+  let targets = match targets_opt { Some(ts) => ts; None => sess.core.autodial_targets() }
   let mut found : Option[sync::AutodialTarget] = None
   for i in 0..<targets.length() {
     match sess.core.membership.bind_station_checked(targets[i].workspace, targets[i].address) {
@@ -254,25 +339,30 @@ fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int6
     Some(t) => t
     None => {
       sess.core.dialed_changed()
-      return
+      return false
     }
   }
-  let (theirs, off) = workspace_ways(sess, t.workspace)
-  runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+  let (theirs, off) = match ways_opt { Some(m) => match m.get(t.workspace) { Some(w) => w; None => { let w = workspace_ways(sess, t.workspace); m.set(t.workspace, w); w } }; None => workspace_ways(sess, t.workspace) }
+  if sess.core.is_default_placeholder() && t.workspace == sess.core.workspace && canon != "st-local" {
+    sess.core.rebind_default_station(canon, t.workspace)
+  }
+  runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays, batched=batched, ws_ways=Some((theirs, off)), kept_last_seen=kept_last_seen)
   sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
-  let _ = sess.core.membership.persist_station_bindings(sess.db)
+  if !batched { let _ = sess.core.membership.persist_station_bindings(sess.db) }
   sess.desired_live_sync = true
   if !sess.live_sync_enabled {
     sess.live_sync_enabled = true
     sess.core.start()
   }
   sess.core.dialed_changed()
-  let _ = drain_and_emit(sess)
+  if !batched { let _ = drain_and_emit(sess) }
+  true
 }
 
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials,
 /// and what waited for them to be dialed is let go of too, never told they were (no read of them sent as it stops).
 fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
+  sess.autodial_paused_hidden = false
   sess.autodial_waiting.clear()
   sess.autodial_wait_turn += 1
   sess.core.in_view_waits_let_go()
@@ -280,18 +370,33 @@ fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
 
 /// The workspace in view moved (`client.focus`, `prefs.set`'s `workspace`): a station waiting behind it whose own
 /// workspace no longer waits is dialed at once, its first `OTHER_WORKSPACE_DELAY_MS` too (`link.ts` `focusChanged`).
-fn autodial_focus_moved(sess : RuntimeSession) -> Unit {
+/// `frame_alone` (`client.focus`): those dialed together, their bindings kept once and one drain saying the frame alone
+/// after the last, what their links set going left to the wake after the message (`drain_frame_alone`).
+fn autodial_focus_moved(sess : RuntimeSession, frame_alone : Bool = false) -> Unit {
   let waiting = sess.autodial_waiting.keys()
+  let ready : Array[(String, Int)] = []
   for canon in waiting {
     let slash = canon.index_of("/")
     let ws = if slash >= 0 { canon.slice(0, slash) } else { canon }
-    if sess.core.workspace_later(ws) {
-      continue
+    if sess.core.workspace_later(ws) { continue }
+    match sess.autodial_waiting.get(canon) { Some(turn) => ready.push((canon, turn)); None => () }
+  }
+  if ready.length() == 0 { return }
+  let targets = sess.core.autodial_targets()
+  let ways_of : Map[String, (Array[String], Array[String])] = Map::new()
+  let addrs : Array[String] = []
+  for r in ready { addrs.push(r.0) }
+  let last_seen = if frame_alone && ready.length() > 1 { sess.core.preload_contact_last_seen(addrs) } else { Map::new() }
+  let mut dialed = 0
+  for r in ready {
+    if autodial_waited(sess, r.0, r.1, sess.session_gen, sess.core.account_epoch, batched=frame_alone, targets_opt=Some(targets), ways_opt=Some(ways_of), kept_last_seen=last_seen.get(r.0)) {
+      dialed += 1
     }
-    match sess.autodial_waiting.get(canon) {
-      Some(turn) => autodial_waited(sess, canon, turn, sess.session_gen, sess.core.account_epoch)
-      None => ()
-    }
+  }
+  if frame_alone && dialed > 0 {
+    let _ = sess.core.membership.persist_station_bindings(sess.db)
+    sess.core.host_wants_again_all()
+    drain_frame_alone(sess)
   }
 }
 
@@ -371,6 +476,122 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
   }
 }
 
+/// Use the committed summary's optional integer `field` counts.
+fn listed_workspace_counts(sess : RuntimeSession, field : String) -> Map[String, Int] {
+  let counts : Map[String, Int] = Map::new()
+  guard slot_effective_me_doc(sess) is Some(me) else { return counts }
+  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return counts }
+  for item in items {
+    match (opt_str_param(item, "id"), base_codec::json_get(item, field)) {
+      (Some(id), Some(base_codec::Json::Num(n, _))) if n >= 0.0 => counts.set(id, n.to_int())
+      _ => ()
+    }
+  }
+  counts
+}
+
+/// Use the committed summary. A concurrent workspace write can supersede part of the incoming list.
+fn listed_station_counts(sess : RuntimeSession) -> Map[String, Int] {
+  listed_workspace_counts(sess, "stations")
+}
+
+/// Use the committed summary's optional `rigs` counts (omitted by older clouds).
+fn listed_rig_counts(sess : RuntimeSession) -> Map[String, Int] {
+  listed_workspace_counts(sess, "rigs")
+}
+
+/// Use the committed summary's optional `rev` versions (omitted by older clouds or before the first tracked change).
+fn listed_workspace_revs(sess : RuntimeSession) -> Map[String, Int64] {
+  let revs : Map[String, Int64] = Map::new()
+  guard slot_effective_me_doc(sess) is Some(me) else { return revs }
+  guard base_codec::json_get(me, "workspaces") is Some(base_codec::Json::Arr(items)) else { return revs }
+  for item in items {
+    match (opt_str_param(item, "id"), base_codec::json_get(item, "rev")) {
+      (Some(id), Some(rv)) => match sync::json_non_neg_int64(rv) {
+        Some(r) => revs.set(id, r)
+        None => ()
+      }
+      _ => ()
+    }
+  }
+  revs
+}
+
+/// Only a fetched workspace view (one holding a `stations` array) has an authoritative `rev`.
+fn cached_ws_rev(sess : RuntimeSession, ws : String) -> Option[Int64] {
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return None }
+  guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(_)) else { return None }
+  match base_codec::json_get(view, "rev") {
+    Some(rv) => sync::json_non_neg_int64(rv)
+    None => None
+  }
+}
+
+/// Whether a cached workspace view differs from its committed `/v1/me` summary.
+/// When `listed_rev` is present, compare `rev` directly (missing `cached_rev` fetches once to acquire it);
+/// fall back to `stations`/`rigs` counts only when `rev` is omitted (older clouds or untracked rows).
+fn workspace_entry_drifts(
+  listed_rev : Option[Int64],
+  cached_rev : Option[Int64],
+  listed_stations : Option[Int],
+  cached_stations : Option[Int],
+  listed_rigs : Option[Int],
+  cached_rigs : Option[Int],
+) -> Bool {
+  match listed_rev {
+    Some(lr) => return cached_rev != Some(lr)
+    None => ()
+  }
+  let station_drift = match (listed_stations, cached_stations) {
+    (Some(expected), Some(n)) => n != expected
+    _ => false
+  }
+  let rig_drift = match (listed_rigs, cached_rigs) {
+    (Some(expected), Some(n)) => n != expected
+    _ => false
+  }
+  station_drift || rig_drift
+}
+
+/// A summary holds a number. Only a workspace view holds the station IDs.
+fn cached_station_count(sess : RuntimeSession, ws : String) -> Option[Int] {
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return None }
+  guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(stations)) else { return None }
+  Some(stations.length())
+}
+
+/// Only a fetched workspace view (one holding a `stations` array) has an authoritative rig count (0 when `rigs` is omitted).
+fn cached_rig_count(sess : RuntimeSession, ws : String) -> Option[Int] {
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return None }
+  guard base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(_)) else { return None }
+  match base_codec::json_get(view, "rigs") {
+    Some(base_codec::Json::Arr(rigs)) => Some(rigs.length())
+    _ => Some(0)
+  }
+}
+
+fn cached_view_drifts(
+  ws : String,
+  listed_stations : Map[String, Int],
+  cached_stations : Map[String, Int],
+  listed_rigs : Map[String, Int],
+  cached_rigs : Map[String, Int],
+  listed_revs : Map[String, Int64],
+  cached_revs : Map[String, Int64],
+) -> Bool {
+  if cached_stations.get(ws).is_none() {
+    return false
+  }
+  workspace_entry_drifts(
+    listed_revs.get(ws),
+    cached_revs.get(ws),
+    listed_stations.get(ws),
+    cached_stations.get(ws),
+    listed_rigs.get(ws),
+    cached_rigs.get(ws),
+  )
+}
+
 /// Read each linked workspace's view after a `/v1/me` (`sync/cloud.ts` `refreshAccount`): one read a
 /// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`). A workspace read already
 /// for another reason is not read again beside it (`sync/cloud.ts` reads each once a refresh): `skip`, the one the
@@ -378,11 +599,27 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
 /// read of it replayed), handed there (`hand_off_live_ws_replay_to_current_boundary`: one read at a time, one made
 /// again where the last ended without committing it). One confirmed of the cloud whose stations'
 /// confirmation alone waits is read here as any other.
-fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_only : Bool = false, only_unfetched : Bool = false) -> Unit {
+/// A list-only refresh supplies the cached station counts, rig counts, and `rev` versions from the account merge in
+/// `after_list` / `after_rigs` / `after_revs`.
+/// Focus and preference changes check the current rows for workspaces that become linked again.
+fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", after_list : Option[Map[String, Int]] = None, after_rigs : Option[Map[String, Int]] = None, after_revs : Option[Map[String, Int64]] = None, only_unfetched : Bool = false) -> Unit {
   if sess.stopped || sess.cloud.is_none() {
     return
   }
+  let counts = if after_list.is_some() || only_unfetched { listed_station_counts(sess) } else { Map::new() }
+  let rig_counts = if after_list.is_some() || only_unfetched { listed_rig_counts(sess) } else { Map::new() }
+  let revs = if after_list.is_some() || only_unfetched { listed_workspace_revs(sess) } else { Map::new() }
+  let cached_rigs = after_rigs.unwrap_or(Map::new())
+  let cached_revs = after_revs.unwrap_or(Map::new())
   let ids = sess.core.linked_workspaces()
+  // Check subscriptions only for stale rows. An unfocused workspace with no viewers waits until focus returns.
+  if after_list is Some(cached) && !sess.core.other_workspaces_on() {
+    for ws in counts.keys() {
+      if cached_view_drifts(ws, counts, cached, rig_counts, cached_rigs, revs, cached_revs) && !ids.contains(ws) && workspace_watched_by_sub(sess, ws) {
+        ids.push(ws)
+      }
+    }
+  }
   for i in 0..<ids.length() {
     let ws = ids[i]
     if ws == skip {
@@ -396,22 +633,103 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
       }
       continue
     }
-    if missing_only {
-      match store::get_workspace(sess.db, ws) {
-        sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-          base_codec::JsonParseResult::Ok(view) => if base_codec::json_get(view, "stations") is Some(base_codec::Json::Arr(_)) { continue }
-          _ => ()
-        }
-        _ => ()
+    // A differing `rev` (or station/rig count when `rev` is omitted) means the cached workspace view is stale.
+    if after_list is Some(cached) && cached.get(ws).is_some() {
+      if !workspace_entry_drifts(
+        revs.get(ws),
+        cached_revs.get(ws),
+        counts.get(ws),
+        cached.get(ws),
+        rig_counts.get(ws),
+        cached_rigs.get(ws),
+      ) {
+        continue
       }
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
     if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
-      continue
+      if !workspace_entry_drifts(
+        revs.get(ws),
+        cached_ws_rev(sess, ws),
+        counts.get(ws),
+        cached_station_count(sess, ws),
+        rig_counts.get(ws),
+        cached_rig_count(sess, ws),
+      ) {
+        continue
+      }
     }
     read_workspace_view(sess, ws)
   }
+}
+
+let HUB_MISSING_STATION_COOLDOWN_MS : Int64 = 15000L
+
+fn cached_workspace_has_station_in(sess : RuntimeSession, ws : String, station : String, include_rigs : Bool) -> Bool {
+  guard sess.core.workspace_doc(ws) is sql::SqlResult::Ok(Some(view)) else { return false }
+  let has_in = fn(field : String) -> Bool {
+    guard base_codec::json_get(view, field) is Some(base_codec::Json::Arr(items)) else { return false }
+    for item in items {
+      if opt_str_param(item, "id") == Some(station) { return true }
+    }
+    false
+  }
+  has_in("stations") || (include_rigs && has_in("rigs"))
+}
+
+/// Whether `station` is present in the cached workspace view's `stations` or `rigs` list.
+fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : String) -> Bool {
+  cached_workspace_has_station_in(sess, ws, station, true)
+}
+
+/// Self-heal Hub WS vs cached workspace roster split-brain: when Hub reports an online station not in the
+/// cached workspace view (`stations` or `rigs`), trigger a per-workspace cooldown-throttled `/v1/workspaces/<ws>` read.
+fn note_hub_online_station(sess : RuntimeSession, ws : String, station : String) -> Unit {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+    return
+  }
+  if cached_workspace_has_station(sess, ws, station) {
+    return
+  }
+  if needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+    return
+  }
+  if workspace_view_read_out(sess, ws) {
+    return
+  }
+  let key = sess.session_gen.to_string() + "|" + ws
+  let now = sess.core.rt.now()
+  if sess.hub_missing_station_refresh_at.get(key) is Some(last) && now >= last && now - last < HUB_MISSING_STATION_COOLDOWN_MS {
+    return
+  }
+  sess.hub_missing_station_refresh_at.set(key, now)
+  read_workspace_view(sess, ws)
+}
+
+/// Self-heal a stale full-station roster when a station closes a member link with `station_removed`
+/// (for example after switching to tasks-only while `/v1/events` missed the update): trigger a
+/// per-workspace cooldown-throttled `/v1/workspaces/<ws>` read if `station` is still in cached `stations`.
+fn note_station_removed(sess : RuntimeSession, ws : String, station : String) -> Unit {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+    return
+  }
+  if !cached_workspace_has_station_in(sess, ws, station, false) {
+    return
+  }
+  if needs_workspace_cloud_confirm(sess, ws) || sess.pending_live_ws_replay_seq.get(ws).is_some() {
+    return
+  }
+  if workspace_view_read_out(sess, ws) {
+    return
+  }
+  let key = sess.session_gen.to_string() + "|" + ws
+  let now = sess.core.rt.now()
+  if sess.station_removed_refresh_at.get(key) is Some(last) && now >= last && now - last < HUB_MISSING_STATION_COOLDOWN_MS {
+    return
+  }
+  sess.station_removed_refresh_at.set(key, now)
+  read_workspace_view(sess, ws)
 }
 
 /// A read of workspace `ws`'s view, asked as `seq`, out (`ws_detail_inflight`).
@@ -438,14 +756,14 @@ fn workspace_view_read_ended(sess : RuntimeSession, gen : Int64, ws : String, se
   }
 }
 
-/// Whether a read of `ws`'s view is out that the cloud's account as last committed does not turn away: asked after
-/// the latest `/v1/me` committed (`MembershipAuthority::can_commit_workspace`). One asked before it answers for nothing.
+/// Only a read newer than both the account and workspace commits can supply the requested view.
 fn workspace_view_read_out(sess : RuntimeSession, ws : String) -> Bool {
-  let latest = sess.core.membership.cloud_commit_seq()
   match sess.ws_detail_inflight.get(sess.session_gen.to_string() + "|" + ws) {
     Some(seqs) => {
+      let account_seq = sess.core.membership.cloud_commit_seq()
+      let workspace_seq = sess.core.membership.ws_commit_seq_of(ws)
       for s in seqs {
-        if s > latest { return true }
+        if s > account_seq && s > workspace_seq { return true }
       }
       false
     }
@@ -474,20 +792,68 @@ fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
       fk(effect::Exit::Succeeded(()))
       return
     }
-    runtime_reread_workspace_k(sess, ws, fn() -> Unit { fk(effect::Exit::Succeeded(())) }, seq=seq)
+    runtime_reread_workspace_k(sess, ws, fn() -> Unit { fk(effect::Exit::Succeeded(())) }, seq=seq, told_soon=true)
   })
 }
 
-/// A read of `ws`'s view asked as `seq` ended without its view taken (turned away, or not answered): read again where
-/// a `/v1/me` committed while it was out (the view that `/v1/me` asked for is still owed), unless a view asked after
-/// that `/v1/me` was taken already or a read it does not turn away is out; never for a read nothing newer asked for (a
-/// 503 alone waits for the next `/v1/me`).
-fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64) -> Unit {
-  if sess.stopped || sess.session_gen != gen || seq >= sess.core.membership.cloud_commit_seq() {
+/// Whether a live `"stations"` or `"workspace"` subscription on `sess` (or its primary slot) is actively watching `ws`.
+fn workspace_watched_by_sub(sess : RuntimeSession, ws : String) -> Bool {
+  if !sess.core.can_read_workspace(ws) {
+    return false
+  }
+  let check = fn(s : RuntimeSession) -> Bool {
+    if s.runtime_subs.any(fn(sub : RuntimeSub) -> Bool {
+      if sub.topic.name != "stations" {
+        return false
+      }
+      match protocol::topic_scope_of(sub.topic) {
+        protocol::TopicScope::Workspace(w) => w == ws
+        protocol::TopicScope::Global => true
+        _ => false
+      }
+    }) {
+      return true
+    }
+    for sub in s.core.router.active_subs_named("workspace") {
+      match sub.1.param("workspace") {
+        Some(base_codec::Json::Str(w)) => if w == ws { return true }
+        None => if ws == s.core.workspace { return true }
+        _ => ()
+      }
+    }
+    false
+  }
+  if check(sess) {
+    return true
+  }
+  let dev = slot_dev(sess)
+  dev.core.db.id != sess.core.db.id && check(dev)
+}
+
+/// A newer account read can displace a detail read. A pushed list entry can also prove the roster
+/// stale without advancing the account sequence. Only an event read can request that extra recovery,
+/// so a failure of the recovery read cannot start a retry loop.
+fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64, transient_event : Bool = false) -> Unit {
+  if sess.stopped || sess.session_gen != gen || !sess.core.can_read_workspace(ws) {
     return
   }
-  if sess.core.membership.ws_commit_seq_of(ws) <= sess.core.membership.cloud_commit_seq()
-  && sess.core.linked_workspaces().contains(ws) {
+  let latest = sess.core.membership.cloud_commit_seq()
+  if seq >= latest {
+    if !transient_event || !sess.core.membership.can_commit_workspace(ws, seq) { return }
+    if !workspace_entry_drifts(
+      listed_workspace_revs(sess).get(ws),
+      cached_ws_rev(sess, ws),
+      listed_station_counts(sess).get(ws),
+      cached_station_count(sess, ws),
+      listed_rig_counts(sess).get(ws),
+      cached_rig_count(sess, ws),
+    ) {
+      return
+    }
+  } else if sess.core.membership.ws_commit_seq_of(ws) > latest {
+    return
+  }
+  if sess.core.linked_workspaces().contains(ws) || workspace_watched_by_sub(sess, ws) {
     read_workspace_view(sess, ws)
   }
 }
@@ -521,12 +887,8 @@ fn workspace_ways(sess : RuntimeSession, ws : String) -> (Array[String], Array[S
     }
     out
   }
-  match store::get_workspace(sess.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => (strs(j, "relays"), strs(j, "ways_off"))
-      base_codec::JsonParseResult::Err(_) => ([], [])
-    }
+  match sess.core.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(j)) => (strs(j, "relays"), strs(j, "ways_off"))
     _ => ([], [])
   }
 }

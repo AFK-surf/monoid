@@ -1,0 +1,113 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn rank_summary(key : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)), ("lastActiveAt", base_codec::json_int(10)),
+    ("process", base_codec::json_str("running")), ("connect", base_codec::json_str("owner")),
+    ("boundTo", base_codec::json_arr([base_codec::json_str("owner"), base_codec::json_str("other")])),
+  ])
+}
+
+// Count actual inserts and updates, including a write that puts the same values back.
+fn rank_watch(db : sql::Sql) -> Unit {
+  for q in [
+    "CREATE TEMP TABLE touched (k TEXT)",
+    "CREATE TEMP TRIGGER touched_put AFTER INSERT ON session BEGIN INSERT INTO touched VALUES (new.key); END",
+    "CREATE TEMP TRIGGER touched_set AFTER UPDATE ON session BEGIN INSERT INTO touched VALUES (new.key); END",
+  ] {
+    match db.exec(q) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+  }
+}
+
+fn rank_check(s : sqlite_shell::SqliteShell, db : sql::Sql, keys : Array[String], puts : Int, gone : Int) -> Unit {
+  let st = CF_WS + "/maple"
+  let list : Array[base_codec::Json] = []
+  for key in keys { list.push(rank_summary(key)) }
+  mt_run(db, "DELETE FROM touched")
+  let before = s.ran.length()
+  store::sessions_put(db, st, list)
+  let batch = store::SESSION_UPSERT_BATCH
+  let drop_batch = store::SESSION_UNLIST_BATCH
+  let expected = ((puts + batch - 1) / batch, (gone + drop_batch - 1) / drop_batch, if puts + gone == 0 { 0 } else { 1 })
+  shs_must(shs_session_writes(s, before) == expected, "statement count for " + puts.to_string() + " puts")
+  shs_must(shs_int(db, "SELECT count(*) FROM touched") == (puts + gone).to_int64(), "only changed rows")
+  let again = s.ran.length()
+  store::sessions_put(db, st, list)
+  shs_must(shs_session_writes(s, again) == (0, 0, 0), "exact REAL round trip")
+  let rows = mt_rows(db, "SELECT key, ord FROM session WHERE listed = 1 ORDER BY ord")
+  let active = mt_rows(db, "SELECT key, ord FROM session_connect_active_row WHERE connect_id = 'owner' ORDER BY active_at DESC, ord, key")
+  let history = store::history_session_keys(db, st, keys.length() + 1, false)
+  shs_must(rows.length() == keys.length() && active.length() == keys.length() && history.length() == keys.length(), "all rows")
+  for i in 0..<keys.length() {
+    shs_must(sql::col_text(rows[i], 0) == keys[i] && sql::col_text(active[i], 0) == keys[i] && history[i] == keys[i], "tied session order")
+    let ord = sql::col_double(rows[i], 1)
+    shs_must(sql::col_double(active[i], 1) == ord && (i == 0 || sql::col_double(rows[i - 1], 1) < ord), "strict projected order")
+  }
+  shs_must(shs_int(db, "SELECT count(*) FROM session_connect_running WHERE connect_id IN ('owner','other') AND n = (SELECT count(*) FROM session WHERE listed=1)") == 2L, "one count per binding")
+}
+
+fn rank_splice(xs : Array[String], at : Int, add : Array[String], remove : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<(xs.length() + 1) {
+    if i == at { for k in add { out.push(k) } }
+    if i < xs.length() && i != remove { out.push(xs[i]) }
+  }
+  out
+}
+
+test "session ranks keep the longest ordered set across list edits and live heads" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, s, "session-ranks")
+  let db = core.db
+  rank_watch(db)
+  let mut keys : Array[String] = []
+  for i in 0..<2000 { keys.push("s" + i.to_string()) }
+  rank_check(s, db, keys, 2000, 0)
+  keys = rank_splice(keys, 0, ["head"], -1)
+  rank_check(s, db, keys, 1, 0)
+  keys = rank_splice(keys, 0, ["a", "b", "c", "d", "e"], -1)
+  rank_check(s, db, keys, 5, 0)
+  for at in [50, 500] {
+    keys = rank_splice(keys, 0, [keys[at]], at)
+    rank_check(s, db, keys, 1, 0)
+  }
+  keys = rank_splice(keys, 100, ["middle", "next"], -1)
+  rank_check(s, db, keys, 2, 0)
+  keys = rank_splice(keys, 101, [keys[800]], 800)
+  rank_check(s, db, keys, 1, 0)
+  keys.push("tail")
+  rank_check(s, db, keys, 1, 0)
+  keys = rank_splice(keys, 100, [], 100)
+  rank_check(s, db, keys, 0, 1)
+  let least = shs_int(db, "SELECT min(ord) FROM session WHERE listed=1")
+  shs_tell(shs_events(core, CF_WS + "/maple"), "session", rank_summary("live"))
+  shs_must(shs_int(db, "SELECT ord FROM session WHERE key='live'") == least - 1L, "live head")
+  rank_check(s, db, rank_splice(keys, 0, ["live"], -1), 0, 0)
+  s.dispose()
+}
+
+test "session ranks normalize the entire list when interpolation runs out of precision" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = cf_core(rt, s, "session-gap").db
+  rank_watch(db)
+  let mut keys = ["a", "b", "c"]
+  rank_check(s, db, keys, 3, 0)
+  mt_run(db, "UPDATE session SET ord = 1e13")
+  rank_check(s, db, keys, 3, 0)
+  // Repeatedly halve [1, 2]. After 52 halvings the next midpoint rounds to the left anchor.
+  for i in 0..<60 {
+    keys = rank_splice(keys, 2, ["gap" + i.to_string()], -1)
+    rank_check(s, db, keys, if i == 52 { keys.length() - 2 } else { 1 }, 0)
+    if i == 52 {
+      let rows = mt_rows(db, "SELECT ord FROM session ORDER BY ord")
+      for j in 0..<rows.length() { shs_must(sql::col_double(rows[j], 0) == j.to_double(), "normalized") }
+    }
+  }
+  s.dispose()
+}

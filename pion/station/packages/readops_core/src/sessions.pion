@@ -87,38 +87,72 @@ pub fn source_of(
   }
 }
 
+/// SQLite sorts timestamps by storage class, then value. Compare rowids without subtraction to avoid overflow.
+pub fn time_row_cmp(a : base_codec::Json, ai : Int64, b : base_codec::Json, bi : Int64) -> Int {
+  let c = match (a, b) {
+    (base_codec::Json::Num(x, sx), base_codec::Json::Num(y, sy)) => {
+      if x < y { -1 } else if x > y { 1 } else if sx != "" && sy != "" { compare_int_text(sx, sy) } else { 0 }
+    }
+    (base_codec::Json::Null, base_codec::Json::Null) => 0
+    (base_codec::Json::Null, _) => -1
+    (_, base_codec::Json::Null) => 1
+    (base_codec::Json::Num(_, _), _) => -1
+    (_, base_codec::Json::Num(_, _)) => 1
+    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => by_bytes(x, y)
+    (base_codec::Json::Str(_), _) => -1
+    (_, base_codec::Json::Str(_)) => 1
+    (base_codec::Json::Arr(x), base_codec::Json::Arr(y)) => {
+      for i in 0..<x.length() {
+        if i >= y.length() || num(x[i]) > num(y[i]) { return 1 }
+        if num(x[i]) < num(y[i]) { return -1 }
+      }
+      x.length() - y.length()
+    }
+    _ => 0
+  }
+  if c != 0 { c } else if ai < bi { -1 } else if ai > bi { 1 } else { 0 }
+}
+
+pub let RUNTIME_SESSION_ROWS_SQL : String = "SELECT id, runtime, profile, at, rowid FROM runtime_sessions WHERE session_key = ?1"
+
+fn source_session(db : sql_db::Db, key : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], ReadError] {
+  match db.first("SELECT original_runtime, runtime, profile FROM sessions WHERE key = ?1", [key]) {
+    Ok(r) => Ok(r)
+    Err(e) if e.message.contains("no such column") => one(db, "SELECT runtime, profile FROM sessions WHERE key = ?1", [key])
+    Err(e) => Err(ReadError::Sql(e))
+  }
+}
+
 fn query_runtime_session_rows(
   db : sql_db::Db,
   key : base_codec::Json,
-) -> Result[Array[Map[String, base_codec::Json]], ReadError] {
-  match db.all(
-    "SELECT r.id, COALESCE(r.runtime, s.original_runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
-    [key],
-  ) {
-    Ok(rs) => Ok(rs)
+  row : Map[String, base_codec::Json],
+) -> Result[Array[locate::Source], ReadError] {
+  let rows : Array[(base_codec::Json, Int64, locate::Source)] = []
+  let runtime = field(row, "runtime")
+  let fallback = or_else(field(row, "original_runtime"), runtime)
+  let result = match db.each_row(RUNTIME_SESSION_ROWS_SQL, [key], fn(cur : sql_db::RowCursor) -> Unit {
+    rows.push((cur.json(3), cur.raw_i64(4), source_of(cur.json(0), or_else(cur.json(1), fallback), cur.json(2))))
+  }) {
     Err(e) if e.message.contains("no such column") => {
-      match db.all(
-        "SELECT r.id, COALESCE(r.runtime, s.runtime) AS runtime, r.profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
-        [key],
-      ) {
-        Ok(rs2) => Ok(rs2)
-        Err(e2) if e2.message.contains("no such column") => {
-          match db.all(
-            "SELECT r.id, s.runtime AS runtime, s.profile AS profile FROM sessions s CROSS JOIN runtime_sessions r ON r.session_key = s.key WHERE s.key = ?1 ORDER BY r.at, r.rowid",
-            [key],
-          ) {
-            Ok(rs3) => Ok(rs3)
-            Err(e3) if e3.message.contains("no such table") && e3.message.contains("runtime_sessions") => Ok([])
-            Err(e3) => Err(ReadError::Sql(e3))
-          }
-        }
-        Err(e2) if e2.message.contains("no such table") && e2.message.contains("runtime_sessions") => Ok([])
-        Err(e2) => Err(ReadError::Sql(e2))
-      }
+      let profile = field(row, "profile")
+      db.each_row("SELECT id, at, rowid FROM runtime_sessions WHERE session_key = ?1", [key], fn(cur : sql_db::RowCursor) -> Unit {
+        rows.push((cur.json(1), cur.raw_i64(2), source_of(cur.json(0), runtime, profile)))
+      })
     }
-    Err(e) if e.message.contains("no such table") && e.message.contains("runtime_sessions") => Ok([])
-    Err(e) => Err(ReadError::Sql(e))
+    other => other
   }
+  match result {
+    Ok(_) => ()
+    Err(e) if e.message.contains("no such table") && e.message.contains("runtime_sessions") => return Ok([])
+    Err(e) => return Err(ReadError::Sql(e))
+  }
+  let ordered = if rows.length() > 1 {
+    stable_sort(rows, fn(a, b) -> Int { time_row_cmp(a.0, a.1, b.0, b.1) })
+  } else { rows }
+  let sources : Array[locate::Source] = []
+  for r in ordered { sources.push(r.2) }
+  Ok(sources)
 }
 
 pub fn original_source(
@@ -126,16 +160,17 @@ pub fn original_source(
   key : base_codec::Json,
   id : String,
 ) -> Result[Option[locate::Source], ReadError] {
-  let rows = match query_runtime_session_rows(db, key) {
+  let row = match source_session(db, key) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(None)
+    Err(e) => return Err(e)
+  }
+  let rows = match query_runtime_session_rows(db, key, row) {
     Ok(rs) => rs
     Err(e) => return Err(e)
   }
-  let target = base_codec::json_str(id)
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    if base_codec::json_eq(field(r, "id"), target) {
-      return Ok(Some(source_of(field(r, "id"), field(r, "runtime"), field(r, "profile"))))
-    }
+  for r in rows {
+    if r.id == id { return Ok(Some(r)) }
   }
   Ok(None)
 }
@@ -287,20 +322,19 @@ pub fn runtime_session_sources(
   key : base_codec::Json,
   row : Map[String, base_codec::Json],
 ) -> Result[Array[locate::Source], ReadError] {
-  let rows = match query_runtime_session_rows(db, key) {
+  // Some callers project only the current runtime. A migrated history can still use the original one.
+  let session = if row.contains("original_runtime") {
+    row
+  } else {
+    match source_session(db, key) {
+      Ok(Some(r)) => r
+      Ok(None) => return Ok([])
+      Err(e) => return Err(e)
+    }
+  }
+  let sources = match query_runtime_session_rows(db, key, session) {
     Ok(rs) => rs
     Err(e) => return Err(e)
-  }
-  let sources : Array[locate::Source] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    sources.push(
-      source_of(
-        field(r, "id"),
-        field(r, "runtime"),
-        field(r, "profile"),
-      ),
-    )
   }
   let current = match field(row, "runtime_session_id") {
     base_codec::Json::Str(c) => c
@@ -360,23 +394,9 @@ pub fn runtime_session_source(
       Ok(None) => return Ok(None)
       Err(e) => return Err(ReadError::Sql(e))
     }
-    let rows = match query_runtime_session_rows(sp, key) {
+    let sources = match runtime_session_sources(sp, key, srow) {
       Ok(rs) => rs
       Err(e) => return Err(e)
-    }
-    let sources : Array[locate::Source] = []
-    for r in rows {
-      sources.push(source_of(field(r, "id"), field(r, "runtime"), field(r, "profile")))
-    }
-    match field(srow, "runtime_session_id") {
-      base_codec::Json::Str(cur) => {
-        let mut has_cur = false
-        for s in sources { if s.id == cur { has_cur = true; break } }
-        if !has_cur {
-          sources.push(source_of(base_codec::json_str(cur), field(srow, "runtime"), field(srow, "profile")))
-        }
-      }
-      _ => ()
     }
     for s in sources {
       if s.id == id { return Ok(Some(s)) }
@@ -482,6 +502,27 @@ pub fn transcripts_of_row(
   }
 }
 
+let TRANSCRIPTS_SESSION_SQL : String = "SELECT runtime, original_runtime, profile, runtime_session_id, workspace, cwd FROM sessions WHERE key = ?1"
+
+fn transcripts_session_row(db : sql_db::Db, key : base_codec::Json) -> Result[Map[String, base_codec::Json], ReadError] {
+  let row = match db.first(TRANSCRIPTS_SESSION_SQL, [key]) {
+    Err(e) if e.message.contains("no such column") => one(db, "SELECT runtime, profile, runtime_session_id, workspace, cwd FROM sessions WHERE key = ?1", [key])
+    Err(e) => Err(ReadError::Sql(e))
+    Ok(r) => Ok(r)
+  }
+  match row {
+    Ok(Some(r)) => Ok(r)
+    Ok(None) => {
+      let kstr = match key {
+        base_codec::Json::Str(s) => s
+        other => sql_db::stringify_json(other)
+      }
+      Err(refused_coded(404, "unknown session " + kstr, "station.refused.chat.gone"))
+    }
+    Err(e) => Err(e)
+  }
+}
+
 /// sessions.ts `transcriptsOf` with `current` flag (whether the latest source transcript exists on disk).
 pub fn transcripts_of_with_current(
   db : sql_db::Db,
@@ -489,7 +530,7 @@ pub fn transcripts_of_with_current(
   data : String,
   key : base_codec::Json,
 ) -> Result[Option[(String, Array[(String, String)], Bool)], ReadError] {
-  let row = match session_row(db, key) {
+  let row = match transcripts_session_row(db, key) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
@@ -504,7 +545,7 @@ pub fn transcripts_of(
   data : String,
   key : base_codec::Json,
 ) -> Result[Option[(String, Array[(String, String)])], ReadError] {
-  let row = match session_row(db, key) {
+  let row = match transcripts_session_row(db, key) {
     Ok(r) => r
     Err(e) => return Err(e)
   }

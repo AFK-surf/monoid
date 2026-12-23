@@ -2,6 +2,8 @@ import "cellbuf"
 import "input"
 import "codec"
 import "tuitest"
+import "tui_words"
+import "parity_manifest"
 import "widgets"
 
 fn test_json(value : String) -> codec::Json {
@@ -9,6 +11,17 @@ fn test_json(value : String) -> codec::Json {
     Ok(data) => data
     Err(error) => panic(error)
   }
+}
+
+// (the assertions below pin the Chinese words: each fixture says its own language, never the last test's)
+fn zh_demo() -> Workbench {
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  demo_workbench()
+}
+
+fn zh_new(view : String) -> Workbench {
+  let _ = tui_words::set_lang(tui_words::Lang::Zh)
+  Workbench::new(view)
 }
 
 fn need(ok : Bool, detail : String) -> Unit { if !ok { panic(detail) } }
@@ -40,13 +53,14 @@ fn roundtrip(ui : Workbench, screen : cellbuf::ScreenBuf, terminal : tuitest::Te
       need(a == b && aw == bw && style.fg == echoed.fg && style.bg == echoed.bg && style.attrs == echoed.attrs && style.link_id == echoed.link_id, "cell mismatch at " + x.to_string() + "," + y.to_string())
     }
   }
+  whole_cells(screen, "the workbench at " + screen.cols.to_string() + " columns")
   terminal.snapshot()
 }
 
 test "chat workbench layouts and all cards roundtrip at 160, 100 and 72 columns" {
   for size in [(160, 48), (100, 32), (72, 24)] {
     let (cols, rows) = size
-    let ui = demo_workbench()
+    let ui = zh_demo()
     let screen = cellbuf::ScreenBuf::new(cols, rows)
     let terminal = tuitest::Terminal::new(cols, rows)
     let chat = roundtrip(ui, screen, terminal)
@@ -65,7 +79,7 @@ test "chat workbench layouts and all cards roundtrip at 160, 100 and 72 columns"
 }
 
 test "board, commands, and new-chat screens roundtrip" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let screen = cellbuf::ScreenBuf::new(100, 32)
   let terminal = tuitest::Terminal::new(100, 32)
   let _ = lead(ui, 107)
@@ -80,16 +94,16 @@ test "board, commands, and new-chat screens roundtrip" {
     if entry.id.starts_with("Page:") { page = page + 1 }
     if entry.id.starts_with("Route:") { route = route + 1 }
   }
-  need(page == 18 && route == 53, "catalog offers all implemented pages and routes")
+  need(page == 19 && route == 49, "catalog offers all implemented pages and routes")
   let _ = key(ui, 27)
   let _ = lead(ui, 110)
   let _ = ui.topic("newChat", test_json("{\"scope\":\"team\"}"), demo_new_chat())
   let new_chat = roundtrip(ui, screen, terminal)
-  need(new_chat.contains("Maple") && new_chat.contains("Runtime") && new_chat.contains("Skills"), "new chat form")
+  need(new_chat.contains("Maple") && new_chat.contains("运行时") && new_chat.contains("技能"), "new chat form")
 }
 
 test "login and safe mode operate through the rendered keyboard path" {
-  let ui = Workbench::new("login")
+  let ui = zh_new("login")
   let screen = cellbuf::ScreenBuf::new(72, 24)
   let terminal = tuitest::Terminal::new(72, 24)
   let _ = ui.topic("accounts", object([]), test_json("[]"))
@@ -165,7 +179,7 @@ test "login and safe mode operate through the rendered keyboard path" {
 }
 
 test "numeric option keys preserve the reply and close semantics" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let _ = ui.open_card(ui.message_for(3L))
   match key(ui, 49)[0] {
     Action::CallOp(op, raw) => need(op == "decision.answer" && words(raw, "option") == "Run focused checks", "reply")
@@ -180,8 +194,34 @@ test "numeric option keys preserve the reply and close semantics" {
   need(key(ui, 54).length() == 0, "reject an option outside the card")
 }
 
+test "multi-select options card toggles and submits options array in card order" {
+  let ui = zh_demo()
+  let _ = ui.topic("chat", chat_params(), test_json("{\"title\":\"Terminal workbench\",\"thread\":{\"id\":42},\"messages\":[{\"seq\":9,\"thread\":42,\"text\":\"Pick checks\",\"card\":{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"Lint\",\"recommended\":true},{\"label\":\"Unit tests\"},{\"label\":\"Build\",\"recommended\":true}]}}]}"))
+  let _ = ui.open_card(ui.message_for(9L))
+  need(key(ui, 13).length() == 0, "enter with 0 picks does nothing")
+  // Toggle option 3 ('Build') then option 1 ('Lint') via number keys, plus Space on option 2 twice (toggle on+off)
+  need(key(ui, 51).length() == 0, "toggle option 3")
+  need(key(ui, 57353).length() == 0, "move down to option 2")
+  need(key(ui, 32).length() == 0, "space toggles option 2 on")
+  need(key(ui, 32).length() == 0, "space toggles option 2 off")
+  need(key(ui, 49).length() == 0, "toggle option 1")
+  let screen = cellbuf::ScreenBuf::new(80, 18)
+  let terminal = tuitest::Terminal::new(80, 18)
+  let view_text = roundtrip(ui, screen, terminal)
+  need(view_text.contains("[x] 1  Lint") && view_text.contains("[ ] 2  Unit tests") && view_text.contains("[x] 3  Build"), "renders checkbox states")
+  match key(ui, 13)[0] {
+    Action::CallOp(op, raw) => {
+      let opts = list(raw, "options")
+      let a = match opts[0] { codec::Json::String(s) => s; _ => "" }
+      let b = match opts[1] { codec::Json::String(s) => s; _ => "" }
+      need(op == "decision.answer" && opts.length() == 2 && a == "Lint" && b == "Build", "submits options array in card order")
+    }
+    _ => panic("multi-select decision.answer action")
+  }
+}
+
 test "composer routes editor, real chat send, matching outbox, and mouse scroll lock" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let _ = ui.handle(input::Event::Paste("中文\ntwo\nthree\nfour\nfive\nsix".to_bytes()))
   match key(ui, 101, mods=4)[0] {
     Action::OpenExternalEditor(text) => need(text.starts_with("中文\n"), "editor uses full pasted text")
@@ -206,7 +246,7 @@ test "composer routes editor, real chat send, matching outbox, and mouse scroll 
 }
 
 test "workspace selection ignores stale chat topics and changes subscriptions" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let actions = key(ui, 50, mods=2)
   need(ui.workspace == "sandbox" && ui.sidebar_rows.length() == 0, "Alt+2 switches workspaces")
   let mut dropped_old = false
@@ -226,7 +266,7 @@ test "workspace selection ignores stale chat topics and changes subscriptions" {
 }
 
 test "active history capsules expand without reflowing completed messages" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let screen = cellbuf::ScreenBuf::new(100, 32)
   let terminal = tuitest::Terminal::new(100, 32)
   let _ = roundtrip(ui, screen, terminal)
@@ -252,7 +292,7 @@ test "active history capsules expand without reflowing completed messages" {
 }
 
 test "new chat emits one session.new with the selected station and opens its reply" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let _ = lead(ui, 110)
   let _ = ui.topic("newChat", test_json("{\"scope\":\"team\"}"), demo_new_chat())
   let _ = key(ui, 13)
@@ -273,7 +313,7 @@ test "new chat emits one session.new with the selected station and opens its rep
 }
 
 test "explicit light appearance paints transcript text on a dark terminal" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let _ = ui.topic("prefs", object([]), test_json("{\"appearance\":\"light\"}"))
   ui.terminal_background(0x080a10)
   let screen = cellbuf::ScreenBuf::new(160, 48)
@@ -286,7 +326,7 @@ test "explicit light appearance paints transcript text on a dark terminal" {
 }
 
 test "options picker accepts each of the six numbered keys" {
-  let ui = demo_workbench()
+  let ui = zh_demo()
   let options = []
   for i in 1..<7 { options.push(object([("label", str("Choice " + i.to_string()))])) }
   let card = object([("type", str("options")), ("options", codec::Json::Array(options))])
@@ -303,7 +343,7 @@ test "options picker accepts each of the six numbered keys" {
 }
 
 test "workspace subscriptions use scope for boardDrafts and status counts failing stations" {
-  let ui = Workbench::new("scope-test")
+  let ui = zh_new("scope-test")
   let actions = ui.open_workspace("ws-real")
   let mut saw_sub = false
   for action in actions {
@@ -333,4 +373,340 @@ test "workspace subscriptions use scope for boardDrafts and status counts failin
     }
   }
   need(saw_unsub, "switching workspace unsubscribes previous boardDrafts with scope")
+}
+
+let problems : Array[String] = []
+
+// Every invariant breach of a matrix is listed at the end, so one run shows them all.
+fn note(ok : Bool, message : String) -> Unit {
+  if !ok && !problems.contains(message) { problems.push(message) }
+}
+
+fn report() -> Unit {
+  if problems.length() == 0 { return }
+  let shown : Array[String] = []
+  for i in 0..<(if problems.length() > 80 { 80 } else { problems.length() }) { shown.push(problems[i]) }
+  panic(problems.length().to_string() + " breaches:\n" + shown.join("\n"))
+}
+
+// Words that stay Latin in every language: key names, brand and product names, protocol names.
+fn latin_allowed(word : String) -> Bool {
+  let allowed = [
+    "Esc", "Enter", "Tab", "Ctrl", "Alt", "Shift", "Space", "Backspace", "PgUp", "PgDn", "Home", "End", "Del",
+    "Monoid", "Drive", "Station", "Hub", "OSC", "URL", "TeX", "MCP", "Profile", "PNG", "JSON", "SSH", "Web",
+  ]
+  for known in allowed { if known == word { return true } }
+  false
+}
+
+// The first Latin word of three letters or more that a line holds and no language keeps ("" if none).
+fn foreign_word(line : String) -> String {
+  let bytes = line.to_bytes()
+  let mut word = ""
+  let mut found = ""
+  for i in 0..<bytes.length() + 1 {
+    let c = if i < bytes.length() { bytes[i].to_int() } else { 32 }
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      word = word + c.unsafe_to_char().to_string()
+    } else {
+      if word.length() >= 3 && found == "" && !latin_allowed(word) { found = word }
+      word = ""
+    }
+  }
+  found
+}
+
+fn has_cjk(line : String) -> Bool {
+  let bytes = line.to_bytes()
+  for i in 0..<bytes.length() {
+    if bytes[i].to_int() >= 227 { return true }
+  }
+  false
+}
+
+// I3: every wide glyph has its tail cell, and every tail cell its wide glyph.
+fn whole_cells(buf : cellbuf::ScreenBuf, where : String) -> Unit {
+  for y in 0..<buf.rows {
+    for x in 0..<buf.cols {
+      let cell = buf.cell(x, y)
+      if cell.width == 2 {
+        note(x + 1 < buf.cols && buf.cell(x + 1, y).width == 0, "a wide glyph is cut on the right edge or split on " + where)
+      }
+      if cell.width == 0 && cell.glyph == "" && x > 0 {
+        note(buf.cell(x - 1, y).width == 2, "a tail cell without its wide glyph on " + where)
+      }
+    }
+  }
+}
+
+// I5 on the status bar, the last row that says anything: no other language in it.
+fn bar_row(text : String) -> String {
+  let lines = text.split("\n")
+  let mut last = ""
+  for line in lines { if line.trim() != "" { last = line } }
+  last.trim()
+}
+
+fn langs() -> Array[tui_words::Lang] {
+  [tui_words::Lang::Zh, tui_words::Lang::ZhTw, tui_words::Lang::En, tui_words::Lang::Ja, tui_words::Lang::Ko]
+}
+
+fn has_placeholder(text : String) -> Bool {
+  let bytes = text.to_bytes()
+  for i in 0..<bytes.length() - 1 {
+    let c = bytes[i + 1].to_int()
+    if bytes[i].to_int() == 123 && c >= 97 && c <= 122 { return true }
+  }
+  false
+}
+
+test "every language paints home, board, palette, login, cards and new chat without a key or a placeholder" {
+  problems.clear()
+  for lang in langs() {
+    for size in [(40, 16), (59, 24), (60, 24), (64, 16), (80, 24), (84, 24), (85, 24), (129, 42), (130, 42), (140, 42)] {
+      let (cols, rows) = size
+      let screen = cellbuf::ScreenBuf::new(cols, rows)
+      let terminal = tuitest::Terminal::new(cols, rows)
+      let _ = tui_words::set_lang(lang)
+      let ui = demo_workbench()
+      let mut seen = [roundtrip(ui, screen, terminal)]
+      let _ = ui.open_card(ui.message_for(3L))
+      seen.push(roundtrip(ui, screen, terminal))
+      let _ = ui.close_overlay()
+      let _ = lead(ui, 107)
+      seen.push(roundtrip(ui, screen, terminal))
+      let _ = key(ui, 112, mods=4)
+      seen.push(roundtrip(ui, screen, terminal))
+      let _ = key(ui, 27)
+      let _ = lead(ui, 110)
+      let _ = ui.topic("newChat", test_json("{\"scope\":\"team\"}"), demo_new_chat())
+      seen.push(roundtrip(ui, screen, terminal))
+      let _ = tui_words::set_lang(lang)
+      let login = Workbench::new("login")
+      let _ = login.topic("accounts", object([]), test_json("[]"))
+      seen.push(roundtrip(login, screen, terminal))
+      for text in seen {
+        need(!text.contains("tui.ui."), "a key leaked in " + lang.code() + " at " + cols.to_string() + ": " + text)
+        need(!has_placeholder(text), "a placeholder was left in " + lang.code() + " at " + cols.to_string())
+        let bar = bar_row(text)
+        if lang.code() == "en" {
+          note(!has_cjk(bar), "CJK in the English status bar at " + cols.to_string() + ": " + bar)
+        } else {
+          let word = foreign_word(bar)
+          note(word == "", "Latin word " + word + " in the " + lang.code() + " status bar at " + cols.to_string() + ": " + bar)
+        }
+        note(widgets::columns(bar) <= cols, "the status bar is wider than " + cols.to_string() + " in " + lang.code())
+      }
+      whole_cells(screen, lang.code() + " at " + cols.to_string())
+    }
+  }
+  report()
+}
+
+test "the palette finds a command by its English name or id in every language, and shows its label in the current one" {
+  for lang in langs() {
+    let _ = tui_words::set_lang(lang)
+    let ui = demo_workbench()
+    let _ = key(ui, 112, mods=4)
+    for query in ["files", "board", "Page:Files"] {
+      ui.field.text = query
+      let mut found = false
+      for row in ui.command_rows() {
+        if row.id == "Page:Files" || row.id == "tui.board" { found = true }
+      }
+      need(found, "searching " + query + " in " + lang.code())
+    }
+    ui.field.text = ""
+    for row in ui.command_rows() {
+      if row.id == "Page:Files" {
+        need(row.label == tui_words::fill("tui.ui.cmd.pageItem", [("name", tui_words::tr("tui.ui.page.files"))]), "the label is in " + lang.code())
+        need(lang.code() == "en" || row.label != row.english, "the label differs from the English in " + lang.code())
+      }
+    }
+  }
+}
+
+test "every implemented page and route has a title in every language" {
+  for entry in parity_manifest::entries() {
+    let named = parity_manifest::title_key(entry.surface, entry.name)
+    need(named != "", "no title key for " + entry.name)
+    for lang in langs() {
+      need(tui_words::tr_in(lang, named) != named, "no " + lang.code() + " title for " + named)
+    }
+  }
+}
+
+test "tags are separated by ASCII and full-width commas and the limit follows the constant" {
+  for lang in langs() {
+    let _ = tui_words::set_lang(lang)
+    let ui = demo_workbench()
+    ui.menu_row = test_json("{\"station\":\"team/maple\",\"thread\":42,\"session\":\"s\"}")
+    ui.overlay = Overlay::Edit("tags")
+    ui.field.text = "a，b、c, d"
+    let _ = ui.finish_edit("tags")
+    need(ui.result.contains("3"), "four tags are too many in " + lang.code() + ": " + ui.result)
+    need(!has_placeholder(ui.result) && !ui.result.contains("tui.ui."), "the message is filled in " + lang.code())
+    ui.field.text = "a，b、c"
+    let sent = ui.finish_edit("tags")
+    need(sent.length() == 1, "three tags are sent in " + lang.code())
+  }
+}
+
+// The most columns a word of the key's kind may take in any language (0: no budget). A hint is one footer atom, a
+// command label is half a 74-column modal, a lane title is a fraction of the board, a one-line card sentence fits a
+// 72-column modal with its margin, a notice is one line of an 80-column terminal less its margin.
+fn budget(key : String) -> Int {
+  let name = key.replace("tui.ui.", "")
+  if name.starts_with("hint.") { return 26 }
+  if name.starts_with("cmd.") { return 36 }
+  if name.starts_with("board.lane") { return 16 }
+  if name.starts_with("page.") || name.starts_with("route.") { return 36 }
+  if name.starts_with("card.") || name.starts_with("cards.") { return 68 }
+  if name.starts_with("notice.") { return 76 }
+  if name.contains(".help") { return 78 }
+  0
+}
+
+test "every word stays within the width of the place its kind of key is shown, in every language" {
+  problems.clear()
+  let mut checked = 0
+  for key in tui_words::keys() {
+    let limit = budget(key)
+    if limit == 0 { continue }
+    for lang in langs() {
+      let width = widgets::columns(tui_words::tr_in(lang, key))
+      note(width <= limit, key + " / " + lang.code() + " / " + width.to_string() + " columns / budget " + limit.to_string())
+    }
+    checked = checked + 1
+  }
+  need(checked > 150, "the budgets reach the hints, commands, lanes, titles, cards, notices and helps")
+  report()
+}
+
+fn plain(ui : Workbench, cols : Int, rows : Int) -> String {
+  let screen = cellbuf::ScreenBuf::new(cols, rows)
+  let terminal = tuitest::Terminal::new(cols, rows)
+  roundtrip(ui, screen, terminal)
+}
+
+test "a language change says again the words of the open chat's transcript" {
+  let ui = zh_demo()
+  let zh = "!  " + tui_words::tr_in(tui_words::Lang::Zh, "tui.ui.common.pending")
+  let en = "!  " + tui_words::tr_in(tui_words::Lang::En, "tui.ui.common.pending")
+  let before = plain(ui, 120, 40)
+  need(before.contains(zh), "the Chinese pending line is on the chat before the change")
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  let _ = ui.relabel()
+  let after = plain(ui, 120, 40)
+  need(!after.contains(zh), "the Chinese pending line stayed after a change to English")
+  need(after.contains(en), "the English pending line is not on the chat")
+}
+
+test "a language change says again the placeholder of the input that is open" {
+  let ui = zh_demo()
+  let _ = key(ui, 112, mods=4)
+  need(ui.field.placeholder == tui_words::tr_in(tui_words::Lang::Zh, "tui.ui.cmd.placeholder"), "the palette's placeholder in Chinese")
+  let _ = tui_words::set_lang(tui_words::Lang::Ja)
+  let _ = ui.relabel()
+  need(ui.field.placeholder == tui_words::tr_in(tui_words::Lang::Ja, "tui.ui.cmd.placeholder"), "the palette's placeholder after a change to Japanese: " + ui.field.placeholder)
+  let _ = key(ui, 27)
+  let _ = ui.command("chat.find")
+  let _ = tui_words::set_lang(tui_words::Lang::Ko)
+  let _ = ui.relabel()
+  need(ui.field.placeholder == tui_words::tr_in(tui_words::Lang::Ko, "tui.ui.cmd.findPlaceholder"), "the find input's placeholder after a change to Korean: " + ui.field.placeholder)
+}
+
+test "the jump hint of unread messages is worded in each language, and said singular in English for one" {
+  let ui = zh_demo()
+  ui.scroll.locked = true
+  let hints = [
+    (tui_words::Lang::Zh, "↓ 3 条新消息 (G)", "↓ 1 条新消息 (G)"),
+    (tui_words::Lang::ZhTw, "↓ 3 則新訊息 (G)", "↓ 1 則新訊息 (G)"),
+    (tui_words::Lang::En, "↓ 3 new messages (G)", "↓ 1 new message (G)"),
+    (tui_words::Lang::Ja, "↓ 新着メッセージ 3 件（G）", "↓ 新着メッセージ 1 件（G）"),
+    (tui_words::Lang::Ko, "↓ 새 메시지 3개 (G)", "↓ 새 메시지 1개 (G)")
+  ]
+  for item in hints {
+    let (lang, many, one) = item
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    ui.scroll.unseen = 3
+    need(plain(ui, 120, 40).contains(many), "the plural hint in " + lang.code())
+    ui.scroll.unseen = 1
+    need(plain(ui, 120, 40).contains(one), "the singular hint in " + lang.code())
+    if lang.code() != "zh" { need(!plain(ui, 120, 40).contains("条新消息"), "Chinese hint left in " + lang.code()) }
+  }
+  ui.scroll.unseen = 0
+  need(!plain(ui, 120, 40).contains("(G)"), "no hint without unseen messages")
+}
+
+test "the folded paste capsule is worded in each language, and a language change words it again with the input kept" {
+  let ui = zh_demo()
+  ui.composer.insert("head ")
+  ui.composer.paste("a\nb\nc\nd\ne", fold=true)
+  ui.composer.paste("solo", fold=true)
+  let capsules = [
+    (tui_words::Lang::Zh, "[已粘贴 #1 · 5 行]", "[已粘贴 #2 · 1 行]"),
+    (tui_words::Lang::ZhTw, "[已貼上 #1 · 5 行]", "[已貼上 #2 · 1 行]"),
+    (tui_words::Lang::En, "[Pasted #1 · 5 lines]", "[Pasted #2 · 1 line]"),
+    (tui_words::Lang::Ja, "[貼り付け #1 · 5 行]", "[貼り付け #2 · 1 行]"),
+    (tui_words::Lang::Ko, "[붙여넣기 #1 · 5줄]", "[붙여넣기 #2 · 1줄]")
+  ]
+  // zh -> en -> ja -> zh-TW -> ko, then back to zh: each change shows at once
+  for lang in [tui_words::Lang::Zh, tui_words::Lang::En, tui_words::Lang::Ja, tui_words::Lang::ZhTw, tui_words::Lang::Ko, tui_words::Lang::Zh] {
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    let screen = plain(ui, 120, 40)
+    for item in capsules {
+      let (other, five, one) = item
+      if other.code() == lang.code() {
+        need(screen.contains(five) && screen.contains(one), "the capsules in " + lang.code() + " on " + screen)
+      } else {
+        need(!screen.contains(five) && !screen.contains(one), "the capsules of " + other.code() + " stayed after a change to " + lang.code())
+      }
+    }
+    need(screen.contains("head "), "the typed text is kept in " + lang.code())
+    need(ui.composer.text() == "head a\nb\nc\nd\nesolo", "the pasted text is kept in " + lang.code() + ": " + ui.composer.text())
+  }
+  need(!plain(ui, 120, 40).contains("Pasted"), "the English capsule stayed")
+}
+
+test "the paste capsule wording stays after the input is reset, from the callback and not the upstream fallback" {
+  let ui = zh_demo()
+  ui.composer.paste("a\nb", fold=true)
+  ui.composer.reset()
+  ui.composer.paste("x\ny\nz", fold=true)
+  let zh = plain(ui, 120, 40)
+  need(zh.contains("[已粘贴 #1 · 3 行]") && !zh.contains("[Pasted #"), "the Chinese capsule after reset: " + zh)
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  let _ = ui.relabel()
+  ui.composer.paste("solo", fold=true)
+  let en = plain(ui, 120, 40)
+  need(en.contains("[Pasted #1 · 3 lines]") && en.contains("[Pasted #2 · 1 line]"), "the English capsules after reset: " + en)
+}
+
+test "the unread hint and the folded capsule keep whole cells at 40x16 in each language" {
+  problems.clear()
+  let ui = zh_demo()
+  ui.scroll.locked = true
+  ui.scroll.unseen = 3
+  ui.composer.paste("a\nb\nc\nd\ne", fold=true)
+  let expected = [
+    (tui_words::Lang::Zh, "↓ 3 条新消息 (G)", "[已粘贴 #1 · 5 行]"),
+    (tui_words::Lang::ZhTw, "↓ 3 則新訊息 (G)", "[已貼上 #1 · 5 行]"),
+    (tui_words::Lang::En, "↓ 3 new messages (G)", "[Pasted #1 · 5 lines]"),
+    (tui_words::Lang::Ja, "↓ 新着メッセージ 3 件（G）", "[貼り付け #1 · 5 行]"),
+    (tui_words::Lang::Ko, "↓ 새 메시지 3개 (G)", "[붙여넣기 #1 · 5줄]")
+  ]
+  for item in expected {
+    let (lang, hint, capsule) = item
+    let _ = tui_words::set_lang(lang)
+    let _ = ui.relabel()
+    let screen = cellbuf::ScreenBuf::new(40, 16)
+    let out = roundtrip(ui, screen, tuitest::Terminal::new(40, 16))
+    whole_cells(screen, "the hint and capsule in " + lang.code() + " at 40x16")
+    need(out.contains(hint), "the hint in " + lang.code() + " at 40x16: " + out)
+    need(out.contains(capsule), "the capsule in " + lang.code() + " at 40x16: " + out)
+  }
+  report()
 }

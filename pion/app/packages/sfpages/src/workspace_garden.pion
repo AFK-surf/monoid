@@ -1,0 +1,225 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// The workspace's Monoid Garden connection (cloud garden.ts): owners and admins connect a Garden tenant via device
+// authorization (`workspace.connectGarden` returns a verification code and URL to open in the browser; the user clicks
+// finish to invoke `workspace.finishGarden`, zero background polling), reconnect, or disconnect (`workspace.deleteGarden`).
+// Non-managers see the connected Garden details read-only.
+
+///|
+fn garden_manager(core : settings::Core, here : settings::Here) -> Bool {
+  let role = settings::text(settings::workspace_view(core, here).value, "role")
+  role == "owner" || role == "admin"
+}
+
+///|
+fn garden_params(here : settings::Here) -> codec::Json {
+  settings::obj([("account", settings::str(here.sub)), ("workspace", settings::str(here.workspace))])
+}
+
+///|
+fn garden_workspace_url(origin : String, slug : String) -> String {
+  let base = utf16::trim_end(origin, chars="/")
+  if base == "" {
+    ""
+  } else if slug == "" {
+    base
+  } else {
+    base + "/" + slug
+  }
+}
+
+///|
+/// Monoid Garden (the workspace page's row): unconnected (manager starts device auth), pending browser approval
+/// (shows 8-char verification code, copy/reopen actions, click-driven finish, cancel), or connected (shows Garden URL,
+/// workspace slug, agent handle; managers may reconnect or disconnect).
+pub fn ws_garden_panel(
+  core : settings::Core,
+  here : settings::Here,
+  from : sf::Anchor,
+  initial_pending? : (String, String),
+) -> Unit {
+  let view = fn() { settings::workspace_view(core, here).value }
+  let lock = fn() {
+    (core.topic)("lock", ({
+      let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(here.workspace))]
+      collections::ordered_map_from_array(pairs)
+    })).get().value
+  }
+  let binding = fn() { settings::field(view(), "garden") }
+  let bound = fn() { settings::text(binding(), "tenant_slug") != "" }
+  let manager = fn() { garden_manager(core, here) }
+
+  let (init_code, init_uri) = match initial_pending {
+    Some(p) => p
+    None => ("", "")
+  }
+  let pending_code = signals::signal(init_code)
+  let pending_uri = signals::signal(init_uri)
+  let pending_hint = signals::signal("")
+  let is_pending = fn() { pending_code.get() != "" }
+
+  let connecting = fn() { settings::is_doing(core, ["workspace.connectGarden"], [("workspace", here.workspace)]) }
+  let finishing = fn() { settings::is_doing(core, ["workspace.finishGarden"], [("workspace", here.workspace)]) }
+  let deleting = fn() { settings::is_doing(core, ["workspace.deleteGarden"], [("workspace", here.workspace)]) }
+
+  let clear_pending = fn() {
+    pending_code.set("")
+    pending_uri.set("")
+    pending_hint.set("")
+  }
+
+  let start_connect = fn() {
+    if signals::untracked(connecting) { return }
+    settings::act(core, sf::t("web-pages.settings.garden.connect"), "workspace.connectGarden", garden_params(here), then=fn(answer) {
+      let code = settings::text(Some(answer), "user_code")
+      let uri = settings::text(Some(answer), "verification_uri_complete")
+      pending_code.set(code)
+      pending_uri.set(uri)
+      pending_hint.set("")
+      if uri != "" && !ui::open_url(uri) {
+        (core.say)(sf::t("web-pages.settings.garden.openFailed"))
+      }
+    })
+  }
+
+  let finish_connect = fn() {
+    if signals::untracked(finishing) { return }
+    (core.call)("workspace.finishGarden", garden_params(here), fn(r) {
+      match r {
+        Ok(answer) =>
+        if settings::text(Some(answer), "status") == "pending" {
+          pending_hint.set(sf::t("web-pages.settings.garden.stillPending"))
+        } else {
+          clear_pending()
+          (core.say)(sf::t("web-pages.settings.garden.connected"))
+        }
+        Err(e) => {
+          let code = settings::text(Some(e), "code")
+          if code == "garden_expired" || code == "garden_denied" || code == "garden_not_started" {
+            clear_pending()
+          }
+          (core.say)(settings::error_text(e))
+        }
+      }
+    })
+  }
+
+  let disconnect_ask = fn() {
+    if signals::untracked(deleting) { return }
+    let remove = sf::t("web-pages.settings.garden.remove")
+    let slug = signals::untracked(fn() { settings::text(binding(), "tenant_slug") })
+    settings::confirm(
+      remove,
+      sf::t("web-pages.settings.garden.removeConfirm"),
+      remove,
+      danger=true,
+      facts=[(sf::t("web-pages.settings.garden.workspace"), slug)],
+      fn() {
+        (core.call)("workspace.deleteGarden", garden_params(here), fn(r) {
+          match r {
+            Ok(answer) =>
+            if settings::flag(Some(answer), "revoked") {
+              (core.say)(sf::t("web-pages.settings.garden.removed"))
+            } else {
+              (core.say)(sf::t("web-pages.settings.garden.removedManualRevoke"))
+            }
+            Err(e) =>
+            (core.say)(sf::t("android-misc.act.failed", args=[("what", remove), ("error", settings::error_text(e))]))
+          }
+        })
+      },
+    )
+  }
+
+  sf::panel_nodes(sf::t("web-pages.settings.garden.title"), from=from, form=true, fn(v, _close) {
+    // 1. Waiting for browser approval (click-driven finish, zero timer polling).
+    v.show(is_pending, fn(body) {
+      sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
+      body.box(fn(code_box) {
+        sf::style_node(code_box, fn() { sf::panel_words_in_node(code_box).then(ui::style(gap=.S2)) }, loc="src/sfpages/workspace_garden.pion@stillfail")
+        sf::code_display_node(code_box, fn() { pending_code.get() }, groups=[], loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+        sf::words_node(code_box, fn() { sf::t("web-pages.settings.garden.pendingLead") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+        code_box.show(fn() { pending_hint.get() != "" }, fn(h) {
+          sf::words_node(h, fn() { pending_hint.get() }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+        }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      sf::dialog_group_node(body, fn(rows) {
+        sf::link_row_node(rows, fn() { sf::t("web-pages.settings.garden.copyCode") }, fn() {
+          ui::clipboard_set_then(signals::untracked(fn() { pending_code.get() }), fn(ok : Bool) {
+            (core.say)(sf::t(if ok { "common.copied" } else { "common.copyFailed" }))
+          })
+        }, chevron=false, loc="src/sfpages/workspace_garden.pion@stillfail")
+        rows.show(fn() { pending_uri.get() != "" }, fn(r) {
+          sf::link_row_node(r, fn() { sf::t("web-pages.settings.garden.openAuthPage") }, fn() {
+            let uri = signals::untracked(fn() { pending_uri.get() })
+            if uri != "" && !ui::open_url(uri) {
+              (core.say)(sf::t("web-pages.settings.garden.openFailed"))
+            }
+          }, chevron=false, loc="src/sfpages/workspace_garden.pion@stillfail")
+        }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail")
+    }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+
+    // 2. Connected state (visible read-only to all members; managers may reconnect or disconnect).
+    v.show(fn() { !is_pending() && bound() }, fn(body) {
+      sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
+      body.each_of(fn() {
+        match binding() { Some(value) => [value]; None => [] }
+      }, fn(card, value) {
+        sf::dialog_facts_card_node(card, [
+          (sf::t("web-pages.settings.garden.origin"), settings::text(Some(value), "origin")),
+          (sf::t("web-pages.settings.garden.workspace"), settings::text(Some(value), "tenant_slug")),
+          (sf::t("web-pages.settings.garden.handle"), settings::text(Some(value), "handle")),
+        ], loc="src/sfpages/workspace_garden.pion@stillfail")
+      }) |> ignore
+      body.box(fn(note) {
+        sf::style_node(note, fn() { sf::panel_words_in_node(note) }, loc="src/sfpages/workspace_garden.pion@stillfail")
+        sf::words_node(note, fn() { sf::t("web-pages.settings.garden.connectedNote") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      sf::dialog_group_node(body, fn(rows) {
+        sf::link_row_node(rows, fn() { sf::t("web-pages.settings.garden.openGarden") }, fn() {
+          let b = signals::untracked(binding)
+          let url = garden_workspace_url(settings::text(b, "origin"), settings::text(b, "tenant_slug"))
+          if url != "" && !ui::open_url(url) {
+            (core.say)(sf::t("web-pages.settings.garden.openFailed"))
+          }
+        }, chevron=false, loc="src/sfpages/workspace_garden.pion@stillfail")
+        rows.show(manager, fn(m) {
+          sf::link_row_node(m, fn() { sf::t("web-pages.settings.garden.reconnect") }, fn() {
+            start_connect()
+          }, chevron=false, busy=connecting, loc="src/sfpages/workspace_garden.pion@stillfail")
+          sf::link_row_node(m, fn() { sf::t("web-pages.settings.garden.remove") }, fn() {
+            disconnect_ask()
+          }, danger=true, chevron=false, busy=deleting, loc="src/sfpages/workspace_garden.pion@stillfail")
+        }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail")
+    }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+
+    // 3. Unconnected state (managers connect here; safe-mode workspaces get one extra notice line).
+    v.show(fn() { !is_pending() && !bound() }, fn(body) {
+      sf::style_node(body, fn() { sf::panel_words_in_node(body).then(ui::style(gap=.S2)) }, loc="src/sfpages/workspace_garden.pion@stillfail")
+      sf::words_node(body, fn() { sf::t("web-pages.settings.garden.lead") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      body.show(fn() { settings::flag(lock(), "locked") }, fn(lk) {
+        sf::words_node(lk, fn() { sf::t("web-pages.settings.garden.safeModeNotice") }, fn() { pf_muted }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+  }, foot=fn(v, _close) {
+    v.show(is_pending, fn(row) {
+      sf::style_node(row, fn() { confirm_foot() }, loc="src/sfpages/workspace_garden.pion@stillfail")
+      sf::foot_part_node(row)
+      sf::button_node(row, fn() { sf::t("web-pages.settings.garden.cancel") }, fn() { clear_pending() }, tone=.Ghost, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+      sf::button_node(row, fn() { sf::t("web-pages.settings.garden.finish") }, fn() { finish_connect() }, tone=.Primary, busy=finishing, disabled=finishing, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+    v.show(fn() { !is_pending() && !bound() && manager() }, fn(row) {
+      sf::style_node(row, fn() { confirm_foot() }, loc="src/sfpages/workspace_garden.pion@stillfail")
+      sf::button_node(row, fn() { sf::t("web-pages.settings.garden.connect") }, fn() { start_connect() }, tone=.Primary, busy=connecting, disabled=connecting, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+    }, loc="src/sfpages/workspace_garden.pion@stillfail") |> ignore
+  })
+}

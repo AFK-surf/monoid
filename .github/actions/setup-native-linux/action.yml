@@ -8,12 +8,12 @@ runs:
   using: composite
   steps:
     - if: contains(inputs.parts, ':linux-') || contains(inputs.parts, ':win32-')
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: ${{ runner.tool_cache }}/zig-0.16.0
         key: zig-linux-x64-0.16.0-zb-0.24.1
     - if: contains(inputs.parts, ':android-arm64')
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: /usr/local/lib/android/sdk/ndk/28.2.13676358
         key: android-ndk-28.2.13676358-${{ runner.os }}-${{ runner.arch }}
@@ -52,6 +52,10 @@ runs:
             tar -xf "$archive" -C "$(dirname "$zb")" --strip-components 1 cargo-zigbuild-x86_64-unknown-linux-gnu/cargo-zigbuild
           fi
           ln -sf "$zb" "$tools/cargo-zigbuild"
+        fi
+        if [[ "$PARTS" == *screen-linux:linux-x64* ]] && ! command -v nasm >/dev/null 2>&1; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends nasm
         fi
         if [[ "$PARTS" == *:wasm32* ]]; then
           llvm=/usr/lib/llvm-18/bin

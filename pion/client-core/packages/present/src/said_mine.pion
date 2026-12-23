@@ -16,33 +16,6 @@ fn sm_u64(v : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
-/// The oldest entry from which a thread's log is held whole up to `top` (`saidMine`'s `low`): `numbers` the entries
-/// held, in order; `whole` where all of it is on the device.
-pub fn said_low(numbers : Array[Int], top : Int, whole : Bool) -> Int {
-  // (how many held in `from..top`: a count of each, as `logCount` says it)
-  let count = fn(from : Int) -> Int {
-    let mut c = 0
-    for n in numbers {
-      if n >= from && n <= top {
-        c += 1
-      }
-    }
-    c
-  }
-  let is_whole = fn(from : Int) -> Bool { from > top || count(from) == top - from + 1 }
-  let mut lo = 1
-  let mut hi = if whole { 1 } else { top + 1 }
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if is_whole(mid) {
-      hi = mid
-    } else {
-      lo = mid + 1
-    }
-  }
-  lo
-}
-
 /// `saidMine`'s answer: `people` the thread's people's messages merged (`merge_messages`), `outbox` its outbox's rows.
 pub fn said_mine_value(
   people : Array[base_codec::Json],
@@ -130,35 +103,4 @@ pub fn said_mine_value_with_more(
     ("ceiling", base_codec::json_int(top)),
     ("low", base_codec::json_int(low)),
   ])
-}
-
-/// The page of a thread's entries to read next onto the device (`fill.next` of `ENTRIES`): its latest where none is
-/// held, what came after what is held, else the page below its highest hole; none where nothing is missing.
-pub fn said_next_page(numbers : Array[Int], last : Int, page : Int) -> Option[String] {
-  if numbers.length() == 0 {
-    return Some("?limit=" + page.to_string())
-  }
-  let top = numbers[numbers.length() - 1]
-  if last > top {
-    return Some("?after=" + top.to_string() + "&limit=" + page.to_string())
-  }
-  // (the hole right below the contiguous run at the top: `missing`)
-  let offset = top - numbers.length() + 1
-  let mut lo = 0
-  let mut hi = numbers.length() - 1
-  while lo < hi {
-    let mid = lo + (hi - lo) / 2
-    if numbers[mid] - mid < offset {
-      lo = mid + 1
-    } else {
-      hi = mid
-    }
-  }
-  if numbers[lo] <= 1 {
-    return None
-  }
-  let hole = numbers[lo] - 1
-  let below = if lo > 0 { numbers[lo - 1] } else { 0 }
-  let from = if below + 1 > hole - page + 1 { below + 1 } else { hole - page + 1 }
-  Some("?from=" + from.to_string() + "&to=" + hole.to_string())
 }

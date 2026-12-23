@@ -7,8 +7,12 @@ import "protocol"
 /// Enforces the single unified `MembershipAuthority` O(1) read gate across EVERY topic and aggregate.
 /// One function per topic, routed by name and grouped by domain in the `cc_topics_*.pion` files.
 fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  match topic.name {
-    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "decisionForm" | "policyForm" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
+  // Direct reads and nested callbacks never add sources to a page being made.
+  let deps = self.chat_page_reads.deps
+  let outer_page = deps.reading
+  deps.reading = None
+  let answer = match topic.name {
+    "newChat" | "pick" | "preset" | "shareIn" | "joinable" | "agentEnvForm" | "profileFlow" | "connectFlow" => {
       let outer = self.choose.record_reads
       let reads : Map[String, Bool] = Map::new()
       self.choose.record_reads = Some(reads)
@@ -19,6 +23,8 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     }
     _ => self.evaluate_view_topic_value(id, topic)
   }
+  deps.reading = outer_page
+  answer
 }
 
 fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -62,10 +68,11 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "vaults" => self.evaluate_vaults_topic(id, topic)
     "vaultItems" => self.evaluate_vault_items_topic(id, topic)
     "vaultUses" => self.evaluate_vault_items_topic(id, topic)
+    "vaultGrants" => self.evaluate_vault_grants_topic(id, topic)
     "presets" => self.evaluate_presets_topic(id, topic)
     "otherPresets" => self.evaluate_other_presets_topic(id, topic)
     "preset" => self.evaluate_preset_topic(id, topic)
-    "shareIn" => self.evaluate_share_in_topic(id, topic)
+    "shareIn" => self.chat_find_answering(id, topic, fn() -> Option[protocol::CoreEvent] { self.evaluate_share_in_topic(id, topic) })
     "fonts" => self.evaluate_fonts_topic(id, topic)
     "filesTabs" => self.evaluate_files_tabs_topic(id, topic)
     "driveBrowse" => self.evaluate_drive_browse_topic(id, topic)
@@ -83,6 +90,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "stationResources" => self.evaluate_station_resources_topic(id, topic)
     "drivePlace" => self.evaluate_drive_place_topic(id, topic)
     "boardDrafts" => self.evaluate_board_drafts_topic(id, topic)
+    "wsRecords" => self.evaluate_ws_records_topic(id, topic)
     "downloads" => self.evaluate_downloads_topic(id, topic)
     "profiles" => self.evaluate_profiles_topic(id, topic)
     "profilesOverview" => self.evaluate_profiles_overview_topic(id, topic)
@@ -95,9 +103,11 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "fleet" => self.evaluate_fleet_topic(id, topic)
     "usage" => self.evaluate_usage_topic(id, topic)
     "usageWorkload" => self.evaluate_usage_workload_topic(id, topic)
+    "usageRecap" => self.evaluate_usage_recap_topic(id, topic)
     "agentRates" => self.evaluate_agent_rates_topic(id, topic)
     "stationRates" => self.evaluate_station_rates_topic(id, topic)
     "chatJobs" => self.evaluate_chat_jobs_topic(id, topic)
+    "chatGpus" => self.evaluate_chat_gpus_topic(id, topic)
     "longJobs" => self.evaluate_long_jobs_topic(id, topic)
     "status" => self.evaluate_status_topic(id, topic)
     "connection" => self.evaluate_connection_topic(id, topic)
@@ -117,6 +127,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "chatRow" => self.evaluate_chat_row_topic(id, topic)
     "chatWatch" => self.evaluate_chat_watch_topic(id, topic)
     "chatPeek" => self.evaluate_chat_peek_topic(id, topic)
+    "folder" | "folders" => self.evaluate_folders_topic(id,topic)
     "projects" => self.evaluate_projects_topic(id, topic)
     "project" => self.evaluate_project_topic(id, topic)
     "tags" => self.evaluate_tags_topic(id, topic)
@@ -129,6 +140,7 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "passwords" => self.evaluate_passwords_topic(id, topic)
     "devices" => self.evaluate_rigs_devices_topic(id, topic)
     "plugins" | "plugin" => self.evaluate_plugins_topic(id, topic)
+    "sttSession" => self.evaluate_stt_topic(id, topic)
     "machineLogins" => self.evaluate_machine_logins_topic(id, topic)
     "machineLogin" => self.evaluate_machine_logins_topic(id, topic)
     "machineLoginScreen" => self.evaluate_machine_logins_topic(id, topic)
@@ -139,8 +151,6 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "messagePeek" => self.evaluate_card_topic(id, topic)
     "newChat" => self.evaluate_new_chat_topic(id, topic)
     "pick" => self.evaluate_pick_topic(id, topic)
-    "decisionForm" => self.evaluate_form_topic(id, topic)
-    "policyForm" => self.evaluate_form_topic(id, topic)
     "agentEnvForm" => self.evaluate_form_topic(id, topic)
     "profileFlow" => self.evaluate_form_topic(id, topic)
     "connectFlow" => self.evaluate_form_topic(id, topic)

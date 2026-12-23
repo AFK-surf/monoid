@@ -648,19 +648,57 @@ fn bytes_answered(path : String, said : base_codec::Json) -> Result[Option[Bytes
   }
 }
 
-/// Read raw bytes of `path` via synchronous `fs.bytes` (returns `Ok(None)` when absent).
-pub fn ShellClient::read_bytes(
+/// Read a local file without encoding it as hex. The shell handles compressed
+/// data and paths or offsets that the native reader cannot represent.
+pub fn ShellClient::read_bytes_slice(
   self : ShellClient,
   path : String,
+  from : Int64 = 0L,
+  length : Option[Int64] = None,
+  zstd : Bool = false,
+  exact : Bool = false,
 ) -> Result[Option[Bytes], ShellError] {
-  let args = base_codec::json_obj([
+  // Routing only affects asynchronous waits. The synchronous fallback also reads locally.
+  if direct_slice_allowed(path, from, zstd) {
+    match host_shim::read_file_slice(path, from, length) {
+      host_shim::FileSlice::Ok(b) => return checked_slice(b, length, exact)
+      host_shim::FileSlice::Missing => return Ok(None)
+      host_shim::FileSlice::Fallback => ()
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
     ("path", base_codec::json_str(path)),
-    ("from", base_codec::json_int(0)),
-  ])
-  match self.shell_sync_json("fs.bytes", args) {
+    ("from", base_codec::json_int64(from)),
+  ]
+  match length {
+    Some(n) => fields.push(("length", base_codec::json_int64(n)))
+    None => ()
+  }
+  if zstd {
+    fields.push(("zstd", base_codec::json_bool(true)))
+  }
+  if exact {
+    fields.push(("exact", base_codec::json_bool(true)))
+  }
+  match self.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
     Ok(v) => bytes_answered(path, v)
     Err(e) => Err(e)
   }
+}
+
+fn direct_slice_allowed(path : String, from : Int64, zstd : Bool) -> Bool {
+  !zstd && from >= 0L && !path.contains("\x00")
+}
+
+fn checked_slice(b : Bytes, length : Option[Int64], exact : Bool) -> Result[Option[Bytes], ShellError] {
+  match length {
+    Some(n) if exact && b.length().to_int64() < n => Err(shell_error("a put-away transcript ended early"))
+    _ => Ok(Some(b))
+  }
+}
+
+pub fn ShellClient::read_bytes(self : ShellClient, path : String) -> Result[Option[Bytes], ShellError] {
+  self.read_bytes_slice(path)
 }
 
 /// Read raw bytes of `path` (optional `from` offset and `length`) via async `fs.bytes`,
@@ -687,6 +725,21 @@ pub fn ShellClient::read_bytes_range(
   }
 }
 
+/// `length` raw bytes of `path` from `from` via async `fs.bytes`, as `read_bytes_range` reads them, the offset past
+/// 2 GiB as well.
+pub fn ShellClient::read_bytes_at(self : ShellClient, path : String, from : Int64, length : Int) -> Result[Option[Bytes], ShellError] {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(path)),
+    ("from", base_codec::json_int64(from)),
+    ("length", base_codec::json_int(length)),
+  ]
+  match self.shell_call_wait("fs.bytes", base_codec::json_obj(fields), None) {
+    Ok((Some(said), _)) => bytes_answered(path, said)
+    Ok((None, _)) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 fn is_transient_rename_error(msg : String) -> Bool {
   msg.contains("EPERM") ||
   msg.contains("EBUSY") ||
@@ -706,6 +759,12 @@ fn is_transient_rename_error(msg : String) -> Bool {
 }
 
 fn ShellClient::sleep_draining_stdin(self : ShellClient, ms : Int) -> Unit {
+  if self.held.is_none() && host_shim::shared_queue() {
+    // The Windows rename backoff must not consume the sessions actor's events either.
+    let delay : Channel[Bool] = Channel::new(1)
+    let _ = delay.recv_timeout(ms.to_int64())
+    return
+  }
   let deadline = host_shim::now_ms() + ms.to_int64()
   while true {
     let rem = deadline - host_shim::now_ms()

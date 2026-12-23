@@ -208,7 +208,7 @@ test "b6e3 profiles-view: disabled key, shared host/copy identity, shareStationC
   // 5. Explicit API key `priority` orders `station_models` runtimes and accounts (`vertex` prio 0 > `or` prio 1 > `ds` prio 2 > `unset`).
   let ds_k = present_profile(b6e3_cp_parse("{\"id\":\"ds\",\"name\":\"DeepSeek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-ds\"},\"runtimes\":[\"dsh\",\"claude\"],\"models\":[\"deepseek-chat\"],\"priority\":2,\"check\":{\"state\":\"ok\"}}"), "zh")
   let vx_k = present_profile(b6e3_cp_parse("{\"id\":\"vertex\",\"name\":\"Google Vertex AI\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"google-vertex\",\"key\":\"sk-vx\"},\"runtimes\":[\"agy\"],\"models\":[\"gemini-2.5-pro\"],\"priority\":0,\"check\":{\"state\":\"ok\"}}"), "zh")
-  let or_k = present_profile(b6e3_cp_parse("{\"id\":\"or\",\"name\":\"OpenRouter\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"runtimes\":[\"claude\"],\"models\":[\"gemini-2.5-pro\",\"deepseek-chat\"],\"priority\":1,\"check\":{\"state\":\"failed\",\"detail\":\"402\"}}"), "zh")
+  let or_k = present_profile(b6e3_cp_parse("{\"id\":\"or\",\"name\":\"OpenRouter\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-or\"},\"runtimes\":[\"claude\"],\"models\":[\"gemini-2.5-pro\",\"deepseek-chat\"],\"priority\":1,\"check\":{\"state\":\"ok\"}}"), "zh")
   let prio_ms = station_models(base_codec::json_obj([("profiles", base_codec::json_arr([ds_k, or_k, vx_k]))]), 0L, "zh")
   let mut gem_rts = ""
   let mut ds_rts = ""

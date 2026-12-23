@@ -42,6 +42,12 @@
 - Unset stations fall back to the cloud listing. Devices still mirror updates to the cloud for older apps. Images stay in the cloud image store while the record holds the address.
 - A rig (task-only station) keeps no station-mark record and keeps its cloud name.
 
+## A workspace's records
+
+- `<data>/mesh/ws-records.db` (`station/src/mesh/ws-records.ts`, Pion `host_mesh` `ws_records_store.pion`) is its own SQLite file, opened by both engines with the same statements (WAL, `user_version` 1): never move it into `stillfail.db`, whose writer and schema version it must not wait on. Rows settle by `shared/ws-records.ts` (Pion `pion/rules/packages/ws_records`) alone: the later `updatedAt`, then the greater `updatedBy`; a deletion is a tombstone later than what it deletes, never a removed row.
+- A personal row's owner is the station's to say from the viewer (`recordOwnerOf`), never the device's; a bookmark never keeps `until_gone` or a terminal's `term-…` id, refused on a member's write and on a peer's row alike.
+- Stations bring rows level by `wsRecords.*` over the mesh, and through a hub only where its `welcome` says `records` (`HUB_RECORDS`): a hub from before is never asked a kind it does not know.
+
 ## Screen frames as datagrams
 
 - A view's video and audio frames go as QUIC datagrams with Reed-Solomon parity where the client offers a token (`datagrams`) and the stream can send them (`Stream.mediaDatagrams`, asked before the reply's head; the reply says `x-screen-dgram`). The sending and receiving engine is `client/shell/src/screen_dgram.rs`, shared by the shell and `station/native/mesh`. A wrapper of a member's stream (`serve.ts` `counted`) must pass `mediaDatagrams` on, or every view silently stays on the stream.

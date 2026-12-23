@@ -10,7 +10,7 @@ import "view"
 // 2. All four anchored popovers (`menu_node`, `panel_node`, `pick_node`, `hover_panel_node`) emit exactly 1 single-layer
 //    `kind == 6` liquid glass surface, outside-only float shadow (`shadow_outside == true`), zero extra `panel_ground()`
 //    solid fill rects, and clean `Tester::audit()` in Light & Dark.
-// 3. `MBUI_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) degrades all four anchored popovers cleanly to
+// 3. `INVAR_GLASS=solid` (`@ui.set_glass_solid(Some(true))`) degrades all four anchored popovers cleanly to
 //    `panel_ground()` + 1 pt `panel_edge()`, zero glass instances, and clean `Tester::audit()` in Light & Dark.
 // 4. `beside_side_for` returns `Bottom` for top anchors and `Top` for bottom anchors.
 
@@ -157,7 +157,7 @@ fn anchored_popover_tester(kind : String, dark : Bool, solid : Bool) -> ui::Test
 }
 
 ///|
-test "all four anchored popovers use single-layer liquid glass with shadow_outside and degrade cleanly under MBUI_GLASS=solid" {
+test "all four anchored popovers use single-layer liquid glass with shadow_outside and degrade cleanly under INVAR_GLASS=solid" {
   for kind in ["menu", "panel", "pick", "hover_panel"] {
     for dark in [false, true] {
       // 1. Liquid glass mode: exactly 1 kind==6 glass panel, shadow_outside=true, 0 extra shell panel_ground rects, clean audit
@@ -178,7 +178,7 @@ test "all four anchored popovers use single-layer liquid glass with shadow_outsi
       let glass_audits = t.audit()
       if !((kind, dark, glass.length(), liquid_count, shadows, has_shell_solid_fill, glass_audits) == (kind, dark, 1, 1, [expected_shadow], false, [])) { panic("assert_eq failed at glass_floating_menu_wbtest.mbt:202") }
 
-      // 2. Solid fallback mode (`MBUI_GLASS=solid`): 0 glass instances, panel_ground + 1pt panel_edge, clean audit
+      // 2. Solid fallback mode (`INVAR_GLASS=solid`): 0 glass instances, panel_ground + 1pt panel_edge, clean audit
       let ts = anchored_popover_tester(kind, dark, true)
       let solid_glass_count = ts.drawn_glass().length()
       let has_panel_ground = collections::arr_iter(ts.drawn_rects()).any(fn(r) { r.4 == expected_solid })

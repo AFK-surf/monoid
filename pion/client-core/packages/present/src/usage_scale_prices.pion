@@ -215,13 +215,8 @@ pub fn usage_money(dollars : Double) -> String {
     return "<$0.01"
   }
   if dollars < 100.0 {
-    let cents = js_round(dollars * 100.0).to_int64()
-    if cents >= 10000L {
-      return "$" + uv_grouped(js_round(dollars).to_int64())
-    }
-    let whole = cents / 100L
-    let rem = cents % 100L
-    return "$" + whole.to_string() + "." + (if rem < 10L { "0" + rem.to_string() } else { rem.to_string() })
+    // (`toFixed(2)` on the binary value: 0.485 is 0.48499999…, "$0.48", never the half cent rounded up)
+    return "$" + js_fixed2(dollars)
   }
   "$" + uv_grouped(js_round(dollars).to_int64())
 }

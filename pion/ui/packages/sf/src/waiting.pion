@@ -8,7 +8,7 @@ import "view"
 // 「等待」; Android's ui/Waiting.kt the same), the phone's pages and the desktop's alike. Three kinds:
 // - a page or a list read for the first time: `waiting`, what will come drawn as it will be, of made-up words, in its
 //   bones (`bones`: its words bars, its pictures and icons shapes, its outline its own), breathing, no words; what
-//   could not be read said over them in red;
+//   failed is shown in red above any remaining reads, or alone when nothing is still loading;
 // - a row or a button at work: `spinner` in its place, in one of two sizes (14, 12 in a line of small text);
 // - what has a size on its way: `progress`; in a spinner's place (a line saying how far, a picture going up),
 //   `progress_spinner`.
@@ -83,25 +83,25 @@ fn SpinRing::new(size : Double, stroke : Double) -> SpinRing {
 }
 
 ///|
-/// Its whole round (the track, in line_strong).
-fn SpinRing::round(self : SpinRing) -> Array[(Double, Double)] {
-  paint::arc(self.mid, self.mid, self.r, from=0.0, sweep=2.0 * spin_pi)
+fn SpinRing::round(self : SpinRing, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=0.0, sweep=2.0 * spin_pi, width=self.stroke, color=color)
 }
 
 ///|
-/// The arc a spinner turns: `sweep` of a turn from a quarter before the top (the web's: a border whose top is the arc).
-fn SpinRing::turning(self : SpinRing, sweep : Double) -> Array[(Double, Double)] {
-  paint::arc(self.mid, self.mid, self.r, from=-0.75 * spin_pi, sweep=sweep * 2.0 * spin_pi)
+fn SpinRing::turning(self : SpinRing, sweep : Double, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=-0.75 * spin_pi, sweep=sweep * 2.0 * spin_pi, width=self.stroke, color=color)
 }
 
 ///|
-/// What a progress spinner draws `shown` (0 to 1) of the way: the track `round` (its own, worked out once) in
-/// line_strong, and the accent from the top clockwise as far round as that, none at 0.
-fn SpinRing::come_lines(self : SpinRing, round : Array[(Double, Double)], shown : Double, p : Palette) -> Array[paint::Line] {
-  let lines = [paint::line(round, width=self.stroke, color=p.line_strong)]
+fn SpinRing::progress(self : SpinRing, shown : Double, color : Int64) -> paint::Line {
+  paint::arc_line(self.mid, self.mid, self.r, from=-0.5 * spin_pi, sweep=shown * 2.0 * spin_pi, width=self.stroke, color=color)
+}
+
+///|
+fn SpinRing::come_lines(self : SpinRing, shown : Double, p : Palette) -> Array[paint::Line] {
+  let lines = [self.round(p.line_strong)]
   if shown > 0.0 {
-    let arc = paint::arc(self.mid, self.mid, self.r, from=-0.5 * spin_pi, sweep=shown * 2.0 * spin_pi)
-    lines.push(paint::line(arc, width=self.stroke, color=p.accent))
+    lines.push(self.progress(shown, p.accent))
   }
   lines
 }
@@ -132,15 +132,12 @@ pub fn spinner_node(parent : view::View, size? : Double, stroke? : Double, ring?
 
   let ring = ring.unwrap_or(fn() { theme().p.line_strong })
   let arc = arc.unwrap_or(fn() { theme().p.accent })
-  // (its points worked out once: only its colours change as it lives)
   let at = SpinRing::new(size, stroke)
-  let round = at.round()
-  let part = at.turning(sweep)
   parent.box(made_for=loc, fn(v) {
     v
     .width(.Is(Some(size)), loc="src/controls/waiting.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/waiting.pion@ui")
-    .lines(.By(fn() { [paint::line(round, width=stroke, color=ring()), paint::line(part, width=stroke, color=arc())] }), loc="src/controls/waiting.pion@ui")
+    .lines(.By(fn() { [at.round(ring()), at.turning(sweep, arc())] }), loc="src/controls/waiting.pion@ui")
     // (about the middle of what its pieces cover, as the old one's cycle look turns it)
     |> ignore
     ui::cycle_look(v, period, fn(p) { ui::look(rot=p * 2.0 * spin_pi) }, held=false, same_box=true, loc="src/controls/waiting.pion@ui")
@@ -198,7 +195,10 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
     l.box(fn(g) {
       g
       .width(.Is(Some(12.0)), loc="src/controls/waiting.pion@ui")
-      .height(.By(fn() { Some(wait_words_line()) }), loc="src/controls/waiting.pion@ui")
+      // (as high as that line is drawn, at the tree's own scale of words)
+      .height(.By(fn() { Some(node_sp(g, wait_words_line())) }), loc="src/controls/waiting.pion@ui")
+      // (letters stand a little under the middle of their line, a tenth of their size here: the spinner in theirs)
+      .padding(.By(fn() { (0.0, node_sp(g, ui::tree_theme().text_size(.Ui).0 * 0.1), 0.0, 0.0) }), loc="src/controls/waiting.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/waiting.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/waiting.pion@ui")
       |> ignore
@@ -229,19 +229,21 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
 
 ///|
 /// How high a line of a wait's words is (wait_line_node's): L5's line at the Ui size, as the system's size of words makes
-/// it.
+/// it, never under that size's own (a phone's words are larger than L5 holds: drawn on a higher line than was said, the
+/// spinner stood over their middle).
 fn wait_words_line() -> Double {
   let th = ui::tree_theme()
   let (_, own) = th.text_size(.Ui)
-  th.leading(.L5).unwrap_or(own)
+  dmax(own, th.leading(.L5).unwrap_or(own))
 }
 
 ///|
 /// A page's or a list's content while it is read the first time, as nodes (waiting's): what will come in its bones
 /// (`sample`: what it will show, made of made-up words by the parts that draw it when it comes, in a node of its own
 /// drawn as its bones, View::bones), breathing as waiting's do (breathe's: whole to 0.5 and back in breath_ms, from
-/// moment 0 on); still and whole as what it waits on failed. Over them in red what could not be read (`error`, `note`'s
-/// failing), each in a pill, at once; what it waits on (`note`'s words, where it says any) said only to a screen reader,
+/// moment 0 on). A paused read keeps its bones still. Failures appear at once in red pills above any ongoing read.
+/// When nothing is left to read, the pills replace the bones and sit in the middle of a full page.
+/// A screen reader also gets the status text from `note`
 /// while it is read. `fill`: it takes the room left (a page's body). `fits`: in a row that fits what it holds to its
 /// room (View::fits), its sample laid out as narrow as that leaves it, what it drops to fit dropped (a chooser's model
 /// read in a narrow row), a column again while what failed is said over it. Made inside what is in its bones already:
@@ -263,6 +265,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
     collections::arr_concat(out, note().failing)
   }
   let reading = fn() { error() == "" && note().reading }
+  let show_bones = fn() { failing().is_empty() || reading() }
   parent.box(made_for=loc, fn(w) {
     w.min_width(.Is(Some(0.0)), loc="src/controls/waiting.pion@ui") |> ignore
     // (`fits`: in a row that fits what it holds to its room (View::fits), its sample as narrow as that leaves it, what
@@ -272,6 +275,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
     }
     if fill {
       w.grow(.Is(1.0), loc="src/controls/waiting.pion@ui") |> ignore
+      w.lies_along(.By(fn() { if show_bones() { .Start } else { .Middle } }), loc="src/controls/waiting.pion@ui") |> ignore
     }
     w.says(.By(fn() {
       if reading() && note().text != "" {
@@ -289,7 +293,7 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
       |> ignore
       p.each(failing, fn(f) { f }, fn(pill, f) { wait_pill_node(pill, fn() { f.get() }, loc="src/controls/waiting.pion@ui") }, loc="src/controls/waiting.pion@ui")
     }, loc="src/controls/waiting.pion@ui")
-    w.box(fn(b) {
+    w.show(show_bones, fn(b) {
       // (as narrow as `w` comes to, what it holds laid out in that)
       b.min_width(.Is(Some(0.0)), loc="src/controls/waiting.pion@ui") |> ignore
       if fits {
@@ -312,7 +316,6 @@ pub fn waiting_node(parent : view::View, sample : (view::View) -> Unit, error? :
       |> ignore
       sample(b)
     }, loc="src/controls/waiting.pion@ui")
-    |> ignore
   }, loc="src/controls/waiting.pion@ui")
   |> ignore
 }

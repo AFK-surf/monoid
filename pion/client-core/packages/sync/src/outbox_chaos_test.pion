@@ -150,7 +150,7 @@ fn OcRun::step(self : OcRun, c : OcCmd, at : Int) -> Option[String] {
     OcCmd::Retry(i) => {
       // (the person taps retry on a message shown failed: `chat.retry`)
       let shown : Array[OutboxMessage] = []
-      for m in self.core.local_outbox.queued_messages {
+      for m in self.core.local_outbox.queued_messages.values() {
         if m.state == "failed" && !m.final_failed { shown.push(m) }
       }
       if shown.length() > 0 {
@@ -197,7 +197,7 @@ fn OcRun::heal(self : OcRun) -> Option[prop::PropFailure] {
   self.rt.advance(65000)
   for _round in 0..<5 {
     let failed : Array[(Int, String)] = []
-    for m in self.core.local_outbox.queued_messages {
+    for m in self.core.local_outbox.queued_messages.values() {
       if m.state == "failed" && !m.final_failed { failed.push((m.thread, m.client_key)) }
     }
     for f in failed {
@@ -227,7 +227,7 @@ fn OcRun::heal(self : OcRun) -> Option[prop::PropFailure] {
       }
     }
   }
-  for m in self.core.local_outbox.queued_messages {
+  for m in self.core.local_outbox.queued_messages.values() {
     return fail(OC_OUTBOX_SETTLED, "memory still holds " + m.client_key + " state=" + m.state + " seq=" + (match m.seq { Some(n) => n.to_string(); None => "none" }))
   }
   for s in self.sent {

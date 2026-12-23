@@ -1,0 +1,135 @@
+// Wave 29 tests of the replica export's look at the sessions told (real SQLite + real builders_replica +
+// libstillfail_shell): an AGY run's database, `.db-wal` and annotation are each looked at by themselves, never their
+// profile's `conversations/` or `annotations/` listed, however many other runs' files lie there:
+// - a file is packed as found; anything else there (a directory) or nothing there packs nothing;
+// - one not to be looked at (an lstat failing, its directory unsearchable) is unread: nothing of it let go of, its
+//   checkpointed `.db-wal` kept until it can be looked at again.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+fn rw29a_cli(data : String) -> String {
+  data + "/homes/p1/agy/.gemini/antigravity-cli"
+}
+
+// An AGY run `cid` of `key`: its database, `.db-wal` and annotation each written where asked, and a brain note.
+fn rw29a_run(db : sql_db::Db, data : String, key : String, cid : String, conv : Bool, wal : Bool, ann : Bool) -> Unit {
+  let cli = rw29a_cli(data)
+  debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations") && station_sys::mkdir_p(cli + "/brain/" + cid), "mkdir agy " + cid)
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES(?1,?2,'p1',1,'agy')", [base_codec::json_str(key), base_codec::json_str(cid)]).is_ok(),
+    "runtime session " + cid,
+  )
+  if conv {
+    rw20_write(cli + "/conversations/" + cid + ".db", "db of " + cid, 1700000000.0)
+  }
+  if wal {
+    rw20_write(cli + "/conversations/" + cid + ".db-wal", "wal of " + cid + " " + rw3_str_repeat("w", 100), 1700000000.0)
+  }
+  if ann {
+    rw20_write(cli + "/annotations/" + cid + ".pbtxt", "annotation of " + cid, 1700000000.0)
+  }
+  rw20_write(cli + "/brain/" + cid + "/notes.md", "notes of " + cid, 1700000000.0)
+}
+
+fn rw29a_faults(exp : builders_replica::Exporter, raw : String) -> Unit {
+  match builders_replica::TestFaults::from_json(raw) {
+    Some(f) => exp.set_test_faults(Some(f))
+    None => panic("faults " + raw)
+  }
+}
+
+fn rw29a_look(exp : builders_replica::Exporter, key : String) -> Int {
+  let before = exp.looks()
+  let _ = rw3_drain(exp, rw20_only([key]))
+  exp.looks() - before
+}
+
+test "w29 builders-replica: a look at the sessions told lists no AGY directory, its looks the same beside 500 other runs' files" (w : World) {
+  host_shim::set_world(w)
+  let mut looked : Array[Int] = []
+  for others in [0, 500] {
+    let (_parent, data) = rw3_tmp("w29-agy-list")
+    debug_assert(host_native::acquire_shell(data), "acquire_shell")
+    let db_path = data + "/stillfail.db"
+    let db = rw3_open_db(db_path)
+    let _ = rw3_insert_chat(db, data, "chat:a", None, 0)
+    rw29a_run(db, data, "chat:a", "r1", true, true, true)
+    let cli = rw29a_cli(data)
+    for i in 0..<others {
+      rw20_write(cli + "/conversations/o" + i.to_string() + ".db", "x", 1700000000.0)
+      rw20_write(cli + "/annotations/o" + i.to_string() + ".pbtxt", "x", 1700000000.0)
+    }
+    let client = builders_core::ShellClient::new()
+    let rep = data + "/replica"
+    let exp = rw20_exporter(client, db_path, rep, data)
+    let _ = rw3_drain(exp, rw3_nothing_told())
+    // (a directory listed fails the pass)
+    rw29a_faults(exp, "{\"forbid_readdir\":[\"" + cli + "/conversations\",\"" + cli + "/annotations\"]}")
+    rw20_write(cli + "/conversations/r1.db", "db of r1, written on", 1700000100.0)
+    rw20_write(cli + "/annotations/r1.pbtxt", "annotation of r1, written on", 1700000100.0)
+    looked.push(rw29a_look(exp, "chat:a"))
+    debug_assert(rw20_row_size(rep, cli + "/conversations/r1.db") == "db of r1, written on".length(), "the database packed")
+    debug_assert(rw20_row_size(rep, cli + "/annotations/r1.pbtxt") == "annotation of r1, written on".length(), "the annotation packed")
+    exp.close()
+    db.close()
+    host_native::release_shell()
+  }
+  debug_assert(looked[0] == looked[1], "the same looks beside 500 other runs' files: " + looked[0].to_string() + " and " + looked[1].to_string())
+  debug_assert(looked[0] <= 12, "a handful: " + looked[0].to_string())
+}
+
+test "w29 builders-replica: each AGY file looked at by itself: a file packed, anything else or nothing not, one not to be looked at kept" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, data) = rw3_tmp("w29-agy-lstat")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 0)
+  rw29a_run(db, data, "chat:a", "r1", true, true, true)
+  let cli = rw29a_cli(data)
+  let conv = cli + "/conversations/r1.db"
+  let wal = cli + "/conversations/r1.db-wal"
+  let client = builders_core::ShellClient::new()
+  let rep = data + "/replica"
+  let exp = rw20_exporter(client, db_path, rep, data)
+  let _ = rw3_drain(exp, rw3_nothing_told())
+  debug_assert(rw20_rows(rep, wal) == 1 && rw20_rows(rep, conv) == 1, "exported")
+
+  // r2: its database a file, no `.db-wal`, its annotation a directory: the database alone packed.
+  rw29a_run(db, data, "chat:a", "r2", true, false, false)
+  debug_assert(station_sys::mkdir_p(cli + "/annotations/r2.pbtxt"), "annotation a directory")
+  let _ = rw29a_look(exp, "chat:a")
+  debug_assert(rw20_rows(rep, cli + "/conversations/r2.db") == 1, "a file packed")
+  debug_assert(rw20_rows(rep, cli + "/conversations/r2.db-wal") == 0, "nothing there: nothing packed")
+  debug_assert(rw20_rows(rep, cli + "/annotations/r2.pbtxt") == 0, "a directory: nothing packed")
+
+  // r1's wal checkpointed into its database while the database cannot be looked at: the wal's row kept.
+  debug_assert(station_sys::unlink(wal), "rm wal")
+  rw20_write(conv, "db of r1 after a checkpoint", 1700000200.0)
+  rw29a_faults(exp, "{\"lstat_err\":[\"" + conv + "\"]}")
+  let _ = rw29a_look(exp, "chat:a")
+  debug_assert(rw20_rows(rep, wal) == 1, "the database not looked at: the wal's row kept")
+  debug_assert(rw20_row_size(rep, conv) == "db of r1".length(), "the database not packed")
+  exp.set_test_faults(None)
+
+  // Its directory unsearchable: nothing of it read, nothing let go of, no pass failed.
+  debug_assert(station_sys::chmod(cli + "/conversations", 0), "chmod 000")
+  let _ = rw29a_look(exp, "chat:a")
+  debug_assert(station_sys::chmod(cli + "/conversations", 493), "chmod 755")
+  debug_assert(rw20_rows(rep, wal) == 1, "unsearchable: the wal's row kept")
+  debug_assert(rw20_row_size(rep, conv) == "db of r1".length(), "unsearchable: the database not packed")
+
+  // Searchable again: the database packed, the wal checkpointed away let go of.
+  let _ = rw29a_look(exp, "chat:a")
+  debug_assert(rw20_row_size(rep, conv) == "db of r1 after a checkpoint".length(), "the database packed")
+  debug_assert(rw20_rows(rep, wal) == 0, "the checkpointed wal let go of")
+  exp.close()
+  db.close()
+  host_native::release_shell()
+}

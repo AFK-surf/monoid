@@ -43,7 +43,24 @@ let CHROME_PASSKEY_HOOK : String =
 #|  const uvpaWaiting = new Map();
 #|  const attached = new WeakSet();
 #|  let next = 0;
-#|  const said = (v) => { try { window["__stillfailPasskey" + "_" + active.replaceAll("-", "")](JSON.stringify({ ...v, owner: active })); return true; } catch { return false; } };
+#|  let everBound = false;
+#|  const bindingName = () => active === null ? "" : "__stillfailPasskey_" + active.replaceAll("-", "");
+#|  const hasBinding = () => {
+#|    if (active === null) return false;
+#|    const ok = typeof window[bindingName()] === "function";
+#|    if (ok) everBound = true;
+#|    return ok;
+#|  };
+#|  const clearGrace = (entry) => {
+#|    if (entry && entry.timer !== undefined && entry.timer !== null) {
+#|      clearTimeout(entry.timer);
+#|      entry.timer = null;
+#|    }
+#|  };
+#|  const said = (v) => {
+#|    if (!hasBinding()) return false;
+#|    try { window[bindingName()](JSON.stringify({ ...v, owner: active })); return true; } catch { return false; }
+#|  };
 #|  const attach = (w) => {
 #|    if (!w || attached.has(w) || !sameAncestors(w)) return;
 #|    let creds;
@@ -63,13 +80,26 @@ let CHROME_PASSKEY_HOOK : String =
 #|      return new P((yes, no) => {
 #|        const signal = options.signal;
 #|        if (signal && signal.aborted) return no(signal.reason !== undefined ? signal.reason : domErr(w, "The operation was aborted.", "AbortError"));
-#|        waiting.set(id, { yes, no, options, ask, get, win: w });
+#|        const entry = { yes, no, options, ask, get, win: w, sent: false, timer: null };
+#|        waiting.set(id, entry);
 #|        if (signal) signal.addEventListener("abort", () => {
 #|          if (!waiting.delete(id)) return;
-#|          said({ id, gone: true });
+#|          clearGrace(entry);
+#|          if (entry.sent) said({ id, gone: true });
 #|          no(signal.reason !== undefined ? signal.reason : domErr(w, "The operation was aborted.", "AbortError"));
 #|        });
-#|        if (!said(ask)) { waiting.delete(id); get(options).then(yes, no); }
+#|        if (said(ask)) {
+#|          entry.sent = true;
+#|        } else if (!everBound) {
+#|          entry.timer = setTimeout(() => {
+#|            entry.timer = null;
+#|            if (entry.sent || !waiting.delete(id)) return;
+#|            get(options).then(yes, no);
+#|          }, 1500);
+#|        } else {
+#|          waiting.delete(id);
+#|          get(options).then(yes, no);
+#|        }
 #|      });
 #|    };
 #|    // (a frame left takes what it asked with it)
@@ -77,11 +107,15 @@ let CHROME_PASSKEY_HOOK : String =
 #|      for (const [id, entry] of [...waiting.entries()]) {
 #|        if (w === window || entry.win === w) {
 #|          waiting.delete(id);
-#|          said({ id, gone: true });
+#|          clearGrace(entry);
+#|          if (entry.sent) said({ id, gone: true });
 #|        }
 #|      }
 #|      for (const [id, entry] of [...uvpaWaiting.entries()]) {
-#|        if (w === window || entry.win === w) uvpaWaiting.delete(id);
+#|        if (w === window || entry.win === w) {
+#|          clearGrace(entry);
+#|          uvpaWaiting.delete(id);
+#|        }
 #|      }
 #|    });
 #|    if (w.PublicKeyCredential) {
@@ -93,8 +127,20 @@ let CHROME_PASSKEY_HOOK : String =
 #|        const id = "u" + (++next);
 #|        const host = String((w.location && w.location.hostname) || (window.location && window.location.hostname) || "");
 #|        return new P((res) => {
-#|          uvpaWaiting.set(id, { host, res, win: w });
-#|          if (!said({ id, uvpa: host })) { uvpaWaiting.delete(id); res(false); }
+#|          const entry = { host, res, win: w, sent: false, timer: null };
+#|          uvpaWaiting.set(id, entry);
+#|          if (said({ id, uvpa: host })) {
+#|            entry.sent = true;
+#|          } else if (!everBound) {
+#|            entry.timer = setTimeout(() => {
+#|              entry.timer = null;
+#|              if (entry.sent || !uvpaWaiting.delete(id)) return;
+#|              res(false);
+#|            }, 1500);
+#|          } else {
+#|            uvpaWaiting.delete(id);
+#|            res(false);
+#|          }
 #|        });
 #|      };
 #|      PK.isConditionalMediationAvailable = () => P.resolve(false);
@@ -126,28 +172,85 @@ let CHROME_PASSKEY_HOOK : String =
 #|    const nextOwner = last ? last[0] : null;
 #|    const nextDevice = last ? last[1] : false;
 #|    if (nextOwner === active && nextDevice === activeDevice) return;
-#|    if (active !== null && activeDevice) { for (const wid of waiting.keys()) said({ id: wid, gone: true }); }
+#|    if (active !== null && activeDevice) { for (const [wid, w] of waiting.entries()) { if (w.sent) said({ id: wid, gone: true }); } }
 #|    active = nextOwner;
 #|    activeDevice = nextDevice;
-#|    if (active !== null && activeDevice) { for (const w of waiting.values()) said(w.ask); }
-#|    else {
-#|      for (const w of waiting.values()) w.no(domErr(w.win, "The operation either timed out or was not allowed.", "NotAllowedError"));
+#|    everBound = false;
+#|    hasBinding();
+#|    if (active !== null && activeDevice) {
+#|      for (const [wid, w] of [...waiting.entries()]) {
+#|        clearGrace(w);
+#|        w.sent = false;
+#|        if (said(w.ask)) {
+#|          w.sent = true;
+#|        } else if (!everBound) {
+#|          w.timer = setTimeout(() => {
+#|            w.timer = null;
+#|            if (w.sent || !waiting.delete(wid)) return;
+#|            w.get(w.options).then(w.yes, w.no);
+#|          }, 1500);
+#|        } else {
+#|          waiting.delete(wid);
+#|          w.get(w.options).then(w.yes, w.no);
+#|        }
+#|      }
+#|    } else {
+#|      for (const w of waiting.values()) { clearGrace(w); w.no(domErr(w.win, "The operation either timed out or was not allowed.", "NotAllowedError")); }
 #|      waiting.clear();
 #|    }
 #|    if (active === null || activeDevice) {
-#|      for (const u of uvpaWaiting.values()) u.res(Boolean(activeDevice));
+#|      for (const u of uvpaWaiting.values()) { clearGrace(u); u.res(Boolean(activeDevice)); }
 #|      uvpaWaiting.clear();
 #|    } else {
-#|      for (const [uid, u] of uvpaWaiting) { if (!said({ id: uid, uvpa: u.host })) { uvpaWaiting.delete(uid); u.res(false); } }
+#|      for (const [uid, u] of [...uvpaWaiting.entries()]) {
+#|        clearGrace(u);
+#|        u.sent = false;
+#|        if (said({ id: uid, uvpa: u.host })) {
+#|          u.sent = true;
+#|        } else if (!everBound) {
+#|          u.timer = setTimeout(() => {
+#|            u.timer = null;
+#|            if (u.sent || !uvpaWaiting.delete(uid)) return;
+#|            u.res(false);
+#|          }, 1500);
+#|        } else {
+#|          uvpaWaiting.delete(uid);
+#|          u.res(false);
+#|        }
+#|      }
+#|    }
+#|  } });
+#|  Object.defineProperty(window, "__stillfailPasskeyFlush", { value: (id) => {
+#|    if (id !== active || !hasBinding()) return;
+#|    for (const [wid, w] of [...waiting.entries()]) {
+#|      if (w.sent) continue;
+#|      clearGrace(w);
+#|      if (said(w.ask)) {
+#|        w.sent = true;
+#|      } else {
+#|        waiting.delete(wid);
+#|        w.get(w.options).then(w.yes, w.no);
+#|      }
+#|    }
+#|    for (const [uid, u] of [...uvpaWaiting.entries()]) {
+#|      if (u.sent) continue;
+#|      clearGrace(u);
+#|      if (said({ id: uid, uvpa: u.host })) {
+#|        u.sent = true;
+#|      } else {
+#|        uvpaWaiting.delete(uid);
+#|        u.res(false);
+#|      }
 #|    }
 #|  } });
 #|  window.__stillfailPasskeyWatch(owner, true, device);
 #|  Object.defineProperty(window, "__stillfailPasskeyReply", { value: (owner, id, a) => {
 #|    if (owner !== active) return;
 #|    const u = uvpaWaiting.get(id);
-#|    if (u) { uvpaWaiting.delete(id); return u.res(a.available === true); }
+#|    if (u) { clearGrace(u); uvpaWaiting.delete(id); return u.res(a.available === true); }
 #|    const w = waiting.get(id);
 #|    if (!w) return;
+#|    clearGrace(w);
 #|    waiting.delete(id);
 #|    // (one of the vault's: the browser signs it, with the tab's own authenticator)
 #|    if (a.browser) return w.get(w.options).then(w.yes, w.no);

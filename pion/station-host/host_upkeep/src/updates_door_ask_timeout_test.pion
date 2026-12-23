@@ -1,0 +1,79 @@
+fn full_updates_door() -> UpdatesDoor {
+  let door = UpdatesDoor::new()
+  for _ in 0..<64 { door.hup() }
+  door
+}
+
+fn drain_updates_hups(door : UpdatesDoor) -> Unit {
+  for _ in 0..<64 {
+    debug_assert(door.recv(0L) is Ok(Some(UpdatesAsk::Hup)), "queued Hup")
+  }
+}
+
+fn ask_check_now(reply : Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk {
+  UpdatesAsk::CheckNow("station", reply)
+}
+
+test "a full updates door times out without adding an ask or losing a Hup" {
+  let door = full_updates_door()
+  let start = clock_monotonic_us()
+  let result = door.ask(40L, ask_check_now)
+  debug_assert(result is Err((504, "the station's updates did not answer in time", None)), "slot timeout")
+  debug_assert(clock_monotonic_us() - start < 1000000L, "bounded slot wait")
+  drain_updates_hups(door)
+  debug_assert(door.recv(0L) is Err(_), "no extra ask")
+  door.stop()
+}
+
+test "stopping the updates door wakes an ask waiting for a slot" (w : World) {
+  let door = full_updates_door()
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.recv()
+      let _ = ready.recv_timeout(30L)
+      door.stop()
+    })
+    let start = clock_monotonic_us()
+    let result = door.ask(10000L, fn(reply) { let _ = ready.send(true); ask_check_now(reply) })
+    debug_assert(result is Err((503, "station stopping", None)), "stopped")
+    debug_assert(clock_monotonic_us() - start < 2000000L, "stop interrupts the wait")
+  })
+}
+
+test "a released updates slot admits a check and its reply" (w : World) {
+  for ms in [2000L, -1L] {
+    let door = full_updates_door()
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        drain_updates_hups(door)
+        match door.recv(2000L) {
+          Ok(Some(UpdatesAsk::CheckNow(_, reply))) => { let _ = reply.send(Ok(())) }
+          _ => panic("expected CheckNow after the Hups")
+        }
+      })
+      debug_assert(door.ask(ms, ask_check_now) is Ok(_), "check answered")
+    })
+    door.stop()
+  }
+}
+
+test "the updates slot and the unanswered check share one deadline" (w : World) {
+  let budget = 600L
+  let door = full_updates_door()
+  let ready : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.recv()
+      let _ = ready.recv_timeout(350L)
+      drain_updates_hups(door)
+    })
+    let start = clock_monotonic_us()
+    let result = door.ask(budget, fn(reply) { let _ = ready.send(true); ask_check_now(reply) })
+    let elapsed = (clock_monotonic_us() - start) / 1000L
+    debug_assert(result is Err((504, _, None)), "no reply")
+    debug_assert(elapsed >= 550L && elapsed < 900L, "the reply did not get another full budget")
+  })
+  debug_assert(door.recv(0L) is Ok(Some(UpdatesAsk::CheckNow(_, _))), "admitted before timeout")
+  door.stop()
+}

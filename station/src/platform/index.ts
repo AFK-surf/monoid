@@ -94,6 +94,8 @@ export type Platform = {
   runnable(command: string, args: string[], env: NodeJS.ProcessEnv): { file: string; args: string[]; windowsVerbatimArguments?: true };
   /// `runnable` off the station's thread (on Windows, PATH looked in and a shim read).
   runnableSoon(command: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ file: string; args: string[]; windowsVerbatimArguments?: true }>;
+  /// Command and arguments that print a file's contents to stdout (used by Codex's command-backed bearer auth).
+  readFileCommand(path: string): { command: string; args: string[] };
   /// The shell jobs, device commands and the vault's runs go under (/bin/sh; Git for Windows' sh, found by `env`: an
   /// error that says how to get it where there is none). On Windows it looks on disk on the station's thread: only for
   /// what runs before the station serves (`makeCommand`); what runs after asks `posixShellSoon`
@@ -242,6 +244,11 @@ export type Platform = {
   /// Where that installer downloads build `url` before it checks it: ~/.cache/antigravity/staging (agy.tar.gz, or agy
   /// where it is not a tarball), %LOCALAPPDATA%\antigravity\staging\agy.exe on Windows.
   agyStaging: (env: Env, url: string) => string | null;
+  /// Whether this machine's libc is musl, as npm and the runtimes' installers tell it (by its loader's file).
+  muslSoon: () => Promise<boolean>;
+  /// Where Claude Code's own installer downloads build `build` (`linux-x64`, `linux-x64-musl`…) of `version`:
+  /// ~/.claude/downloads/claude-<version>-<build>, on Windows %USERPROFILE%\.claude\downloads\…-<build>.exe.
+  claudeDownload: (env: Env, version: string, build: string) => string | null;
   /// The kind of the installer a release carries for this machine: bin/install.<lang>.<this> (scripts/installers.ts).
   installerExt: "sh" | "ps1";
   /// Starts `script` (the installer the running release carries, scripts/release-sign.ts) apart from the station, run
@@ -331,6 +338,8 @@ export type Platform = {
 };
 
 export const platform: Platform = process.platform === "win32" ? windows : unix;
+/// Maps a station OS name (`macos`, `linux`, `windows`) to runtime OS names (`darwin`, `linux`, `win32`).
+export const runtimeOsName = (os: string = platform.os): string => (os === "macos" ? "darwin" : os === "windows" ? "win32" : os);
 /// For tests and the few places that must say which: whether this is Windows.
 export const WINDOWS = process.platform === "win32";
 /// Every build a release ships, by the runtimes' name for its OS and its architecture.

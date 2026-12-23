@@ -2,12 +2,12 @@
 // Claude and GPT models, 5-hour and weekly windows), asked of `agy` in the profile's own files
 // (ANTIGRAVITY_GEMINI_DIR=<home>/agy/.gemini; HOME=<home>/agy with AGY_FILE_TOKENS so `agy` keeps its sign-in in the
 // profile's file rather than an OS keyring) without reading or embedding OAuth client credentials in the station.
-import { spawn } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";
 import { devNull } from "node:os";
-import { AGY_FILE_TOKENS, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, geminiDir } from "../agents/agy.ts";
-import { type Env, platform } from "../platform/index.ts";
-import { profileFetch } from "../ops/agent-env.ts";
+import { AGY_FILE_TOKENS, AGY_NO_UPDATES, agyCompany, agyHome, agyPlan, agyTakeBack, agyToken, geminiDir } from "../agents/agy.ts";
+import type { Env } from "../platform/index.ts";
+import { childEgressEnv, profileFetch, wrapCgroupSpawn } from "../ops/agent-env.ts";
+import { endCommand, startCommand } from "../ops/processes.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { code as noticeCode } from "../ops/notice-code.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -82,14 +82,28 @@ function windowDuration(rawWindow: string, bucketId: string): [number | null, st
   return rawWindow.trim() !== "" ? [null, rawWindow.trim(), undefined] : [null, "限额", "limit"];
 }
 
-export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: QuotaWindow[] } {
-  const groups = Array.isArray(body?.command?.data?.groups)
+function agyQuotaGroups(body: Json): Json[] {
+  return Array.isArray(body?.command?.data?.groups)
     ? body.command.data.groups
     : Array.isArray(body?.quotaSummary?.groups)
       ? body.quotaSummary.groups
       : Array.isArray(body?.groups)
         ? body.groups
         : [];
+}
+
+export function agyAdminManagedQuota(body: Json): boolean {
+  for (const group of agyQuotaGroups(body)) {
+    const desc = typeof group?.description === "string" ? group.description.toLowerCase() : "";
+    if (desc.includes("managed by your administrator") || desc.includes("contact your administrator for usage details")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: QuotaWindow[] } {
+  const groups = agyQuotaGroups(body);
   const multiGroup = groups.length > 1;
   const windows: QuotaWindow[] = [];
   const scoped: QuotaWindow[] = [];
@@ -272,12 +286,13 @@ async function agyQuotaProject(home: string, base: string) {
   if (token === "") return null;
   const loaded = await agyPost(base, "/v1internal:loadCodeAssist", token, { metadata: { ideType: "ANTIGRAVITY" } });
   if (!isObject(loaded)) return null;
-  // Neither a paid nor a current tier: Google sees no Google AI plan on the account (its free tier may be offered
-  // nothing where it is, but that is not why).
+  // Neither a paid nor a current tier: Google sees no Google AI plan on the account unless it still routed the
+  // account to a Cloud AI Companion project (its free tier may be offered nothing where it is, but that is not why).
   const tier = isObject(loaded.paidTier) ? loaded.paidTier : isObject(loaded.currentTier) ? loaded.currentTier : null;
   const project = typeof loaded.cloudaicompanionProject === "string" && loaded.cloudaicompanionProject !== "" ? loaded.cloudaicompanionProject : null;
-  const payload = project !== null ? { project } : {};
-  return { token, tier, payload };
+  const hasProject = project !== null;
+  const payload = hasProject ? { project } : {};
+  return { token, tier, payload, hasProject };
 }
 
 function isGeminiWeekly(window: QuotaWindow): boolean {
@@ -289,15 +304,18 @@ async function agyGeminiWeekly(base: string, token: string, payload: Json): Prom
   return agyWindows(await agyPost(base, AGY_QUOTA_SUMMARY, token, payload)).find(isGeminiWeekly);
 }
 
-/// Fallback when the CLI rejects an account with an active tier and an ineligible free tier. `location`: the refusal was
-/// the free tier's location; only then does no tier at all mean the account has no plan (another refusal is said as it is).
+/// Fallback when the CLI rejects an account with an active tier (or a routed Cloud AI Companion project) and an
+/// ineligible free tier. `location`: the refusal was the free tier's location; only when neither a tier nor a project
+/// is present does that mean the account has no plan (another refusal is said as it is).
 async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: boolean): Promise<ProfileQuota | null> {
   const base = agyBase(urls, AGY_CLOUD_CODE_URL);
   const project = await agyQuotaProject(home, base);
   if (project === null) return null;
-  const { token, tier, payload } = project;
-  if (tier === null && !location) return null;
-  if (tier === null) return { state: "blocked", windows: [], detail: tr(lang, "station.quota.agyNoPlan"), checkedAt: 0 };
+  const { token, tier, payload, hasProject } = project;
+  if (tier === null && !hasProject) {
+    if (!location) return null;
+    return { state: "blocked", windows: [], detail: tr(lang, "station.quota.agyNoPlan"), checkedAt: 0 };
+  }
   const [summary, models] = await Promise.all([
     agyPost(base, AGY_QUOTA_SUMMARY, token, payload),
     agyPost(base, "/v1internal:fetchAvailableModels", token, payload),
@@ -311,23 +329,35 @@ async function agyDirectQuota(home: string, urls: Urls, lang: Lang, location: bo
     if (weekly !== undefined) windows.unshift(weekly);
   }
   const merged = [...extra.filter((w) => w.scope === "gemini"), ...windows, ...extra.filter((w) => w.scope !== "gemini")];
-  if (merged.length === 0 && scoped.length === 0) return null;
+  if (merged.length === 0 && scoped.length === 0) {
+    if (summary !== null && agyAdminManagedQuota(summary)) {
+      const q: ProfileQuota = { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyTeamManaged"), checkedAt: 0 };
+      if (tier !== null) {
+        const plan = agyPlan(tier);
+        if (plan !== null) q.plan = plan;
+      }
+      return q;
+    }
+    return null;
+  }
   const q = okOrUnavailable(merged.length > 0 ? merged : scoped, tr(lang, "station.quota.agyNoWindows"));
   if (q.state === "ok" && merged.length > 0 && scoped.length > 0) q.scoped = scoped;
-  const plan = agyPlan(tier);
-  if (plan !== null) q.plan = plan;
+  if (tier !== null) {
+    const plan = agyPlan(tier);
+    if (plan !== null) q.plan = plan;
+  }
   return q;
 }
 
 async function runAgyUsage(command: string, env: Env, cwd: string): Promise<{ code: number | null; stdout: string; stderr: string; authPrompted: boolean }> {
-  const r = await platform.runnableSoon(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], env as NodeJS.ProcessEnv);
   return new Promise((resolve, reject) => {
-    const child = spawn(r.file, r.args, {
+    // A group of its own (on Windows under `stillfail-runner --job`, which finds a .cmd and runs it through cmd itself),
+    // ended whole: what `agy` starts (its updater) never outlives it nor shows a window.
+    const cgroup = wrapCgroupSpawn(command, ["--log-file", devNull, "-p", "/usage", "--output-format", "json"], env);
+    const child = startCommand(cgroup.program, cgroup.args, {
       cwd,
-      env: env as NodeJS.ProcessEnv,
+      env: cgroup.env,
       stdio: ["ignore", "pipe", "pipe"],
-      windowsVerbatimArguments: r.windowsVerbatimArguments,
-      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -336,9 +366,7 @@ async function runAgyUsage(command: string, env: Env, cwd: string): Promise<{ co
     const done = (err: Error | null, code: number | null = null) => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill("SIGKILL");
-      } catch {}
+      endCommand(child, "SIGKILL");
       if (err) reject(err);
       else resolve({ code, stdout, stderr, authPrompted });
     };
@@ -416,11 +444,11 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
   // (Windows: `agy -p /usage` takes no `--gemini-dir` and Go's `os.UserHomeDir()` reads `USERPROFILE`, ignoring `HOME`.)
   baseEnv.HOME = agyHome(home);
   baseEnv.USERPROFILE = agyHome(home);
-  Object.assign(baseEnv, AGY_FILE_TOKENS);
+  Object.assign(baseEnv, AGY_FILE_TOKENS, AGY_NO_UPDATES);
   baseEnv.ANTIGRAVITY_GEMINI_DIR = geminiDir(home);
-  baseEnv.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
   if (urls.agyQuota) baseEnv.CLOUD_CODE_URL = urls.agyQuota;
-  const runEnv = await withShellCommand(command, baseEnv, sourceEnv);
+  const egressEnv = await childEgressEnv(baseEnv);
+  const runEnv = await withShellCommand(command, egressEnv, sourceEnv);
   await mkdir(home, { recursive: true });
   const { code, stdout, stderr, authPrompted } = await runAgyUsage(command, runEnv, home);
   if (authPrompted) {
@@ -433,7 +461,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
       const daily = agyBase(urls, AGY_CLOUD_CODE_URL);
       const production = agyProductionBase(urls);
       const project = await agyQuotaProject(home, daily);
-      if (project !== null && project.tier !== null) {
+      if (project !== null && (project.tier !== null || project.hasProject)) {
         // Only fall back to production when daily answered cleanly and omitted the weekly window.
         const summary = await agyPost(daily, AGY_QUOTA_SUMMARY, project.token, project.payload);
         if (isObject(summary)) {
@@ -444,9 +472,14 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
         }
       }
     }
-    // A company's account paying as it goes (a Google Cloud project with no subscription) has no windows to show.
-    if (windows.length === 0 && scoped.length === 0 && agyCompany(await readFile(agyToken(home), "utf8").catch(() => ""))) {
-      return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyPayAsYouGo"), checkedAt: 0 };
+    if (windows.length === 0 && scoped.length === 0) {
+      // A company's account paying as it goes (a Google Cloud project with no subscription) has no windows to show.
+      if (agyCompany(await readFile(agyToken(home), "utf8").catch(() => ""))) {
+        return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyPayAsYouGo"), checkedAt: 0 };
+      }
+      if (agyAdminManagedQuota(parsed)) {
+        return { state: "unsupported", windows: [], detail: tr(lang, "station.quota.agyTeamManaged"), checkedAt: 0 };
+      }
     }
     const q = okOrUnavailable(windows.length > 0 ? windows : scoped, tr(lang, "station.quota.agyNoWindows"));
     if (q.state === "ok" && windows.length > 0 && scoped.length > 0) q.scoped = scoped;
@@ -465,9 +498,7 @@ export async function agyQuota(home: string, sourceEnv: Env, urls: Urls, lang: L
     const read = await agyDirectQuota(home, urls, lang, location);
     if (read !== null) return read;
   }
-  // Google's words are of the account's free tier alone and come for paid accounts too, so they would send people
-  // to the wrong cause: said as what they mean and where to look.
-  if (location) throw new Said(noticeCode("station.quota.agyLocation"), lang);
+  if (location) throw new Said(noticeCode("station.quota.agyLocationUnavailable"), lang);
   const detail = clipKeepingLinks(said, 300);
   if (authFailure(detail)) {
     throw new RenewRefused(401, noticeCode("station.quota.signInExpired"), lang);

@@ -1,0 +1,143 @@
+import "base_codec"
+import "protocol"
+
+/// projects and project detail derive waitingCount matching TS core on real SQLite
+fn budget_waiting_count(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,30)?
+  let wait_agent = fn(key : base_codec::Json) -> base_codec::Json {
+    jobj([("key", key),("runtime", js("claude")),("process", js("cold")),("lastTurn", jobj([("endedAt", ji64(BA_NOW)),("outcome", js("ok")),("ending", js("waiting")),("waitFor", js("CI"))]))])
+  }
+  let watch_agent = fn(key : base_codec::Json) -> base_codec::Json {
+    jobj([("key", key),("runtime", js("claude")),("process", js("cold")),("watch", jobj([("names", jarr([js("ci")]))])),("lastTurn", jobj([("endedAt", ji64(BA_NOW)),("outcome", js("ok")),("ending", js("waiting")),("waitFor", js("watch"))]))])
+  }
+  let run_agent = fn(key : base_codec::Json) -> base_codec::Json {
+    jobj([("key", key),("runtime", js("claude")),("process", js("running"))])
+  }
+  let queued_agent = fn(key : base_codec::Json) -> base_codec::Json {
+    jobj([("key", key),("runtime", js("claude")),("process", js("cold")),("pending", ji(1))])
+  }
+  let chats = jarr([patch(d.row(0),[("project", js("wait-only")),("mine", jb(true)),("agents", jarr([wait_agent(js("w1"))]))]),patch(d.row(1),[("project", js("mixed")),("mine", jb(true)),("agents", jarr([wait_agent(js("w2"))]))]),patch(d.row(2),[("project", js("mixed")),("mine", jb(true)),("agents", jarr([run_agent(js("r1"))]))]),patch(d.row(3),[("project", js("active")),("mine", jb(true)),("agents", jarr([queued_agent(js("q1"))]))]),patch(d.row(4),[("project", js("watching")),("mine", jb(true)),("agents", jarr([watch_agent(js("wa1"))]))])])
+  ba_eq(ji(d.snapshot(ba_array(chats))?),ji(5),"snapshot count")?
+  let id = [940]
+  let subscribe = fn(sub : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.value(ba_int(ba_next(id)),patch(jobj([("scope", js("ws"))]),fields(sub)))
+  }
+  let projects = subscribe(jobj([("topic", js("projects"))]))?
+  let by_name = ba_prop(projects,"items")
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "wait-only" }),"runningCount"),ji(1),"wait-only.runningCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "wait-only" }),"waitingCount"),ji(1),"wait-only.waitingCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "mixed" }),"runningCount"),ji(2),"mixed.runningCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "mixed" }),"waitingCount"),ji(1),"mixed.waitingCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "active" }),"runningCount"),ji(1),"active.runningCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "active" }),"waitingCount"),ba_absent(),"active.waitingCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "watching" }),"runningCount"),ji(0),"watching.runningCount")?
+  ba_eq(ba_prop(ba_find(by_name,fn(item : base_codec::Json) -> Bool { j_s(item,"name") == "watching" }),"waitingCount"),ba_absent(),"watching.waitingCount")?
+  let detail = subscribe(jobj([("topic", js("project")),("name", js("wait-only"))]))?
+  ba_eq(ba_prop(detail,"runningCount"),ji(1),"detail.runningCount")?
+  ba_eq(ba_prop(detail,"waitingCount"),ji(1),"detail.waitingCount")?
+  let active_detail = subscribe(jobj([("topic", js("project")),("name", js("active"))]))?
+  ba_eq(ba_prop(active_detail,"runningCount"),ji(1),"activeDetail.runningCount")?
+  ba_eq(ba_prop(active_detail,"waitingCount"),ba_absent(),"activeDetail.waitingCount")?
+  Ok(())
+}
+
+/// a project note shrinks and expands under 4 KiB with all 24 refs reachable
+fn budget_note_pages(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,30)?
+  let name = js("deployment-notes")
+  let refs = ba_generate(24,fn(i : base_codec::Json) -> base_codec::Json { js("https://example.com/issues/" + ba_text(ji64(1000L + ba_long(i))) + "?ref=project-detail-budget-test-" + ba_text(i)) })
+  let long = js(repeat_str("测",2000)) // non-ui: wire fixture
+  let store_note = fn(note : base_codec::Json,updated_at : base_codec::Json) -> Result[Unit,String] {
+    d.put("INSERT OR REPLACE INTO workspace_pref(workspace, key, json) VALUES (?, 'choice:projectsInfo', ?)",[js("ws"),js(encoded(jobj([(ba_text(name), jobj([("note", note),("refs", refs),("updatedAt", updated_at)]))])))])?
+    Ok(())
+  }
+  let detail = jobj([("topic", js("project")),("scope", js("ws")),("name", name)])
+  let subscribe = fn(id : base_codec::Json,cursor : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.sub(ba_int(id),patch(detail,fields(if ba_truth(cursor) { jobj([("cursor", cursor)]) } else { jobj([]) })))
+  }
+  let reconstruct = fn(first : base_codec::Json,start : base_codec::Json) -> Result[base_codec::Json,String] {
+    let id = [ba_int(start)]
+    let mut note = js("")
+    let links = jarr([])
+    let mut frame = first
+    while ba_truth(frame) {
+      ba_bar(g,world,"project detail page",frame,4096)?
+      note = js(ba_text(note) + ba_text(ba_default(ba_prop(ba_prop(frame,"value"),"note"),js(""))))
+      for extra in ba_array(ba_prop(ba_prop(frame,"value"),"refs")) { ba_array(links).push(extra) }
+      let cursor = ba_prop(ba_prop(frame,"value"),"nextCursor")
+      if !(ba_truth(cursor)) {
+        break
+      }
+      ensure(id[0] < 960,"note pagination terminates")?
+      frame = subscribe(ba_next(id),cursor)?
+    }
+    return Ok(jarr([note,links]))
+  }
+  let changed = fn() -> Result[Unit,String] {
+    let frames = d.refresh("project")?
+    let frame = ba_find(frames,fn(item : base_codec::Json) -> Bool { protocol::json_equal(ba_prop(item,"id"),ji(930)) })
+    ensure(ba_truth(frame),"frame")?
+    ba_bar(g,world,"project detail update",frame,4096)?
+    Ok(())
+  }
+  store_note(long,ji(100))?
+  let initial = subscribe(ji(930),ba_absent())?
+  ensure(ba_text(ba_prop(ba_prop(initial,"value"),"nextCursor")).starts_with("n:"),"initial.value.nextCursor.startsWith(\"n:\")")?
+  store_note(js("短"),ji(200))? // non-ui: wire fixture
+  changed()?
+  ba_eq(reconstruct(subscribe(ji(931),ba_absent())?,ji(932))?,jarr([js("短"),refs]),"reconstruct(subscribe(931), 932)")? // non-ui: wire fixture
+  store_note(long,ji(300))?
+  changed()?
+  ba_eq(reconstruct(subscribe(ji(941),ba_absent())?,ji(942))?,jarr([long,refs]),"reconstruct(subscribe(941), 942)")?
+  store_note(js("😀"),ji(400))?
+  let stale = subscribe(ji(960),js("n:1"))?
+  ba_eq(jb(has(ba_prop(stale,"value"),"note")),jb(false),"Object.hasOwn(stale.value, \"note\")")?
+  ba_eq(ba_prop(ba_prop(stale,"value"),"refs"),refs,"stale.value.refs")?
+  Ok(())
+}
+
+/// legacy long project and tag names paginate
+fn budget_legacy_names(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(0,30)?
+  let chats = ba_generate(60,fn(i : base_codec::Json) -> base_codec::Json { patch(d.row(ba_int(i)),[("project", js("docs")),("mine", jb(true))]) })
+  for index,item_value in [js("A"),js("B")] {
+    let index = ji(index)
+    let letter = item_value
+    let name = js(repeat_str(ba_text(letter),20000))
+    ba_array(chats)[ba_int(index)] = patch(ba_at(chats,ba_int(index)),[("project", name),("tags", jarr([name]))])
+  }
+  ba_eq(ji(d.snapshot(ba_array(chats))?),ji(ba_len(chats)),"snapshot count")?
+  let id = [990]
+  let subscribe = fn(sub : base_codec::Json) -> Result[base_codec::Json,String] {
+    d.sub(ba_int(ba_next(id)),patch(jobj([("scope", js("ws"))]),fields(sub)))
+  }
+  for topic in [js("projects"),js("tags")] {
+    let first = subscribe(jobj([("topic", topic)]))?
+    ba_bar(g,world,ba_text(topic) + " with legacy names",first,32768)?
+    ensure(ba_truth(ba_prop(ba_prop(first,"value"),"nextCursor")),"first.value.nextCursor")?
+  }
+  Ok(())
+}
+
+/// the chat list distinguishes Comma Tasks and sorts pinned chats by pin time
+fn budget_pin_times(g : Budgets,world : World) -> Result[Unit,String] {
+  let d = g.list(4,50)?
+  d.restart(account=true,at_now=true)?
+  let update = fn(i : base_codec::Json,at : base_codec::Json,pinned : base_codec::Json,extra : base_codec::Json) -> Result[Unit,String] {
+    let chat = patch(patch(patch(d.row(ba_int(i)),[("lastActiveAt", at)]),fields(if protocol::json_equal(pinned,ba_absent()) { jobj([]) } else { jobj([("pinned", pinned)]) })),fields(extra))
+    d.put("UPDATE chat SET json=?, last_active=?, pinned_at=?, ord=? WHERE station=? AND id=?",[js(encoded(chat)),at,ba_default(pinned,base_codec::Json::Null),ji64(-ba_long(at)),js(BA_ST),ba_prop(chat,"id")])?
+    Ok(())
+  }
+  update(ji(0),ji64(BA_NOW - 1500L),base_codec::Json::Null,jobj([("connect", js("comma-task")),("origin", jobj([("surface", js("comma:comma-task")),("channel", js("TASK")),("channelName", base_codec::Json::Null),("threadTs", js("1.000001")),("teamName", base_codec::Json::Null)]))]))?
+  update(ji(1),ji64(BA_NOW - (3L * 86400000L)),ji(5),jobj([]))?
+  update(ji(2),ji64(BA_NOW - 1000L),ji(9),jobj([]))?
+  update(ji(3),ji64(BA_NOW - 2000L),ba_absent(),jobj([]))?
+  let ok = d.sub(91,ba_chats_topic())?
+  ba_eq(ba_column(ba_array(ba_prop(ba_prop(ok,"value"),"days")),"daysAgo"),jarr([ji(-1),ji(0)]),"pin day order")?
+  ba_eq(ba_prop(ba_at(ba_prop(ba_prop(ok,"value"),"days"),0),"label"),js("已固定"),"ok.value.days[0].label")? // non-ui: wire fixture
+  let rows = jarr(ba_items(ba_prop(ok,"value")))
+  ba_eq(ba_project(rows,["id","pinned"]),jarr([jarr([js("maple-2"),jb(true)]),jarr([js("maple-1"),jb(true)]),jarr([js("maple-0"),jb(false)]),jarr([js("maple-3"),ba_absent()])]),"pin order and flags")?
+  ba_eq(jarr([ba_prop(ba_at(rows,2),"originKind"),ba_prop(ba_at(rows,2),"originText")]),jarr([js("comma"),js("Comma")]),"[rows[2].originKind, rows[2].originText]")?
+  ba_eq(jarr([ba_prop(ba_at(rows,3),"originKind"),ba_prop(ba_at(rows,3),"originText")]),jarr([ba_absent(),ba_absent()]),"[rows[3].originKind, rows[3].originText]")?
+  Ok(())
+}

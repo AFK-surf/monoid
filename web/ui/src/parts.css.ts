@@ -11,10 +11,6 @@ import { PANEL_PILL, TEXT_IN } from "./styles/align.ts";
 /** What a choice or a switch's row says under its title: quieter. */
 export const note = style({ color: vars.muted });
 export const dialogLead = style({});
-export const empty = style({
-  flex: "1", display: "grid", placeContent: "center", justifyItems: "center", gap: "6px", padding: "40px",
-  textAlign: "center", color: vars.muted,
-});
 export const field = style({ display: "grid", gap: "6px" });
 export const fieldTop = style({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "8px" });
 export const fieldLabel = style({ fontSize: vars.textUi, fontWeight: "500" });
@@ -90,8 +86,8 @@ export const switchThumbSmall = style({
   selectors: { "&[data-state=\"checked\"]": { transform: "translateX(12px)" } },
 });
 /** Its switch beside the first line of the words, however many lines they take (22px, the switch's height). */
-export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px" });
-export const switchRowText = style({ flex: "1", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
+export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px", flexShrink: 0 });
+export const switchRowText = style({ flex: "1", minWidth: "0", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
 /** Its switch as tall as the title's line, so it is centred on that line however many the description takes. */
 export const switchRowBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
 /** A line among a panel's lines (an admin's detail): on their ground, as tall as one, 8 between. */
@@ -169,16 +165,6 @@ export const avatar = style({
   cornerShape: vars.cornerShape,
 });
 export const tooltip = style({});
-/** A tip's keys, after what it says: quieter. */
-export const tipKeys = style({ marginLeft: "8px", opacity: ".6" });
-/** Keys (parts.tsx Keys): each a cap, a shade of the text on whatever it stands, its foot a little deeper as a key's. */
-export const keys = style({ display: "inline-flex", alignItems: "center", gap: "3px", flex: "none" });
-export const cap = style({
-  display: "inline-grid", placeItems: "center", minWidth: "20px", height: "20px", padding: "0 5px", boxSizing: "border-box",
-  borderRadius: "4px", background: `color-mix(in srgb, ${vars.text} 6%, transparent)`,
-  boxShadow: `inset 0 -1px 0 color-mix(in srgb, ${vars.text} 12%, transparent)`, cornerShape: vars.cornerShape,
-  fontFamily: "inherit", fontSize: vars.textCaption, fontWeight: "500", lineHeight: "1", color: vars.muted, whiteSpace: "nowrap",
-});
 export const command = style({
   display: "flex", alignItems: "center", gap: "8px", padding: "6px 6px 6px 14px", borderRadius: vars.rField,
   background: vars.paper, cornerShape: vars.cornerShape,
@@ -263,8 +249,6 @@ export const edgeTip = style({
   selectors: { "&[data-edge=\"left\"]": { translate: "-100% 0" } },
 });
 globalStyle(`${edgeTip} > *`, { transform: "translateY(-50%)" });
-globalStyle(`${empty} h2`, { margin: "10px 0 0", fontSize: vars.textTitle, color: vars.text });
-globalStyle(`${empty} p`, { margin: "0", maxWidth: "34em", fontSize: vars.textUi });
 globalStyle(`${switchRowText} ${note}`, { fontSize: vars.textMeta, lineHeight: "18px" });
 globalStyle(`${search} > svg`, { position: "absolute", left: "12px", top: "50%", transform: "translateY(-50%)", color: vars.subtle, pointerEvents: "none" });
 /** (`[type="search"]`: over the round field's own inset, controls.css.ts's `input.input`, whichever sheet comes last;

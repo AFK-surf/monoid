@@ -22,7 +22,7 @@ import "view"
 //   screen's edge, and what is in it), there to be pressed as a whole; each then brought over by that press and held
 //   as any;
 // - what a box that scrolls across holds past its edge (a board's columns, a wide table's foot), where the box itself
-//   shows clear of the column: the hand scrolls it in, to the box's edge (mbui's Tester::across_shown); held then
+//   shows clear of the column: the hand scrolls it in, to the box's edge (Invar's Tester::across_shown); held then
 //   scrolled to its end, where all of it has come in clear of the column as the box is.
 
 ///|
@@ -130,7 +130,7 @@ fn duo_side_open(mode : String, w : Double, h : Double) -> ui::Tester {
   new_run()
   let src = sffixture::fixture(mode)
   open_fixture_over(mode, src)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=1, nav_able=true, corners_held=false, env=[("MBUI_LOCALE", "zh"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sfapp/duo_side_wbtest.mbt:139:11-149:4@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_side_wbtest.mbt:139:11-149:4@stillfail")
   t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":\{dmath::format_double_shortest(duo_side_column)}}}")
   t.run_for(squeeze_opening)
   t

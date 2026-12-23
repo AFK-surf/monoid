@@ -16,6 +16,7 @@ import "sql_db"
 import "station_replica"
 import "station_store"
 import "station_sys"
+import "host_shim"
 
 fn refp_table_dump(db : sql_db::Db, table : String) -> Array[String] {
   let info = match db.all("PRAGMA table_info(\"" + table + "\")", []) {
@@ -166,7 +167,8 @@ fn refp_write_workload(db : sql_db::Db, data : String, tag : String, notify : Op
   }
 }
 
-test "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription" {
+test "replica-export-bounded: main-thread write statement count and non-zero vm_steps identical with vs without Copies subscription" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("exp-bound-wr")
   let d_without = base + "/without"
   let d_with = base + "/with"
@@ -209,20 +211,21 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
   // Feed queued handle.said array payload into production Copies::told and verify consumer intake.
   let inbox = host_mesh::PlaneInbox::new()
   let c = Copies::{
-    data: d_with, real: d_with, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: d_with, real: d_with, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: RW3_ORIGIN, home: RW3_HOME, known_rosters: true, of: Map::new(), workspaces: [RW3_HOME],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
-  let s_lock = handle.said.lock()
-  let msgs : Array[String] = []
-  for m in s_lock { msgs.push(m) }
-  s_lock.clear()
-  handle.said.unlock()
+  let msgs = handle.said.with_lock(fn(s_lock) {
+    let msgs : Array[String] = []
+    for m in s_lock { msgs.push(m) }
+    s_lock.clear()
+    msgs.to_imm()
+  })
   debug_assert(msgs.length() == 1 && msgs[0].starts_with("t"), "handle.said queued 1 tagged JSON array notification")
   c.told(msgs[0].slice(1, msgs[0].length()), 1000L)
   debug_assert(c.told_sessions.length() == 1 && c.told_sessions[0] == "chat:one", "Copies::told ingested session change")
@@ -236,7 +239,8 @@ test "replica-export-bounded: main-thread write statement count and non-zero vm_
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence" {
+test "replica-export: full-table equality incl. archived chat and unfolded-vs-folded restore equivalence" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("exp-full-eq")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -260,7 +264,7 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   let uploads = data + "/sessions/chat/chat:a/workspace/uploads"
   debug_assert(station_sys::mkdir_p(uploads), "mkdir uploads")
   let pic = uploads + "/pic.png"
-  debug_assert(station_sys::write_file_atomic(pic, "a picture".to_bytes()), "write pic")
+  debug_assert(station_sys::write_file_mode(pic, "a picture".to_bytes()), "write pic")
   let att_json = "[{\"name\":\"pic.png\",\"path\":\"" + pic + "\"}]"
   debug_assert(
     db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(?1,99,'a.pic','message','person','p@x','see',?2,2)", [base_codec::json_int64(tid_a), base_codec::json_str(att_json)]).is_ok(),
@@ -342,7 +346,7 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   let own_gen = replica_dir + "/own/" + RW3_HOME + "/" + gen
   for b in unfolded_batches {
     let bn = match b { js_json::JValue::Str(u) => js_json::sanitize_str(u); _ => "" }
-    debug_assert(station_sys::write_file_atomic(to_unfolded + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy batch " + bn)
+    debug_assert(station_sys::write_file_mode(to_unfolded + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy batch " + bn)
   }
   let u_hashes : Array[String] = []
   match rw3_jget(unfolded_head, "files") {
@@ -355,7 +359,7 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   for fh in u_hashes {
     let src = rw3_jstr(u_srcs, fh)
     debug_assert(src != "", "missing source_of " + fh)
-    debug_assert(station_sys::write_file_atomic(to_unfolded + "/restore/copy/files/" + fh, rw3_read_bytes(src)), "copy file " + fh)
+    debug_assert(station_sys::write_file_mode(to_unfolded + "/restore/copy/files/" + fh, rw3_read_bytes(src)), "copy file " + fh)
   }
   // Duplicate the last batch in head.json.
   let raw_head = match base_codec::json_parse(rw3_read_text(own_gen + "/head.json")) { Ok(j) => j; Err(e) => panic("parse head: " + e) }
@@ -364,9 +368,9 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   for bn in parsed_head.batches { dup_batches.push(bn) }
   dup_batches.push(parsed_head.batches[parsed_head.batches.length() - 1])
   let dup_head = station_replica::Head::{ ..parsed_head, batches: dup_batches }
-  debug_assert(station_sys::write_file_atomic(to_unfolded + "/restore/copy/" + gen + "/head.json", station_replica::head_to_bytes(dup_head)), "write dup head")
+  debug_assert(station_sys::write_file_mode(to_unfolded + "/restore/copy/" + gen + "/head.json", station_replica::head_to_bytes(dup_head)), "write dup head")
   let ready_j = "{\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + RW3_HOME + "\",\"gen\":\"" + gen + "\",\"name\":\"laptop\",\"from\":\"peer\"}"
-  debug_assert(station_sys::write_file_atomic(to_unfolded + "/restore/ready.json", ready_j.to_bytes()), "write ready unfolded")
+  debug_assert(station_sys::write_file_mode(to_unfolded + "/restore/ready.json", ready_j.to_bytes()), "write ready unfolded")
   exp.close()
 
   // Now fold whole with a standard (fold=true) exporter on the same generation.
@@ -394,7 +398,7 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   debug_assert(station_sys::mkdir_p(to_folded + "/restore/copy/files"), "mkdir folded files")
   for b in folded_batches {
     let bn = match b { js_json::JValue::Str(u) => js_json::sanitize_str(u); _ => "" }
-    debug_assert(station_sys::write_file_atomic(to_folded + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy folded batch " + bn)
+    debug_assert(station_sys::write_file_mode(to_folded + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy folded batch " + bn)
   }
   let f_hashes : Array[String] = []
   match rw3_jget(folded_head, "files") {
@@ -407,10 +411,10 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   for fh in f_hashes {
     let src = rw3_jstr(f_srcs, fh)
     debug_assert(src != "", "missing folded source_of " + fh)
-    debug_assert(station_sys::write_file_atomic(to_folded + "/restore/copy/files/" + fh, rw3_read_bytes(src)), "copy folded file " + fh)
+    debug_assert(station_sys::write_file_mode(to_folded + "/restore/copy/files/" + fh, rw3_read_bytes(src)), "copy folded file " + fh)
   }
-  debug_assert(station_sys::write_file_atomic(to_folded + "/restore/copy/" + gen + "/head.json", rw3_read_bytes(own_gen + "/head.json")), "copy folded head")
-  debug_assert(station_sys::write_file_atomic(to_folded + "/restore/ready.json", ready_j.to_bytes()), "write ready folded")
+  debug_assert(station_sys::write_file_mode(to_folded + "/restore/copy/" + gen + "/head.json", rw3_read_bytes(own_gen + "/head.json")), "copy folded head")
+  debug_assert(station_sys::write_file_mode(to_folded + "/restore/ready.json", ready_j.to_bytes()), "write ready folded")
   exp_fold.close()
 
   // Restore both into fresh SQLite databases via production take_back and compare every single table!
@@ -456,7 +460,8 @@ test "replica-export: full-table equality incl. archived chat and unfolded-vs-fo
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer" {
+test "replica-low-disk: live sender Copies::on_level_error fails over on direct DISK_LOW_REFUSAL without prior hello and skips peer" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("ldisk-failover")
   let ws = RW3_HOME
   let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -474,14 +479,14 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
   let of_map : Map[String, Array[String]] = Map::new()
   of_map.set(ws, roster)
   let c = Copies::{
-    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: host_runtime::BoundedChan::new(1),
     here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
     placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
     backup: station_replica::read_backup_config(base_codec::json_null()),
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
-    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    want_transcripts: false, transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at: -1L,last_pass_at: -1L,last_transcript_pass_at: -1L,transcript_passing: false, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), refused_at: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), hand_backoff_sets: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), paths:Map::new(),peer_light:Map::new(),peer_manifest: Map::new(), removal_more: false, removal_bases: Map::new(), peer_deletions: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // Initially targets are [primary0, primary1] (primary0 has not sent replica.hello).
@@ -520,7 +525,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
     ws,
     primary0,
     k0,
-    Failed::{ why: DISK_LOW_REFUSAL, unreached: false },
+    Failed::{ refused: false, why: DISK_LOW_REFUSAL, unreached: false },
     fn() -> Int64 { clock_ms },
     None,
     "",
@@ -565,7 +570,7 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
     ws,
     primary1,
     k1,
-    Failed::{ why: "transient timeout", unreached: false },
+    Failed::{ refused: false, why: "transient timeout", unreached: false },
     fn() -> Int64 { clock_ms },
     None,
     "",
@@ -582,7 +587,8 @@ test "replica-low-disk: live sender Copies::on_level_error fails over on direct 
   let _ = remove_tree_under_root(parent, data)
 }
 
-test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest" {
+test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stages missing==1, and level_s3 syncs transcriptManifest" (w : World) {
+  host_shim::set_world(w)
   let (parent, base) = rw3_tmp("manif-bring-s3")
   let ws = RW3_HOME
   let origin = RW3_ORIGIN
@@ -600,10 +606,28 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   for k in enc.leaves.keys() { leaf_hash = k; leaf_bytes = enc.leaves[k].bytes }
 
   let head = station_replica::Head::{
+    light_files: None,
     v: 1, origin: origin, workspace: ws, gen: gen, name: "alpha", data_dir: base,
     made: 1L, to: 1L, batches: [], files: Map::new(), transcript_files: None,
     transcript_manifest: Some(root_hash), partial: false, chats: 1, messages: 1, bytes: 20L, runs: [],
   }
+
+  let only : Map[String,Bool] = Map::new()
+  only.set(h_c1,true)
+  let preview : Map[String,Int64] = Map::new()
+  preview.set(h_c1,chunk1.length().to_int64())
+  let absent : Map[String,Int64] = Map::new()
+  absent.set(root_hash,700000L)
+  let light = station_replica::Head::{..head,files:absent,light_files:Some(preview),transcript_manifest:None}
+  let dir = base + "/only-light"
+  debug_assert(station_sys::mkdir_p(dir), "light staging")
+  rw3_open_db(dir + "/stillfail.db").close()
+  let gets : Array[String] = []
+  let staged = stage_restore_copy(dir,ws,origin,gen,"peer1",light,false,only,fn(_,name) {
+    gets.push(name)
+    Ok(Some(chunk1))
+  })
+  debug_assert(staged.is_ok() && gets == [h_c1],"preview only, zero reads of missing originals")
 
   // 1. stage_restore_copy fails closed when a manifest leaf blob is tampered.
   let stage1 = base + "/stage-tamper"
@@ -638,15 +662,16 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   let s3_data = base + "/s3-data"
   debug_assert(station_sys::mkdir_p(s3_data + "/replica/manifests"), "mkdir manifests")
   debug_assert(station_sys::mkdir_p(s3_data + "/replica/chunks"), "mkdir chunks")
-  debug_assert(station_sys::write_file_atomic(s3_data + "/replica/manifests/" + root_hash, enc.root_bytes), "write root manifest")
-  debug_assert(station_sys::write_file_atomic(s3_data + "/replica/manifests/" + leaf_hash, leaf_bytes), "write leaf manifest")
+  debug_assert(station_sys::write_file_mode(s3_data + "/replica/manifests/" + root_hash, enc.root_bytes), "write root manifest")
+  debug_assert(station_sys::write_file_mode(s3_data + "/replica/manifests/" + leaf_hash, leaf_bytes), "write leaf manifest")
   let chunk_path = s3_data + "/replica/chunks/" + h_c1
-  debug_assert(station_sys::write_file_atomic(chunk_path, chunk1), "write chunk1")
+  debug_assert(station_sys::write_file_mode(chunk_path, chunk1), "write chunk1")
 
   let key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let key_bytes = base_codec::hex_decode(key_hex).unwrap_or(Bytes::new(0))
   let target = station_replica::NormalizedS3Target::{
-    id: "t1", name: "t1", endpoint: "http://127.0.0.1:9", bucket: "b", region: "us-east-1",
+    include_attachments: true,
+    id: "t1", name: "t1", kind: "s3", endpoint: "http://127.0.0.1:9", bucket: "b", broker_domain: "", broker_token: "", region: "us-east-1",
     prefix: "p/", access_key_id: "ak", secret_access_key: "sk", encryption_key: key_hex,
     force_path_style: true, include_transcripts: true,
   }
@@ -655,8 +680,8 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
     uploaded.push(url)
     Ok(station_replica::S3HttpResponse::{ status: 200, body: Bytes::new(0), headers: Map::new() })
   })
-  let s3_level = S3Level::{ client: client, key: key_bytes, base: station_replica::s3_known_base(target.prefix, key_bytes, ws, origin), stop: host_runtime::CancelToken::new() }
-  let known = S3Holding::{ files: Map::new(), batches: Map::new(), head: None }
+  let s3_level = S3Level::{ client: client, key: key_bytes, base: station_replica::s3_known_base(target.prefix, key_bytes, ws, origin), stop: host_runtime::CancelToken::new(), sink: None }
+  let known = S3Holding::{meta:Map::new(), files: Map::new(), batches: Map::new(), heads: Map::new(), capped: false, head: None }
   let mut pub_to = 0L
   let srcs : Map[String, String] = Map::new()
   srcs.set(h_c1, chunk_path)
@@ -672,7 +697,8 @@ test "replica-manifest: bring-phase leaf tamper fails closed, missing chunk stag
   let _ = remove_tree_under_root(parent, base)
 }
 
-test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip" {
+test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_back lossless round-trip" (w : World) {
+  host_shim::set_world(w)
   let (parent, data) = rw3_tmp("heap-bound")
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
@@ -758,11 +784,11 @@ test "replica-heap-bounded: multi-batch streaming export -> whole fold -> take_b
   debug_assert(station_sys::mkdir_p(to + "/restore/copy/files"), "mkdir into files")
   for b in b2 {
     let bn = match b { js_json::JValue::Str(u) => js_json::sanitize_str(u); _ => "" }
-    debug_assert(station_sys::write_file_atomic(to + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy batch " + bn)
+    debug_assert(station_sys::write_file_mode(to + "/restore/copy/" + gen + "/log/" + bn, rw3_read_bytes(own_gen + "/log/" + bn)), "copy batch " + bn)
   }
-  debug_assert(station_sys::write_file_atomic(to + "/restore/copy/" + gen + "/head.json", rw3_read_bytes(own_gen + "/head.json")), "copy head")
+  debug_assert(station_sys::write_file_mode(to + "/restore/copy/" + gen + "/head.json", rw3_read_bytes(own_gen + "/head.json")), "copy head")
   let ready = "{\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + RW3_HOME + "\",\"gen\":\"" + gen + "\",\"name\":\"big\",\"from\":\"peer\"}"
-  debug_assert(station_sys::write_file_atomic(to + "/restore/ready.json", ready.to_bytes()), "write ready")
+  debug_assert(station_sys::write_file_mode(to + "/restore/ready.json", ready.to_bytes()), "write ready")
   let db_to = rw3_open_db(to + "/stillfail.db")
   db_to.close()
   match builders_replica::take_back(shell, "/", to, to + "/stillfail.db", 2000.0) {

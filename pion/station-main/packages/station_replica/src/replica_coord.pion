@@ -80,12 +80,11 @@ pub struct HandedOff {
 
 /// Idempotent client-key cache for handoffs (`HANDOFFS_KEPT = 64`).
 pub struct HandoffCache {
-  order : Array[String]
-  entries : Map[String, HandedOff]
+  entries : station_common::BoundedFifoMap[HandedOff]
 }
 
 pub fn HandoffCache::new() -> HandoffCache {
-  HandoffCache::{ order: [], entries: Map::new() }
+  HandoffCache::{ entries: station_common::BoundedFifoMap::new(handoffs_kept) }
 }
 
 pub fn HandoffCache::get(self : HandoffCache, ws : String, by : String, key : String) -> Option[HandedOff] {
@@ -93,28 +92,7 @@ pub fn HandoffCache::get(self : HandoffCache, ws : String, by : String, key : St
 }
 
 pub fn HandoffCache::put(self : HandoffCache, ws : String, by : String, key : String, entry : HandedOff) -> Unit {
-  let k = ws + "\u{0000}" + by + "\u{0000}" + key
-  match self.entries.get(k) {
-    Some(_) => {
-      self.entries.set(k, entry)
-      return
-    }
-    None => ()
-  }
-  self.order.push(k)
-  self.entries.set(k, entry)
-  while self.entries.keys().length() > handoffs_kept && self.order.length() > 0 {
-    let oldest = self.order[0]
-    let next_order : Array[String] = []
-    for i in 1..<self.order.length() {
-      next_order.push(self.order[i])
-    }
-    self.order.clear()
-    for i in 0..<next_order.length() {
-      self.order.push(next_order[i])
-    }
-    self.entries.remove(oldest)
-  }
+  ignore(self.entries.put(ws + "\u{0000}" + by + "\u{0000}" + key, entry))
 }
 
 // ── 4. Live chat handover & restore path helpers ──

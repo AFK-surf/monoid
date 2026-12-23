@@ -87,8 +87,8 @@ async function across(form: string, first: "node" | "pion") {
   pair.hold();
 }
 
-// (the two at once: each has its own stations, control plane, ports and directories)
-describe("rows parity across hand-overs", { concurrency: 2 }, () => {
+// (the three at once: each has its own stations, control plane, ports and directories)
+describe("rows parity across hand-overs", { concurrency: 3 }, () => {
   test("rows parity across hand-overs, Pion first: Pion → Node idle, Node → Pion with a turn under way, Pion → Node with a card waiting", { skip, timeout: 600_000 }, async () => {
     await across("pion-node-pion-node", "pion");
   });
@@ -96,55 +96,55 @@ describe("rows parity across hand-overs", { concurrency: 2 }, () => {
   test("rows parity across hand-overs, Node first: Node → Pion idle, Pion → Node with a turn under way, Node → Pion with a card waiting", { skip, timeout: 600_000 }, async () => {
     await across("node-pion-node-pion", "node");
   });
-});
 
-// A -stop the station took (marked given as it is done) whose turn had not ended yet as it was handed to the other
-// engine: both ways (Node → Pion and Pion → Node) must finish the turn aborted (`other: stopped`), post
-// `station.notice.stopped`, never feed `-stop` as words into a prompt, and never spawn an extra `resume` turn.
-test("a -stop taken and not yet done survives hand-over to the other engine, each way", { skip, timeout: 600_000 }, async () => {
-  const pair = new Pair("stop-handover", false);
-  try {
-    await pair.start("pion", false);
-    const made = await pair.chat("app", "cc");
-    writeFileSync(join(pair.twins.scripts, "hn.sh"), `/bin/echo started > "$FAKE_OUT/started-hn"\nwhile [ ! -f "$FAKE_OUT/release-hn" ]; do /bin/sleep 0.1; done\n`);
-    await pair.each("stop-handover", async (s, i) => {
-      const m = made[i]!;
-      const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "do: hn held" });
-      assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}`);
-      await until(`${s.kind}: the agent holding its turn`, () => existsSync(join(s.out, "started-hn")), s.tail, 60_000, s.exited);
-      const after = lastEntry(s, m);
-      const stop = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "-stop" });
-      assert.ok(stop.status >= 200 && stop.status < 300, `${s.kind}: ${stop.text}`);
-      await until(`${s.kind}: -stop taken`, () => givenAfter(s, m, after, "-stop"), s.tail, 60_000, s.exited);
-      const to = i === 0 ? "pion" : "node";
-      await pair.handOver(s, to);
-      writeFileSync(join(s.out, "release-hn"), "");
-      const turnClosed = () => {
+  // A -stop the station took (marked given as it is done) whose turn had not ended yet as it was handed to the other
+  // engine: both ways (Node → Pion and Pion → Node) must finish the turn aborted (`other: stopped`), post
+  // `station.notice.stopped`, never feed `-stop` as words into a prompt, and never spawn an extra `resume` turn.
+  test("a -stop taken and not yet done survives hand-over to the other engine, each way", { skip, timeout: 600_000 }, async () => {
+    const pair = new Pair("stop-handover", false);
+    try {
+      await pair.start("pion", false);
+      const made = await pair.chat("app", "cc");
+      writeFileSync(join(pair.twins.scripts, "hn.sh"), `/bin/echo started > "$FAKE_OUT/started-hn"\nwhile [ ! -f "$FAKE_OUT/release-hn" ]; do /bin/sleep 0.1; done\n`);
+      await pair.each("stop-handover", async (s, i) => {
+        const m = made[i]!;
+        const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "do: hn held" });
+        assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}`);
+        await until(`${s.kind}: the agent holding its turn`, () => existsSync(join(s.out, "started-hn")), s.tail, 60_000, s.exited);
+        const after = lastEntry(s, m);
+        const stop = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "-stop" });
+        assert.ok(stop.status >= 200 && stop.status < 300, `${s.kind}: ${stop.text}`);
+        await until(`${s.kind}: -stop taken`, () => givenAfter(s, m, after, "-stop"), s.tail, 60_000, s.exited);
+        const to = i === 0 ? "pion" : "node";
+        await pair.handOver(s, to);
+        writeFileSync(join(s.out, "release-hn"), "");
+        const turnClosed = () => {
+          const db = s.db();
+          try {
+            const open = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL").get(m.key) as { n: number }).n;
+            const running = (db.prepare("SELECT running FROM sessions WHERE key = ?").get(m.key) as { running: number } | undefined)?.running ?? 1;
+            return open === 0 && running === 0;
+          } finally {
+            db.close();
+          }
+        };
+        await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(), s.tail, 60_000, s.exited);
+        const said = promptsOf(s, m.key).some((p) => p.includes("\n-stop\n"));
         const db = s.db();
         try {
-          const open = (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL").get(m.key) as { n: number }).n;
-          const running = (db.prepare("SELECT running FROM sessions WHERE key = ?").get(m.key) as { running: number } | undefined)?.running ?? 1;
-          return open === 0 && running === 0;
+          const turns = db.prepare("SELECT kind, outcome, declared, detail FROM turns WHERE session_key = ? ORDER BY started_at, rowid").all(m.key) as Array<{ kind: string; outcome: string | null; declared: string | null; detail: string | null }>;
+          const notices = db.prepare("SELECT n, notice FROM entries WHERE thread = ? AND n > ? AND notice IS NOT NULL").all(m.thread, after) as Array<{ n: number; notice: string }>;
+          assert.equal(said, false, `${s.kind} → ${to}: -stop must not be given to the agent as words`);
+          assert.equal(turns.some((t) => t.kind === "resume"), false, `${s.kind} → ${to}: no extra resume turn after stopped handover: ${JSON.stringify(turns)}`);
+          const stoppedTurns = turns.filter((t) => t.outcome === "aborted" && t.detail === "other: stopped");
+          assert.equal(stoppedTurns.length, 1, `${s.kind} → ${to}: expected 1 aborted other: stopped turn, got ${JSON.stringify(turns)}`);
+          assert.equal(notices.some((row) => row.notice.includes("station.notice.stopped")), true, `${s.kind} → ${to}: expected station.notice.stopped in ${JSON.stringify(notices)}`);
         } finally {
           db.close();
         }
-      };
-      await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(), s.tail, 60_000, s.exited);
-      const said = promptsOf(s, m.key).some((p) => p.includes("\n-stop\n"));
-      const db = s.db();
-      try {
-        const turns = db.prepare("SELECT kind, outcome, declared, detail FROM turns WHERE session_key = ? ORDER BY started_at, rowid").all(m.key) as Array<{ kind: string; outcome: string | null; declared: string | null; detail: string | null }>;
-        const notices = db.prepare("SELECT n, notice FROM entries WHERE thread = ? AND n > ? AND notice IS NOT NULL").all(m.thread, after) as Array<{ n: number; notice: string }>;
-        assert.equal(said, false, `${s.kind} → ${to}: -stop must not be given to the agent as words`);
-        assert.equal(turns.some((t) => t.kind === "resume"), false, `${s.kind} → ${to}: no extra resume turn after stopped handover: ${JSON.stringify(turns)}`);
-        const stoppedTurns = turns.filter((t) => t.outcome === "aborted" && t.detail === "other: stopped");
-        assert.equal(stoppedTurns.length, 1, `${s.kind} → ${to}: expected 1 aborted other: stopped turn, got ${JSON.stringify(turns)}`);
-        assert.equal(notices.some((row) => row.notice.includes("station.notice.stopped")), true, `${s.kind} → ${to}: expected station.notice.stopped in ${JSON.stringify(notices)}`);
-      } finally {
-        db.close();
-      }
-    });
-  } finally {
-    await pair.close();
-  }
+      });
+    } finally {
+      await pair.close();
+    }
+  });
 });

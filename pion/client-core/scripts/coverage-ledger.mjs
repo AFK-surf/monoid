@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Real quantitative coverage ledger for `pion/client-core` against the true denominators:
-//   - All Topics declared in `client/core-ts/src/protocol.ts` (`TOPICS`)
-//   - All Ops declared in `client/core-ts/src/ops.ts` (`PARAMS`)
+//   - All Topics declared in `shared/topics.ts` (`TOPICS`)
+//   - All Ops declared in `shared/ops.ts` (`PARAMS`)
 //   - All real `sfreplay` recordings (`e2e/traces/*.trace` + `e2e/tapes/*.trace`)
 //
 // Zero hardcoded counts: every number is parsed directly from live source files and recordings,
@@ -12,11 +12,50 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import * as protocolTs from "../../../client/core-ts/src/protocol.ts";
-import * as opsTs from "../../../client/core-ts/src/ops.ts";
+import { PARAMS } from "../../../shared/ops.ts";
+import { STATION_PARTS, TOPICS } from "../../../shared/topics.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const defaultRepoRoot = path.resolve(__dirname, "../../..");
+
+const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const LIMITS = { u64: 2 ** 64, u32: 2 ** 32 - 1, u16: 65535 };
+
+/// Whether a param's value is of its kind (`protocol.ts` `fits`).
+function fits(value, kind) {
+  if (kind === "string") return typeof value === "string";
+  if (kind === "bool") return typeof value === "boolean";
+  if (kind === "object") return isObject(value);
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= LIMITS[kind];
+}
+
+/// The name of a topic a subscribe asks, or null where it is none the cores know (what `protocol.parseTopic` accepts,
+/// by `shared/topics.ts`; `sfreplay-audit.test.mjs` holds the counts this makes to Pion's `core_gate sfreplay-rpc` parse).
+function topicNameOf(raw) {
+  if (!isObject(raw) || typeof raw.topic !== "string" || !Object.hasOwn(TOPICS, raw.topic)) return null;
+  for (const [name, [kind, how]] of Object.entries(TOPICS[raw.topic])) {
+    const value = raw[name];
+    if (value === undefined || (value === null && how !== "req")) {
+      if (how === "req") return null;
+      continue;
+    }
+    if (!fits(value, kind)) return null;
+  }
+  if (raw.topic === "stationPart" && !STATION_PARTS.includes(raw.part)) return null;
+  if (raw.topic === "chats" && raw.groupBy != null && raw.groupBy !== "arc") return null;
+  return raw.topic;
+}
+
+/// What a UI's message asks, as `protocol.parseClientMessage` reads it: `{ topic }`, `{ call }`, or null for any other.
+function askedBy(raw) {
+  if (!isObject(raw) || typeof raw.id !== "number" || !Number.isInteger(raw.id) || raw.id < 0) return null;
+  if (typeof raw.call === "string") return { call: raw.call };
+  if ("subscribe" in raw) {
+    const topic = topicNameOf(raw.subscribe);
+    if (topic !== null) return { topic };
+  }
+  return null;
+}
 
 /**
  * Extract the body of a Pion function starting at `fnSignaturePattern` using brace depth matching.
@@ -113,9 +152,7 @@ function extractAllPionFnBodies(src, fnSignatureGlobalPattern) {
 function extractTopicDispatchNames(code) {
   const out = extractStringComparisons(code, "topic\\.name");
   for (const body of extractAllPionFnBodies(code, /\bmatch\s+topic\.name\b/g)) {
-    const armRe = /"([a-zA-Z0-9_]+)"\s*=>/g;
-    let am;
-    while ((am = armRe.exec(body)) !== null) out.add(am[1]);
+    for (const name of extractArmNames(body, "[a-zA-Z0-9_]+")) out.add(name);
   }
   return out;
 }
@@ -349,14 +386,10 @@ function scanUiSubscribedTopics(repoRoot, names) {
 }
 
 /**
- * What a protocol item missing here is to the native app (`pion/app`): `admin_web_only` (the operator's
- * console, `web/src/admin/`, alone asks `admin*` topics and `admin.*` operations), `core_ts_internal_source` (a topic
- * the TypeScript core's own views read, `protocol.ts` `STATION_TOPICS` / `VIEWS` among them, that the app never
- * subscribes to and no recording asks), else null: one the app asks and this core does not answer yet.
+ * A topic used only inside the TypeScript core, never by the app or a recording.
  */
-function exemptOf(kind, name, uiTopics, replayCount) {
-  if (kind === "topic" ? name.startsWith("admin") : name.startsWith("admin.")) return "admin_web_only";
-  if (kind === "topic" && !uiTopics.has(name) && replayCount === 0) return "core_ts_internal_source";
+function topicExemption(name, uiTopics, replayCount) {
+  if (!uiTopics.has(name) && replayCount === 0) return "core_ts_internal_source";
   return null;
 }
 
@@ -408,17 +441,15 @@ function scanSfreplayRecordings(repoRoot) {
       if (obj && typeof obj === "object" && obj.out && typeof obj.out === "object") {
         msgCount++;
         replayClientMessagesChecked++;
-        const parsed = protocolTs.parseClientMessage(obj.out);
-        if (!("invalid" in parsed)) {
-          if (parsed.kind === "subscribe") {
-            const t = parsed.subscribe.topic;
-            tSet.add(t);
-            topicMsgCount.set(t, (topicMsgCount.get(t) || 0) + 1);
-          } else if (parsed.kind === "call") {
-            const c = parsed.call;
-            cSet.add(c);
-            callMsgCount.set(c, (callMsgCount.get(c) || 0) + 1);
-          }
+        const asked = askedBy(obj.out);
+        if (asked?.topic !== undefined) {
+          const t = asked.topic;
+          tSet.add(t);
+          topicMsgCount.set(t, (topicMsgCount.get(t) || 0) + 1);
+        } else if (asked?.call !== undefined) {
+          const c = asked.call;
+          cSet.add(c);
+          callMsgCount.set(c, (callMsgCount.get(c) || 0) + 1);
         }
       }
     }
@@ -618,8 +649,8 @@ function computeReplayMilestones(replays, realTopics, realCalls) {
  * Build the complete structured coverage ledger.
  */
 export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
-  const allProtocolTopics = Object.keys(protocolTs.TOPICS);
-  const allOpsParams = Object.keys(opsTs.PARAMS);
+  const allProtocolTopics = Object.keys(TOPICS);
+  const allOpsParams = Object.keys(PARAMS);
   const protocolTopicSet = new Set(allProtocolTopics);
   const opsParamsSet = new Set(allOpsParams);
 
@@ -647,7 +678,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     return {
       name,
       status,
-      exempt: status === "missing" ? exemptOf("topic", name, uiTopics, replayCount) : null,
+      exempt: status === "missing" ? topicExemption(name, uiTopics, replayCount) : null,
       shadowedByRuntimeIntercept: inImplemented && inRuntimeStub,
       replayCount,
       messageCount: replay.topicMsgCount.get(name) || 0,
@@ -681,7 +712,7 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     return {
       name,
       status,
-      exempt: status === "missing" ? exemptOf("op", name, uiTopics, replayCount) : null,
+      exempt: null,
       shadowedByRuntimeIntercept: inImplemented && inRuntimeStub,
       replayCount,
       messageCount: replay.callMsgCount.get(name) || 0,
@@ -753,11 +784,9 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
   const topicsMissing = topics.filter((t) => t.status === "missing").length;
 
   const exemptCount = (items, why) => items.filter((x) => x.exempt === why).length;
-  const topicsAdminWebOnly = exemptCount(topics, "admin_web_only");
   const topicsCoreTsInternal = exemptCount(topics, "core_ts_internal_source");
-  const opsAdminWebOnly = exemptCount(ops, "admin_web_only");
-  const nativeTopicsTotal = topics.length - topicsAdminWebOnly - topicsCoreTsInternal;
-  const nativeOpsTotal = ops.length - opsAdminWebOnly;
+  const nativeTopicsTotal = topics.length - topicsCoreTsInternal;
+  const nativeOpsTotal = ops.length;
   const opsReal = ops.filter((o) => o.status === "real").length;
   const opsStub = ops.filter((o) => o.status === "stub").length;
   const opsMissing = ops.filter((o) => o.status === "missing").length;
@@ -815,14 +844,12 @@ export function buildCoverageLedger(repoRoot = defaultRepoRoot) {
     opsMissing,
     opsRealPct: Number(((opsReal / ops.length) * 100).toFixed(2)),
     uiSubscribedTopics: [...uiTopics].sort(),
-    topicsAdminWebOnly,
     topicsCoreTsInternal,
-    opsAdminWebOnly,
     nativeTopicsTotal,
-    nativeTopicsMissing: topicsMissing - topicsAdminWebOnly - topicsCoreTsInternal,
+    nativeTopicsMissing: topicsMissing - topicsCoreTsInternal,
     nativeTopicsRealPct: Number(((topicsReal / nativeTopicsTotal) * 100).toFixed(2)),
     nativeOpsTotal,
-    nativeOpsMissing: opsMissing - opsAdminWebOnly,
+    nativeOpsMissing: opsMissing,
     nativeOpsRealPct: Number(((opsReal / nativeOpsTotal) * 100).toFixed(2)),
     replaysTotal: replay.replaysTotal,
     replayTracesCount: replay.replayTracesCount,
@@ -865,13 +892,13 @@ function formatTextReport(ledger) {
 
   lines.push("=== Pion client-core Real Quantitative Coverage Ledger ===");
   lines.push("");
-  lines.push("1. Protocol Topics (`client/core-ts/src/protocol.ts` TOPICS):");
+  lines.push("1. Protocol Topics (`shared/topics.ts` TOPICS):");
   lines.push(
     `   Total: ${ledger.topicsTotal} | real: ${ledger.topicsReal} (${pct(ledger.topicsReal, ledger.topicsTotal)}) | static-stub: ${ledger.topicsStaticStub} (${pct(ledger.topicsStaticStub, ledger.topicsTotal)}) | missing: ${ledger.topicsMissing} (${pct(ledger.topicsMissing, ledger.topicsTotal)})`,
   );
   const exemptNames = (items, why) => items.filter((x) => x.exempt === why).map((x) => x.name);
   lines.push(
-    `   missing by what they are to the native app: admin_web_only ${ledger.topicsAdminWebOnly} (${exemptNames(ledger.topics, "admin_web_only").join(", ")}) | core_ts_internal_source ${ledger.topicsCoreTsInternal} (${exemptNames(ledger.topics, "core_ts_internal_source").join(", ")}) | asked by the app ${ledger.nativeTopicsMissing} (${ledger.topics.filter((t) => t.status === "missing" && t.exempt === null).map((t) => t.name).join(", ")})`,
+    `   missing by what they are to the native app: core_ts_internal_source ${ledger.topicsCoreTsInternal} (${exemptNames(ledger.topics, "core_ts_internal_source").join(", ")}) | asked by the app ${ledger.nativeTopicsMissing} (${ledger.topics.filter((t) => t.status === "missing" && t.exempt === null).map((t) => t.name).join(", ")})`,
   );
   lines.push(`   native app: ${ledger.topicsReal}/${ledger.nativeTopicsTotal} real (${ledger.nativeTopicsRealPct}%)`);
   const realTopicNames = ledger.topics.filter((t) => t.status === "real").map((t) => t.name);
@@ -890,12 +917,12 @@ function formatTextReport(ledger) {
   }
   lines.push("");
 
-  lines.push("2. Protocol Ops (`client/core-ts/src/ops.ts` PARAMS):");
+  lines.push("2. Protocol Ops (`shared/ops.ts` PARAMS):");
   lines.push(
     `   Total: ${ledger.opsTotal} | real: ${ledger.opsReal} (${pct(ledger.opsReal, ledger.opsTotal)}) | stub: ${ledger.opsStub} (${pct(ledger.opsStub, ledger.opsTotal)}) | missing: ${ledger.opsMissing} (${pct(ledger.opsMissing, ledger.opsTotal)})`,
   );
   lines.push(
-    `   missing by what they are to the native app: admin_web_only ${ledger.opsAdminWebOnly} | asked by the app ${ledger.nativeOpsMissing} (${ledger.ops.filter((o) => o.status === "missing" && o.exempt === null).map((o) => o.name).join(", ") || "none"})`,
+    `   missing by what they are to the native app: asked by the app ${ledger.nativeOpsMissing} (${ledger.ops.filter((o) => o.status === "missing" && o.exempt === null).map((o) => o.name).join(", ") || "none"})`,
   );
   lines.push(`   native app: ${ledger.opsReal}/${ledger.nativeOpsTotal} real (${ledger.nativeOpsRealPct}%)`);
   const realOpNames = ledger.ops.filter((o) => o.status === "real").map((o) => o.name);

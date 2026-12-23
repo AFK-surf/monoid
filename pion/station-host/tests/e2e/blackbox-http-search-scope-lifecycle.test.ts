@@ -101,7 +101,7 @@ test("blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete &
 
 test("blackbox HTTP: chat search pages agree with the Node station's documents through scope changes and unusual identities", { skip, timeout: 120000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en" });
+  const a = stationDir({ language: "en", autoArchiveDays: 0, slackArchiveDays: 0 });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys, joined: [{ workspace: "w2", workspace_name: "Joined", name: "a", peers, revocations: [] }] };
   const p = await plane(() => ({ ...membership, workspaces: membership.joined }));

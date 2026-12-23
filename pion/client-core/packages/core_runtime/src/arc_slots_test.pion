@@ -1,0 +1,60 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "Arc primary subscription follows every multi-account folder toggle without station events" {
+  let rt = effect::Runtime::new()
+  let sqlite = sqlite_shell::SqliteShell::new(rt)
+  let h = Harness::new(rt=rt, sql_shell=Some(sqlite.sh))
+  let a = sl_account("a")
+  let b = sl_account("b")
+  sqlite.seed_empty_account(encode_account_db_name(a.sub))
+  match store::open_account_db(h.sh, encode_account_db_name(a.sub)) {
+    sql::SqlResult::Ok(handle) => handle.db.close()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let dev = sl_session(h, a, [a, b])
+  let peer = sl_open(h, dev, b.sub)
+  sl_me_came(h, dev, a, [SL_WP], [SL_STP])
+  sl_me_came(h, peer, b, [SL_WC], [SL_STC])
+  sl_must(slots_multi(dev), "two accounts")
+  let st = SL_WP + "/" + SL_STP
+  dev.core.attach_station_transport(st, rlh_station().transport(), workspace=SL_WP)
+  let ev = match dev.core.station_events(st) { Some(e) => e; None => panic("station") }
+  let rows : Array[base_codec::Json] = []
+  for i in 1..<4 {
+    let n = i.to_string()
+    rows.push(rh_json("{\"id\":\"c-" + n + "\",\"thread\":" + n + ",\"title\":\"Chat " + n + "\",\"pinFolder\":\"alpha\",\"pinFolderAt\":1,\"lastActiveAt\":1790000000000,\"agents\":[{\"key\":\"agent-" + n + "\",\"process\":\"running\"}]}"))
+  }
+  sl_must(ev.apply_snapshot(base_codec::json_arr(rows)) is sql::SqlResult::Ok(_), "snapshot")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(dev)
+  send(h, dev, "{\"id\":200,\"call\":\"folder.create\",\"params\":{\"scope\":\"" + SL_WP + "\",\"id\":\"alpha\",\"name\":\"alpha\"}}")
+  send(h, dev, "{\"id\":201,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + SL_WP + "\",\"groupBy\":\"arc\"}}")
+  let mut value = emitted_view(201L)
+  let check = fn(v : base_codec::Json, folded : Bool) {
+    let groups = ca(v, "groups")
+    sl_must(groups.length() == 1 && cg(groups[0], "key") is base_codec::Json::Str("folder:alpha"), base_codec::json_stringify(v))
+    let items = ca(groups[0], "items")
+    sl_must(items.length() == (if folded { 0 } else { 3 }), base_codec::json_stringify(v) + emitted_text())
+    if !folded {
+      for i in 0..<3 { cold_eq(items[i], "id", cs("c-" + (3 - i).to_string())) }
+    }
+  }
+  check(value, false)
+  for i in 0..<6 {
+    let folded = i % 2 == 0
+    let entry = if folded { "\"{\\\"d\\\":false,\\\"x\\\":[\\\"folder:alpha\\\"]}\"" } else { "null" }
+    pion_rt_test_emitted_clear()
+    let patch = if i == 5 { "{\"groupCollapsed\":null}" } else { "{\"groupCollapsed\":{\"" + SL_WP + "\":" + entry + "}}" }
+    send(h, dev, "{\"id\":" + (202 + i).to_string() + ",\"call\":\"prefs.set\",\"params\":" + patch + "}")
+    sl_must(emitted_text().contains("\"ok\":null"), emitted_text())
+    value = emitted_view(201L, previous=value)
+    check(value, folded)
+  }
+  stop_runtime_session(dev)
+  set_current_session(None)
+  sqlite.dispose()
+}

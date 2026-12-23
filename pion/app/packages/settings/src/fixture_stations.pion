@@ -104,7 +104,7 @@ fn each_made(v : codec::Json, f : (codec::Json) -> codec::Json) -> codec::Json {
 ///|
 /// What the core sends of a station whole (client/core-ts schema.ts), field by field: what the station's page reads
 /// (StationView, StationOverview, StationProfile, StationConnect, StationDecisions) and what a part of it is
-/// (`stationPart`: Overview's parts, MachineLogin, SoftwareVersion, ArchivingView, ArchivePolicyView).
+/// (`stationPart`: Overview's parts, MachineLogin, SoftwareVersion, ArchivingView).
 // kept across runs: a table, never written
 // moved to 00_init_order.pion: page_dropped
 
@@ -155,24 +155,14 @@ fn ago_said(time : codec::Json) -> codec::Json {
 ///|
 /// A station's own login as the pages offering it for a profile are sent it (MachineLogin).
 fn machine_login_said(l : codec::Json) -> codec::Json {
-  fields_dropped(l, ["installed", "loggedIn", "plan", "text"]) |> field_made("quota", quota_said)
-}
-
-///|
-/// A station's archive policy as it is sent (ArchivePolicyView): each option's chats their session and title.
-fn policy_said(p : codec::Json) -> codec::Json {
-  fields_dropped(p, ["checked", "edited", "change"])
-  |> field_made("options", fn(os) {
-    each_made(os, fn(o) { field_made(o, "chats", fn(cs) { each_made(cs, fn(c) { fields_kept(c, ["session", "title"]) }) }) })
-  })
+  fields_dropped(l, ["plan", "text", "kinds"]) |> field_made("quota", quota_said)
 }
 
 ///|
 /// Part `part` of a station's overview as it is sent, on its page or alone (`stationPart`).
 fn part_said(part : String, v : codec::Json) -> codec::Json {
   match part {
-    "archiving" => fields_dropped(v, ["summaryText", "reviewOn"])
-    "automaticDecisions" => field_made(v, "policy", policy_said)
+    "archiving" => fields_dropped(v, ["summaryText"])
     "updates" => each_made(v, fn(u) { fields_dropped(u, ["version", "progress"]) })
     "machineLogins" => each_made(v, machine_login_said)
     _ => v
@@ -207,7 +197,6 @@ fn page_overview_said(o : codec::Json) -> codec::Json {
   let o = fields_dropped(o, page_overview_dropped)
   let o = collections::arr_fold(["archiving", "updates", "machineLogins"], o, fn(o, part) { field_made(o, part, fn(v) { part_said(part, v) }) })
   o
-  |> field_made("automaticDecisions", fn(d) { fields_kept(d, ["canEdit", "policy"]) |> field_made("policy", policy_said) })
   |> field_made("connects", fn(cs) { each_made(cs, fn(c) { fields_kept(c, page_connect_fields) }) })
   |> field_made("profiles", fn(ps) { each_made(ps, page_profile_said) })
 }

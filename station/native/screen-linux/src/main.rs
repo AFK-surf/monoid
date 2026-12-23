@@ -11,6 +11,10 @@ mod diff;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod encode;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod hevc;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod hw_encode;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod input_queue;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod pace;

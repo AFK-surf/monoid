@@ -1,6 +1,8 @@
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
+import "station_sys"
+import "host_shim"
 
 extern "C" fn mesh_write_fin(fd : Int) -> Int
 extern "C" fn mesh_set_small_buf(fd : Int, bytes : Int) -> Int
@@ -326,11 +328,12 @@ fn remove_tree_no_follow(w : World, path : String) -> Unit {
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
   let args = world_args(w)
   if args.length() >= 3 && args[1] == "--verify-node-lock" {
     return verify_node_lock_file(w, args[2])
   }
-  let tmp_dir = "/tmp/host_mesh_it_" + getpid().to_string()
+  let tmp_dir = station_sys::tmpdir() + "/host_mesh_it_" + getpid().to_string()
   let _ = fs_mkdir_p(w, tmp_dir)
   // (the presence device tools alone, as pion-station-main.yml's `station-host` job runs them)
   if args.length() >= 2 && args[1] == "--presence-tools" {

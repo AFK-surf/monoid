@@ -1,0 +1,51 @@
+import "base_codec"
+
+fn rsw_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("check failed: " + msg) }
+}
+
+fn rsw_j(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => panic("invalid json: " + raw)
+  }
+}
+
+test "rigs_value: projects software through present_software with Station name and keeps it offline" {
+  let viewer = RigsViewer::{
+    sub: Some("u1"),
+    email: "lin@example.com",
+    code_of: fn(_id : String) -> String { "K7Q-2MX" },
+    locked: false,
+    app: true,
+    personal: "member",
+  }
+  let view = rsw_j("{\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\"}],\"rigs\":[{\"id\":\"aa11\",\"name\":\"build-box\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"owner_name\":\"林\"},{\"id\":\"bb22\",\"name\":\"gpu-01\",\"owner\":\"u2\",\"owner_email\":\"chen@example.com\",\"owner_name\":\"陈\"},{\"id\":\"cc33\",\"name\":\"old-rig\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\",\"owner_name\":\"林\"}]}")
+  let said : Array[RigsSaid] = [
+    RigsSaid::{
+      address: "ws1/st1",
+      station: "st1",
+      rigs: [
+        rsw_j("{\"id\":\"aa11\",\"at\":100,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[],\"software\":{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"version\":\"0.1.15800\",\"latest\":\"0.1.16289\",\"newer\":true,\"auto\":false,\"updatable\":true,\"state\":\"idle\",\"channel\":\"stable\",\"checkedAt\":1700000000000}}"),
+        rsw_j("{\"id\":\"bb22\",\"at\":90,\"reached\":false,\"open\":true,\"grants\":[],\"requests\":[],\"software\":{\"id\":\"station\",\"name\":\"still.fail\",\"installed\":true,\"version\":\"0.1.16289\",\"latest\":\"0.1.16289\",\"newer\":false,\"auto\":true,\"updatable\":true,\"state\":\"idle\",\"checkedAt\":1700000000000}}"),
+        rsw_j("{\"id\":\"cc33\",\"at\":80,\"reached\":true,\"open\":false,\"grants\":[],\"requests\":[]}"),
+      ],
+    },
+  ]
+  let out = rigs_value(viewer, view, said, lang="zh", name="still.fail")
+  let rigs = cj_arr(out, "rigs")
+  rsw_must(rigs.length() == 3, "three rigs")
+  let sw0 = cj_get(rigs[0], "software").unwrap_or(base_codec::json_null())
+  rsw_must(cj_text(sw0, "name") == Some("Station"), "name forced to Station")
+  rsw_must(cj_text(sw0, "shownText") == Some("0.1.15800"), "shownText formatted")
+  rsw_must(cj_text(sw0, "latest") == Some("0.1.16289"), "latest preserved")
+  rsw_must(cj_true(sw0, "newer"), "newer preserved")
+  rsw_must(cj_get(sw0, "auto") is Some(base_codec::Json::Bool(false)), "auto preserved")
+  rsw_must(cj_true(sw0, "updatable"), "updatable preserved")
+  // Offline rig still retains cached software read-only.
+  let sw1 = cj_get(rigs[1], "software").unwrap_or(base_codec::json_null())
+  rsw_must(cj_text(sw1, "shownText") == Some("0.1.16289"), "offline rig software preserved")
+  rsw_must(cj_text(sw1, "tipText").unwrap_or("") != "", "up-to-date tipText populated")
+  // Old rig without software leaves field absent.
+  rsw_must(cj_get(rigs[2], "software").is_none(), "old rig has no software field")
+}

@@ -1,0 +1,114 @@
+import "station_sys"
+// The export's last whole transcript sweep kept across restarts (`fullTranscriptsAgeMs`, copies.ts `#pass`): the run's
+// first pass counts the next whole sweep from it, never from its own end, and passes no transcripts; before it, the
+// sessions changed are told alone. Node holds the same in station/test/replica-transcript.test.ts.
+
+import "base_codec"
+
+// A pass answered with the export's last whole sweep `age` ms ago (none where negative), swept by this pass where
+// `swept`; what it was told kept.
+fn fa_pass(c : Copies, now : Int64, age : Int64, told : Array[(Int64, base_codec::Json)], swept : Bool = false) -> Unit {
+  let _ = c.pass_export_with(fn() -> Int64 { now }, fn(ask) {
+    told.push((now, jget(ask, "told")))
+    let fields = [("heads", base_codec::json_obj([])), ("more", base_codec::json_bool(false))]
+    if age >= 0L { fields.push(("fullTranscriptsAgeMs", base_codec::json_int64(age))) }
+    if swept { fields.push(("sweptTranscripts", base_codec::json_bool(true))) }
+    Ok(base_codec::json_obj(fields))
+  }, fn(_) { () })
+}
+
+fn fa_tick(c : Copies, now : Int64, age : Int64, told : Array[(Int64, base_codec::Json)]) -> Unit {
+  if c.transcripts_at >= 0L && c.transcripts_at <= now { c.transcripts_come(now) }
+  if c.gather_at >= 0L && c.gather_at <= now { fa_pass(c, now, age, told) }
+}
+
+fn fa_last_transcripts(told : Array[(Int64, base_codec::Json)]) -> base_codec::Json {
+  let mut last = base_codec::json_null()
+  for x in told {
+    let (_, t) = x
+    if jtrue(t, "transcripts") || json_strings(jget(t, "transcriptSessions")).length() > 0 { last = t }
+  }
+  last
+}
+
+fn fa_session(key : String) -> String {
+  "[{\"type\":\"session\",\"key\":\"" + key + "\"}]"
+}
+
+test "W31 copies: a sweep the export ended 5 minutes before a restart spares the run's first, until 30 minutes after it" (w : World) {
+  station_sys::set_world(w)
+  let (parent, base) = rw3_tmp("w31-age-fresh")
+  let c = rw20_copies(base)
+  let t0 = 3600000L
+  let told : Array[(Int64, base_codec::Json)] = []
+  // Before any pass: the session changed is told alone.
+  c.told(fa_session("chat:a"), t0)
+  for i in 0..=1 { fa_tick(c, t0 + i.to_int64() * 1000L, 300000L + i.to_int64() * 1000L, told) }
+  debug_assert(c.exported, "the run's first pass")
+  debug_assert(c.full_transcripts_at == t0 - 300000L, "counted from the export's sweep")
+  debug_assert(!c.sweeping && c.last_transcript_pass_at < 0L && !c.transcript_passing, "no sweep, no transcript pass of the run's first")
+  for i in 2..=31 { fa_tick(c, t0 + i.to_int64() * 1000L, -1L, told) }
+  let first = fa_last_transcripts(told)
+  debug_assert(!jtrue(first, "transcripts") && json_strings(jget(first, "transcriptSessions")) == ["chat:a"], "the session alone")
+  // 24 minutes on (under 30 since that sweep): the session alone.
+  let t1 = t0 + 24L * 60000L
+  c.told(fa_session("chat:b"), t1)
+  for i in 0..=31 { fa_tick(c, t1 + i.to_int64() * 1000L, -1L, told) }
+  debug_assert(!jtrue(fa_last_transcripts(told), "transcripts"), "within 30 minutes: alone")
+  // 30 minutes after it: whole.
+  let t2 = t0 + 26L * 60000L
+  c.told(fa_session("chat:c"), t2)
+  for i in 0..=31 { fa_tick(c, t2 + i.to_int64() * 1000L, -1L, told) }
+  debug_assert(jtrue(fa_last_transcripts(told), "transcripts"), "30 minutes after: whole")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W31 copies: a sweep the export ended 30 minutes ago or more is never taken for one just ended" (w : World) {
+  station_sys::set_world(w)
+  let (parent, base) = rw3_tmp("w31-age-old")
+  let c = rw20_copies(base)
+  let t0 = 3600000L
+  let told : Array[(Int64, base_codec::Json)] = []
+  // The export spared its sweep at 29:59.9, answering 200 ms later: 30:00.1 ago.
+  c.told(fa_session("chat:a"), t0)
+  for i in 0..=1 { fa_tick(c, t0 + i.to_int64() * 1000L, FULL_TRANSCRIPT_SWEEP_MS + 100L, told) }
+  debug_assert(c.full_transcripts_at == t0 + 1000L - FULL_TRANSCRIPT_SWEEP_MS - 100L, "counted from the export's sweep, not now")
+  debug_assert(!c.sweeping && c.last_transcript_pass_at < 0L, "not taken for a sweep of its own")
+  // The next transcripts told: whole at once.
+  for i in 2..=31 { fa_tick(c, t0 + i.to_int64() * 1000L, -1L, told) }
+  debug_assert(jtrue(fa_last_transcripts(told), "transcripts"), "whole")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W31 copies: a sweep the export ended before the clock's 0 is counted from there, never from 0" (w : World) {
+  station_sys::set_world(w)
+  let (parent, base) = rw3_tmp("w31-age-zero")
+  let c = rw20_copies(base)
+  let told : Array[(Int64, base_codec::Json)] = []
+  c.told(fa_session("chat:a"), 0L)
+  for i in 0..=1 { fa_tick(c, i.to_int64() * 1000L, 29L * 60000L, told) }
+  debug_assert(c.has_full_transcripts_at && c.full_transcripts_at == 1000L - 29L * 60000L, "before 0")
+  for i in 2..=31 { fa_tick(c, i.to_int64() * 1000L, -1L, told) }
+  debug_assert(!jtrue(fa_last_transcripts(told), "transcripts"), "29.5 minutes after it: alone")
+  c.told(fa_session("chat:b"), 61000L)
+  for i in 61..=92 { fa_tick(c, i.to_int64() * 1000L, -1L, told) }
+  debug_assert(jtrue(fa_last_transcripts(told), "transcripts"), "30 minutes after it: whole")
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "W31 copies: a run's first pass that swept whole itself is the run's own sweep, timed as one" (w : World) {
+  station_sys::set_world(w)
+  let (parent, base) = rw3_tmp("w31-age-swept")
+  let c = rw20_copies(base)
+  // (an S3 target with the transcripts: the run's first pass sweeps them)
+  rw22_with_transcripts(c)
+  let told : Array[(Int64, base_codec::Json)] = []
+  let t0 = 3600000L
+  c.told(fa_session("chat:a"), t0)
+  let at = c.gather_at
+  debug_assert(at >= t0, "a pass asked")
+  fa_pass(c, at, 0L, told, swept=true)
+  debug_assert(c.exported && !c.sweeping && c.has_full_transcripts_at && c.full_transcripts_at == at, "its end now")
+  debug_assert(c.last_transcript_pass_at == at && !c.transcript_passing, "timed as a transcript pass")
+  let _ = remove_tree_under_root(parent, base)
+}

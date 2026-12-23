@@ -48,6 +48,9 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
   b.box(fn(w) {
     let said = if read { w.words_runs(.By(fn() { [text::span(words())] }), loc="src/controls/tag_node.pion@ui") } else { w.words(.By(words), loc="src/controls/tag_node.pion@ui") }
     said.words_look(.By(fn() { ui::style_words(kind.words) }), loc="src/controls/tag_node.pion@ui").ink(.By(ink), loc="src/controls/tag_node.pion@ui") |> ignore
+    if !read {
+      said.words_optical_ink(.Is(true), loc="src/controls/tag_node.pion@ui") |> ignore
+    }
     if cuts {
       w.cuts(.Is(true), loc="src/controls/tag_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/tag_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/tag_node.pion@ui") |> ignore
     }
@@ -64,17 +67,11 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
 
 pub fn tag_node(tag : view::View, words : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   style_node(tag, fn() { box_at(tag_kept, tag_box(), tag_h, tag_words, tag.words_scale()) }, loc=loc)
-  if comma_look_set.untracked() {
-    tag
-    .radius(.Is(4.0), loc="src/controls/tag_node.pion@ui")
-    .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tag_node.pion@ui")
-    |> ignore
-  }
   match lead {
     Some(f) => f(tag)
     Option::None => ()
   }
-  words_node(tag, words, fn() { tag_words }, loc=loc) |> ignore
+  words_node(tag, words, fn() { tag_words }, loc=loc).words_optical_ink(.Is(true), loc="src/controls/tag_node.pion@ui") |> ignore
 }
 
 ///|

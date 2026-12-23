@@ -1,7 +1,6 @@
-// The forms' calls, 1:1 with `client/core-ts/src/forms-calls.ts` (`installForms`: `handlers.decisionForm`,
-// `policyForm`, `agentEnvForm`, `profileFlow`, `connectFlow`, `slackTokens`, `forms.operate`) and
-// `client/core-ts/src/core/calls.ts` (`parseCall`'s `flows`, `form`): `automaticDecisions.form.*`,
-// `automaticDecisions.policy.*`, `agentEnv.form.*`, `profile.flow.*`, `connect.flow.*` and `slack.tokens.*`, each
+// The forms' calls, 1:1 with `client/core-ts/src/forms-calls.ts` (`installForms`: `handlers.agentEnvForm`,
+// `profileFlow`, `connectFlow`, `slackTokens`, `forms.operate`) and `client/core-ts/src/core/calls.ts` (`parseCall`'s
+// `flows`, `form`): `agentEnv.form.*`, `profile.flow.*`, `connect.flow.*` and `slack.tokens.*`, each
 // `{ station, form, input }`. What a save asks its station goes over the station's mounted transport
 // (`choose_perform_k`, as `stations.perform`), refused while the station is not the account's to write to or its
 // workspace's permissions are confirmed again; its answer is taken only while the account it was asked under stands.
@@ -15,14 +14,6 @@ import "present"
 /// `call_name` is no form's.
 fn form_call_of(call_name : String) -> Option[(String, String)] {
   match call_name {
-    "automaticDecisions.form.open" => Some(("decisionForm", "open"))
-    "automaticDecisions.form.edit" => Some(("decisionForm", "edit"))
-    "automaticDecisions.form.save" => Some(("decisionForm", "save"))
-    "automaticDecisions.form.drop" => Some(("decisionForm", "drop"))
-    "automaticDecisions.policy.open" => Some(("policyForm", "open"))
-    "automaticDecisions.policy.edit" => Some(("policyForm", "edit"))
-    "automaticDecisions.policy.save" => Some(("policyForm", "save"))
-    "automaticDecisions.policy.drop" => Some(("policyForm", "drop"))
     "agentEnv.form.open" => Some(("agentEnvForm", "open"))
     "agentEnv.form.edit" => Some(("agentEnvForm", "edit"))
     "agentEnv.form.save" => Some(("agentEnvForm", "save"))
@@ -39,6 +30,7 @@ fn form_call_of(call_name : String) -> Option[(String, String)] {
     "connect.flow.verify" => Some(("connectFlow", "verify"))
     "connect.flow.register" => Some(("connectFlow", "register"))
     "connect.flow.create" => Some(("connectFlow", "create"))
+    "connect.flow.pair" => Some(("connectFlow", "pair"))
     "connect.flow.drop" => Some(("connectFlow", "drop"))
     "slack.tokens.edit" => Some(("slackTokens", "edit"))
     "slack.tokens.verify" => Some(("slackTokens", "verify"))
@@ -87,9 +79,9 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     Ok(v) => v
     Err(e) => return k(Err(e))
   }
-  // (Slack's tokens are the token form's; the Feishu/WeChat/Comma/group paths have none)
+  // (Slack's tokens are the token form's; the Feishu/WeChat/Telegram/Comma/group paths have none)
   let step_name = present::fm_str(view, "step")
-  let slack = !step_name.starts_with("feishu") && !step_name.starts_with("weixin") && !step_name.starts_with("comma") && !step_name.starts_with("group")
+  let slack = !step_name.starts_with("feishu") && !step_name.starts_with("weixin") && !step_name.starts_with("telegram") && !step_name.starts_with("comma") && !step_name.starts_with("group")
   let mut input = base_codec::json_obj([])
   let mut verified = false
   if slack {
@@ -144,7 +136,7 @@ fn ClientCore::forms_operate(self : ClientCore, station : String, form : String,
     }
     let transition = if current { answer } else { Err(present::fm_invalid(i18n::tr(lang, "core-misc.connect.token_changed"))) }
     let taken = match self.forms.flows.get(key) {
-      Some(now) => present::fm_flow_finish(now, generation, action, transition)
+      Some(now) => present::fm_flow_finish(now, generation, action, transition, overview=self.forms_overview(station))
       None => false
     }
     self.forms_flow_finished(station, form)
@@ -183,7 +175,7 @@ fn ClientCore::forms_flow_finished(self : ClientCore, station : String, form : S
   }
 }
 
-/// A form call (`automaticDecisions.form.*` …): answered at once, or later through `reply_later` where it asks its
+/// A form call (`agentEnv.form.*` …): answered at once, or later through `reply_later` where it asks its
 /// station.
 fn ClientCore::call_form(self : ClientCore, id : Int64, call_name : String, raw : base_codec::Json) -> Option[protocol::CoreEvent] {
   let lang = self.lang
@@ -232,8 +224,6 @@ fn ClientCore::call_form(self : ClientCore, id : Int64, call_name : String, raw 
     }
   }
   match topic {
-    "decisionForm" => answer(self.call_decision_form(id, station, key, action, patch, later))
-    "policyForm" => answer(self.call_policy_form(id, station, key, action, patch, later))
     "agentEnvForm" => answer(self.call_agent_env_form(id, station, key, action, patch, later))
     "profileFlow" => answer(self.call_profile_flow(id, station, key, action, patch, later))
     "connectFlow" => answer(self.call_connect_flow(id, station, form, key, action, patch, later))
@@ -246,97 +236,6 @@ let FM_LATER : String = "\u{0}later"
 
 fn fm_later() -> Result[base_codec::Json, protocol::CoreError] {
   Err(protocol::CoreError::{ code: FM_LATER, message: "" })
-}
-
-/// `handlers.decisionForm`.
-fn ClientCore::call_decision_form(self : ClientCore, _id : Int64, station : String, key : String, action : String, patch : base_codec::Json, later : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Result[base_codec::Json, protocol::CoreError] {
-  let lang = self.lang
-  let overview = self.forms_overview(station)
-  if action == "drop" {
-    self.forms.decisions.remove(key)
-    self.forms_changed()
-    return Ok(base_codec::Json::Null)
-  }
-  if action == "open" || action == "edit" {
-    let d = match self.forms.decisions.get(key) {
-      Some(d) => {
-        if action == "edit" {
-          let _ = present::fm_decision_value(d, overview, lang)
-        }
-        d
-      }
-      None => {
-        let d = present::fm_decision_new(overview)
-        self.forms.decisions.set(key, d)
-        d
-      }
-    }
-    if action == "edit" {
-      present::fm_decision_edit(d, overview, patch, lang)?
-    }
-    self.forms_changed()
-    return Ok(d.value)
-  }
-  let d = match self.forms.decisions.get(key) {
-    Some(d) => d
-    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.decisionForm.closed")))
-  }
-  let input = present::fm_decision_begin(d, lang)?
-  self.forms_changed()
-  self.forms_perform_k("automaticDecisions.save", base_codec::json_obj([("station", base_codec::json_str(station)), ("input", input)]), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if current {
-      match self.forms.decisions.get(key) {
-        Some(now) => present::fm_decision_finish(now, r.is_ok())
-        None => ()
-      }
-      self.forms_changed()
-    }
-    later(r)
-  })
-  fm_later()
-}
-
-/// `handlers.policyForm`.
-fn ClientCore::call_policy_form(self : ClientCore, _id : Int64, station : String, key : String, action : String, patch : base_codec::Json, later : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Result[base_codec::Json, protocol::CoreError] {
-  let lang = self.lang
-  let overview = self.forms_overview(station)
-  if action == "drop" {
-    self.forms.policies.remove(key)
-    self.forms_changed()
-    return Ok(base_codec::Json::Null)
-  }
-  if action == "open" || action == "edit" {
-    let d = match self.forms.policies.get(key) {
-      Some(d) => d
-      None => {
-        let d = present::fm_policy_new(overview)
-        self.forms.policies.set(key, d)
-        d
-      }
-    }
-    if action == "edit" {
-      present::fm_policy_edit(d, overview, patch, lang)?
-    }
-    self.forms_changed()
-    return Ok(present::fm_policy_value(d, overview))
-  }
-  let d = match self.forms.policies.get(key) {
-    Some(d) => d
-    None => return Err(present::fm_invalid(i18n::tr(lang, "core-misc.policy.closed")))
-  }
-  let input = present::fm_policy_begin(d, lang)?
-  self.forms_changed()
-  self.forms_perform_k("automaticDecisions.policy", base_codec::json_obj([("station", base_codec::json_str(station)), ("input", input)]), fn(current : Bool, r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if current {
-      match self.forms.policies.get(key) {
-        Some(now) => present::fm_policy_finish(now, r.is_ok())
-        None => ()
-      }
-      self.forms_changed()
-    }
-    later(r)
-  })
-  fm_later()
 }
 
 /// `handlers.agentEnvForm`.

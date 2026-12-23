@@ -1,0 +1,238 @@
+// Preview wire zstd negotiation & decoding tests (`station_response_encoding.pion`):
+// - `/preview/` requests advertise `x-stillfail-wire-encoding: zstd` without touching `accept-encoding`.
+// - `with_decoded_replies` and `with_decoded_streams` decompress `x-stillfail-wire-encoding: zstd` responses,
+//   strip `x-stillfail-wire-encoding`, preserve `content-length` and `content-type`, pass through legacy
+//   unencoded stations unchanged, and reject truncated zstd preview streams at EOF.
+
+import "base_codec"
+import "effect"
+import "shell"
+
+fn pwe_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("preview_wire_encoding_test: " + msg)
+  }
+}
+
+fn pwe_mock_shell(rt : effect::Runtime, whole_on_push : Bool, decoded_text : String) -> (shell::Shell, Array[String]) {
+  let host : Array[shell::Shell] = []
+  let ops : Array[String] = []
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      ops.push(op)
+      if op == "zstd.unpack" {
+        host[0].answer(id, base_codec::Json::Null, bytes=Some(decoded_text.to_bytes()))
+      } else if op == "zstd.open" {
+        host[0].answer(id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+      } else if op == "zstd.push" {
+        host[0].answer(id, base_codec::json_obj([("whole", base_codec::json_bool(whole_on_push))]), bytes=Some(decoded_text.to_bytes()))
+      } else if op == "zstd.close" {
+        host[0].answer(id, base_codec::Json::Null)
+      } else {
+        panic("unexpected shell op: " + op)
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      panic("unexpected sync shell call")
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  host.push(sh)
+  (sh, ops)
+}
+
+test "preview requests negotiate x-stillfail-wire-encoding without setting accept-encoding" {
+  let h = station_encoding_headers("/preview/5173/app.wasm", [("accept", "*/*")])
+  pwe_must(header_said(h, WIRE_ENCODING_HEADER) == Some("zstd"), "wire header added")
+  pwe_must(header_said(h, "accept-encoding").is_none(), "accept-encoding untouched on preview")
+
+  let existing = station_encoding_headers("/preview/5173/app.wasm", [(WIRE_ENCODING_HEADER, "identity")])
+  pwe_must(header_said(existing, WIRE_ENCODING_HEADER) == Some("identity"), "existing wire header preserved")
+
+  let regular = station_encoding_headers("/chats", [])
+  pwe_must(header_said(regular, "accept-encoding") == Some("zstd"), "non-preview still sets accept-encoding")
+  pwe_must(header_said(regular, WIRE_ENCODING_HEADER).is_none(), "non-preview does not set wire header")
+}
+
+test "preview with_decoded_replies unpacks wire zstd, strips wire header, preserves content-length, and passes through legacy replies" {
+  let rt = effect::Runtime::new()
+  let (sh, ops) = pwe_mock_shell(rt, true, "wasm-plain-bytes")
+  let seen_req_headers : Array[Array[(String, String)]] = []
+  let mode : Array[Int] = [0]
+  let raw = StationTransport::{
+    request_k: fn(_m : String, _p : String, hdrs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      seen_req_headers.push(hdrs)
+      if mode[0] == 0 {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/wasm"), ("content-length", "16"), (WIRE_ENCODING_HEADER, "zstd")],
+          body: "zstd-bytes".to_bytes(),
+        }))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{
+          status: 200,
+          headers: [("content-type", "application/wasm"), ("content-length", "10")],
+          body: "raw-legacy".to_bytes(),
+        }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let wrapped = raw.with_decoded_replies(sh)
+
+  // 1) Compressed preview reply from new station.
+  let got1 : Array[Option[HttpReply]] = [None]
+  (wrapped.request_k)("GET", "/preview/5173/app.wasm", [], Bytes::new(0), fn(ex) {
+    match ex {
+      effect::Exit::Succeeded(r) => got1[0] = Some(r)
+      _ => panic("expected success")
+    }
+  })
+  let _ = rt.run_ready()
+  pwe_must(header_said(seen_req_headers[0], WIRE_ENCODING_HEADER) == Some("zstd"), "request carries wire header")
+  let r1 = match got1[0] { Some(r) => r; None => panic("missing r1") }
+  pwe_must(r1.body.to_string() == "wasm-plain-bytes", "body decoded")
+  pwe_must(header_said(r1.headers, WIRE_ENCODING_HEADER).is_none(), "wire header stripped")
+  pwe_must(header_said(r1.headers, "content-length") == Some("16"), "original content-length preserved")
+  pwe_must(header_said(r1.headers, "content-type") == Some("application/wasm"), "content-type preserved")
+  pwe_must(ops.length() == 1 && ops[0] == "zstd.unpack", "zstd.unpack called")
+
+  // 2) Legacy station without x-stillfail-wire-encoding header.
+  mode[0] = 1
+  let got2 : Array[Option[HttpReply]] = [None]
+  (wrapped.request_k)("GET", "/preview/5173/app.wasm", [], Bytes::new(0), fn(ex) {
+    match ex {
+      effect::Exit::Succeeded(r) => got2[0] = Some(r)
+      _ => panic("expected legacy success")
+    }
+  })
+  let _ = rt.run_ready()
+  let r2 = match got2[0] { Some(r) => r; None => panic("missing r2") }
+  pwe_must(r2.body.to_string() == "raw-legacy", "legacy body passed through unchanged")
+  pwe_must(ops.length() == 1, "zstd.unpack not called for legacy reply")
+}
+
+test "preview with_decoded_streams streams decoded chunks, preserves content-length, passes through legacy, and rejects truncated zstd" {
+  // 1) Streaming wire zstd with complete frame.
+  let rt1 = effect::Runtime::new()
+  let (sh1, _) = pwe_mock_shell(rt1, true, "streamed-wasm-chunk")
+  let base1 = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() { 0 },
+    read_k: fn(_m : String, _p : String, hdrs : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      pwe_must(header_said(hdrs, WIRE_ENCODING_HEADER) == Some("zstd"), "stream request carries wire header")
+      head(200, [("content-type", "application/wasm"), ("content-length", "19"), (WIRE_ENCODING_HEADER, "zstd")])
+      piece("compressed-chunk".to_bytes())
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let s1 = base1.with_decoded_streams(sh1, fn(_n) {}, fn(_p, _b, _c) {})
+  let head_hdrs : Array[Array[(String, String)]] = []
+  let chunks : Array[String] = []
+  let done1 : Array[Bool] = [false]
+  let _ = rt1.fork_quiet_named("pwe-stream-ok", fn(fk) {
+    (s1.read_k)("GET", "/preview/5173/app.wasm", [], Bytes::new(0), fn(_st, h) { head_hdrs.push(h) }, fn(b) {
+      if b.length() > 0 { chunks.push(b.to_string()) }
+    }, fn(ex) {
+      pwe_must(ex is effect::Exit::Succeeded(()), "complete preview zstd stream succeeds")
+      done1[0] = true
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt1.run_ready()
+  pwe_must(done1[0], "stream completed")
+  pwe_must(header_said(head_hdrs[0], WIRE_ENCODING_HEADER).is_none(), "stream stripped wire header")
+  pwe_must(header_said(head_hdrs[0], "content-length") == Some("19"), "stream preserved content-length")
+  pwe_must(chunks.join("") == "streamed-wasm-chunk", "stream yielded decoded chunk")
+
+  // 2) Truncated zstd preview stream fails at EOF (whole == false).
+  let rt2 = effect::Runtime::new()
+  let (sh2, _) = pwe_mock_shell(rt2, false, "partial-wasm")
+  let base2 = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() { 0 },
+    read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      head(200, [("content-type", "application/wasm"), (WIRE_ENCODING_HEADER, "zstd")])
+      piece("cut-chunk".to_bytes())
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let s2 = base2.with_decoded_streams(sh2, fn(_n) {}, fn(_p, _b, _c) {})
+  let failed2 : Array[Bool] = [false]
+  let _ = rt2.fork_quiet_named("pwe-stream-cut", fn(fk) {
+    (s2.read_k)("GET", "/preview/5173/app.wasm", [], Bytes::new(0), fn(_st, _h) {}, fn(_b) {}, fn(ex) {
+      match ex {
+        effect::Exit::Failed(_) => failed2[0] = true
+        _ => ()
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt2.run_ready()
+  pwe_must(failed2[0], "truncated preview zstd stream must fail at EOF")
+}
+
+test "preview with_decoded_streams streams >32 MiB cumulative payload without hitting STATION_DECODE_MOST" {
+  let rt = effect::Runtime::new()
+  let host : Array[shell::Shell] = []
+  let chunk_size = 12 * 1024 * 1024
+  let big_chunk = Bytes::new(chunk_size)
+  let pushes : Array[Int] = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      if op == "zstd.open" {
+        host[0].answer(id, base_codec::json_obj([("id", base_codec::json_int(9))]))
+      } else if op == "zstd.push" {
+        pwe_must(j_int(args, "most") == STATION_DECODE_MOST, "streaming preview keeps full per-chunk decode budget")
+        pushes[0] += 1
+        let whole = pushes[0] >= 3
+        host[0].answer(id, base_codec::json_obj([("whole", base_codec::json_bool(whole))]), bytes=Some(big_chunk))
+      } else if op == "zstd.close" {
+        host[0].answer(id, base_codec::Json::Null)
+      } else {
+        panic("unexpected shell op: " + op)
+      }
+    },
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      panic("unexpected sync shell call")
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  host.push(sh)
+  let base = StationStreams::{
+    note_answering: None,
+    bulk_lanes: fn() { 0 },
+    read_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, head : (Int, Array[(String, String)]) -> Unit, piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      head(200, [("content-type", "application/wasm"), ("content-length", (chunk_size * 3).to_string()), (WIRE_ENCODING_HEADER, "zstd")])
+      piece("c1".to_bytes())
+      piece("c2".to_bytes())
+      piece("c3".to_bytes())
+      k(effect::Exit::Succeeded(()))
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let s = base.with_decoded_streams(sh, fn(_n) {}, fn(_p, _b, _c) {})
+  let total : Array[Int] = [0]
+  let done : Array[Bool] = [false]
+  let _ = rt.fork_quiet_named("pwe-stream-large", fn(fk) {
+    (s.read_k)("GET", "/preview/5173/debug.wasm", [], Bytes::new(0), fn(_st, _h) {}, fn(b) {
+      total[0] += b.length()
+    }, fn(ex) {
+      pwe_must(ex is effect::Exit::Succeeded(()), "36 MiB streaming preview must succeed past 32 MiB STATION_DECODE_MOST")
+      done[0] = true
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  pwe_must(done[0], "large preview stream completed")
+  pwe_must(total[0] == chunk_size * 3 && total[0] > STATION_DECODE_MOST, "received full 36 MiB decoded stream")
+}

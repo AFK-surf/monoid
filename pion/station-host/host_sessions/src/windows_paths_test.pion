@@ -1,0 +1,40 @@
+import "base_codec"
+import "station_sys"
+
+test "account_lease and profiles_member resolve profile homes on both platforms" {
+  debug_assert(resolve_profile_home_for(true, "D:/data", "C:\\用户") == "C:\\用户", "drive")
+  debug_assert(resolve_profile_home_for(false, "/data", "/home") == "/home", "POSIX")
+  debug_assert(resolve_profile_home_for(false, "/data", "D:/home") == "/data/D:/home", "POSIX relative")
+  debug_assert(home_of_profile("/data", base_codec::json_obj([("home", base_codec::json_str("p"))])) == "/data/p", "profile")
+}
+
+test "vault_mcp resolves cwd under the root only for relative paths" {
+  debug_assert(resolve_vault_cwd_for(true, "D:/root", "C:/work") == "C:/work", "drive")
+  debug_assert(resolve_vault_cwd_for(false, "/root", "/work") == "/work", "POSIX")
+  debug_assert(resolve_vault_cwd_for(true, "D:/root", "") == "D:/root", "empty")
+  debug_assert(resolve_vault_cwd_for(false, "/root", "child") == "/root/child", "relative")
+}
+
+test "vault_incoming checks remote paths for both command and capture" {
+  for under in ["C:/dir", "c:dir", "Z:", "C:\\dir", "\\\\host\\share", "/dir", "../dir", "dir/.."] {
+    let request = base_codec::json_obj([
+      ("id", base_codec::json_str("x_ABCDEFGHIJKLMNOPQRSTUVWXYZ")),
+      ("session", base_codec::json_str("s")),
+      ("command", base_codec::json_str("pwd")),
+      ("under", base_codec::json_str(under)),
+    ])
+    let reason = Some("under is a path inside the session's directory")
+    debug_assert(incoming_capture_refusal(request) == reason, under)
+    debug_assert(incoming_refusal(request) == reason, under)
+  }
+  for under in ["", "src/bin", "a..b", "1:x"] {
+    debug_assert(!invalid_incoming_under(under), under)
+  }
+}
+
+test "skills preserve Unicode deployment directories" (w : World) {
+  station_sys::set_world(w)
+  let key = "STILLFAIL_SITE_SKILLS"
+  debug_assert(site_skills(session_env_get(w, key)) == site_skills(station_sys::env_get(key)), "site environment")
+  debug_assert(site_skills(Some("D:\\部署\\技能")) == Some("D:\\部署\\技能"), "Unicode directory")
+}

@@ -6,7 +6,7 @@ import android.app.Application;
 import android.os.Bundle;
 
 /**
- * still.fail mbui's process, before its activity (mbui's MainActivity, the host's): what still.fail's Android app sets
+ * still.fail's process, before its activity (Invar's MainActivity, the host's): what still.fail's Android app sets
  * going in its MainActivity.onCreate. A crash's exception kept (Crashes), the core started where the process is
  * started for the app's activity (coreAhead), the native heap watched (MemoryWatch), the bar's switches timed from the
  * finger lifted (BarTiming), 共享调试's native calls put (AdbShare), the push token asked for (Push).
@@ -28,13 +28,15 @@ public final class StillfailApp extends Application {
         AdbShare.install(this);
         // Watched chat live notification (watch.state, watch.set, watch.texts: LiveWatch.java)
         LiveWatch.install(this);
+        // The push channel's name in the app's language (push.texts: Push.java)
+        Push.install(this);
         // a video's player reading its parts of the core itself, past the app's (GL) thread (NativeViews.Direct)
         NativeViews.setDirect(AdbCore::read);
         // FCM's token for the app to register as the core says (Push.java; none where this package has no Firebase app),
         // asked off the main thread: Firebase's set-up (its options read from resources, FirebaseApp and its components
         // made, FirebaseMessaging's instance) kept the activity from being made. Push.init is synchronized, so Push.Service
         // setting it up at the same time finds it made.
-        Thread push = new Thread(() -> Push.start(this), "mbui-push-init");
+        Thread push = new Thread(() -> Push.start(this), "stillfail-push-init");
         push.setDaemon(true);
         push.start();
     }
@@ -47,7 +49,7 @@ public final class StillfailApp extends Application {
      * database opened and its first answers ready while the system makes the activity and lays the window out, none of
      * it on the drawing thread. The app takes it as its own as it starts (as one a push started: android_core.c
      * mb_core_start), unless the run gives the app another still.fail cloud or channel than the build's (its manifest's
-     * dev.mbui.env, which this one was given: the test hooks' env), which has the app start its own. A process started
+     * dev.invar.env, which this one was given: the test hooks' env), which has the app start its own. A process started
      * for anything else (a push, a service, the accessibility service) starts one as its activity is made, if it is.
      */
     private void coreAhead() {

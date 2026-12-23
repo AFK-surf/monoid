@@ -57,3 +57,67 @@ test "Hub connector OPEN and RES keep raw metadata and high stream IDs" {
     Err(_) => false
   }, "connector response keeps file metadata")
 }
+
+test "duplex-v1 capability negotiation and HubOpenMeta raw extension roundtrip" {
+  let hello = hub_hello("st-1", ["w1"], "resident", HubCursor::empty(), None, None, None)
+  let caps = match base_codec::json_get(hello, "caps") {
+    Some(Arr(xs)) => {
+      let out : Array[String] = []
+      for x in xs { match x { Str(v) => out.push(v); _ => () } }
+      out
+    }
+    _ => []
+  }
+  debug_assert(caps.contains(HUB_STREAMS_V1) && caps.contains(HUB_DUPLEX_V1), "station hello advertises streams-v1 and duplex-v1")
+
+  let link = HubLinkMachine::new(HubCursor::empty())
+  link.connected(0L)
+  let _ = link.text("{\"type\":\"challenge\",\"nonce\":\"n1\"}", 1L)
+  let _ = link.text("{\"type\":\"welcome\",\"protocol\":1,\"hubId\":\"h\",\"station\":\"s\",\"epoch\":1,\"caps\":[\"streams-v1\"]}", 2L)
+  debug_assert(link.streams && !link.duplex, "welcome without duplex-v1 leaves duplex false")
+  link.lost()
+  link.connected(10L)
+  let _ = link.text("{\"type\":\"challenge\",\"nonce\":\"n2\"}", 11L)
+  let _ = link.text("{\"type\":\"welcome\",\"protocol\":1,\"hubId\":\"h\",\"station\":\"s\",\"epoch\":1,\"caps\":[\"streams-v1\",\"duplex-v1\"]}", 12L)
+  debug_assert(link.streams && link.duplex, "welcome with duplex-v1 sets duplex true")
+  link.lost()
+  debug_assert(!link.duplex, "disconnect clears duplex flag")
+
+  let raw_json = base_codec::json_obj([
+    ("method", base_codec::json_str("POST")),
+    ("path", base_codec::json_str("/admin/api/terminals/new/view")),
+    ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("x-test"), base_codec::json_str("1")])])),
+    ("credential", base_codec::json_str("tok")),
+    ("sse", base_codec::json_bool(false)),
+    ("duplex", base_codec::json_bool(true)),
+    ("terminal", base_codec::json_obj([("cols", base_codec::json_int(80))])),
+  ])
+  let meta = HubOpenMeta::{
+    method: "POST",
+    path: "/admin/api/terminals/new/view",
+    headers: [("x-test", "1")],
+    credential: Some("tok"),
+    sse: false,
+    duplex: true,
+    raw: raw_json,
+  }
+  let frame = HubFrame::{ flags: 0, id: 7L, payload: HubPayload::Open("w1", "st-1", meta, Bytes::new(0)) }
+  let encoded = hub_frame_encode(frame).unwrap_or(Bytes::new(0))
+  match hub_frame_decode(encoded) {
+    Ok(f) => match f.payload {
+      Open(ws, st, m, _) => {
+        debug_assert(ws == "w1" && st == "st-1", "open target preserved")
+        debug_assert(m.duplex && !m.sse, "duplex flag roundtrips")
+        debug_assert(base_codec::json_get(m.raw, "terminal").is_some(), "raw terminal extension preserved")
+      }
+      _ => abort("expected Open payload")
+    }
+    Err(why) => abort(why)
+  }
+  let credit = HubCredit::new()
+  debug_assert(credit.take_receive(HUB_WINDOW.to_int()).is_ok(), "full window taken without renewing")
+  debug_assert(credit.receive_remaining() == 0L, "receive credit exhausted until ack")
+  debug_assert(credit.ack_receive(131071, false) == 0L, "below half window does not emit WIN")
+  debug_assert(credit.ack_receive(1, false) == 131072L, "crossing half window emits coalesced WIN")
+  debug_assert(credit.receive_remaining() == 131072L, "receive credit replenished")
+}

@@ -102,7 +102,7 @@ test "b6c1b R2: consecutive acknowledged renames supersede old overlays and dele
     let _ = rt.run_ready()
     station.answer("PUT", "/threads/7/title", 200, "{}")
     let _ = rt.run_ready()
-    ch_must(core.local_outbox.queued_overlays.length() == 1 && core.local_outbox.queued_overlays[0].done, "only the latest done rename is shown")
+    ch_must(core.local_outbox.queued_overlays.length() == 1 && core.local_outbox.queued_overlays.values()[0].done, "only the latest done rename is shown")
   }
   b6b_event(core, "chat-shared-removed", "{\"id\":\"chat\"}")
   ch_must(core.local_outbox.queued_overlays.length() == 0, "a removed row retires its rename")
@@ -160,7 +160,7 @@ test "b6c1b R2: an aggregate profiles overview reads and republishes Pace across
   core.attach_station_transport(away, far.transport(), workspace=ULID_WS2)
   core.attach_station_transport(ULID_WS3 + "/st1", denied.transport(), workspace=ULID_WS3)
   let _ = store::upsert_station_doc(core.db, away, "overview", ch_ov1(), confirmed=Some(1000L))
-  let path = "/profiles/pace?v=2"
+  let path = "/profiles/pace?v=2&compact=1"
   let _ = ch_topic(core, 7, "{\"topic\":\"profilesOverview\",\"scope\":\"\"}")
   let _ = rt.run_ready()
   ch_must(near.count("GET", path) == 1 && far.count("GET", path) == 1 && denied.count("GET", path) == 0, "only authorized stations across workspaces are read: " +

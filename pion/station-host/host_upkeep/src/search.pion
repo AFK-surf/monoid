@@ -19,20 +19,103 @@ pub struct SearchCatalog {
 
 let HOST_SEARCH_MS : Int64 = 16000L
 let FILE_SEARCH_MS : Int64 = 3000L
+/// What a person's search (GET /search) may take: its newest chats, messages and jobs first, answered within it.
+pub let INTERACTIVE_SEARCH_BUDGET_MS : Int = 1200
 
-pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,v : UpkeepViewer,ask : upkeep_routes_wire::SearchQuery,source : SearchCatalog,archived : Option[Bool] = None,offset : Int = 0,until_ms : Option[Int64] = None) -> Result[upkeep_routes_wire::SearchResult,String] {
+/// A request's `budgetMs` (station/src/search/tool.ts, api/routes/search.ts): a positive finite number of
+/// milliseconds, at most HOST_SEARCH_MS; anything else is none (the whole HOST_SEARCH_MS).
+pub fn search_budget_ms(raw_json : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(raw_json, "budgetMs") {
+    Some(Num(d, _)) if d == d && d - d == 0.0 && d > 0.0 => {
+      let most = HOST_SEARCH_MS.to_double()
+      Some((if d > most { most } else if d < 1.0 { 1.0 } else { d }).to_int64())
+    }
+    _ => None
+  }
+}
+
+/// The deadline of the indexed kinds: a quarter of what is left (FILE_SEARCH_MS at most) is kept for the files when
+/// they are asked for, never more than is left (a short budget would otherwise end the index search before it began).
+pub fn index_deadline_of(deadline : Int64, now : Int64, wants_files : Bool) -> Int64 {
+  if !wants_files { return deadline }
+  let rem = if deadline > now { deadline - now } else { 0L }
+  let quarter = rem / 4L
+  deadline - (if quarter < FILE_SEARCH_MS { quarter } else { FILE_SEARCH_MS })
+}
+
+pub struct SearchQueryObs {
+  pub deadline_truncated : Bool
+  pub more_hits : Bool
+  pub msg_ms : Int64
+  pub chat_ms : Int64
+  pub history_ms : Int64
+  pub file_ms : Int64
+  pub job_ms : Int64
+  pub other_ms : Int64
+}
+
+pub fn SearchQueryObs::empty() -> SearchQueryObs {
+  SearchQueryObs::{
+    deadline_truncated: false,
+    more_hits: false,
+    msg_ms: 0L,
+    chat_ms: 0L,
+    history_ms: 0L,
+    file_ms: 0L,
+    job_ms: 0L,
+    other_ms: 0L,
+  }
+}
+
+pub fn search_query(
+  db : sql_db::Db,
+  data : String,
+  t : host_runtime::CancelToken,
+  v : UpkeepViewer,
+  ask : upkeep_routes_wire::SearchQuery,
+  source : SearchCatalog,
+  archived : Option[Bool] = None,
+  offset : Int = 0,
+  until_ms : Option[Int64] = None,
+) -> Result[upkeep_routes_wire::SearchResult, String] {
+  let (res, _, _, _, _) = search_query_with_meta(db, data, t, v, ask, source, archived=archived, offset=offset, until_ms=until_ms)?
+  Ok(res)
+}
+
+fn search_query_with_meta(
+  db : sql_db::Db,
+  data : String,
+  t : host_runtime::CancelToken,
+  v : UpkeepViewer,
+  ask : upkeep_routes_wire::SearchQuery,
+  source : SearchCatalog,
+  archived : Option[Bool] = None,
+  offset : Int = 0,
+  until_ms : Option[Int64] = None,
+  now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+  sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
+) -> Result[(upkeep_routes_wire::SearchResult, Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let groups : Array[base_codec::Json] = []
   let words = builders_search::terms(ask.query)
   let limit = builders_search::clamp_limit(Some(base_codec::json_int(ask.limit.unwrap_or(5))))
-  if words.length() == 0 { return Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false}) }
+  let empty_telem = ("disabled", 0, 0, 0, false, false)
+  if words.length() == 0 {
+    return Ok((upkeep_routes_wire::SearchResult::{ groups: groups, building: false }, false, false, empty_telem, SearchQueryObs::empty()))
+  }
   let asked = ask.kinds.unwrap_or([])
   let kinds = if asked.length() == 0 { ["chat","message","history","job","skill","memory","profile","file"] } else { asked }
   let wants_files = offset == 0 && kinds.contains("file") && source.files.is_some()
-  let deadline = until_ms.unwrap_or(host_shim::now_ms()+HOST_SEARCH_MS)
-  let index_deadline = if wants_files { deadline-FILE_SEARCH_MS } else { deadline }
+  let now = now_ms()
+  let deadline = until_ms.unwrap_or(now + HOST_SEARCH_MS)
+  let index_deadline = index_deadline_of(deadline, now, wants_files)
   let rest : Array[String] = []
   for k in kinds { if k != "file" { rest.push(k) } }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
+  let mut trunc_threads = false
+  let mut trunc_jobs = false
+  let mut telem = empty_telem
+  let mut obs = SearchQueryObs::empty()
   if rest.length() > 0 {
     if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
     let asker = upkeep_routes_wire::SearchAsker::{workspace:v.workspace,home:v.home,scopes:v.scopes.to_array()}
@@ -45,15 +128,40 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
       }
       _ => ()
     }
-    let result = scan_index_val(db,t,data,words,ask_val,source,index_deadline)
+    let result = scan_index_val(db, t, data, words, ask_val, source, index_deadline, now_ms, sidecar_db~, expected_main_file_id~)
     upkeep_search_close()
-    for group in result? { groups.push(group) }
+    let (scanned_groups, t_threads, t_jobs, t_telem, t_obs) = result?
+    trunc_threads = t_threads
+    trunc_jobs = t_jobs
+    telem = t_telem
+    obs = t_obs
+    for group in scanned_groups { groups.push(group) }
   }
-  if wants_files && host_shim::now_ms() < deadline {
-    match source.files {
-      Some(read) => match read(v,words,limit,t) { Ok(Some(g)) => groups.push(g); _ => () }
-      None => ()
+  let mut file_ms = 0L
+  let mut file_deadline_truncated = false
+  if wants_files {
+    if now_ms() < deadline {
+      let ft0 = clock_monotonic_us()
+      match source.files {
+        Some(read) => match read(v,words,limit,t) { Ok(Some(g)) => groups.push(g); _ => () }
+        None => ()
+      }
+      file_ms = (clock_monotonic_us() - ft0) / 1000L
+      if file_ms < 0L { file_ms = 0L }
+      if now_ms() >= deadline { file_deadline_truncated = true }
+    } else {
+      file_deadline_truncated = true
     }
+  }
+  let final_obs = SearchQueryObs::{
+    deadline_truncated: obs.deadline_truncated || file_deadline_truncated,
+    more_hits: obs.more_hits,
+    msg_ms: obs.msg_ms,
+    chat_ms: obs.chat_ms,
+    history_ms: obs.history_ms,
+    file_ms: file_ms,
+    job_ms: obs.job_ms,
+    other_ms: obs.other_ms,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   for group in groups {
@@ -69,13 +177,34 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
       _ => ()
     }
   }
-  Ok(upkeep_routes_wire::SearchResult::{groups:groups,building:false})
+  Ok((upkeep_routes_wire::SearchResult::{ groups: groups, building: false }, trunc_threads, trunc_jobs, telem, final_obs))
 }
 
-fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,words : Array[String],ask_val : base_codec::Json,source : SearchCatalog,deadline : Int64) -> Result[Array[base_codec::Json],String] {
+fn scan_index_val(
+  db : sql_db::Db,
+  t : host_runtime::CancelToken,
+  data : String,
+  words : Array[String],
+  ask_val : base_codec::Json,
+  source : SearchCatalog,
+  deadline : Int64,
+  now_ms : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+  sidecar_db~ : Option[sql_db::Db] = None,
+  expected_main_file_id~ : Option[String] = None,
+) -> Result[(Array[base_codec::Json], Bool, Bool, (String, Int, Int, Int, Bool, Bool), SearchQueryObs), String] {
   let client = builders_core::ShellClient::new()
   let finder = locate::Finder::new(client,"/")
-  let query = builders_search::ActiveQuery::new(base_codec::json_int(1),data,"/",ask_val,words,until_ms=Some(deadline))
+  let query = builders_search::ActiveQuery::new(
+    base_codec::json_int(1),
+    data,
+    "/",
+    ask_val,
+    words,
+    until_ms=Some(deadline),
+    now_ms=now_ms,
+    sidecar_db~,
+    expected_main_file_id~,
+  )
   let cancelled : Map[String,Bool] = Map::new()
   let mut result : Result[Array[base_codec::Json],String] = Err("search cancelled")
   while !host_runtime::cancelled(t) {
@@ -91,6 +220,23 @@ fn scan_index_val(db : sql_db::Db,t : host_runtime::CancelToken,data : String,wo
       }
     }
   }
+  let trunc_threads = query.truncated_threads()
+  let trunc_jobs = query.truncated_jobs()
+  let telem = query.sidecar_telemetry()
+  let (msg_ms, chat_ms, history_ms, job_ms, other_ms) = query.kind_ms()
+  let obs = SearchQueryObs::{
+    deadline_truncated: query.deadline_truncated(),
+    more_hits: query.more_hits(),
+    msg_ms: msg_ms,
+    chat_ms: chat_ms,
+    history_ms: history_ms,
+    file_ms: 0L,
+    job_ms: job_ms,
+    other_ms: other_ms,
+  }
   query.cleanup(client)
-  result
+  match result {
+    Ok(xs) => Ok((xs, trunc_threads, trunc_jobs, telem, obs))
+    Err(e) => Err(e)
+  }
 }

@@ -1,0 +1,274 @@
+// The chat list's hot reads over real SQLite: the visible prefix of a list with rows kept apart (the personal Arc's
+// pins and folders) read once, never twice nor taken for sparse; the Arc top's pins judged of the columns read with
+// them, a record this core made never read whole (`ArcTopSlim`), each judged as `arc_classed` judged its JSON; and a
+// list told again naming its openers anew of the rows naming one alone (`keep_opener_pairs`). Each value is checked
+// byte for byte against the list made of nothing held (`pa_same`), and a deferred commit lost leaves nothing it wrote.
+
+import "base_codec"
+import "effect"
+import "present"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+fn hp_big(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<n { sb.write_string(if i % 2 == 0 { "x" } else { "y" }) }
+  sb.to_string()
+}
+
+/// Station `k`'s chats as `pa_rows` makes them, six pins on the top (some tagged `t1`, each with a 20 KB `brief`),
+/// and on the first station two chats opened by `s0c2`.
+fn hp_rows(k : Int, per : Int, pinned : Array[String], big : String) -> Array[base_codec::Json] {
+  let now = 1790000000000L
+  let out : Array[base_codec::Json] = []
+  for i in 0..<per {
+    let g = i * 3 + k
+    let project = if g % 7 == 0 { "f" + (g / 7 % 3).to_string() } else { "" }
+    let pin = project == "" && g % 7 == 1 && pinned.length() < 6
+    let id = "s" + k.to_string() + "c" + i.to_string()
+    if pin { pinned.push(pa_station(k) + "/" + id) }
+    let tags = if pin && pinned.length() % 2 == 0 { ["t1"] } else { [] }
+    let mut row = personal_row(gp_chat(id, i + 1, project, now - g.to_int64() * 1000L, running=g % 5 == 0, pinned=if pin { Some(now + g.to_int64()) } else { None }, mine=g % 4 != 0, unread=g % 6 == 0, tags~))
+    if pin { row = present::cj_with(row, "brief", base_codec::json_str(big)) }
+    if k == 0 && (i == 4 || i == 10) {
+      row = present::cj_with(row, "opener", base_codec::json_obj([("session", base_codec::json_str("s0c2"))]))
+    }
+    out.push(row)
+  }
+  out
+}
+
+/// Three stations of `per` chats each, three folders and six pins on the top (their keys `(station, id)`).
+fn hp_core(rt : effect::Runtime, per : Int) -> (ClientCore, sqlite_shell::SqliteShell, Array[(String, String)]) {
+  let pinned : Array[String] = []
+  let all : Array[Array[base_codec::Json]] = []
+  let big = hp_big(20000)
+  for k in 0..<3 { all.push(hp_rows(k, per, pinned, big)) }
+  let (core, shell) = ok_core(rt, all[0])
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"name\":\"W\",\"rev\":2,\"members\":[],\"stations\":[{\"id\":\"st1\",\"online\":true},{\"id\":\"st2\",\"online\":true},{\"id\":\"st3\",\"online\":true}]}", confirmed=Some(2000L))
+  for k in 1..<3 {
+    core.attach_station_transport(pa_station(k), FileStation::new().transport(), workspace=OPS_WS)
+    match core.station_events(pa_station(k)) {
+      Some(ev) => { let _ = ev.apply_snapshot(base_codec::json_obj([("chats", base_codec::json_arr(all[k]))])) }
+      None => panic("no station " + k.to_string())
+    }
+  }
+  for f in 0..<3 {
+    let _ = gp_call(core, 800 + f, "folder.create", "{\"scope\":\"" + OPS_WS + "\",\"id\":\"f" + f.to_string() + "\",\"name\":\"f" + f.to_string() + "\"}")
+  }
+  let order : Array[base_codec::Json] = []
+  let keys : Array[(String, String)] = []
+  for k in pinned {
+    order.push(base_codec::json_str(k))
+    let mut cut = 0
+    for i in 0..<k.length() { if k.code_unit_at(i) == 47 { cut = i } }
+    keys.push((k.slice(0, cut), k.slice(cut + 1, k.length())))
+  }
+  let v = gp_call(core, 820, "folder.reorder", "{\"scope\":\"" + OPS_WS + "\",\"top\":" + base_codec::json_stringify(base_codec::json_arr(order)) + "}")
+  gp_must(base_codec::json_get(v, "ok").is_some(), "top: " + base_codec::json_stringify(v))
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let _ = core.drain_pending_wire_events()
+  (core, shell, keys)
+}
+
+/// Statements since `from`: `(visible prefixes, reads after a prefix, Arc top reads, opener names read)`.
+fn hp_reads(shell : sqlite_shell::SqliteShell, from : Int) -> (Int, Int, Int, Int) {
+  let mut prefix = 0
+  let mut after = 0
+  let mut top = 0
+  let mut named = 0
+  for i in from..<shell.ran.length() {
+    let q = shell.ran[i]
+    if !q.starts_with("SELECT") { continue }
+    if q.starts_with("SELECT station, archived, id, pinned_at, last_active, ord FROM (SELECT station, archived, id, pinned_at, last_active, ord, hidden, led") {
+      if q.contains(" AND pinned_at IS NULL AND last_active <= ") { after += 1 } else { prefix += 1 }
+    }
+    if q.contains("AS j CROSS JOIN chat AS c WHERE c.station = j.value->>0") { top += 1 }
+    if q.contains("c.id AS req_id") || q.contains("CROSS JOIN chat_opened_named AS m") { named += 1 }
+  }
+  (prefix, after, top, named)
+}
+
+/// `arc_classed` as it judged a record's JSON whole (the classification `unread_only` asks over its row's).
+fn hp_classed_whole(unread_only : Bool, filter : views::ChatFilter, rec : store::ChatRecord, row : base_codec::Json, overlay : views::ChatChangeOverlay) -> Bool {
+  let over = overlay.classify
+  let unread = match rec.unread { Some(u) => u != 0; None => base_codec::json_get(row, "unread") is Some(base_codec::Json::Bool(true)) }
+  let fields : Array[(String, base_codec::Json)] = [("unread", base_codec::json_bool(unread))]
+  for c in over { fields.push(c) }
+  match row {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        let mut said = f.0 == "unread"
+        for c in over { if c.0 == f.0 { said = true } }
+        if !said { fields.push(f) }
+      }
+    }
+    _ => ()
+  }
+  views::chat_row_matches(base_codec::json_obj(fields), views::ChatFilter::{ ..filter, unclassified: false, unread: filter.unread || unread_only })
+}
+
+/// Every pin's hit judged of its columns as of its record whole, under each filter: the same.
+fn hp_judged_alike(core : ClientCore, keys : Array[(String, String)], what : String) -> Int {
+  let hits = match store::query_arc_top_rows(core.db, keys) { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  let base = views::ChatFilter::{ unread: false, project: None, unclassified: false, tag: None, group_by_project: false }
+  let filters = [
+    base, views::ChatFilter::{ ..base, unread: true }, views::ChatFilter::{ ..base, tag: Some("t1") },
+    views::ChatFilter::{ ..base, tag: Some("t2") }, views::ChatFilter::{ ..base, project: Some("f1") },
+    views::ChatFilter::{ ..base, project: Some("") },
+  ]
+  let mut judged = 0
+  for h in hits {
+    let st = h.row.station
+    let whole = match store::get_chat_by_key(core.db, st, 0, h.row.id) { sql::SqlResult::Ok(Some(r)) => r; _ => panic(what + ": no record " + h.row.id) }
+    let row = match base_codec::json_parse(whole.json) { base_codec::JsonParseResult::Ok(j) => j; _ => panic(what + ": record") }
+    let slim = match h.slim { Some(s) => s; None => { gp_must(false, what + ": no slim " + h.row.id); continue } }
+    if !h.named_here { continue }
+    let changing = match store::changing_for_chat_rows(core.db, [st]) { sql::SqlResult::Ok(m) => m.get(st).unwrap_or([]); _ => [] }
+    let (by_id, by_thread) = views::collect_changing_overlays(changing)
+    let ov_slim = arc_overlay_in(by_id, by_thread, h.rec.id, slim.thread)
+    let ov_whole = core.arc_overlay(st, whole.id, row)
+    for f in filters {
+      for uo in [false, true] {
+        let a = hp_classed_whole(uo, f, whole, row, ov_whole)
+        let b = arc_classed_slim(uo, f, slim, ov_slim, true)
+        gp_must(a == b, what + ": " + h.row.id + " judged " + b.to_string() + ", whole " + a.to_string() + " under " + f.tag.unwrap_or("-") + "/" + f.project.unwrap_or("-"))
+        judged += 1
+      }
+    }
+  }
+  judged
+}
+
+test "hot path: a list with rows kept apart reads its visible prefix once and grows by the rows after it" {
+  let rt = effect::Runtime::new()
+  let (core, shell, _) = hp_core(rt, 60)
+  let from = shell.ran.length()
+  let cold = pa_value(core, 1, 30)
+  let (prefix, _, _, _) = hp_reads(shell, from)
+  gp_must(prefix == 1, "visible prefixes read cold: " + prefix.to_string())
+  let _ = pa_same(core, 4, 30, "cold")
+  let _ = pa_subscribe(core, 30)
+  let _ = core.drain_pending_wire_events()
+  let at = shell.ran.length()
+  let _ = gp_call(core, 920, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":50}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  let (gprefix, gafter, _, _) = hp_reads(shell, at)
+  gp_must(gafter >= 1 && gprefix == 0, "grown: prefixes " + gprefix.to_string() + ", after " + gafter.to_string())
+  let grown = pa_same(core, 30, 50, "grown")
+  gp_must(grown != cold, "grown shows more")
+}
+
+test "hot path: a list with nothing kept apart reads as before" {
+  let rt = effect::Runtime::new()
+  let (core, shell, _) = hp_core(rt, 60)
+  let from = shell.ran.length()
+  let by_time = match core.handle_wire("{\"id\":5,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}}") { Some((t, _)) => t; None => panic("later") }
+  let (prefix, _, _, _) = hp_reads(shell, from)
+  gp_must(prefix <= 1, "visible prefixes read: " + prefix.to_string())
+  let kept = core.rows_memo
+  core.rows_memo = views::RowsMemo::new()
+  let again = match core.handle_wire("{\"id\":6,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\"}}") { Some((t, _)) => t; None => panic("later") }
+  core.rows_memo = kept
+  gp_must(by_time.replace("\"id\":5", "") == again.replace("\"id\":6", ""), "by time: " + by_time + "\n anew " + again)
+}
+
+test "hot path: the Arc top's pins are judged of their columns, a record this core made never read whole" {
+  let rt = effect::Runtime::new()
+  let (core, shell, keys) = hp_core(rt, 60)
+  gp_must(keys.length() == 6, "pins " + keys.length().to_string())
+  let hits = match store::query_arc_top_rows(core.db, keys) { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  gp_must(hits.length() == 6, "hits " + hits.length().to_string())
+  let mut tagged = 0
+  for h in hits {
+    gp_must(h.rec.json == "" && h.named_here && h.slim.is_some(), "fresh pin read whole: " + h.row.id + " json " + h.rec.json.length().to_string())
+    match h.slim { Some(s) => if base_codec::json_stringify(s.tags).contains("t1") { tagged += 1 }; None => () }
+  }
+  gp_must(tagged == 3, "tags of tags_json: " + tagged.to_string())
+  match store::get_chat_by_key(core.db, keys[0].0, 0, keys[0].1) {
+    sql::SqlResult::Ok(Some(r)) => gp_must(r.json.length() > 20000, "a pin's record holds its brief: " + r.json.length().to_string())
+    _ => panic("no pin record")
+  }
+  // (a pin unread, one classified from here, online so it shows at once)
+  core.set_online(true)
+  let (cst, cid) = keys[1]
+  let _ = core.handle_wire("{\"id\":830,\"call\":\"chat.rename\",\"params\":{\"station\":\"" + cst + "\",\"session\":\"" + cid + "\",\"title\":\"renamed\"}}")
+  rt.run_ready()
+  let _ = core.drain_frame()
+  gp_must(hp_judged_alike(core, keys, "fresh") == 6 * 12, "every pin judged")
+  // (records not made by this core: one with no unread column, one whose JSON names no key of its row)
+  let (lst, lid) = keys[2]
+  let _ = core.db.run_typed("UPDATE chat SET made = NULL, unread = NULL WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(lst), sql::SqlParam::Text(lid)])
+  let (ast, aid) = keys[3]
+  let _ = core.db.run_typed("UPDATE chat SET made = NULL WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(ast), sql::SqlParam::Text(aid)])
+  let (wst, wid) = keys[4]
+  match core.db.run_typed("UPDATE chat SET made = NULL, json = json_remove(json, '$.thread', '$.session') WHERE station = ?1 AND id = ?2", params=[sql::SqlParam::Text(wst), sql::SqlParam::Text(wid)]) {
+    sql::SqlResult::Ok(n) => gp_must(n == 1, "keys removed: " + n.to_string())
+    sql::SqlResult::Err(e) => panic("keys removed: " + e.message)
+  }
+  let legacy = match store::query_arc_top_rows(core.db, keys) { sql::SqlResult::Ok(h) => h; sql::SqlResult::Err(e) => panic(e.message) }
+  for h in legacy {
+    if h.row.id == lid || h.row.id == aid {
+      gp_must(h.named_here && h.rec.json == "" && h.slim.is_some(), "legacy pin judged of its fields: " + h.row.id)
+    }
+    if h.row.id == wid {
+      gp_must(!h.named_here && h.rec.json.length() > 20000, "a pin naming no key of its row keeps its record: " + h.row.id + " named " + h.named_here.to_string() + " json " + h.rec.json.length().to_string() + " thread " + h.row.thread.unwrap_or(-1L).to_string())
+    }
+  }
+  gp_must(hp_judged_alike(core, keys, "legacy") == 5 * 12, "legacy pins judged")
+  let _ = pa_same(core, 40, 30, "legacy")
+  // (warm: the pins held, read again of nothing)
+  let _ = pa_value(core, 50, 30)
+  let at = shell.ran.length()
+  let _ = pa_value(core, 60, 30)
+  let (_, _, top, _) = hp_reads(shell, at)
+  gp_must(top == 0, "pins read again warm: " + top.to_string())
+}
+
+test "hot path: a list's openers are named once as chat stands, and again as it moves" {
+  let rt = effect::Runtime::new()
+  let (core, shell, _) = hp_core(rt, 60)
+  let first = pa_subscribe(core, 150)
+  let _ = core.drain_pending_wire_events()
+  gp_must(first.contains("\"opener\""), "openers shown: " + first.length().to_string())
+  let _ = pa_value(core, 60, 150)
+  let at = shell.ran.length()
+  let _ = pa_value(core, 70, 150)
+  let (_, _, _, named) = hp_reads(shell, at)
+  gp_must(named == 0, "openers named again: " + named.to_string())
+  let before = pa_same(core, 80, 150, "named")
+  // (the opener renamed by its station: named anew)
+  let renamed = present::cj_with(personal_row(gp_chat("s0c2", 3, "", 1790000000000L - 6000L, mine=true)), "title", base_codec::json_str("parent renamed"))
+  match core.station_events(pa_station(0)) {
+    Some(ev) => { let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(renamed) }]) }
+    None => panic("no stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let after = pa_same(core, 90, 150, "opener renamed")
+  gp_must(after != before && after.contains("parent renamed"), "renamed opener shown")
+}
+
+test "hot path: a deferred commit lost leaves no pin or opener it wrote" {
+  let rt = effect::Runtime::new()
+  let (core, shell, keys) = hp_core(rt, 60)
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "settled")
+  let committed = pa_same(core, 1, 150, "committed")
+  let db = core.db
+  let schedule = fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let (pst, pid) = keys[0]
+  let _ = dns_ok(db.run_soon("UPDATE chat SET pinned_at = NULL, unread = 1 WHERE station = ?1 AND id = ?2", [base_codec::json_str(pst), base_codec::json_str(pid)], schedule))
+  let _ = dns_ok(db.run_soon("UPDATE chat SET title = 'pending title' WHERE station = ?1 AND id = 's0c2'", [base_codec::json_str(pa_station(0))], schedule))
+  let pending = pa_value(core, 20, 150)
+  gp_must(pending != committed && pending.contains("pending title"), "pending write and its opener's name read")
+  let losses = db.soon_rollback_count()
+  shell.fail_commits = 1
+  gp_must(db.flush_soon() is sql::SqlResult::Err(_) && db.soon_rollback_count() == losses + 1L, "lost commit")
+  let lost = pa_same(core, 30, 150, "commit lost")
+  gp_must(lost == committed && !lost.contains("pending title"), "back as committed")
+}

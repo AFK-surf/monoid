@@ -60,68 +60,70 @@ pub fn WidgetSourcesScheduler::request(
     }
     _ => ()
   }
-  let ws = self.waiters.lock()
-  ws.push(WidgetPrepWaiter::{ threads: threads, cancel: cancel, reply: reply })
-  self.waiters.unlock()
-  let ord = self.order.lock()
-  for tid in threads {
-    if !ord.contains(tid) { ord.push(tid) }
-  }
-  self.order.unlock()
+  self.waiters.with_lock(fn(ws) {
+    ws.push(WidgetPrepWaiter::{ threads: threads, cancel: cancel, reply: reply })
+  })
+  self.order.with_lock(fn(ord) {
+    for tid in threads {
+      if !ord.contains(tid) { ord.push(tid) }
+    }
+  })
   reply
 }
 
 fn ws_prune_waiters(self : WidgetSourcesScheduler, done_threads : Map[Int64, Bool]) -> Bool {
-  let ws = self.waiters.lock()
-  let kept : Array[WidgetPrepWaiter] = []
-  let mut any_resolved = false
-  for w in ws {
-    let cancelled = match w.cancel {
-      Some(tok) => host_runtime::cancelled(tok)
-      None => false
+  let any_resolved = self.waiters.with_lock(fn(ws) {
+    let kept : Array[WidgetPrepWaiter] = []
+    let mut any_resolved = false
+    for w in ws {
+      let cancelled = match w.cancel {
+        Some(tok) => host_runtime::cancelled(tok)
+        None => false
+      }
+      if cancelled {
+        let _ = w.reply.send(Err("read cancelled"))
+        continue
+      }
+      let mut all_done = true
+      for tid in w.threads {
+        if !done_threads.contains(tid) { all_done = false; break }
+      }
+      if all_done {
+        let _ = w.reply.send(Ok(()))
+        any_resolved = true
+      } else {
+        kept.push(w)
+      }
     }
-    if cancelled {
-      let _ = w.reply.send(Err("read cancelled"))
-      continue
-    }
-    let mut all_done = true
-    for tid in w.threads {
-      if !done_threads.contains(tid) { all_done = false; break }
-    }
-    if all_done {
-      let _ = w.reply.send(Ok(()))
-      any_resolved = true
-    } else {
-      kept.push(w)
-    }
-  }
-  ws.clear()
-  for k in kept { ws.push(k) }
-  self.waiters.unlock()
+    ws.clear()
+    for k in kept { ws.push(k) }
+    any_resolved
+  })
   any_resolved
 }
 
 fn ws_has_live_waiters(self : WidgetSourcesScheduler) -> Bool {
-  let ws = self.waiters.lock()
-  let mut live = false
-  for w in ws {
-    let cancelled = match w.cancel {
-      Some(tok) => host_runtime::cancelled(tok)
-      None => false
+  let live = self.waiters.with_lock(fn(ws) {
+    let mut live = false
+    for w in ws {
+      let cancelled = match w.cancel {
+        Some(tok) => host_runtime::cancelled(tok)
+        None => false
+      }
+      if !cancelled { live = true; break }
     }
-    if !cancelled { live = true; break }
-  }
-  self.waiters.unlock()
+    live
+  })
   live
 }
 
 fn ws_fail_all_waiters(self : WidgetSourcesScheduler, msg : String) -> Unit {
-  let ws = self.waiters.lock()
-  for w in ws {
-    let _ = w.reply.send(Err(msg))
-  }
-  ws.clear()
-  self.waiters.unlock()
+  self.waiters.with_lock(fn(ws) {
+    for w in ws {
+      let _ = w.reply.send(Err(msg))
+    }
+    ws.clear()
+  })
 }
 
 /// Drive the scheduler on a background thread using `step_fn` (defaulting to
@@ -153,14 +155,14 @@ pub fn WidgetSourcesScheduler::run(
   let mut cursor = 0
   while !host_runtime::cancelled(self.stop) {
     let _ = ws_prune_waiters(self, done_threads)
-    let ord = self.order.lock()
     let pending : Array[Int64] = []
-    for tid in ord {
-      if !done_threads.contains(tid) { pending.push(tid) }
-    }
-    ord.clear()
-    for tid in pending { ord.push(tid) }
-    self.order.unlock()
+    self.order.with_lock(fn(ord) {
+      for tid in ord {
+        if !done_threads.contains(tid) { pending.push(tid) }
+      }
+      ord.clear()
+      for tid in pending { ord.push(tid) }
+    })
     if pending.length() == 0 {
       if !ws_has_live_waiters(self) { break }
       // timer: wait for new thread requests
@@ -232,10 +234,11 @@ fn start_widget_sources_prep(
   box : host_runtime::Mailbox[Request],
 ) -> Unit {
   if db_path == "" || threads.length() == 0 { return }
-  let active = WIDGET_SOURCES_PREP_RUNNING.lock()
-  let already = active.contains(db_path)
-  if !already { active.set(db_path, true) }
-  WIDGET_SOURCES_PREP_RUNNING.unlock()
+  let already = WIDGET_SOURCES_PREP_RUNNING.with_lock(fn(active) {
+    let already = active.contains(db_path)
+    if !already { active.set(db_path, true) }
+    already
+  })
   if already { return }
   let tids = threads.to_imm()
   spawn(s, fn() -> Unit {
@@ -245,9 +248,9 @@ fn start_widget_sources_prep(
       fn(ms : Int) -> Unit { sleep_ms(w, ms) },
       fn() -> Unit { notify_legacy_edits_ready(box) },
     )
-    let done = WIDGET_SOURCES_PREP_RUNNING.lock()
-    let _ = done.remove(db_path)
-    WIDGET_SOURCES_PREP_RUNNING.unlock()
+    WIDGET_SOURCES_PREP_RUNNING.with_lock(fn(done) {
+      let _ = done.remove(db_path)
+    })
     notify_legacy_edits_ready(box)
   })
 }

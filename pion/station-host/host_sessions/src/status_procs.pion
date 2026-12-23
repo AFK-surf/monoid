@@ -5,6 +5,7 @@
 let WAITING_CHANGE_CAP : Int = 64
 
 pub struct StatusProcesses {
+  read_inner : Mutex[Array[(String, String)]]
   inner : Mutex[Array[(String, String)]]
   waiting : Mutex[Array[(Int, String)]]
   taken_up : AtomicInt
@@ -14,6 +15,7 @@ pub struct StatusProcesses {
 
 pub fn StatusProcesses::new() -> StatusProcesses {
   StatusProcesses::{
+    read_inner: Mutex::new([]),
     inner: Mutex::new([]),
     waiting: Mutex::new([]),
     taken_up: AtomicInt::new(0),
@@ -31,12 +33,10 @@ fn StatusProcesses::mark_handing_over(self : StatusProcesses) -> Unit {
   self.handing_over.store(1)
 }
 
-fn StatusProcesses::sync_runners(
-  self : StatusProcesses,
-  active : Map[String, Running],
-  warm : Map[String, WarmRunner],
-  left : Map[String, LeftRunner],
-) -> Unit {
+fn StatusProcesses::sync_runners(self : StatusProcesses, owner : TurnOwner, active_ids~ : Map[String, Array[String]] = Map::new()) -> Unit {
+  let warm = owner.warm
+  let left = owner.left
+  let active = owner.active
   let next : Map[String, Bool] = Map::new()
   for k in warm.keys() {
     next.set(warm[k].id, true)
@@ -44,20 +44,33 @@ fn StatusProcesses::sync_runners(
   for id in left.keys() {
     next.set(id, true)
   }
+  // Codex shares one app-server per profile. Its actual runner id survives handover
+  // and may have a suffix while a replaced server finishes its remaining turns.
+  for key in owner.accounts.keys() {
+    let id = owner.accounts[key].id
+    if id != "" { next.set(id, true) }
+  }
+  // The key hashes are stable for a running session. Keep them on the
+  // sessions actor only while that session is active.
+  for k in active_ids.keys() {
+    if !active.contains(k) { let _ = active_ids.remove(k) }
+  }
   for k in active.keys() {
-    for rt in ["claude", "agy", "dsh", "devin", "grok"] {
-      match warm_runner_id(rt, k) {
-        Some(id) => next.set(id, true)
-        None => ()
+    if !active_ids.contains(k) {
+      let ids : Array[String] = []
+      for rt in ["claude", "agy", "dsh", "devin", "grok", "vibe"] {
+        match warm_runner_id(rt, k) { Some(id) => ids.push(id); None => () }
       }
+      active_ids.set(k, ids)
     }
+    for id in active_ids[k] { next.set(id, true) }
   }
-  let cur = self.owned_runners.lock()
-  cur.clear()
-  for id in next.keys() {
-    cur.set(id, true)
-  }
-  self.owned_runners.unlock()
+  self.owned_runners.with_lock(fn(cur) {
+    cur.clear()
+    for id in next.keys() {
+      cur.set(id, true)
+    }
+  })
 }
 
 fn StatusProcesses::should_end_live_orphan(
@@ -75,9 +88,10 @@ fn StatusProcesses::should_end_live_orphan(
   if started_at <= 0L || now_ms - started_at < station_drivers::RUNNER_LEFT_MS {
     return false
   }
-  let cur = self.owned_runners.lock()
-  let held = cur.contains(id)
-  self.owned_runners.unlock()
+  let held = self.owned_runners.with_lock(fn(cur) {
+    let held = cur.contains(id)
+    held
+  })
   !held
 }
 
@@ -97,55 +111,56 @@ pub fn StatusProcesses::end_live_orphan(
 }
 
 pub fn StatusProcesses::note_session(self : StatusProcesses, key : String) -> Unit {
-  let w = self.waiting.lock()
-  if !(w.length() == 1 && w[0].0 == 0) {
-    w.push((1, key))
-    if w.length() > WAITING_CHANGE_CAP {
-      w.clear()
-      w.push((0, ""))
+  self.waiting.with_lock(fn(w) {
+    if !(w.length() == 1 && w[0].0 == 0) {
+      w.push((1, key))
+      if w.length() > WAITING_CHANGE_CAP {
+        w.clear()
+        w.push((0, ""))
+      }
     }
-  }
-  self.waiting.unlock()
+  })
 }
 
 pub fn StatusProcesses::note_session_removed(self : StatusProcesses, key : String) -> Unit {
-  let w = self.waiting.lock()
-  if !(w.length() == 1 && w[0].0 == 0) {
-    w.push((2, key))
-    if w.length() > WAITING_CHANGE_CAP {
-      w.clear()
-      w.push((0, ""))
+  self.waiting.with_lock(fn(w) {
+    if !(w.length() == 1 && w[0].0 == 0) {
+      w.push((2, key))
+      if w.length() > WAITING_CHANGE_CAP {
+        w.clear()
+        w.push((0, ""))
+      }
     }
-  }
-  self.waiting.unlock()
+  })
 }
 
 pub fn StatusProcesses::drain_waiting_changes(self : StatusProcesses) -> (Bool, Array[String], Array[String]) {
-  let w = self.waiting.lock()
-  let mut reset = false
-  let dirty : Array[String] = []
-  let removed : Array[String] = []
-  for item in w {
-    if item.0 == 0 {
-      reset = true
-    } else if item.0 == 1 {
-      dirty.push(item.1)
-    } else if item.0 == 2 {
-      removed.push(item.1)
+  let (reset, dirty, removed) = self.waiting.with_lock(fn(w) {
+    let mut reset = false
+    let dirty : Array[String] = []
+    let removed : Array[String] = []
+    for item in w {
+      if item.0 == 0 {
+        reset = true
+      } else if item.0 == 1 {
+        dirty.push(item.1)
+      } else if item.0 == 2 {
+        removed.push(item.1)
+      }
     }
-  }
-  w.clear()
-  self.waiting.unlock()
+    w.clear()
+    (reset, dirty, removed)
+  })
   (reset, dirty, removed)
 }
 
 pub fn StatusProcesses::snapshot(self : StatusProcesses) -> Array[(String, String)] {
-  let cur = self.inner.lock()
   let out : Array[(String, String)] = []
-  for item in cur {
-    out.push(item)
-  }
-  self.inner.unlock()
+  self.inner.with_lock(fn(cur) {
+    for item in cur {
+      out.push(item)
+    }
+  })
   out
 }
 
@@ -164,34 +179,201 @@ fn StatusProcesses::sync(
     }
   }
   let changed_keys : Array[String] = []
-  let cur = self.inner.lock()
-  let prev_map : Map[String, String] = Map::new()
-  for item in cur {
-    prev_map.set(item.0, item.1)
-  }
-  let mut changed = cur.length() != next_map.length()
-  for item in cur {
-    let (k, st) = item
-    if next_map.get(k) != Some(st) {
-      changed = true
-      changed_keys.push(k)
+  let changed = self.inner.with_lock(fn(cur) {
+    let prev_map : Map[String, String] = Map::new()
+    for item in cur {
+      prev_map.set(item.0, item.1)
     }
-  }
-  for k in next_map.keys() {
-    if !prev_map.contains(k) {
-      changed = true
-      changed_keys.push(k)
+    let mut changed = cur.length() != next_map.length()
+    for item in cur {
+      let (k, st) = item
+      if next_map.get(k) != Some(st) {
+        changed = true
+        changed_keys.push(k)
+      }
     }
-  }
-  if changed {
-    cur.clear()
     for k in next_map.keys() {
-      cur.push((k, next_map[k]))
+      if !prev_map.contains(k) {
+        changed = true
+        changed_keys.push(k)
+      }
     }
-  }
-  self.inner.unlock()
+    if changed {
+      cur.clear()
+      for k in next_map.keys() {
+        cur.push((k, next_map[k]))
+      }
+    }
+    changed
+  })
   for k in changed_keys {
     self.note_session(k)
   }
   changed
+}
+
+// Member reads run on separate connections. Keep the status socket's process list independent.
+// The overview and missing-command probes use the same actor lifetime as the process snapshot.
+struct ReadStore {
+  gen : Int
+  procs : StatusProcesses
+  updates : Option[host_upkeep::UpdatesDoor]
+}
+
+struct ClientKeysBucket {
+  mut gen : Int
+  keys : Map[String, (String, Int64)]
+}
+
+let READ_STATUS_PROCS : Mutex[Map[String, ReadStore]] = Mutex::new(Map::new())
+let READ_STATUS_GEN : AtomicInt = AtomicInt::new(1)
+let CLIENT_KEY_KEPT_MS : Int64 = 600000L
+let READ_CLIENT_KEYS : Mutex[Map[String, ClientKeysBucket]] = Mutex::new(Map::new())
+
+fn record_client_key(data : String, key : String, client_key : String, now_ms : Int64) -> Unit {
+  if data == "" || key == "" { return }
+  let trimmed = client_key.trim()
+  if trimmed == "" { return }
+  let kept = head_chars(trimmed, 120)
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    let bucket = match stores.get(path) {
+      Some(b) => b
+      None => {
+        let b = ClientKeysBucket::{ gen: 0, keys: Map::new() }
+        stores.set(path, b)
+        b
+      }
+    }
+    let entries = bucket.keys
+    let stale : Array[String] = []
+    for k in entries.keys() {
+      if now_ms - entries[k].1 >= CLIENT_KEY_KEPT_MS { stale.push(k) }
+    }
+    for k in stale { let _ = entries.remove(k) }
+    entries.set(key, (kept, now_ms))
+  })
+}
+
+fn read_client_keys_for(data : String, now_ms : Int64) -> Array[(String, String)] {
+  if data == "" { return [] }
+  let path = canonical_db_path(data + "/stillfail.db")
+  let out : Array[(String, String)] = []
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(bucket) => {
+        let entries = bucket.keys
+        let stale : Array[String] = []
+        for k in entries.keys() {
+          let pair = entries[k]
+          if now_ms - pair.1 < CLIENT_KEY_KEPT_MS {
+            out.push((k, pair.0))
+          } else {
+            stale.push(k)
+          }
+        }
+        for k in stale { let _ = entries.remove(k) }
+      }
+      None => ()
+    }
+  })
+  out
+}
+
+fn clear_client_keys_for(data : String) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) { let _ = stores.remove(path) })
+}
+
+fn stamp_client_keys_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if gen >= b.gen => b.gen = gen
+      Some(_) => ()
+      None => stores.set(path, ClientKeysBucket::{ gen, keys: Map::new() })
+    }
+  })
+}
+
+fn clear_client_keys_for_gen(data : String, gen : Int) -> Unit {
+  if data == "" { return }
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_CLIENT_KEYS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(b) if b.gen == gen => { let _ = stores.remove(path) }
+      _ => ()
+    }
+  })
+}
+
+fn register_read_status_procs(data : String, sp : StatusProcesses, updates~ : Option[host_upkeep::UpdatesDoor] = None) -> Int {
+  let path = canonical_db_path(data + "/stillfail.db")
+  let gen = READ_STATUS_GEN.fetch_add(1)
+  READ_STATUS_PROCS.with_lock(fn(stores) { stores.set(path, ReadStore::{ gen, procs: sp, updates }) })
+  stamp_client_keys_gen(data, gen)
+  gen
+}
+
+fn unregister_read_status_procs(data : String, gen : Int) -> Unit {
+  let path = canonical_db_path(data + "/stillfail.db")
+  let removed = READ_STATUS_PROCS.with_lock(fn(stores) {
+    match stores.get(path) {
+      Some(current) if current.gen == gen => {
+        let _ = stores.remove(path)
+        true
+      }
+      _ => false
+    }
+  })
+  if removed { clear_client_keys_for_gen(data, gen) }
+}
+
+fn read_store_for(data : String) -> Option[ReadStore] {
+  let path = canonical_db_path(data + "/stillfail.db")
+  READ_STATUS_PROCS.with_lock(fn(stores) {
+    let item = stores.get(path)
+    item
+  })
+}
+
+fn read_processes_for(data : String) -> Array[(String, String)] {
+  match read_store_for(data) { Some(store) => store.procs.read_snapshot(); None => [] }
+}
+
+pub fn StatusProcesses::read_snapshot(self : StatusProcesses) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  self.read_inner.with_lock(fn(cur) { for item in cur { out.push(item) } })
+  out
+}
+
+fn StatusProcesses::sync_read_states(self : StatusProcesses, active : Map[String, Running], warm : Map[String, WarmRunner], failed : Map[String, String]) -> Bool {
+  let next : Map[String, String] = Map::new()
+  for k in warm.keys() { next.set(k, "warm") }
+  for k in failed.keys() { next.set(k, if warm.contains(k) { "warmFailed" } else { "coldFailed" }) }
+  for k in active.keys() { next.set(k, "running") }
+  self.read_inner.with_lock(fn(cur) {
+    let mut changed = cur.length() != next.length()
+    for pair in cur { if next.get(pair.0) != Some(pair.1) { changed = true; break } }
+    if changed {
+      cur.clear()
+      for k in next.keys() { cur.push((k, next[k])) }
+    }
+    changed
+  })
+}
+
+fn sync_owner_read_procs(owner : TurnOwner) -> Unit {
+  if let Some(sp) = owner.status_procs { let _ = sp.sync_read_states(owner.active, owner.warm, owner.failed_input) }
+}
+
+fn fail_input(owner : TurnOwner, key : String, newest : String) -> Unit {
+  owner.failed_input.set(key, newest)
+  sync_owner_read_procs(owner)
+}
+
+fn clear_failed_input(owner : TurnOwner, key : String) -> Unit {
+  if owner.failed_input.contains(key) { let _ = owner.failed_input.remove(key); sync_owner_read_procs(owner) }
 }

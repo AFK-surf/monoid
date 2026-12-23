@@ -4,7 +4,7 @@
 // on its live stream and in its session's summary, `usage`) and the usage page (GET /usage).
 import { Clock, Effect, Layer, Queue } from "effect";
 import { MbBackfill } from "../read/mb-reader.ts";
-import { wall } from "../ops/fibers.ts";
+import { type Fibers, wall } from "../ops/fibers.ts";
 import { usageRoutes } from "../api/routes/usage.ts";
 import { usageNow } from "../read/usage.ts";
 import { Agents } from "../sessions/agents.ts";
@@ -28,8 +28,32 @@ export function keepUsage(store: StationStore, key: string, quiet = false): void
   if (usage !== null) store.setSessionUsage(key, usage, quiet);
 }
 
+// A newer catalog supersedes any queued page, including a refresh triggered while notifying listeners.
+const repricing = new WeakMap<StationStore, () => void>();
+
 /// Recomputes kept usage summaries that still had unpriced calls once the model catalog loads or changes.
-export function repriceUsage(store: StationStore, live: LiveHub): void {
+export function repriceUsage(store: StationStore, live: LiveHub, time?: Fibers): void {
+  repricing.delete(store);
+  if (!store.db.isOpen) return;
+  if (time && !store.hasUnpricedUsageIndex()) {
+    let after = "";
+    const step = () => {
+      if (!store.db.isOpen || repricing.get(store) !== step) return;
+      const { keys, next } = store.unpricedUsageSessionsPage(after);
+      for (const key of keys) keepUsage(store, key);
+      if (keys.length) live.usageCounted();
+      if (repricing.get(store) !== step) return;
+      if (next === null) {
+        repricing.delete(store);
+        return;
+      }
+      after = next;
+      time.after(0, step);
+    };
+    repricing.set(store, step);
+    time.after(0, step);
+    return;
+  }
   const keys = store.unpricedUsageSessions();
   if (keys.length === 0) return;
   for (const key of keys) keepUsage(store, key);

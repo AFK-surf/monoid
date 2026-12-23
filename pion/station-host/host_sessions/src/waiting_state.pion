@@ -1,0 +1,75 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn is_wait_watch(v : base_codec::Json) -> Bool {
+  match v {
+    Bool(true) => true
+    Num(n, _) if n != 0.0 => true
+    Str(s) if s == "1" || s == "true" => true
+    _ => false
+  }
+}
+
+// True only when `wait_watch` was explicitly recorded as false/0 (NULL and true/1 return false, matching
+// `sessions_actors/src/actor_run_turn.pion` `!is_opt_json_false(jget(last, "waitWatch"))`).
+fn is_wait_watch_explicit_false(v : base_codec::Json) -> Bool {
+  match v {
+    Bool(false) => true
+    Num(n, _) if n == 0.0 => true
+    Str(s) if s == "0" || s == "false" => true
+    _ => false
+  }
+}
+
+// Normalizes a positive wait duration so fractional values like 0.5 never truncate to 0 seconds.
+fn clamp_wait_seconds(n : Double) -> Int64 {
+  if n <= 0.0 { return 0L }
+  let whole = n.to_int64()
+  if whole < 1L { 1L } else { whole }
+}
+
+fn wait_seconds_of(row : Map[String, base_codec::Json]) -> Int64 {
+  match sql_db::row_val(row, "wait_seconds") {
+    Num(w, _) if w > 0.0 => clamp_wait_seconds(w)
+    _ => if is_wait_watch(sql_db::row_val(row, "wait_watch")) { WATCH_WAIT_SECONDS } else { 0L }
+  }
+}
+
+// True when a failed turn waits to be tried again: at capacity, or its model not reached (sessions_actors
+// `actor_base.pion` `retrying`, `net_retrying`), as a Node station left it.
+fn is_retrying_wait(row : Map[String, base_codec::Json]) -> Bool {
+  let detail = text_column(row, "detail")
+  text_column(row, "outcome") == "failed" && text_column(row, "declared") == "waiting" && (detail.starts_with("overloaded") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:"))
+}
+
+// True when a failed turn hit a rate limit and should recover its refill check on restart (`hub.ts` `takeRefill`).
+fn is_rate_limit_refill(row : Map[String, base_codec::Json]) -> Bool {
+  text_column(row, "outcome") == "failed" && text_column(row, "detail").starts_with("rate_limit:")
+}
+
+// Only `completed` waiting turns, `overloaded` retrying waits, or `rate_limit:` refill failures may arm or recover
+// (1:1 `sessions_actors/src/actor_run_lifecycle.pion` `take_wait_k` + `hub.ts` `takeRefill`). Minimal test tables
+// lacking an `outcome` column leave `outcome` as NULL/"".
+fn wait_outcome_eligible(row : Map[String, base_codec::Json]) -> Bool {
+  let outcome = text_column(row, "outcome")
+  outcome == "" || outcome == "completed" || is_retrying_wait(row) || is_rate_limit_refill(row)
+}
+
+// A schedule runs indefinitely. Only an explicit watch wait can rely on its notices.
+fn defer_if_active_watch(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64) -> Bool {
+  let watch = sql_db::row_val(last, "wait_watch")
+  if is_wait_watch_explicit_false(watch) { return false }
+  let active = if is_wait_watch(watch) {
+    station_store::has_session_active_watch(db, key)
+  } else {
+    station_store::has_session_non_schedule_watch(db, key)
+  }
+  match active {
+    Ok(true) => {
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + secs * 1000L, seconds: secs })
+      true
+    }
+    _ => false
+  }
+}

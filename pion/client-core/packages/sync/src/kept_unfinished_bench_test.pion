@@ -1,0 +1,93 @@
+// What `DriveKept::unfinished` costs on real in-memory SQLite read as before (`kept JOIN part` of every file read lately)
+// and by `kept_unfinished_read` (the files not all kept alone), five rounds of the two in turn on one database, printed
+// only where `KEPT_UNFINISHED_BENCH=1` (the wall clock moves between runs, so nothing here is held to it): 2,000 chats'
+// and 500 played files all kept; the same and three not; 200 files of several parts none all kept. Each its µs, the
+// rows its statements gave and whether both answered the same.
+
+import "base_codec"
+import "effect"
+import "sql"
+
+fn kub_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("KEPT_UNFINISHED_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// Rows the reads of `unfinished` gave, as they were asked of `db` since `from` (`asked`'s statements).
+fn kub_rows(db : sql::Sql, asked : Array[String], from : Int, since : Int64) -> Int {
+  let mut n = 0
+  for i in from..<asked.length() {
+    let q = asked[i]
+    if q == KEPT_UNFINISHED_ROWS_RECENT || q == KEPT_UNFINISHED_PARTS_RECENT || q == KEPT_UNFINISHED_ROWS_RECENT_OPEN || q == KEPT_UNFINISHED_PARTS_RECENT_OPEN {
+      for kind in ["chat", "played"] {
+        n += kub_count_rows(db, q, [kj_str(kind), kj_int(since)])
+      }
+    }
+  }
+  n / 2
+}
+
+fn kub_count_rows(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Int {
+  match db.all(q, params) {
+    sql::SqlResult::Ok(r) => r.length()
+    sql::SqlResult::Err(_) => 0
+  }
+}
+
+fn kub_case(name : String, fill : (sql::Sql) -> Unit) -> Unit {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let old = [false]
+  let db = kc_db(rt, asked, old)
+  let open = kc_kept(db, rt, [false])
+  old[0] = true
+  let before = kc_kept(db, rt, [false])
+  rt.advance(10000000)
+  fill(db)
+  kuq_run(db, KEPT_COMPLETE_FILL, [])
+  // (a first read of each, its marks made, before anything is timed)
+  let _ = open.unfinished(["chat", "played"], 1000000L)
+  let _ = before.unfinished(["chat", "played"], 1000000L)
+  for round in 1..<6 {
+    let order = if round % 2 == 1 { [("before", before), ("index", open)] } else { [("index", open), ("before", before)] }
+    let said : Array[String] = []
+    for o in order {
+      let (how, kept) = o
+      kc_touch(db)
+      let from = asked.length()
+      let t0 = clock_monotonic_us()
+      let r = kept.unfinished(["chat", "played"], 1000000L)
+      let us = clock_monotonic_us() - t0
+      let rows = kub_rows(db, asked, from, 1000000L)
+      said.push(kc_said(r))
+      cw_say("kept-unfinished-bench round=" + round.to_string() + " case=" + name + " read=" + how + " us=" + us.to_string() + " rows=" + rows.to_string() + " found=" + r.length().to_string())
+    }
+    dl_must(said[0] == said[1], name + ": both reads answer the same")
+  }
+}
+
+test "kept unfinished bench: five rounds read as before and by kept_unfinished_read" {
+  if !kub_on() {
+    return
+  }
+  let files = fn(db : sql::Sql, chats : Int, played : Int) -> Unit {
+    for i in 0..<chats {
+      kuq_file(db, "chat/" + i.to_string(), "chat", 4096L, 2000000L + i.to_int64(), [(0L, 4096L)])
+    }
+    for i in 0..<played {
+      kuq_file(db, "played/" + i.to_string(), "played", 8192L, 2000000L + i.to_int64(), [(0L, 8192L)])
+    }
+  }
+  kub_case("A-all-kept", fn(db : sql::Sql) -> Unit { files(db, 2000, 500) })
+  kub_case("B-three-open", fn(db : sql::Sql) -> Unit {
+    files(db, 2000, 500)
+    for i in 0..<3 {
+      kuq_file(db, "chat/open" + i.to_string(), "chat", 4096L, 3000000L + i.to_int64(), [(0L, 1024L), (2048L, 1024L)])
+    }
+  })
+  kub_case("C-200-open", fn(db : sql::Sql) -> Unit {
+    for i in 0..<200 {
+      kuq_file(db, "chat/open" + i.to_string(), "chat", 4096L, 2000000L + i.to_int64(), [(0L, 1024L), (1024L, 1024L), (3072L, 1024L)])
+    }
+  })
+}

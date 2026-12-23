@@ -88,8 +88,22 @@ test "lifted with its menu up from the foot: drawn over the scrim, and up clear 
   }, w=390.0, h=844.0, platform=2, loc="src/controls/lift_node_wbtest.mbt:69:11-93:4@ui")
   t.draw()
   let (laid, _) = collections::opt_unwrap(lift_square(t))
+  t.set_frame_period(1000.0 / 60.0)
+  let follow = fn() {
+    let mut last = collections::opt_unwrap(lift_square(t)).0 .1
+    for _ in 0..<42 {
+      t.run_for(1000.0 / 60.0)
+      let r = collections::opt_unwrap(lift_square(t)).0
+      if (r.1 - last).abs() > 53.0 { panic("lift jumped between frames") }
+      if r.1 + r.3 < laid.1 + laid.3 - 0.1 {
+        guard tree_sheet_place.v is Some(place) && place() is Some((top, _)) else { panic("missing sheet under lift") }
+        if r.1 + r.3 > top + 0.1 { panic("lift overlapped its sheet") }
+      }
+      last = r.1
+    }
+  }
   menu([Some(menu_item_of("一项", fn() { }))], from=Beside::Node(collections::opt_unwrap(square.v)))
-  t.run_for(ui::move_most_ms)
+  follow()
   let (up, at) = collections::opt_unwrap(lift_square(t))
   if !((up.2 - lift_test_side * lift_test_scale).abs() < 0.001) { panic("assertion failed at lift_node_wbtest.mbt:99: \{repr_tuple([dmath::format_double_shortest(up.0), dmath::format_double_shortest(up.1), dmath::format_double_shortest(up.2), dmath::format_double_shortest(up.3)])}") }
   if !(up.1 + up.3 < laid.1 + laid.3) { panic("assertion failed at lift_node_wbtest.mbt:100: up clear of the sheet: \{repr_tuple([dmath::format_double_shortest(up.0), dmath::format_double_shortest(up.1), dmath::format_double_shortest(up.2), dmath::format_double_shortest(up.3)])} from \{repr_tuple([dmath::format_double_shortest(laid.0), dmath::format_double_shortest(laid.1), dmath::format_double_shortest(laid.2), dmath::format_double_shortest(laid.3)])}") }
@@ -102,7 +116,7 @@ test "lifted with its menu up from the foot: drawn over the scrim, and up clear 
   }
   if !(scrim is Some(s) && s < at) { panic("assertion failed at lift_node_wbtest.mbt:108: scrim \{match (scrim) { Some(o) => repr_some((o).to_string()), None => "None" }}, square \{at}") }
   close_presented_of(last_presented())
-  t.run_for(ui::move_most_ms)
+  follow()
   if !(collections::opt_unwrap(lift_square(t)).0 == laid) { panic("assert_eq failed at lift_node_wbtest.mbt:111") }
   if !(!presented_drawn()) { panic("assertion failed at lift_node_wbtest.mbt:112: expected true") }
 }
@@ -286,5 +300,35 @@ test "leaving sheet with pushed lifted node (dy < 0) rides down on normal dismis
   let chosen_sq = collections::opt_unwrap(lift_rect_index(t, lift_test_ink))
   let chosen_fl = collections::opt_unwrap(lift_rect_index(t, lift_float_ink))
   if !(chosen_sq < chosen_fl) { panic("assertion failed at lift_node_wbtest.mbt:320: when chosen action focuses external field, lifted node (\{chosen_sq}) must be below floating bar (\{chosen_fl})") }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "sheet menu keeps repeatable actions open and updates their disabled state" {
+  presenters_reset()
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    presented_tree(fn(c) {
+      begin(c) |> ignore
+      c.with_theme(ui_theme(), fn() { presented(c) })
+    })(root)
+  }, w=390.0, h=844.0, platform=2, loc="src/controls/lift_node_wbtest_test.pion:310@ui")
+  t.draw()
+  let index = signals::signal(2)
+  menu([
+    Some(menu_item_of("上移", fn() { index.set(index.get() - 1) }, stays_open=true, disabled_by=fn() { index.get() == 0 })),
+    Some(menu_item_of("下移", fn() { index.set(index.get() + 1) }, stays_open=true, disabled_by=fn() { index.get() == 2 })),
+  ], from=Beside::At(20.0, 600.0, 80.0, 40.0))
+  let serial = last_presented()
+  t.run_for(ui::move_most_ms)
+  let up = t.get(.Button, label="上移").rect
+  let down = t.get(.Button, label="下移").rect
+  for _ in 0..<2 {
+    t.tap_text("上移")
+    t.draw()
+    if !presented_open_chain_of(serial) { panic("repeatable action closed its sheet") }
+    if up != t.get(.Button, label="上移").rect || down != t.get(.Button, label="下移").rect { panic("repeatable action moved") }
+  }
+  if index.get() != 0 || !t.get(.Button, label="上移").disabled || t.get(.Button, label="下移").disabled { panic("stale disabled state") }
+  close_presented_of(serial)
   t.run_for(ui::move_most_ms)
 }

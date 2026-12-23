@@ -38,7 +38,6 @@ fn move_fixture_reset() -> Unit {
   fx_move.refused = Option::None
   fx_move.stopping = false
   fixture_move_asked.clear()
-  move_chosen.clear(loc="src/sfapp/settings/move_fixture.pion@stillfail")
 }
 
 ///|
@@ -60,9 +59,11 @@ pub fn fixture_move(offered? : Bool, stage? : String, off? : Bool, targets? : Bo
 /// A fixture mode of these (its page opened by fixture_page): the stage, the station chosen, what is put up over it.
 fn move_fixture_mode(m : String) -> Bool {
   match m {
-    "settings-station-move" | "settings-station-move-chats" | "settings-station-move-ended" | "settings-station-move-empty" | "settings-station-move-none" | "settings-station-move-all" => {
+    "settings-station-move" | "settings-station-move-paused" | "settings-station-move-held" | "settings-station-move-chats" | "settings-station-move-ended" | "settings-station-move-empty" | "settings-station-move-none" | "settings-station-move-all" => {
       fx_move.offered = true
       fx_move.stage = match m {
+        "settings-station-move-paused" => "paused"
+        "settings-station-move-held" => "held"
         "settings-station-move-chats" => "mid"
         "settings-station-move-ended" => "ended"
         "settings-station-move-empty" => "empty"
@@ -118,8 +119,8 @@ pub fn fixture_station_terminals(offered : Bool) -> Unit {
 }
 
 ///|
-/// Its overview's `features` (station/src/features.ts): terminals and moving, both graduated (`GRADUATED_SAID`), and
-/// the scheduling policy where the made-up workspace's stations serve it (`fx_sched_on`).
+/// Its overview's `features` (station_features.pion): terminals, moving and plugins, all graduated (`GRADUATED_SAID`),
+/// and the scheduling policy where the made-up workspace's stations serve it (`fx_sched_on`).
 fn fx_station_features() -> codec::Json {
   let out : Array[codec::Json] = []
   if fx_sched_on.v {
@@ -131,6 +132,7 @@ fn fx_station_features() -> codec::Json {
   if fx_move.offered {
     out.push(codec::Json::String("stationMove"))
   }
+  out.push(codec::Json::String("plugins"))
   codec::Json::Array(out)
 }
 
@@ -147,7 +149,7 @@ fn fx_move_item(acts : Bool, id : String, label : String, state : String, text_ 
     (_, "here") => "move"
     _ => ""
   }
-  obj([("id", str(id)), ("label", str(label)), ("state", str(state)), ("stateText", str(text_)), ("note", str(note)), ("progress", progress), ("action", str(action))])
+  obj([("id", str(id)), ("label", str(label)), ("state", str(state)), ("paused", if state == "moving" && fx_move.stage == "paused" { codec::Json::True } else { codec::Json::False }), ("stateText", str(text_)), ("note", str(note)), ("progress", progress), ("action", str(action))])
 }
 
 ///|
@@ -156,7 +158,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   let p = Some(codec::Json::Object(params))
   let to = text(p, "to")
   let open = text(p, "module")
-  let mid = fx_move.stage == "mid"
+  let mid = fx_move.stage == "mid" || fx_move.stage == "paused" || fx_move.stage == "held"
   // (the turn that moved a chat ended: what it left as it was)
   let ended = fx_move.stage == "ended"
   let some = fx_move.stage != "" && fx_move.stage != "empty"
@@ -173,7 +175,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
       fx_move_item(acts, "k1", "整理发布清单", "there", there_),
       fx_move_item(acts, "k2", "周会纪要：本周发布前要逐项确认的事情和每一项的负责人", "there", there_),
       if mid {
-        fx_move_item(acts, "k3", "修复登录后首页闪白", "moving", tr("core-views.move.state.moving"), progress=moving)
+        fx_move_item(acts, "k3", "修复登录后首页闪白", "moving", tr(if fx_move.stage == "paused" { "core-views.move.state.paused" } else { "core-views.move.state.moving" }), progress=moving)
       } else {
         fx_move_item(acts, "k3", "修复登录后首页闪白", "there", there_)
       },
@@ -234,7 +236,7 @@ fn fx_move_view(params : collections::OrderedMap[String, codec::Json]) -> codec:
   let left = collections::arr_fold(modules, 0, fn(n, m) { n + number(Some(m), "total").to_int() - number(Some(m), "done").to_int() })
   let there = collections::arr_fold(modules, 0, fn(n, m) { n + number(Some(m), "done").to_int() })
   obj([("to", str(to)), ("toName", str(name)), ("targets", codec::Json::Array(targets)), ("canMove", codec::Json::True), ("moving", if mid {
-    obj([("module", str("chats")), ("item", str("k3")), ("line", str(tr("core-views.move.module.chats") + " · 修复登录后首页闪白 · 12 MB / 40 MB")), ("progress", moving), ("stopping", (if fx_move.stopping { codec::Json::True } else { codec::Json::False }))])
+    obj([("module", str("chats")), ("item", str("k3")), ("line", str(tr("core-views.move.module.chats") + " · 修复登录后首页闪白 · 12 MB / 40 MB")), ("progress", moving), ("paused", if fx_move.stage == "paused" { codec::Json::True } else { codec::Json::False }), ("held", if fx_move.stage == "held" { codec::Json::True } else { codec::Json::False }), ("stopping", (if fx_move.stopping { codec::Json::True } else { codec::Json::False }))])
   } else {
     codec::Json::Null
   }), // (its station's page's row: a move under way, something stopped or failed; something there alone, none: move.ts)
@@ -275,8 +277,13 @@ fn fx_move_doing() -> Array[codec::Json] {
 /// A `move.*` call answered as the core would: asked of Willow, the station it goes to named; refused in the station's
 /// words where moving is off there (kept as the core's `doing` keeps a failure).
 fn move_fixture_call(name : String, p : Option[codec::Json]) -> Option[Result[codec::Json, codec::Json]] {
-  guard name == "move.start" || name == "move.back" || name == "move.stop" else { return Option::None }
+  guard name == "move.start" || name == "move.back" || name == "move.pause" || name == "move.resume" || name == "move.stop" else { return Option::None }
   fixture_move_asked.push((name, p.unwrap_or(codec::Json::Null)))
+  if name == "move.pause" || name == "move.resume" {
+    fx_move.stage = if name == "move.pause" { "paused" } else { "mid" }
+    fx_changed()
+    return Some(Ok(obj([("ok", codec::Json::True)])))
+  }
   if name == "move.stop" {
     guard text(p, "station") == "ws1/st1" else { return Some(Err(obj([("code", str("invalid")), ("message", str("missing station"))]))) }
     fx_move.stopping = true

@@ -30,7 +30,8 @@ fn vrs_sources(root : String, dirs : Array[String], skip : String) -> String {
   all
 }
 
-test "every sentence the vault table takes as main's own is in this host's sources word for word" {
+test "every sentence the vault table takes as main's own is in this host's sources word for word" (w : World) {
+  station_sys::set_world(w)
   let src = vrs_sources(vrs_root(), [
     "pion/station-host/host_vault/src", "pion/station-host/host_passwords/src", "pion/station-main/packages/station_vault/src", "pion/rules/packages/vault/src",
   ], "refusal_codes.pion")
@@ -38,7 +39,8 @@ test "every sentence the vault table takes as main's own is in this host's sourc
   debug_assert(src.contains(" is not in the lock"), "the member words")
 }
 
-test "the password sentence the table takes as main's own is in this host's sources word for word" {
+test "the password sentence the table takes as main's own is in this host's sources word for word" (w : World) {
+  station_sys::set_world(w)
   let src = vrs_sources(vrs_root(), ["pion/station-host/host_passwords/src"], "refusal_codes.pion")
   for t in host_passwords::classified_password_texts() { debug_assert(src.contains("\"" + t + "\""), "not in the sources: " + t) }
 }

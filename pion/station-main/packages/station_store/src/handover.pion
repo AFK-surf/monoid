@@ -174,7 +174,7 @@ pub struct HandedRecord {
 
 pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_record_handed_over", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
+    match t.run_projects_live_session(
       "INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)" +
       " ON CONFLICT (session) DO UPDATE SET station = excluded.station, ws = excluded.ws, thread = excluded.thread, there = excluded.there, at = excluded.at",
       [
@@ -185,6 +185,7 @@ pub fn record_handed_over(db : sql_db::Db, rec : HandedRecord) -> Result[Unit, s
         opt_i64_to_json(rec.there),
         sql_db::int64_to_json(rec.at),
       ],
+      rec.session,
     ) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
@@ -360,7 +361,7 @@ pub fn chat_page(
       [target_id, sql_db::int64_to_json(n_val), base_codec::json_str(fid), base_codec::json_int(limit)],
     )
   }
-  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
+  if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "thread_mentions" || table == "kept_chats" {
     let after_v = cursor_str(after_cursor)
     return db.all(
       "SELECT * FROM " + table + " WHERE thread = ?1 AND viewer > ?2 ORDER BY viewer LIMIT ?3",
@@ -398,7 +399,7 @@ pub fn chat_page(
   if table == "deliveries" {
     let (t, n) = cursor_i64_i64(after_cursor, -1.to_int64(), -1.to_int64())
     return db.all(
-      "SELECT * FROM deliveries WHERE session = ?1 AND delivered_at IS NULL AND (thread > ?2 OR (thread = ?2 AND n > ?3)) ORDER BY thread, n LIMIT ?4",
+      "SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL AND (thread > ?2 OR (thread = ?2 AND n > ?3)) ORDER BY thread, n LIMIT ?4",
       [target_id, sql_db::int64_to_json(t), sql_db::int64_to_json(n), base_codec::json_int(limit)],
     )
   }
@@ -416,7 +417,7 @@ pub fn chat_page(
     )
   }
   if table == "usage" {
-    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991.to_int64())
+    let (at, id) = cursor_i64_str(after_cursor, -9007199254740991L)
     let have = match table_columns(db, "usage") { Ok(c) => c, Err(e) => return Err(e) }
     let want = usage_columns()
     let sb = StringBuilder::new()
@@ -576,8 +577,11 @@ pub struct HandoverImportState {
   pub from_data : String
   pub to_data : String
   pub ws : String
+  pub home_ws : String
   pub connects : Map[String, String]
   pub profiles : Map[String, String]
+  pub console_rebound : Array[String]
+  pub console_runtime_profiles : Map[String, String]
   pub threads : Array[HandoverThreadMap]
   pub added_sessions : Array[String]
   pub session_befores : Array[(String, Option[Map[String, base_codec::Json]])]
@@ -595,6 +599,7 @@ pub fn HandoverImportState::new(
   to_data : String,
   ws : String,
   here_station : Option[String] = None,
+  home_ws : String = "",
 ) -> HandoverImportState {
   HandoverImportState::{
     from_station: from_station,
@@ -602,8 +607,11 @@ pub fn HandoverImportState::new(
     from_data: from_data,
     to_data: to_data,
     ws: ws,
+    home_ws: home_ws,
     connects: Map::new(),
     profiles: Map::new(),
+    console_rebound: [],
+    console_runtime_profiles: Map::new(),
     threads: [],
     added_sessions: [],
     session_befores: [],
@@ -653,14 +661,21 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
   for i in 0..<self.thread_written_class.length() {
     thread_written_class.push(self.thread_written_class[i])
   }
+  let console_rebound : Array[String] = []
+  for i in 0..<self.console_rebound.length() {
+    console_rebound.push(self.console_rebound[i])
+  }
   HandoverImportState::{
     from_station: self.from_station,
     here_station: self.here_station,
     from_data: self.from_data,
     to_data: self.to_data,
     ws: self.ws,
+    home_ws: self.home_ws,
     connects: self.connects,
     profiles: self.profiles,
+    console_rebound: console_rebound,
+    console_runtime_profiles: self.console_runtime_profiles,
     threads: threads,
     added_sessions: added_sessions,
     session_befores: session_befores,
@@ -831,9 +846,10 @@ fn merge_existing_thread_classification(
   let next_locked_i64 = if next_locked { 1.to_int64() } else { 0.to_int64() }
   if !opt_str_eq(next_proj, cur_proj) || next_locked != cur_locked || !opt_str_eq(next_tags, cur_tags) {
     record_before_row(next, "threads", "id", local_id.to_string(), cur)
-    let _ = db.run(
-      "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+    let _ = db.run_projects_live_thread(
+      "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
       [opt_str_to_json(next_proj), sql_db::int64_to_json(next_locked_i64), opt_str_to_json(next_tags), sql_db::int64_to_json(local_id)],
+      local_id,
     )?
   }
   next.thread_written_class.push((local_id, next_proj, next_locked_i64, next_tags))
@@ -872,6 +888,80 @@ fn copy_known_columns(
   copy
 }
 
+fn thread_has_other_ws(
+  db : sql_db::Db,
+  thread_id : Int64,
+  home_ws : String,
+  target_ws : String,
+) -> Result[Bool, sql_db::SqlError] {
+  let params = [
+    sql_db::int64_to_json(thread_id),
+    base_codec::json_str(home_ws),
+    base_codec::json_str(target_ws),
+    base_codec::json_str("handed:" + target_ws),
+    base_codec::json_str("coming:" + target_ws),
+  ]
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 AND COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5 LIMIT 1",
+    params,
+  ) {
+    Ok(Some(_)) => return Ok(true)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  match db.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key = m.session WHERE m.thread = ?1 LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(_)) => return Ok(false)
+    Ok(None) => ()
+    Err(e) => return Err(e)
+  }
+  let has_letters = db.has_schema("table", "letters")?
+  if !has_letters { return Ok(false) }
+  match db.first(
+    "SELECT 1 FROM letters l LEFT JOIN sessions s ON s.key = l.author WHERE l.thread = ?1 AND (s.key IS NULL OR (COALESCE(NULLIF(s.ws, ''), ?2) <> ?3 AND COALESCE(s.ws, '') <> ?4 AND COALESCE(s.ws, '') <> ?5)) LIMIT 1",
+    params,
+  ) {
+    Ok(Some(_)) => Ok(true)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn strip_ws_scoped_surface(surf : String, target_ws : String) -> String {
+  if target_ws.length() == 0 {
+    return surf
+  }
+  let suffix = "@" + target_ws
+  let sb = surf.to_bytes()
+  let sufb = suffix.to_bytes()
+  if surf.ends_with(suffix) && sb.length() > sufb.length() {
+    return station_common::slice_bytes_str(sb, 0, sb.length() - sufb.length())
+  }
+  // Check for `<base>@<target_ws>:<digits>` where `<digits>` is 1+ ASCII decimal digits.
+  let mut colon = sb.length() - 1
+  while colon >= 0 {
+    let c = sb[colon].to_int() & 0xFF
+    if c == 58 {
+      break
+    }
+    if c < 48 || c > 57 {
+      return surf
+    }
+    colon = colon - 1
+  }
+  if colon <= sufb.length() || colon == sb.length() - 1 {
+    return surf
+  }
+  let head = station_common::slice_bytes_str(sb, 0, colon)
+  if head.ends_with(suffix) {
+    let hb = head.to_bytes()
+    return station_common::slice_bytes_str(hb, 0, hb.length() - sufb.length())
+  }
+  surf
+}
+
 fn import_thread_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -883,36 +973,131 @@ fn import_thread_row(
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
     return Ok(0)
   }
-  let surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
+  let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
   let ch = row_str(r, "channel", "")
   let mut ts = row_str(r, "thread_ts", "")
   let home_opt = row_str_opt(r, "home")
-  let existing = db.first(
-    "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-    [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
-  )?
+  let target_ws = if next.ws.starts_with("coming:") {
+    let b = next.ws.to_bytes()
+    station_common::slice_bytes_str(b, 7, b.length())
+  } else {
+    next.ws
+  }
   let mut use_existing : Option[Int64] = None
-  match existing {
-    Some(ex) => {
-      let ex_home = row_str_opt(ex, "home")
-      if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
-        let mut next_ts = bump_ts(ts)
-        while true {
-          match db.first(
-            "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
-            [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
-          ) {
-            Ok(Some(_)) => next_ts = bump_ts(next_ts)
-            Ok(None) => break
-            Err(e) => return Err(e)
+  // If migrating back a workspace-scoped surface (`<base>@<ws>` or `<base>@<ws>:<n>`),
+  // reuse an existing compatible `<base>` thread on the destination instead of creating a duplicate.
+  if surf != STILLFAIL_SURFACE && target_ws != "" {
+    let base_surf = strip_ws_scoped_surface(surf, target_ws)
+    if base_surf != surf {
+      match db.first(
+        "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+        [base_codec::json_str(base_surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+      )? {
+        Some(ex_base) => {
+          let ex_base_id = row_i64(ex_base, "id", 0.to_int64())
+          if !thread_has_other_ws(db, ex_base_id, next.home_ws, target_ws)? {
+            use_existing = Some(ex_base_id)
           }
         }
-        ts = next_ts
-      } else {
-        use_existing = Some(row_i64(ex, "id", 0.to_int64()))
+        None => ()
       }
     }
-    None => ()
+  }
+  if use_existing is None {
+    let existing = db.first(
+      "SELECT id, home FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+      [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(ts)],
+    )?
+    match existing {
+      Some(ex) => {
+        let ex_id = row_i64(ex, "id", 0.to_int64())
+        let ex_home = row_str_opt(ex, "home")
+        if surf == STILLFAIL_SURFACE && !opt_str_eq(ex_home, home_opt) {
+          let mut next_ts = bump_ts(ts)
+          while true {
+            match db.first(
+              "SELECT 1 FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(surf), base_codec::json_str(ch), base_codec::json_str(next_ts)],
+            ) {
+              Ok(Some(_)) => next_ts = bump_ts(next_ts)
+              Ok(None) => break
+              Err(e) => return Err(e)
+            }
+          }
+          ts = next_ts
+        } else if surf != STILLFAIL_SURFACE && target_ws != "" && thread_has_other_ws(db, ex_id, next.home_ws, target_ws)? {
+          // Never reuse a platform thread already occupied by another workspace:
+          // isolate under `<surf>@<target_ws>` (or `<surf>@<target_ws>:<n>`).
+          let base_scoped = surf + "@" + target_ws
+          let mut cand = base_scoped
+          let mut n = 2
+          while true {
+            match db.first(
+              "SELECT id FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3",
+              [base_codec::json_str(cand), base_codec::json_str(ch), base_codec::json_str(ts)],
+            )? {
+              Some(ex2) => {
+                let ex2_id = row_i64(ex2, "id", 0.to_int64())
+                if !thread_has_other_ws(db, ex2_id, next.home_ws, target_ws)? {
+                  surf = cand
+                  use_existing = Some(ex2_id)
+                  break
+                }
+                cand = base_scoped + ":" + n.to_string()
+                n = n + 1
+              }
+              None => {
+                surf = cand
+                break
+              }
+            }
+          }
+        } else {
+          use_existing = Some(ex_id)
+        }
+      }
+      None => {
+        // Avoid splitting a Feishu thread across `feishu` / `feishu:<connect>` / `feishu:<tenant_key>`
+        // when the destination already holds a compatible same-workspace thread for the same connect.
+        if (surf == "feishu" || surf.starts_with("feishu:") || surf.starts_with("feishu@")) && home_opt is None && ch != "" && ts != "" {
+          let mapped_connects : Array[String] = []
+          for k in next.connects.keys() {
+            let v = next.connects[k]
+            if k != "" && !mapped_connects.contains(k) { mapped_connects.push(k) }
+            if v != "" && !mapped_connects.contains(v) { mapped_connects.push(v) }
+          }
+          if mapped_connects.length() > 0 {
+            let incoming_tenant = fm_surface_tenant(surf, mapped_connects)
+            let cands = db.all(
+              "SELECT id, surface FROM threads WHERE home IS NULL AND channel=?1 AND thread_ts=?2 AND (surface='feishu' OR surface LIKE 'feishu:%' OR surface LIKE 'feishu@%') ORDER BY id DESC",
+              [base_codec::json_str(ch), base_codec::json_str(ts)],
+            )?
+            for cand in cands {
+              let cid = row_i64(cand, "id", 0.to_int64())
+              let csurf = row_str(cand, "surface", "")
+              if target_ws != "" && thread_has_other_ws(db, cid, next.home_ws, target_ws)? {
+                continue
+              }
+              let mut shares_conn = false
+              let mrows = db.all("SELECT connect FROM thread_sessions WHERE thread=?1", [sql_db::int64_to_json(cid)])?
+              for mr in mrows {
+                let mc = row_str(mr, "connect", "")
+                if mc != "" && mapped_connects.contains(mc) { shares_conn = true; break }
+              }
+              if !shares_conn { continue }
+              let cand_tenant = fm_surface_tenant(csurf, mapped_connects)
+              match (incoming_tenant, cand_tenant) {
+                (Some(a), Some(b)) if a != b => continue
+                _ => {
+                  use_existing = Some(cid)
+                  break
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
   match use_existing {
     Some(local_id) => {
@@ -979,13 +1164,54 @@ fn import_session_row(
     copy.set("began_on", base_codec::json_str(began))
     copy.set("came_from", base_codec::json_str(next.from_station))
   }
-  match row_str_opt(r, "profile") {
-    Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
-    None => ()
+  let src_prof = row_str_opt(r, "profile")
+  let src_rt = row_str(r, "runtime", "")
+  let rebound_active = match src_prof {
+    Some(p) => next.console_rebound.contains(p)
+    None => false
   }
-  match row_str_opt(r, "profiles") {
-    Some(ps) => copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
-    None => ()
+  if rebound_active {
+    match src_prof {
+      Some(p) => match next.console_runtime_profiles.get(src_rt) {
+        Some(mp) => copy.set("profile", base_codec::json_str(mp))
+        None => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      }
+      None => ()
+    }
+    copy.set("profile_pinned", base_codec::json_int(0))
+    copy.set("profiles", base_codec::json_null())
+  } else {
+    match src_prof {
+      Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+      None => ()
+    }
+    match row_str_opt(r, "profiles") {
+      Some(ps) => {
+        let mut has_rebound = false
+        let mut has_remaining = false
+        match base_codec::json_parse(ps) {
+          Ok(Arr(items)) => {
+            for item in items {
+              match item {
+                Str(pid) if next.console_rebound.contains(pid) => has_rebound = true
+                Str(pid) if next.profiles.contains(pid) => has_remaining = true
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if has_rebound {
+          copy.set("profiles", base_codec::json_null())
+          if row_i64(r, "profile_pinned", 0L) == 1L && !has_remaining {
+            copy.set("profile_pinned", base_codec::json_int(0))
+          }
+        } else {
+          copy.set("profiles", base_codec::json_str(remap_profiles_json(ps, next.profiles)))
+        }
+      }
+      None => ()
+    }
   }
   // (marked put in here, whatever the packet said of where it began: schema.ts moved_in_sessions; never cleared)
   let _ = db.run("INSERT OR IGNORE INTO moved_in_sessions (session) VALUES (?1)", [base_codec::json_str(key)])?
@@ -1415,6 +1641,43 @@ fn import_other_row(
     }
     return Ok(0)
   }
+  if table == "thread_mentions" {
+    let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
+    if tidx < 0 { return Ok(0) }
+    let tm = next.threads[tidx]
+    let viewer = jscase::lower(row_str(r, "viewer", ""))
+    if viewer == "" { return Ok(0) }
+    let rn = match row_i64_opt(r, "n") { Some(v) => map_entry_n(tm, v); None => return Ok(0) }
+    let at = row_i64(r, "at", 0.to_int64())
+    let vj = base_codec::json_str(viewer)
+    let tid_j = sql_db::int64_to_json(tm.local_id)
+    let n_j = sql_db::int64_to_json(rn)
+    let at_j = sql_db::int64_to_json(at)
+    match db.first("SELECT * FROM thread_mentions WHERE viewer = ?1 AND thread = ?2", [vj, tid_j])? {
+      None => {
+        let chg = db.run(
+          "INSERT OR IGNORE INTO thread_mentions (viewer, thread, n, at) VALUES (?1, ?2, ?3, ?4)",
+          [vj, tid_j, n_j, at_j],
+        )?
+        if chg > 0 {
+          next.added_rows.push(("thread_mentions", [("viewer", vj), ("thread", tid_j)]))
+          return Ok(1)
+        }
+        return Ok(0)
+      }
+      Some(was) => {
+        let prev_n = row_i64(was, "n", 0.to_int64())
+        if prev_n < rn {
+          record_before_row_keys(next, "thread_mentions", ["viewer", "thread"], was)
+          let _ = db.run(
+            "UPDATE thread_mentions SET n = ?1, at = ?2 WHERE viewer = ?3 AND thread = ?4",
+            [n_j, at_j, vj, tid_j],
+          )?
+        }
+        return Ok(1)
+      }
+    }
+  }
   if table == "reads" || table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats" {
     let tidx = find_mapped_thread_idx(next, row_i64(r, "thread", 0.to_int64()))
     if tidx < 0 { return Ok(0) }
@@ -1430,6 +1693,20 @@ fn import_other_row(
     if chg > 0 {
       next.added_rows.push((table, [("viewer", sql_db::row_val(copy, "viewer")), ("thread", tid_j)]))
       return Ok(1)
+    } else if table == "reads" {
+      match row_i64_opt(copy, "n") {
+        Some(mapped_n) => {
+          let vj = sql_db::row_val(copy, "viewer")
+          match db.first("SELECT * FROM reads WHERE viewer = ?1 AND thread = ?2", [vj, tid_j])? {
+            Some(was) if row_i64(was, "n", 0.to_int64()) < mapped_n => {
+              record_before_row_keys(next, "reads", ["viewer", "thread"], was)
+              let _ = db.run("UPDATE reads SET n = ?1 WHERE viewer = ?2 AND thread = ?3", [sql_db::int64_to_json(mapped_n), vj, tid_j])?
+            }
+            _ => ()
+          }
+        }
+        None => ()
+      }
     }
     return Ok(0)
   }
@@ -1471,19 +1748,51 @@ fn import_other_row(
       }
     }
     // (a call's account and the account a runtime session ran on, as this station names it: store/handover.ts)
+    let mut rebound_cleared = false
     if table == "usage" || table == "runtime_sessions" {
       match row_str_opt(r, "profile") {
-        Some(p) => match next.profiles.get(p) { Some(mp) => copy.set("profile", base_codec::json_str(mp)), None => () }
+        Some(p) => {
+          if table == "runtime_sessions" && next.console_rebound.contains(p) {
+            let src_rt = row_str(r, "runtime", "")
+            if src_rt != "" {
+              match next.console_runtime_profiles.get(src_rt) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => {
+                  copy.set("profile", base_codec::json_null())
+                  rebound_cleared = true
+                }
+              }
+            } else {
+              match next.profiles.get(p) {
+                Some(mp) => copy.set("profile", base_codec::json_str(mp))
+                None => ()
+              }
+            }
+          } else {
+            match next.profiles.get(p) {
+              Some(mp) => copy.set("profile", base_codec::json_str(mp))
+              None => ()
+            }
+          }
+        }
         None => ()
       }
     }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }
-    // (one already here takes the account it is handed with, one handed with none keeping its own)
+    // (one already here takes the account it is handed with, one handed with none keeping its own;
+    // an explicit console_rebound clear overwrites stale profile with NULL)
     if chg == 0 && table == "runtime_sessions" {
-      let _ = db.run(
-        "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3",
-        [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
-      )?
+      if rebound_cleared {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = NULL WHERE session_key = ?1 AND id = ?2",
+          [sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      } else {
+        let _ = db.run(
+          "UPDATE runtime_sessions SET profile = COALESCE(?1, profile) WHERE session_key = ?2 AND id = ?3",
+          [sql_db::row_val(copy, "profile"), sql_db::row_val(copy, "session_key"), sql_db::row_val(copy, "id")],
+        )?
+      }
     }
     if chg > 0 {
       if table == "runtime_sessions" {
@@ -1592,7 +1901,19 @@ fn replace_row_tolerant(
     q_sb.write_string("?")
   }
   match db.run("INSERT OR REPLACE INTO " + table + " (" + col_sb.to_string() + ") VALUES (" + q_sb.to_string() + ")", args) {
-    Ok(_) => Ok(())
+    Ok(_) => {
+      if table == "entries" {
+        match db.has_schema("table", "search_sidecar_epoch") {
+          Ok(true) => match db.run("UPDATE search_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1", []) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          Ok(false) => ()
+          Err(e) => return Err(e)
+        }
+      }
+      Ok(())
+    }
     Err(e) => Err(e)
   }
 }
@@ -1629,14 +1950,15 @@ fn restore_thread_if_untouched(
   if !untouched {
     return Ok(())
   }
-  match db.run(
-    "UPDATE threads SET project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
+  match db.run_projects_live_thread(
+    "UPDATE threads SET project_rev = project_rev + 1, project = ?1, project_locked = ?2, tags = ?3 WHERE id = ?4",
     [
       opt_str_to_json(row_str_opt(old_row, "project")),
       sql_db::int64_to_json(row_i64(old_row, "project_locked", 0.to_int64())),
       opt_str_to_json(row_str_opt(old_row, "tags")),
       sql_db::int64_to_json(tid),
     ],
+    tid,
   ) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
@@ -1665,7 +1987,7 @@ pub fn drop_import_in_tx(
   }
   for i in 0..<state.added_members.length() {
     let (tid, sess) = state.added_members[i]
-    let _ = db.run("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)])?
+    let _ = db.run_projects_live_thread("DELETE FROM thread_sessions WHERE thread = ?1 AND session = ?2", [sql_db::int64_to_json(tid), base_codec::json_str(sess)], tid)?
   }
   for i in 0..<state.before_rows.length() {
     let (tbl, old_row) = state.before_rows[i]
@@ -1683,14 +2005,14 @@ pub fn drop_import_in_tx(
           let _ = update_row_tolerant(db, "sessions", "key", base_codec::json_str(sess), old_sess)?
         }
         None => {
-          let _ = delete_session_in_tx(db, sess)?
+          let _ = delete_session_in_tx(db, sess, rollback=true)?
         }
       }
     }
   } else {
     for i in 0..<state.added_sessions.length() {
       let sess = state.added_sessions[i]
-      let _ = delete_session_in_tx(db, sess)?
+      let _ = delete_session_in_tx(db, sess, rollback=true)?
     }
   }
   for i in 0..<state.threads.length() {
@@ -1704,7 +2026,7 @@ pub fn drop_import_in_tx(
       Err(e) => return Err(e)
     }
     if !has_mem {
-      let _ = db.run("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      let _ = db.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)], tm.local_id)?
     }
   }
   Ok(())

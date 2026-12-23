@@ -1,3 +1,4 @@
+import "host_native"
 import "base_codec"
 import "crypto"
 import "host_connects"
@@ -34,8 +35,8 @@ fn relative_under_dir(target : String, root : String) -> Option[String] {
 }
 
 fn home_ws_from_disk(data : String) -> String {
-  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-    Ok(b) => match base_codec::json_parse(b.to_string()) {
+  match host_native::cloud_snapshot(data) {
+    Ok(b) => match base_codec::json_parse(b.raw) {
       Ok(j) => field(j, "workspace").trim()
       Err(_) => ""
     }
@@ -65,7 +66,7 @@ fn comma_said_db_path(data : String, eff_ws : String, home_ws : String) -> Strin
 
 fn comma_said_lookup_path(db_path : String, key : String) -> Result[Option[Int64], String] {
   if station_sys::stat_raw(db_path).is_none() { return Ok(None) }
-  let sdb = match sql_db::Db::attach(db_path, wait_ms=2000) {
+  let sdb = match sql_db::Db::attach_isolated(db_path, wait_ms=2000) {
     Ok(d) => d
     Err(e) => return Err("failed to open comma stats db: " + e.message)
   }
@@ -96,11 +97,17 @@ fn comma_said_remember(data : String, eff_ws : String, home_ws : String, key : S
   if eff_ws != "" && eff_ws != home_ws {
     comma_indexes_dir(data)
   }
-  let sdb = match sql_db::Db::create(db_path, wait_ms=2000) {
+  let opened = match sql_db::Db::attach_isolated(db_path, wait_ms=2000) {
+    Err(e) if !sql_db::is_busy(e) && e.code == 14 => sql_db::Db::create_isolated(db_path, wait_ms=2000)
+    other => other
+  }
+  let sdb = match opened {
     Ok(d) => d
     Err(_) => return
   }
-  let _ = sdb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)")
+  if !sdb.has_schema("table", "said").unwrap_or(false) {
+    let _ = sdb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)")
+  }
   let _ = sdb.run(
     "INSERT OR IGNORE INTO said(key, n, at) VALUES(?1, ?2, ?3)",
     [base_codec::json_str(key), sql_db::int64_to_json(n), sql_db::int64_to_json(now_ms)],
@@ -393,12 +400,18 @@ fn comma_read_file_local_async(
   if mrows.length() == 0 { on_done(Err("no such chat of the workspace")); return }
   let session_dirs : Array[(String, String)] = []
   for r in mrows {
-    if text_column(r, "skey") == "" { on_done(Err("no such chat of the workspace")); return }
+    let skey = text_column(r, "skey")
+    if skey == "" { on_done(Err("no such chat of the workspace")); return }
     let sws = text_column(r, "ws")
     let mws = if sws != "" { sws } else { home_ws }
     if mws != eff_ws { on_done(Err("no such chat of the workspace")); return }
     let wd = text_column(r, "workspace").trim()
-    if wd != "" { session_dirs.push((wd, wd + "/uploads")) }
+    if wd != "" {
+      for pair in session_upload_search_dirs(data, skey, wd) {
+        let (named, _) = pair
+        session_dirs.push((wd, named))
+      }
+    }
   }
   let att_row = match db.first(
     "SELECT attachments FROM entries WHERE thread=?1 AND ((n=?2 AND kind='message') OR (target=?2 AND kind='edit')) ORDER BY n DESC LIMIT 1",
@@ -598,6 +611,7 @@ fn comma_download_inbound_files(
   session : String,
   to_thread : String,
   file_ids : Array[String],
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> Result[Array[String], String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -625,7 +639,10 @@ fn comma_download_inbound_files(
     Err(e) => { db.close(); return Err(e.message) }
   }
   db.close()
-  let upload_dir = ws_dir + "/uploads"
+  let upload_dir = match uploads_of_session(data, session, ws_dir) {
+    Some(u) => u
+    None => return Err("cannot create uploads directory")
+  }
   if !station_sys::mkdir_p(upload_dir) { return Err("cannot create uploads directory") }
   let out_paths : Array[String] = []
   for fid in file_ids {
@@ -667,11 +684,8 @@ fn comma_download_inbound_files(
     let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
     let cmd = host_connects::CommaOutboundCmd::DownloadFile(eff_ws, task, sess, seq, msg_id_opt, index, fsize, dest, reply_ch)
     bridge.send_outbound(connect_id, move cmd)?
-    match reply_ch.recv() {
-      Some(Ok(_)) => out_paths.push(dest)
-      Some(Err(e)) => return Err(e)
-      None => return Err("comma worker stopped while downloading file")
-    }
+    let _ = comma_recv_reply(reply_ch, stop, 305000L, "comma worker stopped while downloading file", "comma download timed out")?
+    out_paths.push(dest)
   }
   Ok(out_paths)
 }

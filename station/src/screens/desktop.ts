@@ -35,7 +35,7 @@ import { ScreenRefused } from "./hub.ts";
 import { MacInput } from "./mac-input.ts";
 import { helperUi } from "./ui.ts";
 export type { HelperStatus } from "../helper/grants.ts";
-import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, windowsOf } from "./source.ts";
+import { type AudioCodec, type AudioFrame, type Clip, type ClipType, PRIVACY_CODE, privacyOf, type Codec, type Frame, type FrameConfig, type Region, type ScreenAccess, type ScreenCursor, type ScreenGamepad, type ScreenInput, type ScreenMic, type ScreenResolution, type ScreenCurtain, type ScreenVideo, type ScreenSource, type ScreenView, type ScreenWindows, type ViewOptions, CURSOR_IMAGES_MOST, CURSOR_SHAPE, MIC_PCM_MAX, OPUS_MAX, clipFits, codecFor, cursorImageShape, regionOf, resolutionOf, displayFields, windowsOf } from "./source.ts";
 
 export type DesktopOptions = {
   /// Whether this machine's display can be seen at all (platform.desktopScreen: the helper).
@@ -530,6 +530,7 @@ export class HelperView implements ScreenView {
   /// The desktop's windows and the one shown alone as the helper last said them (its info, then message 4), and who
   /// hears them; none from a helper from before windows.
   #windows: ScreenWindows | null = null;
+  #preview?: { request: number; left: number; receive: (packet: Buffer) => void };
   #heardWindows: ((windows: ScreenWindows) => void) | null = null;
 
   /// What it was asked for, then what it encodes (its `info`).
@@ -552,6 +553,7 @@ export class HelperView implements ScreenView {
     this.#input = input;
     this.#gone = gone;
     this.ready = new Promise((resolve, reject) => (this.#settle = { resolve, reject }));
+    this.ready.catch(() => {});
     socket.on("data", (chunk: Buffer) => this.#heard(chunk));
     socket.on("error", () => {
       this.#cut = true;
@@ -620,8 +622,11 @@ export class HelperView implements ScreenView {
           this.#fail("invalid helper info frame");
           return;
         }
-        if (typeof info.error === "string") this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
-        else if (typeof info.width !== "number" || typeof info.height !== "number") {
+        if (typeof info.error === "string") {
+          this.#cut = true;
+          this.#settle.reject(Object.assign(new Error(info.error), { code: info.code }));
+          this.close();
+        } else if (typeof info.width !== "number" || typeof info.height !== "number") {
           this.#fail("invalid helper info dimensions");
           return;
         } else {
@@ -631,7 +636,7 @@ export class HelperView implements ScreenView {
           log.info("screens", "a view opened", { capture: this.#capture, width: info.width, height: info.height, encoder: info.encoder });
           if (typeof info.encoder === "string") this.#encoder = info.encoder.slice(0, 200);
           this.#regions = info.regions === true;
-          if (Array.isArray(info.windows)) this.#windows = { windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
+          if (Array.isArray(info.windows)) this.#windows = { ...displayFields(info), windows: windowsOf(info.windows), window: typeof info.window === "number" ? info.window : null };
           this.#audio = this.#audio && info.audio === true;
           this.#settle.resolve({ width: info.width, height: info.height });
         }
@@ -720,9 +725,11 @@ export class HelperView implements ScreenView {
           return;
         }
         // The windows changed, or the one shown alone (asked, or it closed): told; anything else is the helper's log.
-        if (said !== null && typeof said === "object" && (Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
+        if (said !== null && typeof said === "object" && (Array.isArray(said.displays) || typeof said.displayId === "number" || Array.isArray(said.windows) || said.window === null || typeof said.window === "number")) {
           const was = this.#windows ?? { windows: [], window: null };
           this.#windows = {
+            ...was,
+            ...displayFields(said),
             windows: Array.isArray(said.windows) ? windowsOf(said.windows) : was.windows,
             window: said.window === null || typeof said.window === "number" ? said.window : was.window,
           };
@@ -743,6 +750,13 @@ export class HelperView implements ScreenView {
         const shape = typeof said.shape === "string" && CURSOR_SHAPE.test(said.shape) && (!said.shape.startsWith("custom:") || this.#cursorImages.has(said.shape)) ? said.shape : "default";
         this.#lastCursor = { x: said.x, y: said.y, shape };
         this.#cursor?.(this.#lastCursor);
+        return;
+      }
+      case 13: {
+        const batch = this.#preview;
+        if (!batch || !batch.left || payload.length < 13 || payload.length > 9 + 24 * 1024 || payload.readUInt32BE() !== batch.request) return;
+        batch.left--;
+        batch.receive(payload);
         return;
       }
       case 11: {
@@ -899,6 +913,18 @@ export class HelperView implements ScreenView {
     };
   }
 
+  display(id: number) {
+    if (!this.#windows?.displays?.some((d) => d.id === id)) return;
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ displayId: id })));
+  }
+
+  previews(request: number, receive: (packet: Buffer) => void) {
+    // Older helpers interpret any channel 10 message without a window id as a return to the whole screen.
+    if (this.#windows?.displays === undefined) return;
+    this.#preview = request === 0 ? undefined : { request, left: 36, receive };
+    this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ previews: request })));
+  }
+
   window(id: number | null) {
     if (id !== null && !(this.#windows?.windows ?? []).some((w) => w.id === id)) return;
     this.#send(TO_HELPER.window, Buffer.from(JSON.stringify({ window: id })));
@@ -930,6 +956,7 @@ export class HelperView implements ScreenView {
     for (const resolve of this.#waiting.splice(0)) resolve(null);
     this.#audioWait?.(null);
     this.#audioWait = null;
+    this.#settle.reject(new Error("the screen's helper view was closed"));
     this.#gone();
   }
 }

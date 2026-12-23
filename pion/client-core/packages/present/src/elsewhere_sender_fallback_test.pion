@@ -1,0 +1,69 @@
+// Regression tests for `sent_elsewhere` and `slack_name_of` falling back to session/thread people names
+// when a transcript's `<message from="…">` carries only a bare platform user id.
+
+import "base_codec"
+import "views"
+
+fn esf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn esf_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("bad json " + s)
+  }
+}
+
+fn esf_said(i : Int, at : Double, user : Option[String], who : Option[String], text : String) -> Said {
+  Said::{ i, k: 0, out: false, call: None, user, who, at, to: "C0OPS/1.1", text, failed: false, refused: false, agent_identity: None, bot: false }
+}
+
+test "sent_elsewhere: resolves missing transcript nickname from session/thread people while preserving explicit who and bot mentions" {
+  let session = esf_json(
+    "{\"key\":\"a\",\"participants\":[{\"id\":\"slack:bot@hub:U3\",\"name\":\"Carol\",\"picture\":\"https://p.example/u3.png\"}]}",
+  )
+  let threads = [
+    esf_json(
+      "{\"channel\":\"C0OPS\",\"threadTs\":\"1.1\",\"surface\":\"slack:T1\",\"channelName\":\"ops\"," +
+      "\"creator\":{\"id\":\"slack:bot@hub:U2\",\"name\":\"Bob\",\"picture\":\"https://p.example/u2.png\"}," +
+      "\"people\":[" +
+      "{\"id\":\"slack:bot@hub:U1\",\"name\":\"Alice\",\"picture\":\"https://p.example/u1.png\"}," +
+      "{\"id\":\"slack:bot@hub:U2\",\"name\":\"U2\"}," +
+      "{\"id\":\"slack:bot@hub:U4\",\"name\":\"U4\"}" +
+      "]}",
+    ),
+  ]
+  let said = [
+    esf_said(1, 100.0, Some("U1"), None, "from thread people"),
+    esf_said(2, 200.0, Some("U2"), None, "raw id in people skipped in favor of creator name"),
+    esf_said(3, 300.0, Some("U3"), None, "from session participants"),
+    esf_said(4, 400.0, Some("U1"), Some("Alice Override"), "explicit transcript who wins"),
+    esf_said(5, 500.0, Some("U4"), None, "unresolved name stays raw id"),
+    esf_said(6, 600.0, Some("<@U0BOT1>"), None, "bot mention resolves via bots"),
+  ]
+  let cx = ElsewhereContext::{
+    own: None,
+    messages: [],
+    more: false,
+    newer: false,
+    overview: esf_json("{\"connects\":[{\"id\":\"c\",\"kind\":\"slack\",\"botImage\":\"https://p.example/bot.png\",\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT1\"}}]}"),
+    sessions: fn() -> Array[base_codec::Json] { [] },
+    bots: [("U0BOT1", "stillbot")],
+    members: views::Members::none(),
+    lang: "en",
+  }
+  let all = sent_elsewhere([ElsewhereAgent::{ key: "a", session, threads, said }], cx)
+  esf_must(all.length() == 6, "6 elsewhere messages: " + all.length().to_string())
+  esf_must(hw_s(hw_at(all[0], "by"), "name") == "Alice" && hw_s(hw_at(all[0], "by"), "picture") == "https://p.example/u1.png", "U1 name+picture: " + base_codec::json_stringify(all[0]))
+  esf_must(hw_s(hw_at(all[1], "by"), "name") == "Bob" && hw_s(hw_at(all[1], "by"), "picture") == "https://p.example/u2.png", "U2 skips raw id and uses creator Bob: " + base_codec::json_stringify(all[1]))
+  esf_must(hw_s(hw_at(all[2], "by"), "name") == "Carol" && hw_s(hw_at(all[2], "by"), "picture") == "https://p.example/u3.png", "U3 from participants: " + base_codec::json_stringify(all[2]))
+  esf_must(hw_s(hw_at(all[3], "by"), "name") == "Alice Override", "explicit who wins: " + base_codec::json_stringify(all[3]))
+  esf_must(hw_s(hw_at(all[4], "by"), "name") == "U4", "unresolved U4 falls back to id: " + base_codec::json_stringify(all[4]))
+  esf_must(hw_s(hw_at(all[5], "by"), "name") == "stillbot", "bot mention resolves: " + base_codec::json_stringify(all[5]))
+
+  let name_of = slack_name_of(session, threads)
+  esf_must(name_of("U1") == Some("Alice") && name_of("U2") == Some("Bob") && name_of("U3") == Some("Carol") && name_of("U4") is None, "slack_name_of helper matches")
+}

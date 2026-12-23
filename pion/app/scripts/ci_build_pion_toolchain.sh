@@ -1,12 +1,13 @@
 #!/bin/sh
 # Fast CI builder for a pinned `AFK-surf/pion` release toolchain.
-# Parallelizes QBE + libpionrt.a + libpionrt_cli.a compilation (and seed gzip
+# Prefer the pinned CI release unless PION_BUILD_FROM_SOURCE=1. The fallback
+# parallelizes QBE + libpionrt.a + libpionrt_cli.a compilation (and seed gzip
 # decompression) and builds seed -> stage 1 -> stage 2 (`pionc --release`)
 # without repeating the Stage-2b fixed-point self-rebuild that AFK-surf/pion's
 # own CI already verifies on every commit. Installs the exact relocatable
 # layout expected by `pionc`.
 #
-# Invariant for `--use-seed`: caller must only pass `--use-seed` when
+# Prebuilt installs ignore `--use-seed`. For the source fallback, pass it only when
 # `pion/app/TOOLCHAIN == pion/app/TOOLCHAIN_SEED`, i.e., the pinned
 # `AFK-surf/pion` commit is itself a seed-refresh commit whose checked-in
 # `bootstrap/pionc-seed.ssa.gz` is the verified Stage-2 == Stage-3 fixed point
@@ -21,7 +22,7 @@ if [ $# -lt 2 ]; then
   exit 64
 fi
 
-PION_SRC="$(CDPATH= cd -- "$1" && pwd)"
+PION_SRC="$(CDPATH="" cd -- "$1" && pwd)"
 PREFIX="$2"
 shift 2
 USE_SEED=0
@@ -36,11 +37,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# Every job that saves a `pion-ui-toolchain-*` cache builds it here, and one key must always hold the same bytes: the
-# pionc a run restores is what every one of its CAS keys is made from (2026-12-10: a gold-linked and a bfd-linked pionc
-# under one key left every package of the next run cold). So the compiler and linker are chosen here alone, whatever
-# `CC` the job set for its own builds: on Linux x64 the fast linker most of pion-ui.yml's jobs built it with (lld, else
-# gold, else cc's own), elsewhere the platform's compiler as its builders always used.
+# The pinned release gives all runners on a platform identical compiler bytes.
+# A source build can differ, so switching images costs one cold executable CAS
+# even on a toolchain cache hit. Keep fallback builds consistent by picking
+# the compiler and linker here, independently of the job's CC.
 unset CC
 # (this script's own directory for the linker's wrapper, never one a caller's environment named: only what it made is
 # removed)
@@ -78,7 +78,7 @@ case "$UNAME_S:$UNAME_M" in
     AR_FLAGS="rcs"
     QBE_TARGET="arm64_apple"
     ;;
-  Linux:x86_64)
+  Linux:x86_64|Linux:amd64)
     _pion_tc_cc_dir="$(mktemp -d)"
     CC="$(linux_cc)"
     RT_FLAGS="-O2 -fPIC -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident"
@@ -115,7 +115,7 @@ esac
 
 # (the stages below link through pionc, which reads `CC` from the environment)
 export CC
-echo "toolchain compiler: $CC $(cat "${_pion_tc_cc_dir:-/nonexistent}/cc" 2>/dev/null | tail -n 1)"
+echo "toolchain compiler: $CC $(tail -n 1 "${_pion_tc_cc_dir:-/nonexistent}/cc" 2>/dev/null || true)"
 trap 'rm -rf ${_pion_tc_cc_dir:+"$_pion_tc_cc_dir"}' EXIT
 
 for _rt_flag in $RT_PROBE_FLAGS; do
@@ -124,7 +124,114 @@ for _rt_flag in $RT_PROBE_FLAGS; do
   fi
 done
 
-if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
+prebuilt_get() {
+  curl -fsSL --connect-timeout 10 --max-time 30 -o "$pb_dir/$1" "$pb_base/$1" && return 0
+  [ -n "${PION_TOKEN:-}" ] || return 1
+  printf 'header = "Authorization: Bearer %s"\n' "$PION_TOKEN" |
+    curl -fsSL --connect-timeout 10 --max-time 30 -K - -o "$pb_dir/$1" "$pb_base/$1"
+}
+
+# Keep staging and its exit trap separate from the source build. A missing or
+# incomplete release must never leave an executable cache hit behind.
+try_prebuilt() (
+  PINNED_SHA="$(git -C "$PION_SRC" rev-parse HEAD 2>/dev/null || true)"
+  [ "${#PINNED_SHA}" -eq 40 ] || return 1
+  case "$PINNED_SHA" in *[!0-9a-f]*) return 1 ;; esac
+  pb_ext=tar.gz
+  case "$UNAME_S:$UNAME_M" in
+    Darwin:arm64) pb_plat=darwin-arm64 ;;
+    Linux:x86_64|Linux:amd64) pb_plat=linux-x86_64 ;;
+    Linux:aarch64|Linux:arm64) pb_plat=linux-arm64 ;;
+    MINGW*:x86_64|MSYS*:x86_64) pb_plat=windows-x86_64; pb_ext=zip ;;
+    *) return 1 ;;
+  esac
+  pb_repo="${PION_PREBUILT_REPO:-AFK-surf/pion}"
+  case "$pb_repo" in
+    /*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 1 ;;
+    */*) ;;
+    *) return 1 ;;
+  esac
+  pb_tag="ci-toolchains-$(printf '%s' "$PINNED_SHA" | cut -c1)"
+  pb_asset="pion-$PINNED_SHA-$pb_plat.$pb_ext"
+  pb_base="https://github.com/$pb_repo/releases/download/$pb_tag"
+  pb_dir="$(mktemp -d)" || return 1
+  trap 'rm -rf "$pb_dir"' EXIT
+  # Overlap the two GitHub redirects. Reap both downloads before cleanup.
+  prebuilt_get "$pb_asset" &
+  pb_pid=$!
+  pb_checksum_ok=1
+  prebuilt_get "$pb_asset.sha256" || pb_checksum_ok=0
+  wait "$pb_pid" || return 1
+  [ "$pb_checksum_ok" = 1 ] || return 1
+  pb_want="$(awk -v asset="$pb_asset" '
+    { sub(/^\*/, "", $2); sub(/\r$/, "", $2) }
+    $2 == asset && length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ { print tolower($1); exit }
+  ' "$pb_dir/$pb_asset.sha256")" || return 1
+  [ -n "$pb_want" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    pb_sum="$(sha256sum < "$pb_dir/$pb_asset")" || return 1
+  else
+    pb_sum="$(shasum -a 256 < "$pb_dir/$pb_asset")" || return 1
+  fi
+  [ "${pb_sum%% *}" = "$pb_want" ] || return 1
+
+  if [ "$pb_ext" = zip ]; then
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$pb_dir/$pb_asset" -d "$pb_dir/unpacked" || return 1
+    else
+      pb_python="$(command -v python3 || command -v python)" || return 1
+      "$pb_python" -m zipfile -e "$pb_dir/$pb_asset" "$pb_dir/unpacked" || return 1
+    fi
+    pb_root=""
+    for pb_entry in "$pb_dir/unpacked"/* "$pb_dir/unpacked"/.[!.]* "$pb_dir/unpacked"/..?*; do
+      [ -e "$pb_entry" ] || continue
+      [ -z "$pb_root" ] && [ -d "$pb_entry" ] && [ ! -L "$pb_entry" ] || return 1
+      pb_root="$pb_entry"
+    done
+    [ -n "$pb_root" ] || return 1
+  else
+    pb_stage="$pb_dir/stage"
+    mkdir "$pb_stage" || return 1
+    tar -xzf "$pb_dir/$pb_asset" -C "$pb_stage" --strip-components=1 || return 1
+    pb_root="$pb_stage"
+  fi
+
+  set -- "bin/qbe$EXE" lib/libpionrt.a share/pion/pion_wasm_rt.mjs share/pion/pion_wasm_rt_web.mjs \
+    share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h share/pion/runtime/pion_prof.c share/pion/runtime/pion_prof.h
+  if [ -f "$PION_SRC/runtime/pion_math.c" ] || [ -f "$pb_root/share/pion/runtime/pion_math.c" ]; then
+    set -- "$@" share/pion/runtime/pion_math.c
+  fi
+  set -- "$@" "bin/pionc$EXE"
+  for pb_file do
+    [ -f "$pb_root/$pb_file" ] && [ ! -L "$pb_root/$pb_file" ] || return 1
+  done
+  chmod +x "$pb_root/bin/pionc$EXE" "$pb_root/bin/qbe$EXE" || return 1
+  "$pb_root/bin/pionc$EXE" --version >/dev/null 2>&1 || return 1
+  mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime" || return 1
+  if [ -d "$pb_root/share/pion/std/proc" ]; then
+    rm -rf "$PREFIX/share/pion/std.tmp.$$" || return 1
+    cp -Rp "$pb_root/share/pion/std" "$PREFIX/share/pion/std.tmp.$$" || return 1
+    rm -rf "$PREFIX/share/pion/std" || return 1
+    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std" || return 1
+  fi
+  if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
+    for pb_file do
+      cp -p "$pb_root/$pb_file" "$PREFIX/$pb_file" || return 1
+    done
+    echo "Installed prebuilt $pb_asset from $pb_tag"
+  else
+    echo "Installed prebuilt share/pion/std from $pb_asset ($pb_tag)"
+  fi
+  "$PREFIX/bin/pionc$EXE" doctor --json || true
+)
+
+if [ ! -x "$PREFIX/bin/pionc$EXE" ] || [ ! -d "$PREFIX/share/pion/std/proc" ]; then
+  if [ "${PION_BUILD_FROM_SOURCE:-0}" != 1 ]; then
+    if try_prebuilt; then
+      exit 0
+    fi
+    echo "No usable prebuilt Pion toolchain for $UNAME_S/$UNAME_M, bootstrapping from source" >&2
+  fi
   OUT_DIR="$PION_SRC/out"
   RT_DIR="$PION_SRC/runtime"
   mkdir -p "$OUT_DIR"
@@ -148,7 +255,7 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   else
     (
       # shellcheck disable=SC2086
-      "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+      "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -DPION_RT_WITH_MATH -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
       if [ -n "$STRIP_CMD" ]; then
         $STRIP_CMD "$OUT_DIR/pion_rt.o"
       fi
@@ -239,9 +346,16 @@ if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   cp "$RT_DIR/pion_wasm_rt.mjs" "$PREFIX/share/pion/pion_wasm_rt.mjs"
   cp "$RT_DIR/pion_wasm_rt_web.mjs" "$PREFIX/share/pion/pion_wasm_rt_web.mjs"
   cp "$RT_DIR/pion_rt.c" "$PREFIX/share/pion/runtime/pion_rt.c"
+  [ ! -f "$RT_DIR/pion_math.c" ] || cp "$RT_DIR/pion_math.c" "$PREFIX/share/pion/runtime/pion_math.c"
   cp "$RT_DIR/pion_rt.h" "$PREFIX/share/pion/runtime/pion_rt.h"
   cp "$RT_DIR/pion_prof.c" "$PREFIX/share/pion/runtime/pion_prof.c"
   cp "$RT_DIR/pion_prof.h" "$PREFIX/share/pion/runtime/pion_prof.h"
+  if [ -d "$PION_SRC/std/proc" ]; then
+    rm -rf "$PREFIX/share/pion/std.tmp.$$"
+    cp -Rp "$PION_SRC/std" "$PREFIX/share/pion/std.tmp.$$"
+    rm -rf "$PREFIX/share/pion/std"
+    mv "$PREFIX/share/pion/std.tmp.$$" "$PREFIX/share/pion/std"
+  fi
   # (what this build keys its CAS on, `cache_fp`, said in the log of the run that built it; never fatal)
   "$PREFIX/bin/pionc$EXE" doctor --json || true
 fi

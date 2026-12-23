@@ -678,7 +678,8 @@ fn switch_screen_to(s : ScreenSess, u : ScreenUi, next : String, title : String,
       screen_left(s.src, prev.station, prev.screen)
     }
     _ =>
-    if !u.in_tab && sfbase::app.nav.top() is sfbase::Page::Screen(_) {
+    if !u.in_tab && sfbase::app.nav.top() is sfbase::Page::Screen(prev) {
+      sfbase::remote_space_page_replace(.Screen(prev), .Screen(next_at))
       sfbase::open_in_place(.Screen(next_at))
     } else {
       sfbase::open_page(.Screen(next_at))

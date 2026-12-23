@@ -1,0 +1,156 @@
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_native"
+import "sql_db"
+import "station_sys"
+import "host_shim"
+
+// What the usage counter reads while a station sits idle between turns: a turn a stopped session left open brings in
+// nothing (store/usage.ts `ACTIVE_SESSIONS`), and a pass over many profile homes asks the filesystem about each home
+// once, finding what a pass over one session finds.
+
+fn ucs_session(db : sql_db::Db, ws : String, key : String, runtime : String, started : Int64, ended : Option[Int64], running : Bool) -> Unit {
+  w6_uc_add_session(db, key, ws, started - 1000L, runtime, runtime)
+  w6_uc_ran_in(db, key, key + "-r", runtime, runtime, started - 500L)
+  mb2_run(db, "UPDATE sessions SET cwd = workspace, running = ?1 WHERE key = ?2", [sql_db::int64_to_json(if running { 1L } else { 0L }), base_codec::json_str(key)])
+  w6_uc_start_turn(db, "t-" + key, key, started, runtime, "a@x")
+  match ended {
+    Some(at) => w6_uc_end_turn(db, "t-" + key, at)
+    None => ()
+  }
+}
+
+test "usage-counter: a turn left open by a session no longer running is not read, one running or begun since is" (w : World) {
+  host_shim::set_world(w)
+  let data = w6_uc_dir("steady-open")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let t0 = 1791273600000L
+  let db = w6_uc_open(data, t0)
+  let ws = data + "/w"
+  let agy = data + "/transcripts/agy"
+  debug_assert(station_sys::mkdir_p(agy), "mkdir agy")
+  let made = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // Left open by a crash or an older station, their sessions stopped (or archived) long ago; their transcripts grew
+    // since, as one a person goes on with outside the station would.
+    for i in 0..<200 {
+      let key = "zombie-" + i.to_string()
+      ucs_session(tx, ws, key, "agy", t0 - 86400000L - i.to_int64(), None, false)
+      w6_uc_write(agy + "/" + key + "-r.jsonl", w11p_agy_body(t0 + 1000L + i.to_int64(), key + "-run"))
+    }
+    // Running for days, still running.
+    ucs_session(tx, ws, "long-1", "agy", t0 - 3L * 86400000L, None, true)
+    ucs_session(tx, ws, "long-2", "agy", t0 - 1L, None, true)
+    // Begun since, not marked running yet.
+    ucs_session(tx, ws, "fresh", "agy", t0, None, false)
+    // Ended since.
+    ucs_session(tx, ws, "ended", "agy", t0 - 86400000L, Some(t0 + 5L), false)
+    Ok(())
+  })
+  debug_assert(made.is_ok(), "fixture written")
+  for key in ["long-1", "long-2", "fresh", "ended"] {
+    w6_uc_write(agy + "/" + key + "-r.jsonl", w11p_agy_body(t0 + 2000L, key + "-run"))
+  }
+
+  let ans = w11p_read(builders_usage::Counter::new(builders_core::ShellClient::new(), db, "/"), data, t0 + 10000L)
+  debug_assert(
+    w11p_answer(ans) == "added=4 from=" + (t0 + 5000L).to_string() + " sessions=ended,fresh,long-1,long-2",
+    "the 4 sessions at work counted: " + w11p_answer(ans),
+  )
+  debug_assert(mb2_i64(db, "SELECT COUNT(*) AS n FROM usage_files WHERE session LIKE 'zombie-%'") == 0L, "no stopped session's transcript looked at")
+  debug_assert(mb2_i64(db, "SELECT COUNT(*) AS n FROM usage WHERE session LIKE 'zombie-%'") == 0L, "no stopped session's call counted")
+
+  // Its plan: by the index on when turns ended and the sessions' key, never a scan.
+  let plan = match db.all("EXPLAIN QUERY PLAN " + builders_usage::ACTIVE_SESSIONS_SQL, [sql_db::int64_to_json(t0)]) {
+    Ok(rs) => rs
+    Err(e) => panic(e.message)
+  }
+  for p in plan {
+    let detail = match sql_db::row_val(p, "detail") {
+      base_codec::Json::Str(s) => s
+      _ => ""
+    }
+    debug_assert(!detail.starts_with("SCAN"), "seeks alone: " + detail)
+  }
+
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(data)
+}
+
+test "usage-counter: a pass over 60 profile homes asks each home once, and finds what a pass over one session finds" (w : World) {
+  host_shim::set_world(w)
+  let data = w6_uc_dir("steady-homes")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let t0 = 1791273600000L
+  let db = w6_uc_open(data, t0)
+  let ws = data + "/w"
+  // 10 homes holding each runtime's directory (empty), 50 holding none.
+  let homes : Array[String] = []
+  for i in 0..<60 {
+    let home = data + "/homes/h" + i.to_string()
+    homes.push(home)
+    if i < 10 {
+      for dir in ["agy/sessions", "sessions", "projects"] {
+        debug_assert(station_sys::mkdir_p(home + "/" + dir), "mkdir " + dir)
+      }
+    }
+  }
+  let agy = data + "/transcripts/agy"
+  let proj = data + "/transcripts/claude/" + builders_usage::claude_project(ws)
+  let cx_dir = data + "/transcripts/codex/2026/10/06"
+  for dir in [agy, proj, cx_dir] {
+    debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  }
+  let made = db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<8 {
+      let key = "ag-" + i.to_string()
+      ucs_session(tx, ws, key, "agy", t0 + 10L, Some(t0 + 100L), false)
+      w6_uc_write(agy + "/" + key + "-r.jsonl", w11p_agy_body(t0 + 20L + i.to_int64(), key + "-run"))
+    }
+    for i in 0..<4 {
+      let key = "cl-" + i.to_string()
+      ucs_session(tx, ws, key, "claude", t0 + 10L, Some(t0 + 100L), false)
+      w6_uc_write(proj + "/" + key + "-r.jsonl", w11p_claude_body(key, t0 + 20L + i.to_int64()))
+    }
+    for i in 0..<4 {
+      let key = "cx-" + i.to_string()
+      ucs_session(tx, ws, key, "codex", t0 + 10L, Some(t0 + 100L), false)
+      let at = w6_uc_iso(t0 + 50L)
+      w6_uc_write(
+        cx_dir + "/rollout-2026-10-06T08-00-00-" + key + "-r.jsonl",
+        "{\"timestamp\":\"" + at + "\",\"type\":\"session_meta\",\"payload\":{\"id\":\"" + key + "-r\",\"cwd\":\"" + ws + "\"}}\n" +
+        "{\"timestamp\":\"" + at + "\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6\"}}\n" +
+        "{\"timestamp\":\"" + at + "\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":100},\"last_token_usage\":{\"input_tokens\":80,\"cached_input_tokens\":30,\"output_tokens\":20},\"model_context_window\":272000}}}\n",
+      )
+    }
+    Ok(())
+  })
+  debug_assert(made.is_ok(), "fixture written")
+
+  let counter = builders_usage::Counter::new(builders_core::ShellClient::new(), db, "/")
+  let first = w11p_read(counter, data, t0 + 1000L, homes=homes)
+  debug_assert(ad_num(first, "added") == 8L + 4L * 2L + 4L, "every call counted once: " + w11p_answer(first))
+
+  // Nothing new: a whole pass again asks each of the 61 places about once, not once a transcript.
+  let idle = w11p_read(counter, data, t0 + 2000L, homes=homes)
+  debug_assert(ad_num(idle, "added") == 0L, "nothing added again")
+  let idle_asked = counter.last_finder_asked()
+  debug_assert(idle_asked <= 61 + 16 * 4, "an idle pass over 16 sessions and 60 homes asked " + idle_asked.to_string())
+
+  // One Antigravity transcript grows: a pass over its session alone and a whole pass come to the same.
+  let twin = w11p_snapshot(db, data + "/twin.db")
+  w6_uc_write(agy + "/ag-3-r.jsonl", w11p_agy_body(t0 + 23L, "ag-3-run") + w11p_agy_body(t0 + 1500L, "ag-3-more"))
+  let one = w11p_read(counter, data, t0 + 3000L, homes=homes, only=Some(["ag-3"]))
+  let one_asked = counter.last_finder_asked()
+  let whole = w11p_read(builders_usage::Counter::new(builders_core::ShellClient::new(), twin, "/"), data, t0 + 3000L, homes=homes)
+  debug_assert(w11p_answer(one) == w11p_answer(whole), "same answer: " + w11p_answer(one) + " vs " + w11p_answer(whole))
+  debug_assert(ad_num(one, "added") == 1L, "the new call counted: " + w11p_answer(one))
+  debug_assert(w11p_state(db, data) == w11p_state(twin, data), "same positions and calls either way")
+  debug_assert(one_asked <= 61 + 4, "a pass over one session asked " + one_asked.to_string())
+
+  twin.close()
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(data)
+}

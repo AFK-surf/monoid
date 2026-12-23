@@ -1,0 +1,165 @@
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+test "cancel_runtime validates id, is idempotent when idle, cancels active token, and isolates generation" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-updates-cancel-" + station_sys::random_hex(6).unwrap_or("test")
+  debug_assert(station_sys::mkdir_p(root + "/app"), "mkdir app")
+  let door = host_upkeep::UpdatesDoor::new()
+  let logins = host_upkeep::MachineLogins::new()
+  let stop = host_runtime::CancelToken::new()
+  let u = Updates::new(w, root, root + "/app", door, stop, logins)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+
+  // 1. station -> 400 cannotCancelStation; unknown -> 400 noSuchItem; idle -> idempotent Ok.
+  match u.cancel_runtime(w, "station", words) {
+    Err((400, msg, _)) => debug_assert(msg == words.tr("station.updates.cannotCancelStation", []), "station refused: " + msg)
+    _ => panic("expected 400 cannotCancelStation")
+  }
+  match u.cancel_runtime(w, "nope", words) {
+    Err((400, msg, _)) => debug_assert(msg == words.tr("station.updates.noSuchItem", [("id", "nope")]), "unknown refused: " + msg)
+    _ => panic("expected 400 noSuchItem")
+  }
+  debug_assert(u.cancel_runtime(w, "claude", words) is Ok(()), "idle cancel is idempotent Ok")
+
+  // 2. Active task cancelled -> child token cancelled (parent untouched), item cleared with no failed error.
+  let (gen1, tok1, _, _) = u.begin_runtime_task("claude")
+  u.set(w, "claude", fn(i : Item) -> Unit {
+    i.updating = Some(100L)
+    i.progress = Some(said("station.updates.downloading", []))
+    i.percent = Some(42)
+    i.failed = None
+    i.done = None
+  })
+  debug_assert(u.cancel_runtime(w, "claude", words) is Ok(()), "active cancel Ok")
+  debug_assert(host_runtime::cancelled(tok1) && !host_runtime::cancelled(stop), "only child token cancelled")
+  let after = u.items.get("claude").unwrap_or(empty_item())
+  debug_assert(after.updating is None && after.progress is None && after.percent is None && after.failed is None && after.done is None, "state cleared")
+
+  // 3. Stale cancelled RuntimeEnded refreshes cleanly without writing failed/notOnPath,
+  // bumps runtime_gen so stale apply_runtime_read cannot overwrite it, and preserves installed=true on cancel of removal.
+  let seen = Seen::{
+    installed: true,
+    version: Some("1.2.3"),
+    latest: Some("2.0.0"),
+    at: Some("/usr/local/bin/claude"),
+    how: None,
+    uninstall: None,
+    unremovable: None,
+    repairable: false,
+    unusable: false,
+    note: None,
+  }
+  let stale_read = Item::{ ..empty_item(), installed: false, latest: Some("1.0.0") }
+  scope(w, fn(s : Scope) -> Unit {
+    u.runtime_ended(w, s, "claude", gen1, Some(said("station.updates.timedOut", [])), Some(seen), true, true)
+  })
+  let ended = u.items.get("claude").unwrap_or(empty_item())
+  debug_assert(ended.updating is None && ended.failed is None && ended.installed && ended.latest == Some("2.0.0"), "cancelled removal refreshed installed=true without error")
+  debug_assert(door.next_runtime_changed() == Some(("claude", true, false)), "cancelled removal reports actual installed=true")
+  u.apply_runtime_read("claude", gen1 + 1, stale_read)
+  debug_assert(u.items.get("claude").unwrap_or(empty_item()).latest == Some("2.0.0"), "stale check read cannot overwrite cancelled completion")
+
+  // 3b. Normal completion also bumps runtime_gen so concurrent check() cannot overwrite it.
+  let (gen_ok, _, _, _) = u.begin_runtime_task("claude")
+  u.set(w, "claude", fn(i : Item) -> Unit { i.updating = Some(150L) })
+  let ok_seen = Seen::{ ..seen, installed: true, latest: Some("2.1.0") }
+  scope(w, fn(s : Scope) -> Unit {
+    u.runtime_ended(w, s, "claude", gen_ok, None, Some(ok_seen), false, false)
+  })
+  u.apply_runtime_read("claude", gen_ok, stale_read)
+  debug_assert(u.items.get("claude").unwrap_or(empty_item()).latest == Some("2.1.0"), "stale check read cannot overwrite normal completion")
+
+  // 4. Cancel then immediate restart: old cancelled RuntimeEnded must NOT clobber the new task!
+  let (gen_old, tok_old, _, _) = u.begin_runtime_task("codex")
+  u.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(200L); i.percent = Some(10) })
+  debug_assert(u.cancel_runtime(w, "codex", words) is Ok(()), "cancel old codex")
+  debug_assert(host_runtime::cancelled(tok_old), "old token cancelled")
+  let (gen_new, tok_new, _, _) = u.begin_runtime_task("codex")
+  debug_assert(gen_new > gen_old + 1 && !host_runtime::cancelled(tok_new), "new token fresh and active")
+  u.set(w, "codex", fn(i : Item) -> Unit { i.updating = Some(300L); i.percent = Some(55) })
+  let stale_seen = Seen::{
+    installed: false,
+    version: None,
+    latest: None,
+    at: None,
+    how: None,
+    uninstall: None,
+    unremovable: None,
+    repairable: false,
+    unusable: false,
+    note: None,
+  }
+  scope(w, fn(s : Scope) -> Unit {
+    u.runtime_ended(w, s, "codex", gen_old, None, Some(stale_seen), false, true)
+    u.runtime_ended(w, s, "codex", gen_old, Some(said("station.updates.timedOut", [])), Some(stale_seen), false, false)
+  })
+  let live = u.items.get("codex").unwrap_or(empty_item())
+  debug_assert(live.updating == Some(300L) && live.percent == Some(55) && live.failed is None, "old task did not clobber new task")
+
+  // 5. Race where cancel arrived right after run_lines returned cancelled=false: still drops error and refreshes.
+  debug_assert(u.cancel_runtime(w, "codex", words) is Ok(()), "cancel new codex")
+  scope(w, fn(s : Scope) -> Unit {
+    u.runtime_ended(w, s, "codex", gen_new, Some(said("station.updates.notOnPath", [("program", "npm"), ("command", "codex")])), Some(stale_seen), false, false)
+  })
+  let after_race = u.items.get("codex").unwrap_or(empty_item())
+  debug_assert(after_race.updating is None && after_race.failed is None, "race-losing end treated as cancelled without error")
+
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "run_runtime waits for a cancelled process tree to exit before spawning the replacement run" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-updates-barrier-" + station_sys::random_hex(6).unwrap_or("test")
+  debug_assert(station_sys::mkdir_p(root + "/app"), "mkdir app")
+  let fifo = root + "/hold.fifo"
+  let ready_fifo = root + "/ready.fifo"
+  let pids = root + "/r1.pids"
+  let out = root + "/r2.out"
+  let door = host_upkeep::UpdatesDoor::new()
+  let logins = host_upkeep::MachineLogins::new()
+  let stop = host_runtime::CancelToken::new()
+  let u = Updates::new(w, root, root + "/app", door, stop, logins)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
+
+  match host_upkeep::command(w, stop, ["/bin/sh", "-c", "mkfifo \"$1\" \"$2\"", "_", fifo, ready_fifo], 5000) {
+    Ok(_) => ()
+    Err(e) => panic("mkfifo failed: " + e)
+  }
+
+  let s1 = "FIFO=\"$1\"; PIDS=\"$2\"; READY=\"$3\"; /bin/sh -c 'cat \"$1\"' _ \"$FIFO\" & CHILD=$!; printf '%s %s\\n' \"$$\" \"$CHILD\" > \"$PIDS\"; printf 'ready\\n' > \"$READY\"; wait \"$CHILD\""
+  // (one gone between the two looks has no state: ended, as a zombie is)
+  let s2 = "PIDS=\"$1\"; OUT=\"$2\"; read OLD_P OLD_C < \"$PIDS\"; alive() { p=\"$1\"; kill -0 \"$p\" 2>/dev/null || return 1; if [ -r \"/proc/$p/stat\" ]; then st=\"$(sed 's/.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -d' ' -f1)\"; case \"$st\" in Z|'') return 1;; esac; return 0; fi; st=\"$(ps -o stat= -p \"$p\" 2>/dev/null | tr -d '[:space:]')\"; case \"$st\" in Z*|'') return 1;; esac; return 0; }; pa=0; ca=0; alive \"$OLD_P\" && pa=1; alive \"$OLD_C\" && ca=1; printf '%s %s\\n' \"$pa\" \"$ca\" > \"$OUT\""
+  let plan1 = How::{ program: "/bin/sh", args: ["-c", s1, "_", fifo, pids, ready_fifo].to_imm(), node: None, no_update: None }
+  let plan2 = How::{ program: "/bin/sh", args: ["-c", s2, "_", pids, out].to_imm(), node: None, no_update: None }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let (gen1, tok1, prev1, done1) = u.begin_runtime_task("hermes")
+    u.set(w, "hermes", fn(i : Item) -> Unit { i.updating = Some(1L) })
+    u.run_runtime(w, s, "hermes", gen1, tok1, prev1, done1, plan1, true)
+    match host_upkeep::command(w, stop, ["/bin/sh", "-c", "cat \"$1\"", "_", ready_fifo], 5000) {
+      Ok(got) => debug_assert(got.trim() == "ready", "run1 spawned parent and child, got: " + got.trim())
+      Err(e) => panic("ready fifo read failed: " + e)
+    }
+
+    debug_assert(u.cancel_runtime(w, "hermes", words) is Ok(()), "cancel run1")
+    let (gen2, tok2, prev2, done2) = u.begin_runtime_task("hermes")
+    u.set(w, "hermes", fn(i : Item) -> Unit { i.updating = Some(2L) })
+    u.run_runtime(w, s, "hermes", gen2, tok2, prev2, done2, plan2, true)
+    debug_assert(host_runtime::wait_for_done(w, done2, stop), "run2 completed")
+  })
+
+  match station_sys::read_file_strict(out) {
+    Ok(bytes) => {
+      let got = bytes.to_string().trim()
+      debug_assert(got == "0 0", "run2 must start only after old parent & child exited, got: " + got)
+    }
+    Err(_) => panic("missing run2 observation file")
+  }
+  door.stop()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

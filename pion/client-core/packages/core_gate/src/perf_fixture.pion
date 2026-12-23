@@ -1,0 +1,368 @@
+// Build the same workspaces as the TypeScript gate at a9e8989aa1 from test/fixtures/ts-core-made.json.
+// Slack transcripts use the same Mulberry32 stream, 32-bit Math.imul wrapping and draw order.
+
+import "base_codec"
+
+let NOW : Int64 = 1795460000000L
+let WS : String = "ws-p"
+let SLACK_SAID : Int = 5000
+
+// ── the stream ──
+
+struct Rng {
+  mut a : Int64
+}
+
+let U32 : Int64 = 4294967295L
+
+fn rng_new(seed : Int) -> Rng {
+  Rng::{ a: seed.to_int64() & U32 }
+}
+
+/// `Math.imul(x, y)` of two 32-bit values, kept as an unsigned 32-bit value.
+fn imul32(x : Int64, y : Int64) -> Int64 {
+  let lo = (x * (y & 65535L)) & U32
+  let hi = ((x * (y >> 16)) & 65535L) << 16
+  (lo + hi) & U32
+}
+
+/// `x >>> k` of an unsigned 32-bit value.
+fn shr32(x : Int64, k : Int) -> Int64 {
+  (x & U32) >> k
+}
+
+fn Rng::next(self : Rng) -> Double {
+  self.a = (self.a + 0x6d2b79f5L) & U32
+  let a = self.a
+  let mut t = imul32(a ^ shr32(a, 15), 1L | a)
+  t = ((t + imul32(t ^ shr32(t, 7), 61L | t)) & U32) ^ t
+  ((t ^ shr32(t, 14)) & U32).to_double() / 4294967296.0
+}
+
+/// `lo + Math.floor(next() * (hi - lo + 1))`
+fn Rng::int(self : Rng, lo : Int, hi : Int) -> Int {
+  lo + (self.next() * (hi - lo + 1).to_double()).to_int64().to_int()
+}
+
+/// `Math.floor(next() * n)`
+fn Rng::below(self : Rng, n : Int) -> Int {
+  (self.next() * n.to_double()).to_int64().to_int()
+}
+
+fn Rng::pick(self : Rng, xs : Array[String]) -> String {
+  xs[self.below(xs.length())]
+}
+
+// ── what agents say of Slack ──
+
+fn repeat_str(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+let SLACK_WORDS : Array[String] = [
+  "hello", "*bold* word", "~gone~ now", "a*b*c", "* not bold*", "x *y*z", "**", "• item\n  • nested",
+  "<https://a.example/x|the link>", "<https://a.example/y>", "<mailto:lin@example.com|mail>", "<#C0OPS|ops> said",
+  "&lt;tag&gt; &amp; more", "`code *x* &lt;`", "```\nblock *x*\n&amp;\n```", "line one\n*two*\n~three~",
+  "中文 *粗体* 文字", "emoji 😀 *ok*", "", "   ", "_under_ *a*~b~", "*a\nb*", "~x~y", "(*p*)", "<@U0BOT1> hi",
+  "\r\n*cr*", "tail *",
+]
+
+fn slack_files() -> Array[String] {
+  [
+    "\n\nAttached files:\n- /ws/a/uploads/F1-shot.png (shot*1*.png, 1234 bytes)",
+    "\n\nAttached files:\n- /ws/b/uploads/F2-report.pdf (report.pdf, 99 bytes)\n- /ws/a/uploads/F3-x.txt (x ~y~.txt, 0 bytes)",
+    "\n\nUnfetched files:\n- id=F9 (big.mov, 60000000 bytes, over 50 MB limit)",
+    "\n\nUnfetched files (call chat_history with to=\"C0OPS/1727000000.000100\" and fetch=[\"<id>\"] to download what you need):\n- id=F8 (notes.md)\n- id=F7/x (a\\b.txt, 12 bytes)",
+    "\n\nUnfetched files:\n- id=F6 (" + repeat_str("n", 230) + ".tar.gz, 5 bytes)",
+    "\n\nUnfetched files:\n- id=" + repeat_str("Z", 60) + " (" + repeat_str("长", 80) + ".png, 7 bytes)",
+    "\n\nAttached files:\n- not a path (x, 1 bytes)",
+    "\nAttached files:\n- /ws/c/f (f, 2 bytes)",
+  ]
+}
+
+let SLACK_THREADS : Array[String] = [
+  "C0OPS/1727000000.000100", "C0OPS/1727000000.000200", "D0DM/1727000001.000100", "oc_feishu1/om_1",
+  "CHAT/1727000002.000100", "C0OPS",
+]
+
+let SLACK_PEOPLE_NAMES : Array[String] = ["Alice", "Bob", "", "Bot"]
+let SLACK_PEOPLE_IDS : Array[String] = ["U0ALICE1", "U0BOB22", "U0NONAME", "<@U0BOT1>"]
+
+fn pad2(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
+}
+
+/// `new Date(ms).toISOString()` (a time after 1970).
+fn iso_of(ms : Int64) -> String {
+  let days = ms / 86400000L
+  let rem = (ms % 86400000L).to_int()
+  // (civil from days: Howard Hinnant's)
+  let z = days + 719468L
+  let era = z / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = if mp < 10L { mp + 3L } else { mp - 9L }
+  let y = yoe + era * 400L + (if m <= 2L { 1L } else { 0L })
+  let ms3 = rem % 1000
+  let msp = if ms3 < 10 { "00" + ms3.to_string() } else if ms3 < 100 { "0" + ms3.to_string() } else { ms3.to_string() }
+  y.to_string() + "-" + pad2(m.to_int()) + "-" + pad2(d.to_int()) + "T" + pad2(rem / 3600000) + ":" +
+  pad2(rem / 60000 % 60) + ":" + pad2(rem / 1000 % 60) + "." + msp + "Z"
+}
+
+fn slack_iso(rng : Rng) -> String {
+  let base = 1795442000000L + rng.int(0, 9000000).to_int64() * 1000L
+  let extra = [0, 0, 123, 999]
+  iso_of(base + extra[rng.below(4)].to_int64())
+}
+
+fn slack_words(rng : Rng) -> String {
+  let w = rng.pick(SLACK_WORDS)
+  if rng.next() < 0.3 { w + rng.pick(slack_files()) } else { w }
+}
+
+fn slack_message(rng : Rng) -> String {
+  let who = rng.below(4)
+  let name = SLACK_PEOPLE_NAMES[who]
+  let id = SLACK_PEOPLE_IDS[who]
+  let from = if name == "" { id } else { name + " (" + id + ")" }
+  let via = rng.pick(["slack", "slack", "feishu", "web", "station"])
+  let ts = rng.pick(["1727000003.000400", "1727000004.5", "", "0", "abc", " 1727000005 "])
+  let thread = if rng.next() < 0.8 { " thread=\"" + rng.pick(SLACK_THREADS) + "\"" } else { "" }
+  let bot = if rng.next() < 0.2 { " bot" } else { "" }
+  let mut text = slack_words(rng)
+  if bot.length() > 0 && rng.next() < 0.6 {
+    let head = rng.pick([
+      "来自 [T](https://s.example/c/1)：", "From [T](https://s.example/c/2):", "由 [T](https://s.example/c/3) 开的 chat：",
+      "Opened by <https://s.example/c/4|T &amp; U>:",
+    ])
+    text = head + "\n\n" + text
+  }
+  "<message from=\"" + from + "\" via=\"" + via + "\" ts=\"" + ts + "\"" + thread + bot + ">\n" + text + "\n</message>"
+}
+
+/// One transcript item at random, of the call ids given (results refer back to them) (slackItem at a9e8989aa1).
+fn slack_item(rng : Rng, calls : Array[String]) -> base_codec::Json {
+  let at = if rng.next() < 0.9 { Some(slack_iso(rng)) } else { None }
+  let sub = rng.next() < 0.05
+  let tail = fn(fs : Array[(String, base_codec::Json)], with_sub : Bool) -> base_codec::Json {
+    match at {
+      Some(a) => fs.push(("at", js(a)))
+      None => ()
+    }
+    if with_sub && sub {
+      fs.push(("subagent", jb(true)))
+    }
+    jobj(fs)
+  }
+  let r = rng.next()
+  if r < 0.35 {
+    let call_id = if rng.next() < 0.8 { Some("call-" + rng.int(1, 6).to_string()) } else { None }
+    match call_id {
+      Some(c) => calls.push(c)
+      None => ()
+    }
+    let tool = rng.pick(["mcp__stillfail__chat_post", "chat_post", "mcp__stillfail__slack_api", "slack_api", "Bash"])
+    let mut text = if tool.ends_with("chat_post") {
+      let to = rng.pick(SLACK_THREADS)
+      base_codec::json_stringify(jobj([("to", js(to)), ("text", js(slack_words(rng)))]))
+    } else if tool.ends_with("slack_api") {
+      let method = rng.pick(["chat.postMessage", "chat.scheduleMessage", "users.info"])
+      let channel = rng.pick(["C0OPS", "D0DM"])
+      let params : Array[(String, base_codec::Json)] = [("channel", js(channel)), ("text", js(slack_words(rng)))]
+      if rng.next() < 0.5 {
+        params.push(("thread_ts", js("1727000000.000100")))
+      }
+      base_codec::json_stringify(jobj([("method", js(method)), ("params", jobj(params))]))
+    } else {
+      "ls"
+    }
+    if rng.next() < 0.1 {
+      let n = u16_len(text) - 7
+      text = u16_head(text, if n > 1 { n } else { 1 })
+    }
+    let fs : Array[(String, base_codec::Json)] = [("kind", js("tool_call")), ("tool", js(tool)), ("text", js(text))]
+    match call_id {
+      Some(c) => fs.push(("callId", js(c)))
+      None => ()
+    }
+    return tail(fs, true)
+  }
+  if r < 0.55 {
+    let call_id = if rng.next() < 0.7 && calls.length() > 0 { Some(rng.pick(calls)) } else { None }
+    let text = rng.pick([
+      "{\"ok\":true,\"ts\":\"1727000009.000900\"}", "{\"ok\":false,\"error\":\"channel_not_found\"}", "sent",
+      "{\"ok\":true}", "[1]", "null",
+    ])
+    let fs : Array[(String, base_codec::Json)] = [("kind", js("tool_result")), ("text", js(text))]
+    if rng.next() < 0.15 {
+      fs.push(("ok", jb(false)))
+    }
+    match call_id {
+      Some(c) => fs.push(("callId", js(c)))
+      None => ()
+    }
+    return tail(fs, true)
+  }
+  if r < 0.95 {
+    let parts : Array[String] = []
+    let mut i = rng.int(1, 3)
+    while i > 0 {
+      parts.push(slack_message(rng))
+      i -= 1
+    }
+    if rng.next() < 0.3 {
+      let user = SLACK_PEOPLE_IDS[rng.below(4)]
+      let bot = if rng.next() < 0.3 { " bot" } else { "" }
+      parts.push("<slack user=\"" + user + "\" ts=\"1727000006.1\"" + bot + ">\n" + slack_words(rng) + "\n</slack>")
+    }
+    let sb = StringBuilder::new()
+    for k in 0..<parts.length() {
+      if k > 0 {
+        sb.write_string("\n")
+      }
+      sb.write_string(parts[k])
+    }
+    return tail([("kind", js("user")), ("text", js(sb.to_string()))], true)
+  }
+  tail([("kind", js("assistant")), ("text", js("thinking"))], false)
+}
+
+// ── a workspace at 1× and 3× ──
+
+struct Station {
+  address : String
+  id : String
+  name : String
+}
+
+fn stations_of(n : Int) -> Array[Station] {
+  let out : Array[Station] = []
+  for i in 0..<n {
+    out.push(Station::{ address: WS + "/st-" + i.to_string(), id: "st-" + i.to_string(), name: "Station " + i.to_string() })
+  }
+  out
+}
+
+/// `SIZES[k]`: chats, the big chat's messages, stations.
+fn size_of(k : Int) -> (Int, Int, Int) {
+  if k == 1 { (120, 600, 2) } else { (360, 1800, 6) }
+}
+
+/// A long answer of an agent's: Markdown with a heading, a code block, formulas, a table and links.
+fn long_text(n : Int) -> String {
+  let s = n.to_string()
+  "## 第 " + s + " 步\n\n见 [PR #" + s + "](https://github.com/x/y/pull/" + s + ") 与 https://example.com/" + s +
+  "。\n\n```ts\nexport const f" + s + " = (x: number) => x * " + s + ";\n```\n\n其中 $O(n \\log n)$：\n\n$$\n\\sum_{i=1}^{" + s +
+  "} i\n$$\n\n| a | b |\n| - | - |\n| " + s + " | " + (n * 2).to_string() + " |\n"
+}
+
+/// `` `回复 ${n}：`.padEnd(60, "好") ``
+fn reply_text(n : Int) -> String {
+  let head = "回复 " + n.to_string() + "："
+  head + repeat_str("好", 60 - u16_len(head))
+}
+
+let PROJECTS : Array[String] = ["", "Alpha", "Beta", "伽马"]
+let TAGS : Array[String] = ["red", "blue", "急"]
+
+/// The chats, their messages and the agents' Slack sayings of workspace `k` (1 or 3) put in `gs`, already made as the
+/// TypeScript core and `open_account_db` make it.
+fn fill_workspace(gs : GateSql, k : Int, stations : Array[Station]) -> Result[Unit, String] {
+  let (chats, messages, _) = size_of(k)
+  gs.exec("BEGIN")?
+  for i in 0..<chats {
+    let st = stations[i % stations.length()].address
+    let id = "c-" + i.to_string()
+    let project = PROJECTS[i % PROJECTS.length()]
+    let tags : Array[base_codec::Json] = []
+    for t in 0..<TAGS.length() {
+      if (i + t) % 4 == 0 {
+        tags.push(js(TAGS[t]))
+      }
+    }
+    let unread = i % 5 == 0
+    let pinned = if i % 17 == 0 { Some(NOW - i.to_int64() * 1000L) } else { None }
+    let last_active = NOW - i.to_int64() * 3600000L
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", js(id)), ("session", js(id)), ("thread", ji(i + 1)), ("title", js("Chat " + i.to_string())),
+      ("lastActiveAt", ji64(last_active)), ("mine", jb(i % 3 != 0)),
+    ]
+    match pinned {
+      Some(p) => fs.push(("pinned", ji64(p)))
+      None => ()
+    }
+    if project.length() > 0 {
+      fs.push(("project", js(project)))
+    }
+    if tags.length() > 0 {
+      fs.push(("tags", jarr(tags)))
+    }
+    fs.push(("agents", jarr([])))
+    let _ = gs.run(
+      "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, pinned_at, unread, mine, hidden, led, watched, project, state, running, tone, asks, json)\n       VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, NULL, 0, NULL, 0, ?)",
+      [
+        js(st), js(id), ji(i), ji(i + 1), js(id), ji64(last_active),
+        match pinned { Some(p) => ji64(p); None => base_codec::json_null() },
+        ji(if unread { 1 } else { 0 }), ji(if i % 3 != 0 { 1 } else { 0 }),
+        if project.length() > 0 { js(project) } else { base_codec::json_null() },
+        js(base_codec::json_stringify(jobj(fs))),
+      ],
+    )?
+    let count = if i == 0 { messages } else { 12 }
+    for n in 1..=count {
+      let person = n % 2 == 1
+      let edit = n > 1 && n % 11 == 0
+      let text = if edit {
+        "（改过）第 " + (n - 1).to_string() + " 条"
+      } else if person {
+        "第 " + n.to_string() + " 条？@alice https://example.com/" + i.to_string() + "/" + n.to_string()
+      } else if n % 6 == 0 {
+        long_text(n)
+      } else {
+        reply_text(n)
+      }
+      let e = jobj([
+        ("thread", ji(i + 1)), ("n", ji(n)), ("kind", js(if edit { "edit" } else { "message" })),
+        ("target", if edit { ji(n - 1) } else { base_codec::json_null() }), ("ts", js(n.to_string() + ".0")),
+        ("authorKind", js(if person { "person" } else { "agent" })),
+        ("author", js(if person { "alice@example.com" } else { id })),
+        ("authorName", if person { js("Alice") } else { base_codec::json_null() }), ("text", js(text)),
+        ("at", ji64(NOW - (count - n).to_int64() * 30000L)), ("attachments", jarr([])), ("quotes", jarr([])),
+        ("declared", base_codec::json_null()),
+      ])
+      let _ = gs.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [js(st), ji(i + 1), ji(n), js(base_codec::json_stringify(e))])?
+    }
+  }
+  gs.exec("COMMIT")?
+  // The big chat's agent's Slack sayings on the first station (`SLACK_SAID` at 3×, a third of it at 1×), put as its
+  // transcript's items are, and every other agent's few.
+  let rng = rng_new(0x51ac + k)
+  let calls : Array[String] = []
+  // (`Math.round(SLACK_SAID * k / 3)`)
+  let said = (SLACK_SAID * k * 2 + 3) / 6
+  let mut i = 0
+  while i < said {
+    let items : Array[(Int, base_codec::Json)] = []
+    let top = if said < i + 250 { said } else { i + 250 }
+    for j in i..<top {
+      items.push((j, slack_item(rng, calls)))
+    }
+    let _ = op_slack_put(gs, stations[0].address, "c-0", items)?
+    i += 250
+  }
+  for c in 1..<30 {
+    let items : Array[(Int, base_codec::Json)] = []
+    for j in 0..<8 {
+      items.push((j, slack_item(rng, calls)))
+    }
+    let _ = op_slack_put(gs, stations[c % stations.length()].address, "c-" + c.to_string(), items)?
+  }
+  Ok(())
+}

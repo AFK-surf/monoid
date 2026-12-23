@@ -28,6 +28,7 @@ import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../src/servi
 import { Store as StoreImpl } from "../src/store/store.ts";
 import { mcpSocket, openAgentsDoor } from "../src/tools/http.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
+import { given, settle } from "./hub-fakes.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 import { key as simKey, signed as simSigned } from "./lock-world-sim.ts";
 
@@ -318,6 +319,45 @@ async function presenceAt(t: { after(f: () => Promise<void>): void }, prefix: st
   await whenCloud(state, () => state.state?.peers?.length === 1);
   return w;
 }
+
+test("interrupt waits for the pending presence write and removes its temporary file", async () => {
+  const { data, cloud, close } = twoLocks("sf-presence-drain-");
+  cloud.update((st) => { st.removed_at = 1; });
+  const key = loadKey(data);
+  const up = Effect.runSync(SubscriptionRef.make(true));
+  const parts = { state: cloud, changes: Stream.never, key, up };
+  const { spec } = makeControlPlane(parts);
+  const path = join(data, "run", "presence.json");
+  const own = `${path}.${process.pid}`;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const { writeFile } = fsModule.promises;
+  fsModule.promises.writeFile = async (file, ...args) => {
+    if (file === own) {
+      entered.resolve();
+      await release.promise;
+    }
+    return writeFile(file, ...args);
+  };
+  syncBuiltinESMExports();
+  const fiber = Effect.runFork(presenceTs.presence({ cloud: parts, key, up, spec }));
+  try {
+    await given(entered.promise, "presence write started");
+    const interrupt = Effect.runFork(Fiber.interrupt(fiber));
+    await settle();
+    assert.equal(interrupt.pollUnsafe(), undefined, "interrupt returned with writeFile still pending");
+    release.resolve();
+    await Effect.runPromise(Fiber.join(interrupt));
+    assert.equal(existsSync(own), false);
+    assert.equal(existsSync(path), false);
+  } finally {
+    release.resolve();
+    fsModule.promises.writeFile = writeFile;
+    syncBuiltinESMExports();
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    close();
+  }
+});
 
 for (const how of ["refused 404", "closed 4004"] as const) {
   test(`a removal the cloud says (${how}) that a full disk keeps out of cloud.json is in force all the same, and written as the cloud says it again`, async (t) => {
@@ -700,7 +740,6 @@ test("lock entries the plane brings that a full disk refuses to write are not ta
       hearLines(null);
     }
     assert.equal(sent.length, 0, `no lock.put given the plane: ${JSON.stringify(sent)}`);
-    assert.equal(w.cloud.planeParted.size, 0, "no parting kept");
     assert.equal(lines.filter((l) => /parted/.test(l.message)).length, 0, "no parting said");
     // Written once the disk has room: the plane's head is kept, nothing parted.
     presenceTs.applyState(w.cloud, JSON.stringify({ type: "lock", entries: [next] }), (f) => void sent.push(f));

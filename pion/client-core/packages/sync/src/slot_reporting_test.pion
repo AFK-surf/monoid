@@ -1,0 +1,57 @@
+import "base_codec"
+import "effect"
+
+test "slot reporting keeps the events trace across a default station change" {
+  let rt = effect::Runtime::new()
+  let st = ResumedStation::new()
+  let core = rs_core(rt, rs_open_db(rt, "station-change"), st)
+  core.init_client_reporting(base_codec::json_obj([]))
+  core.client_reports.on = Some(true)
+  let addr = OPS_WS + "/east"
+  core.rebind_default_station(addr, OPS_WS)
+  let ev = core.events
+  ds_must(ev.woke.reports.is_some(), "new default has reports")
+  core.attach_station_transport(addr, st.transport(), workspace=OPS_WS)
+  core.rebind_default_station(OPS_WS + "/west", OPS_WS, preserve_prev=true)
+  ev.woke.reports = None
+  let parents : Array[String] = []
+  let stream = StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_, headers, _, _, finish) {
+      for pair in headers {
+        if pair.0 == "traceparent" { parents.push(pair.1) }
+      }
+      finish(effect::Exit::Failed(effect::EffectError::Custom("unreachable")))
+    },
+  }
+  core.attach_station_transport(addr, st.transport(), workspace=OPS_WS, event_stream=Some(stream))
+  ds_must(physical_equal(core.extra_events.get(addr).unwrap_or(core.events), ev), "reuse the previous default")
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let roots = ds_roots(core)
+  ds_must(roots.length() == 1 && j_str(roots[0], "name") == "station.connect", "trace the reused stream")
+  ds_must(parents.length() == 1 && parents[0].length() == 55 && parents[0].slice(3, 35) == j_str(roots[0], "traceId"), "send its traceparent")
+  ev.stop()
+}
+
+test "slot reporting inherits the device clock and consent without sharing spans" {
+  let rt = effect::Runtime::new()
+  let dev = rs_core(rt, rs_open_db(rt, "device"), ResumedStation::new())
+  let slot = rs_core(rt, rs_open_db(rt, "secondary"), ResumedStation::new())
+  slot.init_client_reporting_from(dev)
+  ds_must(!slot.client_reports.enabled, "disabled by default")
+  let now = [10L]
+  let wall = rt.now()
+  dev.init_client_reporting(base_codec::json_obj([]), trace_clock=Some(fn() -> Int64 { now[0] }))
+  dev.client_reports.on = Some(true)
+  slot.init_client_reporting_from(dev)
+  now[0] = 17L
+  ds_must(slot.client_tracing() && slot.client_reporting() == Some(true), "enabled")
+  ds_must(slot.client_reports.trace_now() == wall + 7L, "same trace clock")
+  dev.stop_client_reporting()
+  ds_must(slot.client_tracing(), "independent reports")
+  slot.init_client_reporting_from(dev)
+  let span = slot.client_start_trace("test", rt.now())
+  (span.end_fn)()
+  ds_must(slot.client_reporting() == Some(false) && slot.client_span_count() == 0, "opted out")
+}

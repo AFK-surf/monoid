@@ -757,6 +757,14 @@ test "fill: transient KEPT_ORIGIN_OF read error recovers on fill_station_back wi
 }
 
 test "fill: download.cancel lets fill_station_back wake and fetch remaining parts" {
+  fill_yields_to_download("")
+}
+
+test "fill: an install holds off background fill until download.cancel" {
+  fill_yields_to_download(",\"purpose\":\"install\"")
+}
+
+fn fill_yields_to_download(extra : String) -> Unit {
   let rt = effect::Runtime::new()
   let st = FileStation::new()
   let disk = KeptSim::new(rt)
@@ -764,7 +772,7 @@ test "fill: download.cancel lets fill_station_back wake and fetch remaining part
   let id = chat_kept_id(DL_ST, "k1", "shared.mp4")
   core.drive_kept.keep_k(id, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
   core.drive_kept.want(id, "chat", 100L)
-  let start_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"shared.mp4\",\"size\":100}")
+  let start_res = dl_call(core, 1, "download.start", "{\"station\":\"" + DL_ST + "\",\"key\":\"k1\",\"name\":\"shared.mp4\",\"size\":100" + extra + "}")
   let _ = rt.run_ready()
   fl_must(start_res.contains("\"ok\"") && core.downloads_has(id) && st.seen.length() == 1, "explicit download started: " + start_res)
   st.reply(403, [], "{\"code\":\"forbidden\",\"error\":\"denied\"}".to_bytes())
@@ -952,4 +960,92 @@ test "fill: away station recovery defers downloads push and SQL out of fill_stat
   st.part(100L, None, dl_bytes(10L, 90L))
   let _ = rt.run_ready()
   fl_must(disk.kept_bytes(fill_id) == 100L, "away-recovered file fetched whole")
+}
+
+test "fill: a foreground whole read releases its kept parts only after its last request fails" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  let size = DOWNLOAD_PART + 100L
+  let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":" + size.to_string() + ",\"from\":{\"session\":\"chat:c-1\"}"))
+  let _ = rt.run_ready()
+  st.part(size, None, dl_bytes(0L, DOWNLOAD_PART))
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 2 && st.waiting() == 1, "second foreground part pending")
+  let during = dl_list(core, 90)
+  fl_must(during.contains("\"keeping\":[]") && !during.contains("后台缓存"), during)
+  st.reply(500, [], "".to_bytes())
+  let _ = rt.run_ready()
+  let after = dl_list(core, 91)
+  fl_must(after.contains("后台缓存") && st.seen.length() == 2, after)
+  rt.advance(FILL_IDLE_MS.to_int())
+  let _ = rt.run_ready()
+  fl_must(st.seen.length() == 3 && st.seen[2] == st.seen[1], "fill resumes at the missing part: " + st.seen.join(" | "))
+  st.part(size, None, dl_bytes(DOWNLOAD_PART, 100L))
+  let _ = rt.run_ready()
+}
+
+fn fl_wait_for_idle(rt : effect::Runtime) -> ClientCore {
+  let st = FileStation::new()
+  let kept = KeptSim::new(rt)
+  let core = dl_core(rt, st, kept)
+  let _ = fl_foreground(core, 1, "a.txt")
+  let _ = rt.run_ready()
+  st.part(5L, Some(1L), dl_bytes(0L, 5L))
+  let _ = rt.run_ready()
+  let _ = fl_plant(kept, "k1", "v.mp4", 100L, 10L, 0L)
+  core.downloads_resume()
+  let _ = rt.run_ready()
+  fl_must(dl_list(core, 90).contains("\"state\":\"going\"") && st.waiting() == 0, "waiting for idle")
+  fl_must(core.status.waited.begun.length() == 1, "listening for the next foreground request")
+  core
+}
+
+test "fill: teardown removes the quiet interval listener before it can fire" {
+  let core = fl_wait_for_idle(effect::Runtime::new())
+  core.fill_let_go()
+  fl_must(core.status.waited.begun.length() == 0, "no listener after teardown")
+}
+
+test "fill: a foreground request during the quiet interval pauses the listed file at once" {
+  let rt = effect::Runtime::new()
+  let core = fl_wait_for_idle(rt)
+  let _ = fl_foreground(core, 2, "b.txt")
+  let _ = rt.run_ready()
+  let paused = dl_list(core, 91)
+  fl_must(paused.contains("\"state\":\"yielding\"") && paused.contains("后台缓存已暂停"), paused)
+  core.fill_let_go()
+}
+
+test "fill: a station without parts wakes fill after its whole reply succeeds or fails" {
+  for status in [200, 500] {
+    let rt = effect::Runtime::new()
+    let st = FileStation::new()
+    let kept = KeptSim::new(rt)
+    let core = dl_core(rt, st, kept)
+    core.downloads_resume()
+    let _ = rt.run_ready()
+    let _ = sf_ask(core, 1, sf_params(",\"keep\":true,\"size\":200"))
+    let _ = rt.run_ready()
+    st.reply(404, [], "{\"error\":\"no route GET /sessions/x/parts\"}".to_bytes())
+    let _ = rt.run_ready()
+    fl_must(st.seen.length() == 2 && st.seen[1].contains("/files?"), "whole fallback pending")
+    // A separate unfinished file makes the wake observable even on a successful whole reply.
+    let other = chat_kept_id(DL_ST, "k1", "v.mp4")
+    core.drive_kept.keep_k(other, "chat", 0L, 100L, "video/mp4", 0L, dl_bytes(0L, 10L), fn() -> Unit {})
+    core.drive_kept.note_from(other, base_codec::json_obj([("session", base_codec::json_str("k1"))]))
+    let _ = rt.run_ready()
+    fl_must(dl_list(core, 90).contains("\"keeping\":[]"), "fill still parked")
+    st.reply(status, [("content-type", "text/plain")], dl_bytes(0L, 200L))
+    let _ = rt.run_ready()
+    let after = dl_list(core, 91)
+    fl_must(after.contains("v.mp4") && st.seen.length() == 2, after)
+    rt.advance(FILL_IDLE_MS.to_int())
+    let _ = rt.run_ready()
+    fl_must(st.seen.length() == 3 && st.seen[2] == fl_part("k1", "v.mp4", 10L, 90L), "fill resumed after fallback: " + st.seen.join(" | "))
+    st.part(100L, None, dl_bytes(10L, 90L))
+    let _ = rt.run_ready()
+  }
 }

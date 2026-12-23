@@ -205,7 +205,8 @@ fn gc_assert_sanitized_full(content : String, label : String) -> Unit {
   }
 }
 
-test "parity(golden-corpus): sanitization gate covers all 8 schema.ts rules, all corpus files, golden-corpus.test.ts, and scale gate" {
+test "parity(golden-corpus): sanitization gate covers all 8 schema.ts rules, all corpus files, golden-corpus.test.ts, and scale gate" (w : World) {
+  station_sys::set_world(w)
   // 1. Self-check all 8 rules + word boundaries + minimum lengths using assembled synthetic strings
   debug_assert(gc_find_sanitization_violation("user@" + "cue" + ".surf").is_some(), "rule 1: real email domain")
   debug_assert(gc_find_sanitization_violation("lin@example.com").is_none(), "rule 1: example.com allowed")

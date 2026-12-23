@@ -1,0 +1,99 @@
+// What the Telegram worker does with a batch of `getUpdates` (`telegram_live.pion`): hands each update, or each album (the
+// updates of one `media_group_id`, `station_connects` `telegram_album.pion`), to the sessions actor and keeps the offset
+// (`update_id + 1`) of what it kept. An album at the end of a batch that may still grow is held: nothing of it is handed over
+// and no offset is kept past its first item, so Telegram keeps its items and gives them again, with any that came since, once
+// the worker has waited for a quiet moment. A stop or a refused token in between loses none.
+
+import "base_codec"
+import "station_connects"
+
+fn tg_update_id(update : base_codec::Json) -> Option[Int64] {
+  match base_codec::json_get(update, "update_id") {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr != "" && !repr.contains(".") {
+        match base_codec::parse_int64_str(repr) {
+          Some(v) => return Some(v)
+          None => ()
+        }
+      }
+      Some(n.to_int64())
+    }
+    _ => None
+  }
+}
+
+/// The offset the worker keeps in memory beside the file's: a state file that is there but cannot be read or written is
+/// never written over, so without this the same updates would be asked for again at once, for ever.
+pub struct TgOffsetMem {
+  mut at : Option[Int64]
+  /// The last offset could not be kept in the file (said as the connect's transient error).
+  mut unwritten : Bool
+}
+
+pub fn TgOffsetMem::new() -> TgOffsetMem { TgOffsetMem::{ at: None, unwritten: false } }
+
+/// The next update to ask for: the larger of the file's offset and the one this worker holds.
+pub fn telegram_ask_offset(data : String, bot_key : String, mem : TgOffsetMem) -> Option[Int64] {
+  match (telegram_state_offset(data, bot_key), mem.at) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, m) => m
+  }
+}
+
+/// Hands each update of a batch to `handle`, and each album to `take`, keeping the offset (`update_id + 1`, of an album's last
+/// item) once it was handled. `key_of` says an update's album (none for one that is not of one) as the batch reaches it, never
+/// before: an update handled earlier may change who is admitted. A failed one stops the batch with its offset kept, so it comes
+/// again. A batch's last album that is not full is asked of `hold` first: held, it ends the batch there, handed over nothing.
+/// Gives how many updates were handled.
+pub fn telegram_process_updates(
+  data : String,
+  bot_key : String,
+  updates : Array[base_codec::Json],
+  mem : TgOffsetMem,
+  handle : (base_codec::Json) -> Result[Unit, String],
+  key_of : (base_codec::Json) -> Option[String],
+  take : (Array[base_codec::Json]) -> Result[Unit, String],
+  hold : (station_connects::TgAlbumOpen) -> Bool,
+) -> Result[Int, String] {
+  let mut handled = 0
+  let mut i = 0
+  while i < updates.length() {
+    // (each run reads its own keys afresh: a prior run may bind or unbind a user, so a boundary key probed for the
+    // previous run is never reused for the next)
+    let mut first_key : Option[String] = None
+    let run = station_connects::tg_album_next_run(updates.length(), i, fn(idx : Int) -> Option[String] {
+      let k = key_of(updates[idx])
+      if idx == i { first_key = k }
+      k
+    })
+    let j = run.to
+    if run.album {
+      let members : Array[base_codec::Json] = []
+      for m in i..<j { members.push(updates[m]) }
+      if !run.closed {
+        if hold(station_connects::TgAlbumOpen::{ key: first_key.unwrap_or(""), first: tg_update_id(members[0]).unwrap_or(0L), count: members.length() }) { return Ok(handled) }
+      }
+      match take(members) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    } else {
+      match handle(updates[i]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match tg_update_id(updates[j - 1]) {
+      Some(id) => {
+        let next = id + 1L
+        mem.at = match mem.at { Some(m) if m > next => Some(m); _ => Some(next) }
+        mem.unwritten = !telegram_state_set_offset(data, bot_key, next)
+      }
+      None => ()
+    }
+    handled = handled + (j - i)
+    i = j
+  }
+  Ok(handled)
+}

@@ -1,0 +1,449 @@
+// Unit tests for Cloud Broker backup_config normalization, redaction, patch preservation,
+// scope/fingerprint separation, and sink_for_target production selection.
+
+import "base_codec"
+import "crypto"
+
+let bb_key : String = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+let bb_token : String = "brktok_synthetic_secret_value_123456"
+
+fn bb_ok[T](r : Result[T, String]) -> T {
+  match r {
+    Ok(v) => v
+    Err(e) => panic("expected Ok, got Err: " + e)
+  }
+}
+
+fn bb_err_str(e : S3ErrorKind) -> String {
+  match e {
+    S3ErrorKind::NotFound => "NotFound"
+    S3ErrorKind::Auth => "Auth"
+    S3ErrorKind::Offline => "Offline"
+    S3ErrorKind::Cancelled => "Cancelled"
+    S3ErrorKind::HttpError(c, m) => "HttpError(" + c.to_string() + ", " + m + ")"
+    S3ErrorKind::ProtocolError(m) => "ProtocolError(" + m + ")"
+  }
+}
+
+fn bb_gen_hex(n : Int) -> String {
+  let b = Bytes::new(n)
+  for i in 0..<n {
+    b[i] = ((i + 17) % 256).to_byte()
+  }
+  crypto::bytes_to_hex(b)
+}
+
+fn bb_broker_json(
+  endpoint : String = "https://broker.example.test",
+  domain : String = "org-alpha.prod",
+  token : String = bb_token,
+  bucket : String = "",
+  ak : String = "",
+  sk : String = "",
+  enc_key : String = bb_key,
+  prefix : String = "stillfail-backup",
+) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("brk1")),
+    ("name", base_codec::json_str("Cloud Broker")),
+    ("kind", base_codec::json_str("broker")),
+    ("endpoint", base_codec::json_str(endpoint)),
+    ("brokerDomain", base_codec::json_str(domain)),
+    ("brokerToken", base_codec::json_str(token)),
+    ("bucket", base_codec::json_str(bucket)),
+    ("accessKeyId", base_codec::json_str(ak)),
+    ("secretAccessKey", base_codec::json_str(sk)),
+    ("encryptionKey", base_codec::json_str(enc_key)),
+    ("prefix", base_codec::json_str(prefix)),
+  ])
+}
+
+test "backup_config: broker normalization allows empty S3 credentials and rejects invalid fields" {
+  let t = bb_ok(normalize_s3_target(bb_broker_json(), 0))
+  assert(t.kind == "broker")
+  assert(t.endpoint == "https://broker.example.test")
+  assert(t.broker_domain == "org-alpha.prod")
+  assert(t.broker_token == bb_token)
+  assert(t.bucket == "")
+  assert(t.access_key_id == "")
+  assert(t.secret_access_key == "")
+  assert(target_namespace(t) == "org-alpha.prod")
+
+  // Loopback http:// allowed for broker; non-loopback http:// rejected.
+  let loop_t = bb_ok(normalize_s3_target(bb_broker_json(endpoint="http://127.0.0.1:9000/"), 0))
+  assert(loop_t.endpoint == "http://127.0.0.1:9000")
+  assert(normalize_s3_target(bb_broker_json(endpoint="http://broker.example.test"), 0).is_err())
+
+  // Missing or invalid brokerDomain / brokerToken / encryptionKey / kind rejected.
+  assert(normalize_s3_target(bb_broker_json(domain=""), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(domain="bad..domain"), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(domain="bad/domain"), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(token=""), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(token="   "), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(token="tok\nnewline"), 0).is_err())
+  assert(normalize_s3_target(bb_broker_json(enc_key="not-hex"), 0).is_err())
+
+  let bad_kind = base_codec::json_obj([
+    ("id", base_codec::json_str("x1")),
+    ("name", base_codec::json_str("Bad Kind")),
+    ("kind", base_codec::json_str("ftp")),
+    ("endpoint", base_codec::json_str("https://broker.example.test")),
+    ("encryptionKey", base_codec::json_str(bb_key)),
+  ])
+  assert(normalize_s3_target(bad_kind, 0).is_err())
+
+  // Optional non-empty bucket on broker is still validated.
+  assert(normalize_s3_target(bb_broker_json(bucket="BAD_BUCKET"), 0).is_err())
+  let with_bucket = bb_ok(normalize_s3_target(bb_broker_json(bucket="my-bucket"), 0))
+  assert(with_bucket.bucket == "my-bucket")
+  assert(target_namespace(with_bucket) == "org-alpha.prod")
+
+  // Legacy s3 JSON (without kind) stays valid, defaults kind to "s3", clears broker fields, and enforces creds.
+  let legacy_s3 = base_codec::json_obj([
+    ("id", base_codec::json_str("s3a")),
+    ("name", base_codec::json_str("BYO S3")),
+    ("endpoint", base_codec::json_str("https://s3.example.test")),
+    ("bucket", base_codec::json_str("my-bucket")),
+    ("accessKeyId", base_codec::json_str("AKIAEXAMPLE")),
+    ("secretAccessKey", base_codec::json_str("SECRETEXAMPLE")),
+    ("encryptionKey", base_codec::json_str(bb_key)),
+    ("brokerDomain", base_codec::json_str("ignored.domain")),
+    ("brokerToken", base_codec::json_str("ignored-token")),
+  ])
+  let s3t = bb_ok(normalize_s3_target(legacy_s3, 0))
+  assert(s3t.kind == "s3")
+  assert(s3t.broker_domain == "")
+  assert(s3t.broker_token == "")
+  assert(target_namespace(s3t) == "my-bucket")
+
+  let s3_no_creds = base_codec::json_obj([
+    ("id", base_codec::json_str("s3b")),
+    ("name", base_codec::json_str("Missing Creds")),
+    ("endpoint", base_codec::json_str("https://s3.example.test")),
+    ("bucket", base_codec::json_str("my-bucket")),
+    ("encryptionKey", base_codec::json_str(bb_key)),
+  ])
+  assert(normalize_s3_target(s3_no_creds, 0).is_err())
+}
+
+test "backup_config: view redacts brokerToken and encryptionKey and omits broker fields for legacy s3" {
+  let brk = bb_ok(normalize_s3_target(bb_broker_json(), 0))
+  let s3t = bb_ok(normalize_s3_target(
+    base_codec::json_obj([
+      ("id", base_codec::json_str("s3a")),
+      ("name", base_codec::json_str("BYO")),
+      ("endpoint", base_codec::json_str("https://s3.example.test")),
+      ("bucket", base_codec::json_str("my-bucket")),
+      ("accessKeyId", base_codec::json_str("AKIA123456789")),
+      ("secretAccessKey", base_codec::json_str("my-s3-secret-value")),
+      ("encryptionKey", base_codec::json_str(bb_key)),
+    ]),
+    1,
+  ))
+  let cfg = NormalizedBackupConfig::{
+    include_attachments: true, include_transcripts: false,
+    mode: "auto",
+    stations: [],
+    accept_others: true,
+    s3: [brk, s3t],
+    upload_mbps: 8.0,
+    evict_archived_after_days: 7,
+  }
+  let view = build_backup_view(cfg, [], fn(_ : String) -> S3TargetStatus {
+    S3TargetStatus::{ to: 0L, at: None, error: None, reason: None }
+  })
+  assert(view.s3[0].kind == "broker")
+  assert(view.s3[0].broker_domain == "org-alpha.prod")
+  assert(view.s3[0].broker_token_mask == mask_value(bb_token))
+  assert(!view.s3[0].broker_token_mask.contains(bb_token))
+
+  let raw_json = base_codec::json_stringify(backup_view_to_json(view))
+  assert(!raw_json.contains(bb_token))
+  assert(!raw_json.contains(bb_key))
+  assert(!raw_json.contains("my-s3-secret-value"))
+
+  let arr = match base_codec::json_get(backup_view_to_json(view), "s3") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => panic("missing s3 array")
+  }
+  match base_codec::json_get(arr[0], "kind") {
+    Some(base_codec::Json::Str(s)) => assert(s == "broker")
+    _ => panic("expected kind == broker")
+  }
+  match base_codec::json_get(arr[0], "brokerDomain") {
+    Some(base_codec::Json::Str(s)) => assert(s == "org-alpha.prod")
+    _ => panic("expected brokerDomain == org-alpha.prod")
+  }
+  match base_codec::json_get(arr[0], "brokerTokenMask") {
+    Some(base_codec::Json::Str(s)) => assert(s == mask_value(bb_token))
+    _ => panic("expected brokerTokenMask")
+  }
+  assert(base_codec::json_get(arr[0], "brokerToken").is_none())
+  assert(base_codec::json_get(arr[0], "encryptionKey").is_none())
+
+  // Legacy s3 view omits broker fields.
+  assert(base_codec::json_get(arr[1], "kind").is_none())
+  assert(base_codec::json_get(arr[1], "brokerDomain").is_none())
+  assert(base_codec::json_get(arr[1], "brokerTokenMask").is_none())
+}
+
+test "backup_config: apply_backup_update preserves broker fields when omitted or empty and rotates token" {
+  let existing = base_codec::json_obj([
+    ("backup", base_codec::json_obj([
+      ("s3", base_codec::json_arr([bb_broker_json()])),
+    ])),
+  ])
+  // Omitted brokerToken, brokerDomain, kind preserve existing values.
+  let patch_omit = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker Renamed")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("prefix", base_codec::json_str("stillfail-backup")),
+      ]),
+    ])),
+  ])
+  let r1 = bb_ok(apply_backup_update(existing, patch_omit, bb_gen_hex))
+  assert(r1.backup.s3.length() == 1)
+  assert(r1.backup.s3[0].name == "Cloud Broker Renamed")
+  assert(r1.backup.s3[0].kind == "broker")
+  assert(r1.backup.s3[0].broker_domain == "org-alpha.prod")
+  assert(r1.backup.s3[0].broker_token == bb_token)
+  assert(r1.backup.s3[0].encryption_key == bb_key)
+
+  // Empty brokerToken also preserves existing token.
+  let patch_empty = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerToken", base_codec::json_str("")),
+      ]),
+    ])),
+  ])
+  let r2 = bb_ok(apply_backup_update(existing, patch_empty, bb_gen_hex))
+  assert(r2.backup.s3[0].broker_token == bb_token)
+
+  // Non-empty brokerToken rotates token.
+  let patch_rotate = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerToken", base_codec::json_str("brktok_rotated_987654")),
+      ]),
+    ])),
+  ])
+  let r3 = bb_ok(apply_backup_update(existing, patch_rotate, bb_gen_hex))
+  assert(r3.backup.s3[0].broker_token == "brktok_rotated_987654")
+
+  // Switching an existing broker target to "s3" clears broker fields and requires S3 creds.
+  let patch_to_s3_missing = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Now S3")),
+        ("kind", base_codec::json_str("s3")),
+        ("endpoint", base_codec::json_str("https://s3.example.test")),
+        ("bucket", base_codec::json_str("my-bucket")),
+      ]),
+    ])),
+  ])
+  assert(apply_backup_update(existing, patch_to_s3_missing, bb_gen_hex).is_err())
+
+  let patch_to_s3_ok = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Now S3")),
+        ("kind", base_codec::json_str("s3")),
+        ("endpoint", base_codec::json_str("https://s3.example.test")),
+        ("bucket", base_codec::json_str("my-bucket")),
+        ("accessKeyId", base_codec::json_str("AKIA")),
+        ("secretAccessKey", base_codec::json_str("SECRET")),
+      ]),
+    ])),
+  ])
+  let r4 = bb_ok(apply_backup_update(existing, patch_to_s3_ok, bb_gen_hex))
+  assert(r4.backup.s3[0].kind == "s3")
+  assert(r4.backup.s3[0].broker_domain == "")
+  assert(r4.backup.s3[0].broker_token == "")
+
+  // Normalized-equivalent endpoint (uppercase host, default :443, trailing slash) with unchanged brokerDomain inherits token.
+  let patch_equiv_ep = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://BROKER.EXAMPLE.TEST:443/")),
+      ]),
+    ])),
+  ])
+  let r5 = bb_ok(apply_backup_update(existing, patch_equiv_ep, bb_gen_hex))
+  assert(r5.backup.s3[0].endpoint == "https://broker.example.test")
+  assert(r5.backup.s3[0].broker_domain == "org-alpha.prod")
+  assert(r5.backup.s3[0].broker_token == bb_token)
+
+  // Changing host, port, or brokerDomain without brokerToken must fail with an error mentioning brokerToken.
+  let patch_diff_host = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://other.example.test")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_host, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing broker host without brokerToken")
+  }
+
+  let patch_diff_port = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test:8443")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_port, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing broker port without brokerToken")
+  }
+
+  let patch_diff_domain = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerDomain", base_codec::json_str("org-beta.prod")),
+      ]),
+    ])),
+  ])
+  match apply_backup_update(existing, patch_diff_domain, bb_gen_hex) {
+    Err(e) => assert(e.contains("brokerToken"))
+    Ok(_) => panic("expected error when changing brokerDomain without brokerToken")
+  }
+
+  // Changing endpoint or brokerDomain with an explicit new brokerToken succeeds.
+  let patch_move_ep_with_tok = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://other.example.test")),
+        ("brokerToken", base_codec::json_str("brktok_moved_ep_123456")),
+      ]),
+    ])),
+  ])
+  let r6 = bb_ok(apply_backup_update(existing, patch_move_ep_with_tok, bb_gen_hex))
+  assert(r6.backup.s3[0].endpoint == "https://other.example.test")
+  assert(r6.backup.s3[0].broker_token == "brktok_moved_ep_123456")
+
+  let patch_move_dom_with_tok = base_codec::json_obj([
+    ("s3", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("brk1")),
+        ("name", base_codec::json_str("Cloud Broker")),
+        ("endpoint", base_codec::json_str("https://broker.example.test")),
+        ("brokerDomain", base_codec::json_str("org-beta.prod")),
+        ("brokerToken", base_codec::json_str("brktok_moved_dom_123456")),
+      ]),
+    ])),
+  ])
+  let r7 = bb_ok(apply_backup_update(existing, patch_move_dom_with_tok, bb_gen_hex))
+  assert(r7.backup.s3[0].broker_domain == "org-beta.prod")
+  assert(r7.backup.s3[0].broker_token == "brktok_moved_dom_123456")
+}
+
+test "backup_config: sink_for_target selects CloudBroker vs ByoS3, fails closed, and honors abort_send" {
+  let brk = bb_ok(normalize_s3_target(bb_broker_json(), 0))
+  let brk_other_domain = bb_ok(normalize_s3_target(bb_broker_json(domain="org-beta.prod"), 0))
+  let s3t = NormalizedS3Target::{
+    include_attachments: true,
+    id: "s3a",
+    name: "BYO",
+    kind: "s3",
+    endpoint: "https://broker.example.test",
+    region: "auto",
+    bucket: "org-alpha.prod",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "stillfail-backup",
+    force_path_style: true,
+    access_key_id: "AKIA",
+    secret_access_key: "SECRET",
+    encryption_key: bb_key,
+    include_transcripts: true,
+  }
+  let mut calls = 0
+  let send = fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    calls += 1
+    Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+  }
+  let client = S3Client::new(brk, fn() -> Int64 { 1700000000000L }, send)
+  let sink_brk = bb_ok(sink_for_target(brk, client, fn() -> Int64 { 1700000000000L }, send))
+  match sink_brk.kind {
+    ReplicaSinkKind::CloudBroker => ()
+    ReplicaSinkKind::ByoS3 => panic("expected CloudBroker sink")
+  }
+  assert(sink_brk.bucket == "org-alpha.prod")
+
+  // abort_send cancels before any network call.
+  let sink_aborted = bb_ok(sink_for_target(
+    brk,
+    client,
+    fn() -> Int64 { 1700000000000L },
+    send,
+    abort_send=Some(fn() -> Bool { true }),
+  ))
+  match (sink_aborted.head_object)("stillfail-backup/k") {
+    Err(S3ErrorKind::Cancelled) => ()
+    Ok(_) => panic("expected Cancelled")
+    Err(e) => panic("expected Cancelled, got " + bb_err_str(e))
+  }
+  assert(calls == 0)
+
+  // BYO S3 target selects ByoS3; unknown kind fails closed.
+  let s3_client = S3Client::new(s3t, fn() -> Int64 { 1700000000000L }, send)
+  let sink_s3 = bb_ok(sink_for_target(s3t, s3_client, fn() -> Int64 { 1700000000000L }, send))
+  match sink_s3.kind {
+    ReplicaSinkKind::ByoS3 => ()
+    ReplicaSinkKind::CloudBroker => panic("expected ByoS3 sink")
+  }
+  let bad_kind_t = NormalizedS3Target::{ ..s3t, kind: "unknown" }
+  assert(sink_for_target(bad_kind_t, s3_client, fn() -> Int64 { 1700000000000L }, send).is_err())
+  let bad_brk_t = NormalizedS3Target::{ ..brk, broker_token: "" }
+  assert(sink_for_target(bad_brk_t, client, fn() -> Int64 { 1700000000000L }, send).is_err())
+
+  // Scopes, fingerprints, and targets_moved distinguish kind and broker_domain.
+  assert(cloud_target_scope(brk) != cloud_target_scope(brk_other_domain))
+  assert(cloud_target_scope(brk) != cloud_target_scope(s3t))
+  assert(s3_known_fingerprint(brk) != s3_known_fingerprint(brk_other_domain))
+  assert(s3_known_fingerprint(brk) != s3_known_fingerprint(s3t))
+  let brk_rot = NormalizedS3Target::{ ..brk, broker_token: "rotated-token-value" }
+  assert(s3_known_fingerprint(brk) != s3_known_fingerprint(brk_rot))
+
+  let cfg_a = NormalizedBackupConfig::{
+    include_attachments: true, include_transcripts: false,
+    mode: "auto", stations: [], accept_others: true, s3: [brk], upload_mbps: 8.0, evict_archived_after_days: 7,
+  }
+  let cfg_b = NormalizedBackupConfig::{ ..cfg_a, s3: [brk_other_domain] }
+  let cfg_s3 = NormalizedBackupConfig::{ ..cfg_a, s3: [NormalizedS3Target::{ ..s3t, id: brk.id }] }
+  assert(targets_moved(cfg_a, cfg_b) == ["brk1"])
+  assert(targets_moved(cfg_a, cfg_s3) == ["brk1"])
+  assert(targets_moved(cfg_a, cfg_a).length() == 0)
+}
+
+test "station content policy defaults and overrides" {
+  let def = read_backup_config(base_codec::json_null())
+  debug_assert(def.include_attachments && !def.include_transcripts, "defaults")
+  let cfg = read_backup_config(base_codec::json_obj([("backup",base_codec::json_obj([("includeAttachments",base_codec::json_bool(false)),("includeTranscripts",base_codec::json_bool(true))]))]))
+  debug_assert(!cfg.include_attachments && cfg.include_transcripts, "overrides")
+}

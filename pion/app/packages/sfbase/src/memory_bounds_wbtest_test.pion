@@ -360,3 +360,26 @@ test "a viewer read ahead beside the one shown, no longer beside it: let go of, 
   if !(kept.is_empty()) { panic("assertion failed at memory_bounds_wbtest.mbt:368: expected true") }
   if ui::has_image(key) { panic("assertion failed at memory_bounds_wbtest.mbt:369: let go of with its viewer") }
 }
+
+///|
+test "chat_images_default_budget scales desktop up to 256 MiB and set_budget trims excess unwatched entries" {
+  bounds_run()
+  let mib = 1024 * 1024
+  if !(chat_images_default_budget(0) == 256 * mib) { panic("macOS budget") }
+  if !(chat_images_default_budget(3) == 256 * mib) { panic("Windows budget") }
+  if !(chat_images_default_budget(5) == 256 * mib) { panic("Linux budget") }
+  if !(chat_images_default_budget(1) == 64 * mib) { panic("iOS budget") }
+  if !(chat_images_default_budget(2) == 64 * mib) { panic("Android budget") }
+  if !(chat_images_default_budget(4) == 64 * mib) { panic("Web budget") }
+  let images = ChatImages::new(budget=200)
+  let done : collections::OrderedMap[String, (Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = collections::ordered_map_new()
+  let get = fn(id : String) { images.get("st", id, "mem:ci/" + id, fn(_, d) { done.set(id, d) }) }
+  get("a") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "a")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(60)))))
+  get("b") |> ignore
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(done, "b")))(Ok((codec::Json::Object(collections::ordered_map_new()), Some(bounds_bytes(60)))))
+  if !(ui::has_image("mem:ci/a") && ui::has_image("mem:ci/b") && images.total.v == 120) { panic("both kept under 200") }
+  images.set_budget(80)
+  if ui::has_image("mem:ci/a") { panic("oldest unwatched evicted after lowering budget") }
+  if !(ui::has_image("mem:ci/b") && images.total.v == 60) { panic("newest kept after lowering budget") }
+}

@@ -69,7 +69,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
         h.alpha(.By(words_in), loc="src/controls/ask_node.pion@ui") |> ignore
         h.box(fn(t) {
           style_node(t, fn() {
-            let inset = paint::capsule_in(dialog_r, dialog_corner_key_side)
+            let inset = dialog_corner_key_inset()
             dialog_title_line().then(ui::style(mt=room(inset - dialog_pad + head_line_drop(t, .Xl2, leading=.L7, row=dialog_corner_key_side))))
           }, in_row=true, loc="src/controls/ask_node.pion@ui")
           t.shrink(.Is(1.0), loc="src/controls/ask_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/ask_node.pion@ui") |> ignore
@@ -115,7 +115,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       // (its foot: its buttons at its end, 8 apart, 24 over them; as far from its foot and sides as its corner has them;
       // wraps onto a second line when narrow or at large font size so the primary action stays on the bottom row)
       d.box(fn(f) {
-        let at = paint::capsule_in(dialog_r, button_height())
+        let at = dialog_foot_inset()
         f
         .row(.Is(true), loc="src/controls/ask_node.pion@ui")
         .lies_along(.Is(view::Lies::End), loc="src/controls/ask_node.pion@ui")

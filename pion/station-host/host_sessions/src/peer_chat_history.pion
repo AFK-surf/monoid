@@ -9,13 +9,13 @@ import "sql_db"
 fn read_peer_thread(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : String, reference : String, tool : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
   if tool == "session_history" { return peer_execution_history(db,data,cloud,ws,reference,args) }
   if tool != "chat_read" { return Err(reject("cannot read with "+tool)) }
-  read_thread_row(db,cloud,ws,peer_thread(db,cloud,ws,reference)?,reference,args)
+  read_thread_row(db,cloud,ws,peer_thread(db,cloud,ws,reference,include_handed=true)?,reference,args,include_handed=true)
 }
 
 // A conversation read for another station (others.ts `chatRead`): its messages and their attachments.
-fn read_thread_row(db : sql_db::Db, cloud : base_codec::Json, ws : String, thread : Map[String,base_codec::Json], reference : String, args : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+fn read_thread_row(db : sql_db::Db, cloud : base_codec::Json, ws : String, thread : Map[String,base_codec::Json], reference : String, args : base_codec::Json, include_handed~ : Bool = false) -> Result[base_codec::Json,sql_db::SqlError] {
   let tid = sql_db::row_val(thread,"id")
-  let members = peer_thread_agents(db,tid,field(cloud,"workspace"),ws)?
+  let members = peer_thread_agents(db,tid,field(cloud,"workspace"),ws,include_handed~)?
   let keys : Array[String] = []
   for member in members { keys.push(text_column(member,"key")) }
   let address = text_column(thread,"channel")+"/"+text_column(thread,"thread_ts")
@@ -57,9 +57,11 @@ fn thread_before(db : sql_db::Db, tid : base_codec::Json, before : String, refer
   }
 }
 
-fn peer_thread_agents(db : sql_db::Db, thread : base_codec::Json, home : String, ws : String) -> Result[Array[Map[String,base_codec::Json]],sql_db::SqlError] {
-  db.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) ORDER BY m.joined_at,m.rowid",[
-    thread,base_codec::json_str(home),base_codec::json_str(ws),
+// `include_handed`: as `peer_thread`'s, for reads alone.
+fn peer_thread_agents(db : sql_db::Db, thread : base_codec::Json, home : String, ws : String, include_handed~ : Bool = false) -> Result[Array[Map[String,base_codec::Json]],sql_db::SqlError] {
+  let handed = if include_handed { base_codec::json_str("handed:"+ws) } else { base_codec::json_null() }
+  db.all("SELECT s.key FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR (?4 IS NOT NULL AND (s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(NULLIF(h.ws,''),?2)=?3)))) ORDER BY m.joined_at,m.rowid",[
+    thread,base_codec::json_str(home),base_codec::json_str(ws),handed,
   ])
 }
 
@@ -90,16 +92,17 @@ fn peer_execution_history(db : sql_db::Db, data : String, cloud : base_codec::Js
     (_,Some(k)) => k
     _ if !url[0].contains("/") => url[0]
     _ => {
-      let thread = peer_thread(db,cloud,ws,reference)?
-      let agents = peer_thread_agents(db,sql_db::row_val(thread,"id"),home,ws)?
+      let thread = peer_thread(db,cloud,ws,reference,include_handed=true)?
+      let agents = peer_thread_agents(db,sql_db::row_val(thread,"id"),home,ws,include_handed=true)?
       if agents.length() == 0 { return Err(reject(reference+" has no agent, so no execution history")) }
       if agents.length() > 1 { return Err(reject("give the session key of one agent in the conversation")) }
       text_column(agents[0],"key")
     }
   }
   let target = base_codec::json_str(key)
-  // Execution history spans all threads of a session. A shared thread never grants it.
-  let row = match db.first("SELECT s.runtime,s.model FROM sessions s WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)",[target,base_codec::json_str(home),base_codec::json_str(ws)])? {
+  // Execution history spans all threads of a session. A shared thread never grants it. One this workspace handed to
+  // another station (`handed:<ws>`, with or without `handed_over`) keeps its history here, read back from there.
+  let row = match db.first("SELECT s.runtime,s.model FROM sessions s WHERE s.key=?1 AND ((COALESCE(s.ws,?2)=?3 AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key)) OR s.ws=?4 OR EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key AND COALESCE(NULLIF(h.ws,''),?2)=?3))",[target,base_codec::json_str(home),base_codec::json_str(ws),base_codec::json_str("handed:"+ws)])? {
     Some(r) => r
     None => return Err(reject("unknown chat in this workspace"))
   }

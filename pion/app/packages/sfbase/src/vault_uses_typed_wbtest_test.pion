@@ -1,0 +1,17 @@
+import "core_bus"
+
+///|
+test "vault use rows agree with JSON, including missing fields and duplicate keys" {
+  let text = "{\"item\":\"i\",\"extra\":true,\"uses\":[],\"uses\":[{\"chatTitle\":\"old\",\"chatTitle\":\"title\",\"session\":\"s\",\"station\":\"st\",\"workspace\":\"w\",\"workspaceName\":\"name\",\"denied\":false,\"denied\":true,\"howText\":\"how\",\"command\":0,\"command\":\"\",\"at\":{\"full\":\"now\",\"ago\":\"then\"}},{\"session\":\"s2\",\"at\":{\"ago\":\"ago\"}},{\"command\":1,\"denied\":false},{\"command\":\"x\"},{\"command\":null}]}"
+  let snap = core_bus::typed_vault_uses_from_base(tt_base(text))
+  let head = tt_codec("{\"item\":\"i\",\"extra\":true}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::VaultUses(snap)) } else { Option::None } }
+  let typed = vault_uses_of(Some(head))
+  let plain = vault_uses_of(Some(tt_codec(text)))
+  chats_typed_lookup.v = was
+  if typed.length() != 5 || typed != plain { panic("different vault uses") }
+  if !typed[0].has_command || typed[1].has_command || typed[2].has_command || !typed[3].has_command || typed[4].has_command { panic("command") }
+  if typed[1].chat_title != "" || typed[1].at_full != "" || typed[1].at_ago != "ago" || !typed[0].denied || typed[2].denied { panic("defaults") }
+  if vault_uses_of(Option::None).length() != 0 { panic("missing value") }
+}

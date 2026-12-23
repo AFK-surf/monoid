@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
+import { freePort } from "../test/free-port.ts";
 
 const binary = pionBinary();
 const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
@@ -57,11 +58,7 @@ test("connections carried both ways, many at once, each end as it comes", { skip
 });
 
 test("a connection whose other end is not there is closed", { skip }, async () => {
-  // (a port just let go: nothing listens there)
-  const gone = createServer();
-  await new Promise<void>((r) => gone.listen(0, "127.0.0.1", r));
-  const port = (gone.address() as AddressInfo).port;
-  await new Promise<void>((r) => gone.close(() => r()));
+  const port = await freePort();
   const f = await forwarder(port);
   try {
     const c = connect(f.port, "127.0.0.1");

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "crypto"
 import "hostapi"
 import "settings"
 import "sf"
@@ -8,7 +9,6 @@ import "signals"
 import "ui"
 import "utf16"
 import "view"
-import "zip"
 
 // 本机 Station (apps/desktop/src/main.ts localStation), one page in every frame: this
 // machine's station whoever runs it (the service the installer made, a process started by hand), as the system says
@@ -78,7 +78,8 @@ fn local_add_foot_node(k : view::View, core : settings::Core, adds : () -> Bool,
 /// downloads one, joins it and runs it as a service) in the card's foot corner where the app adds one.
 fn local_none_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], pc : Bool, asked : () -> Unit) -> Unit {
   let doing = fn() { settings::text(s(), "doing") }
-  let adds = fn() { doing() == "" && settings::local_station_managed() }
+  // (none where the workspace's org binds its stations itself: core.stations_own)
+  let adds = fn() { doing() == "" && settings::local_station_managed() && (core.stations_own)() }
   // (添加这台 Mac last, in the card's foot corner: concentric with it, out past its words: the library's footed card)
   b.pick(adds, fn(c, footed) { sf::page_card_node(c, footed=footed, fn(k) {
     k.pick(fn() { doing() }, fn(w, d) {
@@ -102,7 +103,7 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
   let running = fn() { settings::text(s(), "runner") != "none" }
   let adds = fn() {
     // (its data on a disk not connected: it is there, only away, never made anew beside it)
-    if doing() != "" || !settings::local_station_managed() || settings::flag(s(), "away") {
+    if doing() != "" || !settings::local_station_managed() || settings::flag(s(), "away") || !(core.stations_own)() {
       return false
     }
     let ws = settings::field(s(), "workspace")
@@ -113,7 +114,11 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
     match a {
       "update" => (core.local_install)(false)
       "start" => local_start(core, now)
-      _ => hostapi::app_tell("local_station_act", a)
+      _ => {
+        // (stopped or taken away here: this device's own space does not start it again by itself)
+        sfbase::local_space_hold(a == "stop" || a == "uninstall")
+        hostapi::app_tell("local_station_act", a)
+      }
     }
     asked()
   }
@@ -149,6 +154,11 @@ fn local_card_node(b : view::View, core : settings::Core, s : () -> Option[codec
       }, loc="src/sfpages/local_station.pion@stillfail")
       |> ignore
     })
+    k.show(fn() { pc && settings::field(s(), "gitBash") is Some(codec::Json::False) && !settings::flag(s(), "uninstalled") && (settings::flag(s(), "installed") || running()) }, fn(p) {
+      local_past_dot_node(p, fn(u) {
+        sf::words_node(u, fn() { sf::t("android-settings.station.joinedWindowsGitNote") }, fn() { sf::list_note }, loc="src/sfpages/local_station.pion@stillfail") |> ignore
+      })
+    }, loc="src/sfpages/local_station.pion@stillfail")
     k.show(fn() { doing() == "install" || doing() == "update" || doing() == "move" }, fn(p) {
       local_past_dot_node(p, fn(u) { local_progress_node(u, s, doing) })
     }, loc="src/sfpages/local_station.pion@stillfail")
@@ -334,7 +344,7 @@ fn station_short_code(id : String) -> String {
       return ""
     }
   } }
-  let hash = utf16::scalars(zip::sha256(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
+  let hash = utf16::scalars(crypto::sha256_hex(utf16::encode_utf8("stillfail-lock-code/1\u{0}" + id)))
   let alphabet = utf16::scalars("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
   let out = StringBuilder()
   for i in 0..<6 {

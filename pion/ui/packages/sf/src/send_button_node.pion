@@ -1,3 +1,4 @@
+import "comma_ui"
 import "headless"
 import "motion"
 import "signals"
@@ -8,7 +9,7 @@ import "view"
 // round side across; while what is written can go, the words' ink with the canvas's arrow (a step lighter under the
 // hand), while it cannot, the words' ink faint over the raised ground with the raised arrow; going from one to the other
 // as a control answers (dur_ms, eased out, from the moment it changed); a turning ring in the arrow's place while a
-// new chat is made for what was sent. Its look over mbui's headless button (@headless.button), as icon_button_node's.
+// new chat is made for what was sent. Its look over Invar's headless button (@headless.button), as icon_button_node's.
 
 ///|
 /// Send in `parent`, named `label` (read out, and its tip in `tips`, over it); `press` done as it is pressed while
@@ -20,7 +21,38 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
   let icon_now = match icon_now { Some(x) => x, None => fn() { "arrow-up" } }
 
   let tip : signals::Ref[Option[TipHand]] = signals::ref_new(Option::None)
-  headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=fn() { !ready() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if tip.v is Some(h) { (h.hold)() } }, on_lift=fn() { if tip.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if tip.v is Some(h) { (h.cancel)() } }), fn(v, b) {
+  let hold_cfg = headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { ui::pointing() is .Finger }, on_hold=fn() { if tip.v is Some(h) { (h.hold)() } }, on_lift=fn() { if tip.v is Some(h) { (h.lift)() } }, on_cancel=fn() { if tip.v is Some(h) { (h.cancel)() } })
+  let content = fn(v : view::View, ink : () -> Int64) -> Unit {
+    // (pressed while what is written cannot go (no new chat being made for it), shaken where it is drawn:
+    // refused_shake; when ready, pressed sink & spring release matches button_node / icon_button_node)
+    motion::press_feel(v, live=ready, hovers=false, loc="src/controls/send_button_node.pion@ui") |> ignore
+    refused_shake(v, fn() { !ready() && !starting() }, loc="src/controls/send_button_node.pion@ui")
+    v.pick(starting, fn(i, turning) {
+      if turning {
+        spinner_node(i, size=theme().round.glyph, loc="src/controls/send_button_node.pion@ui") |> ignore
+      } else {
+        icon_node(i, "arrow-up", theme().round.glyph, .By(ink), name_now=icon_now, loc="src/controls/send_button_node.pion@ui")
+        |> ignore
+      }
+    }, loc="src/controls/send_button_node.pion@ui")
+    tip.v = match tips {
+      Some(t) => Some(tip_node(t, v, label, side=view::Side::Top))
+      Option::None => Option::None
+    }
+  }
+  if comma_look_set.untracked() {
+    // (made in Comma's look: Comma's send, its eased availability and hover; its grounds and inks the look's now,
+    // as the default-made send's are: send_colors)
+    let side = signals::untracked(fn() { theme().round.side })
+    return comma_ui::send_button_node(parent, label, fn(_) { press() }, disabled=fn() { !ready() }, width=side,
+      height=side, radius=side / 2.0, hold=hold_cfg, primary=fn() { send_colors().1 }, primary_hover=fn() { send_colors().2 },
+      disabled_bg=fn() { send_colors().3 }, active_ink=fn() { send_colors().4 }, disabled_ink=fn() { send_colors().5 },
+      focus_ring=false, cursor=false, made_for=loc, loc="src/controls/send_button_node.pion@ui", fn(v, _b, ink) {
+        v.focus_ring_theme(loc="src/controls/send_button_node.pion@ui") |> ignore
+        content(v, ink)
+    })
+  }
+  headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=fn() { !ready() }, hold=hold_cfg, fn(v, b) {
     let side = signals::untracked(fn() { theme().round.side })
     // (able: whether it can go; lit: the hand on it while it can; each eased as a control answers, from its change)
     let able = motion::NodeWay::new(if signals::untracked(ready) { 1.0 } else { 0.0 })
@@ -40,29 +72,10 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     .lies_along(.Is(.Middle), loc="src/controls/send_button_node.pion@ui")
     .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="src/controls/send_button_node.pion@ui")
     |> ignore
-    // (pressed while what is written cannot go (no new chat being made for it), shaken where it is drawn:
-    // refused_shake; when ready, pressed sink & spring release matches button_node / icon_button_node)
-    motion::press_feel(v, live=ready, hovers=false, loc="src/controls/send_button_node.pion@ui") |> ignore
-    refused_shake(v, fn() { !ready() && !starting() }, loc="src/controls/send_button_node.pion@ui")
-    v.pick(starting, fn(i, turning) {
-      if turning {
-        spinner_node(i, size=theme().round.glyph, loc="src/controls/send_button_node.pion@ui") |> ignore
-      } else {
-        icon_node(i, "arrow-up", theme().round.glyph, .By(fn() {
-          let p = theme().p
-          if comma_look() {
-            mix(p.on_primary, able.shown(v), p.subtle)
-          } else {
-            mix(p.canvas, able.shown(v), p.raised)
-          }
-        }), name_now=icon_now, loc="src/controls/send_button_node.pion@ui")
-        |> ignore
-      }
-    }, loc="src/controls/send_button_node.pion@ui")
-    tip.v = match tips {
-      Some(t) => Some(tip_node(t, v, label, side=view::Side::Top))
-      Option::None => Option::None
-    }
+    content(v, fn() {
+      let (comma, _, _, _, on, off) = send_colors()
+      if comma { comma_ui::send_button_ink(able.shown(v), active_ink=on, disabled_ink=off) } else { mix(on, able.shown(v), off) }
+    })
   }, loc="src/controls/send_button_node.pion@ui")
 }
 
@@ -70,13 +83,25 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
 /// Send's ground, `able` of the way from cannot go to can, `lit` of the way the hand has come on it: the words' ink
 /// (send_hot of it over the canvas under the hand) where it can go, send_off of it over the raised ground where not.
 fn send_ground(able : Double, lit : Double) -> Int64 {
+  let (comma, rest, hot, off, _, _) = send_colors()
+  if comma {
+    comma_ui::send_button_ground(able, lit, primary=rest, primary_hover=hot, disabled_bg=off)
+  } else {
+    mix(mix(hot, lit, rest), able, off)
+  }
+}
+
+///|
+/// Send's colours in the look now (Comma's or not first): its ground where it can go, that under the hand, its ground where it cannot, and its
+/// arrow's ink in each: Comma's primary over its chip, else the words' ink (send_hot of it over the canvas under the
+/// hand) over send_off of it on the raised ground, the canvas's arrow over the raised one.
+fn send_colors() -> (Bool, Int64, Int64, Int64, Int64, Int64) {
   let p = theme().p
   if comma_look() {
-    let on = mix(p.primary_hover, lit, p.primary)
-    return mix(on, able, p.chip)
+    (true, p.primary, p.primary_hover, p.chip, p.on_primary, p.subtle)
+  } else {
+    (false, p.text, mix(p.text, send_hot, p.canvas), over(p.raised, alpha(p.text, send_off)), p.canvas, p.raised)
   }
-  let on = mix(mix(p.text, send_hot, p.canvas), lit, p.text)
-  mix(on, able, over(p.raised, alpha(p.text, send_off)))
 }
 
 ///|

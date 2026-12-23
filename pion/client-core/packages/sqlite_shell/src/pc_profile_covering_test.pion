@@ -1,0 +1,225 @@
+// The accounts' share and host indexes on real SQLite: a share's profiles and a host's are read of the index alone
+// (`raw` never read with them); an older database's two-column statements stand through an open, which neither
+// reads `pc_profile` nor makes them, till the register's `log.index` makes each again, one a step, in that step's one
+// transaction, whose failure leaves the older one as it was.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn pcc_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pc profile covering: " + msg) }
+}
+
+fn pcc_open(s : SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("pc profile covering: open " + name + ": " + e.message)
+  }
+}
+
+fn pcc_run(db : sql::Sql, q : String, params : Array[base_codec::Json] = []) -> Unit {
+  match db.run(q, params=params) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("pc profile covering: " + q + ": " + e.message)
+  }
+}
+
+fn pcc_texts(db : sql::Sql, q : String, col : Int = 0, params : Array[base_codec::Json] = []) -> Array[String] {
+  match db.all(q, params=params) {
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(sql::col_text(r, col)) }
+      out
+    }
+    sql::SqlResult::Err(e) => panic("pc profile covering: " + q + ": " + e.message)
+  }
+}
+
+fn pcc_index_sql(db : sql::Sql, name : String) -> String {
+  let rows = pcc_texts(db, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)])
+  if rows.length() == 1 { rows[0] } else { "" }
+}
+
+fn pcc_ran(s : SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+/// Two stations' profiles of one workspace: shares hosted by `h0`/`h1`, and profiles of no share, each `raw` a few KB.
+fn pcc_put(db : sql::Sql) -> Unit {
+  let pad = StringBuilder::new()
+  for _ in 0..<2500 { pad.write_string("x") }
+  let raw = "{\"pad\":\"" + pad.to_string() + "\"}"
+  for st in 0..<2 {
+    for i in 0..<24 {
+      let share = if i % 3 == 2 { base_codec::json_null() } else { base_codec::json_str("share-" + (i % 6).to_string()) }
+      let host = if i % 3 == 2 { base_codec::json_null() } else { base_codec::json_str("h" + (i % 2).to_string()) }
+      pcc_run(db, "INSERT INTO pc_profile (address, pid, ws, at, raw, sum, share_id, share_host) VALUES (?, ?, 'ws', ?, ?, ?, ?, ?)",
+        params=[base_codec::json_str("st" + st.to_string()), base_codec::json_str("p" + i.to_string()), base_codec::json_int(i), base_codec::json_str(raw), base_codec::json_str("s" + i.to_string()), share, host])
+    }
+  }
+}
+
+/// What the three reads answer (their rows' keys, `at`, `sum`, share and host), each read's rows sorted: no read
+/// says an order, and an index of more columns walks them in another.
+fn pcc_answers(db : sql::Sql) -> String {
+  let sb = StringBuilder::new()
+  let part : Array[String] = []
+  let row = fn(r : store::PcProfileRow) -> Unit {
+    part.push(r.address + "/" + r.pid + "@" + r.at.to_string() + ":" + r.sum + ":" + r.share_id.unwrap_or("-") + ":" + r.share_host.unwrap_or("-") + ";")
+  }
+  let close = fn() -> Unit {
+    part.sort()
+    for x in part { sb.write_string(x) }
+    part.clear()
+    sb.write_string("|")
+  }
+  match store::pc_profiles_of_share(db, "ws", "share-1") {
+    sql::SqlResult::Ok(rs) => { for r in rs { row(r) } }
+    sql::SqlResult::Err(e) => panic("pc profile covering: of_share: " + e.message)
+  }
+  close()
+  match store::pc_profiles_of_shares(db, "ws", ["share-0", "share-4", "share-none"]) {
+    sql::SqlResult::Ok(m) => {
+      for k in ["share-0", "share-4", "share-none"] {
+        match m.get(k) {
+          Some(rs) => { for r in rs { row(r) } }
+          None => part.push("none;")
+        }
+      }
+    }
+    sql::SqlResult::Err(e) => panic("pc profile covering: of_shares: " + e.message)
+  }
+  close()
+  match store::pc_profiles_hosted_by(db, "ws", "h1") {
+    sql::SqlResult::Ok(rs) => { for r in rs { row(r) } }
+    sql::SqlResult::Err(e) => panic("pc profile covering: hosted_by: " + e.message)
+  }
+  close()
+  sb.to_string()
+}
+
+/// The plans of the three reads as the store asks them (each statement it ran, asked again with `EXPLAIN QUERY PLAN`).
+fn pcc_plans(s : SqliteShell, db : sql::Sql) -> Array[String] {
+  let from = s.ran.length()
+  let _ = pcc_answers(db)
+  let asked : Array[String] = []
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("FROM pc_profile WHERE") && !asked.contains(s.ran[i]) { asked.push(s.ran[i]) }
+  }
+  pcc_must(asked.length() == 3, "three reads asked: " + asked.length().to_string())
+  let out : Array[String] = []
+  for q in asked {
+    let params = if q.contains("json_each") { [base_codec::json_str("ws"), base_codec::json_str("[\"share-0\"]")] } else { [base_codec::json_str("ws"), base_codec::json_str("x")] }
+    out.push(pcc_texts(db, "EXPLAIN QUERY PLAN " + q, col=3, params=params).join(" / "))
+  }
+  out
+}
+
+fn pcc_old_indexes(db : sql::Sql) -> Unit {
+  pcc_run(db, "DROP INDEX pc_profile_share")
+  pcc_run(db, "DROP INDEX pc_profile_host")
+  pcc_run(db, "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id) WHERE share_id IS NOT NULL")
+  pcc_run(db, "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host) WHERE share_host IS NOT NULL")
+}
+
+test "a new database reads a share's and a host's profiles of their covering indexes alone" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pcc-new")
+  pcc_must(pcc_index_sql(db, "pc_profile_share") == store::PC_PROFILE_SHARE_INDEX, "share index made covering: " + pcc_index_sql(db, "pc_profile_share"))
+  pcc_must(pcc_index_sql(db, "pc_profile_host") == store::PC_PROFILE_HOST_INDEX, "host index made covering: " + pcc_index_sql(db, "pc_profile_host"))
+  pcc_put(db)
+  let plans = pcc_plans(s, db)
+  pcc_must(plans[0].contains("USING COVERING INDEX pc_profile_share"), "of_share covering: " + plans[0])
+  pcc_must(plans[1].contains("USING COVERING INDEX pc_profile_share"), "of_shares covering: " + plans[1])
+  pcc_must(plans[2].contains("USING COVERING INDEX pc_profile_host"), "hosted_by covering: " + plans[2])
+  pcc_must(!store::maint_log_indexes_left(db).contains("pc_profile_share") && !store::maint_log_indexes_left(db).contains("pc_profile_host"), "nothing left of a new database")
+  s.dispose()
+}
+
+test "an older database's two-column indexes stand through an open and are made again covering, one a step" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pcc-old")
+  pcc_put(db)
+  let want = pcc_answers(db)
+  pcc_old_indexes(db)
+  db.close()
+  // (an open of it: no index of the accounts made or let go of, `pc_profile` never read)
+  let from = s.ran.length()
+  let old = pcc_open(s, "pcc-old")
+  pcc_must(pcc_ran(s, from, "INDEX pc_profile_") == 0 && pcc_ran(s, from, "INDEX IF EXISTS pc_profile_") == 0, "no accounts' index made or dropped on open")
+  pcc_must(pcc_ran(s, from, "FROM pc_profile") == 0 && pcc_ran(s, from, "pc_profile ") == 0, "pc_profile never read on open")
+  pcc_must(!store::pc_profile_index_current("pc_profile_share", pcc_index_sql(old, "pc_profile_share")), "the older share index stands")
+  pcc_must(pcc_answers(old) == want, "read through the older indexes as before")
+  let plans = pcc_plans(s, old)
+  pcc_must(plans[0].contains("USING INDEX pc_profile_share") && !plans[0].contains("COVERING"), "older plan: " + plans[0])
+  // (read-only, as an older core's handle: read as before, nothing written)
+  old.set_read_only(true)
+  let ro_from = s.ran.length()
+  pcc_must(pcc_answers(old) == want, "a read-only handle reads the older database")
+  pcc_must(pcc_ran(s, ro_from, "CREATE") == 0 && pcc_ran(s, ro_from, "DROP") == 0, "a read-only read writes nothing")
+  old.set_read_only(false)
+  // (the register's steps: each its own, the share's first)
+  let left = store::maint_log_indexes_left(old)
+  pcc_must(left.contains("pc_profile_share") && left.contains("pc_profile_host"), "both left: " + left.join(","))
+  pcc_must(store::maint_log_index(old, None, "pc_profile_share") is store::MaintStepped::More(false), "share made by its step")
+  pcc_must(pcc_index_sql(old, "pc_profile_share") == store::PC_PROFILE_SHARE_INDEX, "share made covering")
+  pcc_must(!store::pc_profile_index_current("pc_profile_host", pcc_index_sql(old, "pc_profile_host")), "one step makes one index")
+  let mid = store::maint_log_indexes_left(old)
+  pcc_must(!mid.contains("pc_profile_share") && mid.contains("pc_profile_host"), "the host's still left: " + mid.join(","))
+  pcc_must(store::maint_log_index(old, None, "pc_profile_host") is store::MaintStepped::More(false), "host made by its step")
+  let after = store::maint_log_indexes_left(old)
+  pcc_must(!after.contains("pc_profile_share") && !after.contains("pc_profile_host"), "none left: " + after.join(","))
+  // (a step asked again changes nothing it reads)
+  pcc_must(store::maint_log_index(old, None, "pc_profile_host") is store::MaintStepped::More(false), "a step again goes through")
+  pcc_must(pcc_index_sql(old, "pc_profile_host") == store::PC_PROFILE_HOST_INDEX, "host still covering")
+  let upgraded = pcc_plans(s, old)
+  pcc_must(upgraded[0].contains("USING COVERING INDEX pc_profile_share") && upgraded[1].contains("USING COVERING INDEX pc_profile_share") && upgraded[2].contains("USING COVERING INDEX pc_profile_host"), "covering after: " + upgraded.join(" ; "))
+  pcc_must(pcc_answers(old) == want, "the same answers after")
+  old.close()
+  // (a steady open of the upgraded database: nothing of the accounts asked, nothing left)
+  let steady = s.ran.length()
+  let again = pcc_open(s, "pcc-old")
+  pcc_must(pcc_ran(s, steady, "pc_profile") == 0, "a steady open reads nothing of the accounts' profiles")
+  let reopened = store::maint_log_indexes_left(again)
+  pcc_must(!reopened.contains("pc_profile_share") && !reopened.contains("pc_profile_host"), "nothing left after a reopen")
+  s.dispose()
+}
+
+test "a step whose transaction fails leaves the older index as it was, and one gone or of another statement is left" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = pcc_open(s, "pcc-fail")
+  pcc_put(db)
+  let want = pcc_answers(db)
+  pcc_old_indexes(db)
+  let older = pcc_index_sql(db, "pc_profile_share")
+  // (its commit failing as a full disk fails it: the drop and the make rolled back together)
+  s.fail_commits = 1
+  let stepped = store::maint_log_index(db, None, "pc_profile_share")
+  pcc_must(!(stepped is store::MaintStepped::More(_)), "a failed step is not taken as done")
+  pcc_must(pcc_index_sql(db, "pc_profile_share") == older, "the older index kept whole: " + pcc_index_sql(db, "pc_profile_share"))
+  pcc_must(store::maint_log_indexes_left(db).contains("pc_profile_share"), "still left after the failure")
+  pcc_must(pcc_answers(db) == want, "read as before after the failure")
+  pcc_must(store::maint_log_index(db, None, "pc_profile_share") is store::MaintStepped::More(false), "made by the next step")
+  pcc_must(pcc_index_sql(db, "pc_profile_share") == store::PC_PROFILE_SHARE_INDEX, "made covering")
+  // (whitespace aside, its columns in their order and its condition)
+  pcc_must(store::pc_profile_index_current("pc_profile_share", "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host, address, pid)\n  WHERE share_id IS NOT NULL"), "whitespace aside")
+  pcc_must(!store::pc_profile_index_current("pc_profile_share", "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, at, sum, share_host, address, pid)"), "no condition: another")
+  pcc_must(!store::pc_profile_index_current("pc_profile_share", "CREATE INDEX pc_profile_share ON pc_profile (ws, share_id, sum, at, share_host, address, pid) WHERE share_id IS NOT NULL"), "columns reordered: another")
+  pcc_must(!store::pc_profile_index_current("pc_profile_host", store::PC_PROFILE_SHARE_INDEX), "the other's statement: another")
+  // (one of another statement, and one gone: each left to its step)
+  pcc_run(db, "DROP INDEX pc_profile_host")
+  pcc_run(db, "CREATE INDEX pc_profile_host ON pc_profile (ws, share_host, share_id, sum, at) WHERE share_host IS NOT NULL")
+  pcc_must(store::maint_log_indexes_left(db).contains("pc_profile_host"), "another statement left")
+  pcc_run(db, "DROP INDEX pc_profile_host")
+  pcc_must(store::maint_log_indexes_left(db).contains("pc_profile_host"), "a gone index left")
+  pcc_must(store::maint_log_index(db, None, "pc_profile_host") is store::MaintStepped::More(false), "made by its step")
+  pcc_must(pcc_index_sql(db, "pc_profile_host") == store::PC_PROFILE_HOST_INDEX, "host made covering")
+  pcc_must(pcc_answers(db) == want, "the same answers")
+  s.dispose()
+}

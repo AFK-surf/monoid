@@ -1,0 +1,285 @@
+// D299: `LeafLinks::prepare_dial_k` retries `prepare_k` at most once after a clean slot removal (`leaf_no_ingress`
+// with no stuck slot left on the endpoint, or a replacement ingress already present), eliminating the concurrent
+// `leaf_no_ingress` storm on last-ingress disconnect while keeping `prepare_k`'s own unit contract and the safety
+// invariant that a failed `iroh.meshRemove` never retries or downgrades.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+fn d299_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("d299 leaf recovery: " + msg)
+  }
+}
+
+fn d299_cause_of(out : Array[effect::Exit[Option[String]]]) -> String {
+  if out.length() != 1 {
+    return "len=" + out.length().to_string()
+  }
+  match out[0] {
+    effect::Exit::Failed(e) =>
+    match mesh::mesh_error_of(e) {
+      Some(me) => me.cause
+      None => "non-mesh:" + effect_error_text(e)
+    }
+    effect::Exit::Succeeded(Some(sc)) => "ok:" + sc
+    effect::Exit::Succeeded(None) => "ok:none"
+    effect::Exit::Interrupted => "interrupted"
+  }
+}
+
+fn d299_multi_target_config(sc : String) -> String {
+  let peer = fn(id : String, transit : Bool) -> base_codec::Json {
+    base_codec::json_obj([("binding", base_codec::json_obj([
+      ("endpoint", lf_hex_arr(id)),
+      ("policy", lf_policy(7)),
+      ("transit", base_codec::json_bool(transit)),
+      ("generation", base_codec::json_int(1)),
+      ("neighbor", lf_policy(9)),
+    ]))])
+  }
+  let peers = [peer(LF_A, true), peer(LF_B, false), peer(LF_C, false), peer(LF_D, false), peer(D259_H, false)]
+  base_codec::json_stringify(base_codec::json_obj([
+    ("scope", base_codec::json_str(sc)),
+    ("peers", base_codec::json_arr(peers)),
+    ("relayUrls", base_codec::json_arr([])),
+    ("credentialExpiresUnixMs", base_codec::json_int(1000)),
+  ])) +
+  "\n"
+}
+
+fn d299_start_dial_prepare(
+  net : LfNet,
+  sm : StationMesh,
+  peer : String,
+  trace : Option[mesh::PrepareTrace] = None,
+) -> (effect::Fiber[Unit], Array[effect::Exit[Option[String]]]) {
+  let out : Array[effect::Exit[Option[String]]] = []
+  let fiber = net.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.leaf().prepare_dial_k(LF_WS + "/" + peer, base_codec::json_int(1), fn(ex : effect::Exit[Option[String]]) -> Unit {
+      out.push(ex)
+      done(effect::Exit::Succeeded(()))
+    }, trace=trace)
+  })
+  (fiber, out)
+}
+
+test "d299 T1: concurrent dials recover via single retry after clean last-ingress removal while direct prepare_k still fails" {
+  let net = lf_net()
+  let (sm, a) = lf_linked(net, d299_multi_target_config(LF_SCOPE1))
+  net.post_hold = true
+  let trace_b = mesh::PrepareTrace::new(fn() -> Int { net.rt.now().to_int() })
+  let (_, dial_b) = d299_start_dial_prepare(net, sm, LF_B, trace=Some(trace_b))
+  let (_, dial_c) = d299_start_dial_prepare(net, sm, LF_C)
+  let (_, raw_d) = start_leaf_prepare(net, sm, LF_D)
+  // Also start a real StationMesh connect_k dial to another target in the active lane.
+  let st_h = lf_station(net, sm, D259_H)
+  let h_out : Array[effect::Exit[mesh::Link]] = []
+  let _ = net.rt.fork_quiet(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    st_h.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+      h_out.push(ex)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  d299_must(dial_b.length() == 0 && dial_c.length() == 0 && raw_d.length() == 0 && h_out.length() == 0, "all dials blocked on held ingress")
+  // Drop the only ingress; iroh.meshRemove succeeds cleanly and deletes the slot.
+  leaf_close_ingress(net, a)
+  d299_must(net.count("iroh.meshRemove") == 1, "old scope removed cleanly")
+  d299_must(sm.leaf().peek(base_codec::json_int(1), LF_WS).is_none(), "slot deleted after clean removal")
+  d299_must(lf_scope_is(dial_b, None), "prepare_dial_k for B retries once to Ok(None): " + d299_cause_of(dial_b))
+  d299_must(lf_scope_is(dial_c, None), "prepare_dial_k for C retries once to Ok(None): " + d299_cause_of(dial_c))
+  d299_must(trace_b.stage == "skip:no-state" && trace_b.ingress == "", "trace cleared stale no-ingress/ingress on retry: stage=" + trace_b.stage + " ingress=" + trace_b.ingress)
+  d299_must(h_out.length() == 1, "real StationMesh connect_k completed without failing")
+  match h_out[0] {
+    effect::Exit::Succeeded(_) => ()
+    effect::Exit::Failed(e) => panic("d299 T1: connect_k must succeed after clean removal, got: " + effect_error_text(e))
+    effect::Exit::Interrupted => panic("d299 T1: connect_k unexpectedly interrupted")
+  }
+  // Direct prepare_k keeps its original unit contract and still reports leaf_no_ingress.
+  d299_must(d299_cause_of(raw_d) == "leaf_no_ingress", "direct prepare_k still returns leaf_no_ingress: " + d299_cause_of(raw_d))
+}
+
+test "d299 T2: failed iroh.meshRemove keeps stuck slot so prepare_dial_k never retries or downgrades" {
+  let net = lf_net()
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  // Install the scope first so link_left will invoke iroh.meshRemove on disconnect.
+  d299_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "scope installed")
+  net.hold_ops.push("iroh.meshRemove")
+  leaf_close_ingress(net, a)
+  d299_must(net.held_ops.length() == 1 && net.count("iroh.meshRemove") == 1, "meshRemove held")
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B)
+  net.settle()
+  d299_must(out.length() == 0, "prepare_dial_k waits while removal is in flight")
+  let remove_op = net.held_ops[0]
+  net.held_ops.clear()
+  net.sh.refuse(remove_op.0, "endpoint busy")
+  net.settle()
+  // The old slot stays in self.slots with owner=None, active_links=0, removing=None.
+  d299_must(sm.leaf().peek(base_codec::json_int(1), LF_WS).is_some(), "stuck slot kept after failed meshRemove")
+  d299_must(d299_cause_of(out) == "leaf_no_ingress", "prepare_dial_k must fail with leaf_no_ingress, never downgrade: " + d299_cause_of(out))
+}
+
+test "d299 T3: new ingress connecting right as old slot clears lets prepare_dial_k retry once and attach scoped" {
+  let net = lf_net()
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  d299_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "old scope installed")
+  net.hold_ops.push("iroh.meshRemove")
+  leaf_close_ingress(net, a)
+  d299_must(net.held_ops.length() == 1, "meshRemove held")
+  let trace = mesh::PrepareTrace::new(fn() -> Int { net.rt.now().to_int() })
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B, trace=Some(trace))
+  net.settle()
+  d299_must(out.length() == 0, "waiting on old slot removal")
+  // Pause the old slot's waiter notification so link_left finishes deleting old_slot and C establishes a new
+  // configured slot before old_slot's prepare_loop wakes and fails leaf_no_ingress.
+  let old_slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("d299 T3: missing old slot")
+  }
+  let paused_waiter = old_slot.owner_changed
+  old_slot.owner_changed = effect::Deferred::new()
+  let remove_op = net.held_ops[0]
+  net.held_ops.clear()
+  net.hold_ops.clear()
+  net.sh.answer(remove_op.0, base_codec::json_obj([]))
+  net.settle()
+  d299_must(sm.leaf().peek(base_codec::json_int(1), LF_WS).is_none(), "old slot cleanly deleted")
+  d299_must(out.length() == 0, "old waiter still paused")
+  // Connect new ingress C and push its policy config onto the fresh slot.
+  let c = lf_station(net, sm, LF_C)
+  let _ = lf_connect(net, c)
+  d299_must(net.events_of(LF_C).length() == 1, "new ingress C opened policy stream on new slot")
+  net.answer(net.events_of(LF_C)[0], 200, leaf_replacement(LF_SCOPE2), hold=true)
+  net.settle()
+  // Now wake old_slot's waiter: old_slot fails leaf_no_ingress, prepare_dial_k sees the new active slot,
+  // retries once, and attaches scoped through C.
+  let _ = paused_waiter.succeed(())
+  net.settle()
+  d299_must(lf_scope_is(out, Some(LF_SCOPE2)), "prepare_dial_k attached scoped through new ingress C: " + d299_cause_of(out))
+  d299_must(trace.stage == "done" && trace.ingress == leaf_short(LF_C), "trace reflects new ingress C: stage=" + trace.stage + " ingress=" + trace.ingress)
+  let posts = net.posts()
+  d299_must(posts[posts.length() - 1].peer == LF_C, "attachment POST went to new ingress C")
+}
+
+test "d299 T3b: retry onto a live replacement slot before its first config arrives waits instead of downgrading via skip:no-config" {
+  let net = lf_net()
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  d299_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "old scope installed")
+  net.hold_ops.push("iroh.meshRemove")
+  leaf_close_ingress(net, a)
+  d299_must(net.held_ops.length() == 1, "meshRemove held")
+  let trace = mesh::PrepareTrace::new(fn() -> Int { net.rt.now().to_int() })
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B, trace=Some(trace))
+  net.settle()
+  let old_slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("d299 T3b: missing old slot")
+  }
+  let paused_waiter = old_slot.owner_changed
+  old_slot.owner_changed = effect::Deferred::new()
+  let remove_op = net.held_ops[0]
+  net.held_ops.clear()
+  net.hold_ops.clear()
+  net.sh.answer(remove_op.0, base_codec::json_obj([]))
+  net.settle()
+  d299_must(sm.leaf().peek(base_codec::json_int(1), LF_WS).is_none(), "old slot cleanly deleted")
+  // Connect new ingress C so a new live slot exists, but intentionally hold C's /events first config.
+  let c = lf_station(net, sm, LF_C)
+  let _ = lf_connect(net, c)
+  d299_must(net.events_of(LF_C).length() == 1, "new ingress C opened policy stream on new slot")
+  // Wake old_slot's waiter while C's config is still None: prepare_dial_k must retry with known=true and wait.
+  let _ = paused_waiter.succeed(())
+  net.settle(ms=50)
+  d299_must(out.length() == 0, "must wait for C's first config rather than returning skip:no-config: " + d299_cause_of(out))
+  d299_must(trace.stage == "wait-handover", "trace waiting for replacement handover: " + trace.stage)
+  // Now deliver C's first config: the waiting dial attaches scoped through C.
+  net.answer(net.events_of(LF_C)[0], 200, leaf_replacement(LF_SCOPE2), hold=true)
+  net.settle()
+  d299_must(lf_scope_is(out, Some(LF_SCOPE2)), "attached scoped through C once config arrived: " + d299_cause_of(out))
+  d299_must(trace.stage == "done" && trace.ingress == leaf_short(LF_C), "trace reflects C: stage=" + trace.stage + " ingress=" + trace.ingress)
+  let posts = net.posts()
+  d299_must(posts[posts.length() - 1].peer == LF_C, "attachment POST went to C")
+}
+
+test "d299 T4: leaf_refused, leaf_wrong_target, leaf_post_timeout and leaf_handover_timeout never retry" {
+  // 1) leaf_refused (403)
+  let net1 = lf_net()
+  let (sm1, _) = lf_linked(net1, lf_config(LF_SCOPE1))
+  net1.post_status = 403
+  let (_, out1) = d299_start_dial_prepare(net1, sm1, LF_B)
+  net1.settle()
+  d299_must(d299_cause_of(out1) == "leaf_refused", "403 returns leaf_refused: " + d299_cause_of(out1))
+  d299_must(net1.posts().length() == 1, "403 must not retry POST: " + net1.posts().length().to_string())
+
+  // 2) leaf_wrong_target
+  let net2 = lf_net()
+  let (sm2, _) = lf_linked(net2, lf_config(LF_SCOPE1))
+  net2.post_target = Some(LF_C)
+  let (_, out2) = d299_start_dial_prepare(net2, sm2, LF_B)
+  net2.settle()
+  d299_must(d299_cause_of(out2) == "leaf_wrong_target", "wrong target returns leaf_wrong_target: " + d299_cause_of(out2))
+  d299_must(net2.posts().length() == 1, "wrong target must not retry POST: " + net2.posts().length().to_string())
+
+  // 3) leaf_post_timeout
+  let net3 = lf_net()
+  let (sm3, _) = lf_linked(net3, lf_config(LF_SCOPE1))
+  net3.post_hold = true
+  let (_, out3) = d299_start_dial_prepare(net3, sm3, LF_B)
+  net3.settle(ms=ATTACH_TIMEOUT_MS + 100)
+  d299_must(d299_cause_of(out3) == "leaf_post_timeout", "stalled POST returns leaf_post_timeout: " + d299_cause_of(out3))
+  d299_must(net3.posts().length() == 1, "post timeout must not retry POST: " + net3.posts().length().to_string())
+
+  // 4) leaf_handover_timeout
+  let net4 = lf_net()
+  net4.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm4, a4) = lf_linked(net4, lf_config(LF_SCOPE1))
+  let _ = lf_connect(net4, lf_station(net4, sm4, LF_C))
+  leaf_close_ingress(net4, a4)
+  d299_must(net4.events_of(LF_C).length() == 1, "C took over policy stream")
+  // Hold C's /events response so handover times out.
+  let (_, out4) = d299_start_dial_prepare(net4, sm4, LF_B)
+  net4.settle(ms=ATTACH_TIMEOUT_MS + 100)
+  d299_must(d299_cause_of(out4) == "leaf_handover_timeout", "stalled handover returns leaf_handover_timeout: " + d299_cause_of(out4))
+  d299_must(net4.posts().length() == 0, "handover timeout sent no POST and did not retry")
+}
+
+test "d299 T5: retry is strictly bounded to one attempt even if the retry also hits leaf_no_ingress" {
+  let net = lf_net()
+  net.admits.set(LF_C, "{\"ok\":true,\"meshLeaf\":true}")
+  let (sm, a) = lf_linked(net, lf_config(LF_SCOPE1))
+  d299_must(lf_scope_is(lf_prepare(net, sm, LF_B), Some(LF_SCOPE1)), "old scope installed")
+  net.hold_ops.push("iroh.meshRemove")
+  leaf_close_ingress(net, a)
+  d299_must(net.held_ops.length() == 1, "meshRemove held")
+  let (_, out) = d299_start_dial_prepare(net, sm, LF_B)
+  net.settle()
+  let old_slot = match sm.leaf().slot_of(base_codec::json_int(1), LF_WS, false) {
+    Some(s) => s
+    None => panic("d299 T5: missing old slot")
+  }
+  let paused_waiter = old_slot.owner_changed
+  old_slot.owner_changed = effect::Deferred::new()
+  let remove_op = net.held_ops[0]
+  net.held_ops.clear()
+  net.hold_ops.clear()
+  net.sh.answer(remove_op.0, base_codec::json_obj([]))
+  net.settle()
+  // Establish new ingress C on a fresh slot, then hold POSTs so the single retry blocks on C.
+  let c = lf_station(net, sm, LF_C)
+  let _ = lf_connect(net, c)
+  net.post_hold = true
+  net.answer(net.events_of(LF_C)[0], 200, leaf_replacement(LF_SCOPE2), hold=true)
+  net.settle()
+  let _ = paused_waiter.succeed(())
+  net.settle()
+  d299_must(net.posts().length() == 2 && out.length() == 0, "single retry sent its POST on C")
+  // Now drop C cleanly so the retry ALSO hits leaf_no_ingress and deletes the second slot.
+  leaf_close_ingress(net, c)
+  d299_must(sm.leaf().peek(base_codec::json_int(1), LF_WS).is_none(), "second slot cleanly removed")
+  d299_must(d299_cause_of(out) == "leaf_no_ingress", "second leaf_no_ingress returned without a second retry: " + d299_cause_of(out))
+  d299_must(net.posts().length() == 2, "no extra POSTs beyond the single retry")
+}

@@ -1,0 +1,78 @@
+import "base_codec"
+
+fn tcl_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("invalid fixture")
+  }
+}
+
+/// A `chatLetters` value: its first chat's `last`, `ago`, hidden `lastActiveAt` (and its time's `full`), its first
+/// letter's text.
+fn tcl_text(last : String, ago : String, at : String, full : String, text : String) -> String {
+  tcl_more(last, ago, at, full, text, "A", "https://x/k1", "k2", ",{\"seq\":2,\"text\":\"b\",\"way\":\"out\"}", "true")
+}
+
+/// The same with its first chat's title, link, its second's key, its first's second letter and `whole` as given.
+fn tcl_more(last : String, ago : String, at : String, full : String, text : String, title : String, link : String, key2 : String, second : String, whole : String) -> String {
+  "{\"title\":\"T\",\"chats\":[],\"chats\":[" +
+  "{\"key\":\"old\",\"key\":\"k1\",\"title\":\"" + title + "\",\"link\":\"" + link + "\",\"last\":\"" + last + "\",\"lastActiveAt\":" + at +
+  ",\"time\":{\"lastActiveAt\":{\"at\":" + at + ",\"ago\":\"" + ago + "\",\"full\":\"" + full + "\",\"until\":\"1m\",\"past\":true}}," +
+  "\"letters\":[{\"seq\":1,\"text\":\"" + text + "\",\"way\":\"in\"}" + second + "]}," +
+  "{\"key\":\"" + key2 + "\",\"title\":\"B\",\"time\":7,\"letters\":{}}," +
+  "{\"key\":\"k3\",\"time\":{\"lastActiveAt\":3}}," +
+  "5," +
+  "{\"key\":\"k4\",\"time\":{\"lastActiveAt\":{\"ago\":1}},\"letters\":[3,null]}" +
+  "],\"whole\":" + whole + "}"
+}
+
+test "chat letters read every field as the app reads them, letters kept as said, head without chats" {
+  let text = tcl_text("hi", "1m", "100", "10/6", "a")
+  let snap = typed_chat_letters_from_base(tcl_base(text))
+  let c = snap.chats
+  if c.length() != 5 { panic("chats: " + c.length().to_string()) }
+  let x = c[0]
+  if x.key != "k1" || x.title != "A" || x.link != "https://x/k1" || x.last != "hi" || x.ago != "1m" || x.letters.length() != 2 { panic("full chat") }
+  if !bus_json_equal(x.letters[0], from_base(tcl_base("{\"seq\":1,\"text\":\"a\",\"way\":\"in\"}"))) { panic("letter") }
+  if c[1].key != "k2" || c[1].title != "B" || c[1].ago != "" || c[1].letters.length() != 0 { panic("time no object") }
+  if c[2].key != "k3" || c[2].ago != "" || c[2].letters.length() != 0 { panic("lastActiveAt no object") }
+  if c[3].key != "" || c[3].title != "" || c[3].ago != "" || c[3].letters.length() != 0 { panic("not an object") }
+  if c[4].ago != "" || c[4].letters.length() != 2 { panic("ago no text") }
+  if !bus_json_equal(snap.head, from_base(tcl_base("{\"title\":\"T\",\"whole\":true}"))) { panic("head") }
+  for empty in ["{\"title\":\"T\"}", "{\"chats\":3}", "{\"chats\":[]}", "7"] {
+    if typed_chat_letters_from_base(tcl_base(empty)).chats.length() != 0 { panic("no chats: " + empty) }
+  }
+  let same = fn(t : String) { typed_chat_letters_same(snap, typed_chat_letters_from_base(tcl_base(t))) }
+  if !same(text) { panic("same") }
+  // what no page shows: the chat's lastActiveAt, its time's at, full, until, past
+  if !same(tcl_text("hi", "1m", "200", "10/7", "a")) { panic("hidden fields") }
+  if !same(text.replace("\"until\":\"1m\"", "\"until\":\"2m\"")) { panic("until") }
+  if !same(text.replace("\"past\":true", "\"past\":false")) { panic("past") }
+  if same(tcl_text("ho", "1m", "100", "10/6", "a")) { panic("last") }
+  if same(tcl_text("hi", "2m", "100", "10/6", "a")) { panic("ago") }
+  if same(tcl_text("hi", "1m", "100", "10/6", "c")) { panic("a letter") }
+  let b = ",{\"seq\":2,\"text\":\"b\",\"way\":\"out\"}"
+  if !same(tcl_more("hi", "1m", "100", "10/6", "a", "A", "https://x/k1", "k2", b, "true")) { panic("more") }
+  if same(tcl_more("hi", "1m", "100", "10/6", "a", "Z", "https://x/k1", "k2", b, "true")) { panic("title") }
+  if same(tcl_more("hi", "1m", "100", "10/6", "a", "A", "", "k2", b, "true")) { panic("link") }
+  if same(tcl_more("hi", "1m", "100", "10/6", "a", "A", "https://x/k1", "k9", b, "true")) { panic("key") }
+  if same(tcl_more("hi", "1m", "100", "10/6", "a", "A", "https://x/k1", "k2", "", "true")) { panic("letters length") }
+  if same(tcl_more("hi", "1m", "100", "10/6", "a", "A", "https://x/k1", "k2", b, "false")) { panic("whole") }
+  if typed_chat_letters_same(snap, TypedChatLettersView::{ ..snap, chats: ImmArray::from_array([c[1], c[0], c[2], c[3], c[4]]) }) { panic("order") }
+  if typed_chat_letters_same(snap, TypedChatLettersView::{ ..snap, chats: ImmArray::from_array([]) }) { panic("length") }
+  let gen = enable(typed=true)
+  let mark = send(gen, CoreBusFrame::{ kind: CoreFrameKind::Typed(9L, TypedView::ChatLetters(snap)), conn: Some(1L), auth_gen: None, vault_gen: None })
+  let seq = match parse_marker(mark) { Some(m) => m.1; None => panic("marker") }
+  match take(gen, seq) {
+    Some(f) =>
+    match f.kind {
+      CoreFrameKind::Typed(9L, TypedView::ChatLetters(s)) => if !physical_equal(s, snap) { panic("another view") }
+      _ => panic("kind")
+    }
+    None => panic("not taken")
+  }
+  release_view(TypedView::ChatLetters(snap))
+  if released() != 1 { panic("not released") }
+  drain_trash()
+  disable()
+}

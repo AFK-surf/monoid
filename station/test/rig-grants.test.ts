@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type GrantBody, type Kind, type Timeout, latest, signedBytes } from "../../client/core-ts/src/rig-form.ts";
+import { type GrantBody, type Kind, type Timeout, latest, signedBytes } from "../../shared/rig-form.ts";
 import { type Entry, PERSON_RECOVERY_GENESIS_TAG, activePersonKeys, entryHash, personRecoveryGenesisDigest, signedBytes as entryBytes } from "../../shared/lock.ts";
 import { applyState, replaySkippedRigFrame } from "../src/cloud/presence.ts";
 import { rigAllowed } from "../src/mesh/peer-http.ts";

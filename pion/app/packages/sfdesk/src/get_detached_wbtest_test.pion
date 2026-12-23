@@ -1,0 +1,123 @@
+import "sfbase"
+import "signals"
+
+///|
+test "get_detached: outside a reader a followed computed is read as held, never worked out again, never stale" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let s = signals::signal(1)
+  let raws = signals::ref_new(0)
+  let raw = fn() {
+    raws.v += 1
+    s.get() * 10
+  }
+  let c = signals::computed(fn(_) { raw() })
+  let seen = signals::ref_new(0)
+  let stop = signals::effect(fn() { seen.v = c.get_detached() })
+  if !c.watched() { panic("a computed a reader reads through get_detached is followed") }
+  if seen.v != 10 { panic("the reader read \{seen.v}, not 10") }
+  let held = raws.v
+  for _ in 0..<5 {
+    let got = signals::untracked(fn() { c.get_detached() })
+    if got != 10 { panic("read outside the reader as \{got}, not 10") }
+  }
+  if raws.v != held { panic("read outside the reader worked out again \{raws.v - held} times") }
+  // (a source changed: the reader and a read outside it see the new value, worked out once)
+  s.set(2)
+  if seen.v != 20 { panic("the reader read \{seen.v}, not 20") }
+  let held2 = raws.v
+  if signals::untracked(fn() { c.get_detached() }) != 20 { panic("read outside the reader stale after the source changed") }
+  if raws.v != held2 { panic("read outside the reader worked out again after its reader had") }
+  // (changed in a batch, read before its readers are told: what is held is marked, so worked out anew, not stale)
+  let got = signals::batch(fn() {
+    s.set(3)
+    signals::untracked(fn() { c.get_detached() })
+  })
+  if got != 30 { panic("read in the batch that changed its source as \{got}, not 30") }
+  if seen.v != 30 { panic("the reader read \{seen.v}, not 30") }
+  stop()
+  c.dispose()
+  if signals::live_node_count() != base_nodes || signals::live_link_count() != base_links {
+    panic("left \{signals::live_node_count() - base_nodes} nodes, \{signals::live_link_count() - base_links} links")
+  }
+}
+
+///|
+test "get_detached: a computed nothing follows is worked out on its own outside a reader, following nothing" {
+  let base_nodes = signals::live_node_count()
+  let base_links = signals::live_link_count()
+  let s = signals::signal(1)
+  let raws = signals::ref_new(0)
+  let raw = fn() {
+    raws.v += 1
+    s.get() + 1
+  }
+  let c = signals::computed(fn(_) { raw() })
+  let links = signals::live_link_count()
+  for i in 1..=3 {
+    if signals::untracked(fn() { c.get_detached() }) != 2 { panic("read as other than its own value") }
+    if raws.v != i { panic("not worked out on its own: \{raws.v} for \{i} reads") }
+  }
+  if c.watched() { panic("a read outside any reader made the computed followed") }
+  if signals::live_link_count() != links { panic("a read outside any reader left \{signals::live_link_count() - links} links") }
+  s.set(5)
+  if signals::untracked(fn() { c.get_detached() }) != 6 { panic("not its source's new value") }
+  // (its reader gone: read outside again, as it is now, leaving nothing)
+  let stop = signals::effect(fn() { ignore(c.get_detached()) })
+  stop()
+  if c.watched() { panic("still followed after its last reader went") }
+  s.set(7)
+  if signals::untracked(fn() { c.get_detached() }) != 8 { panic("stale after its last reader went") }
+  c.dispose()
+  if signals::live_node_count() != base_nodes || signals::live_link_count() != base_links {
+    panic("left \{signals::live_node_count() - base_nodes} nodes, \{signals::live_link_count() - base_links} links")
+  }
+}
+
+///|
+test "pane_room: outside a reader the held room is read while it is followed, and none is made or held from out here" {
+  let src = sfbase::made_source()
+  let w = sfbase::Workspace::{ id: "ws1", name: "One", emoji: "", icon: "", email: "lin@example.com" }
+  let ww = 900.0
+  room_held.v = Option::None
+  // (none held: worked out on its own, nothing held)
+  let alone = signals::untracked(fn() { pane_room(src, w, ww) })
+  if room_held.v is Some(_) { panic("a read outside any reader held a room") }
+  // (a room held for this one, marked apart from what is worked out alone, so reading it is seen)
+  let marked = PaneRoom::{ ..alone, s: alone.s + 1234.0 }
+  let works = signals::ref_new(0)
+  let room = signals::computed(fn(_) {
+    works.v += 1
+    marked
+  })
+  room_held.v = Some(RoomHeld::{ src: src, board: board_frame_src.v, w: w, ww: ww, room: room })
+  // (not followed yet: worked out on its own, the held one not read)
+  if signals::untracked(fn() { pane_room(src, w, ww) }) != alone { panic("an unfollowed held room was read outside a reader") }
+  if room.watched() { panic("a read outside any reader made the held room followed") }
+  // (a reader reads it: read outside as held, worked out no more)
+  let seen : signals::Ref[Option[PaneRoom]] = signals::ref_new(Option::None)
+  let stop = signals::effect(fn() { seen.v = Some(pane_room(src, w, ww)) })
+  if seen.v != Some(marked) { panic("the reader did not read the held room") }
+  if !room.watched() { panic("the held room is not followed while its reader reads it") }
+  let held = works.v
+  for _ in 0..<5 {
+    if signals::untracked(fn() { pane_room(src, w, ww) }) != marked { panic("read outside the reader not as held") }
+  }
+  if works.v != held { panic("read outside the reader worked the held room out again") }
+  match room_held.v {
+    Some(h) if physical_equal(h.room, room) => ()
+    _ => panic("a read outside the reader made or held another room")
+  }
+  // (another width's: worked out on its own, the held one left as it is)
+  if signals::untracked(fn() { pane_room(src, w, ww + 1.0) }) == marked { panic("another width read the held room") }
+  match room_held.v {
+    Some(h) if physical_equal(h.room, room) => ()
+    _ => panic("a read outside any reader replaced the held room")
+  }
+  stop()
+  if room.watched() { panic("the held room still followed after its last reader went") }
+  if signals::untracked(fn() { pane_room(src, w, ww) }) != alone { panic("not worked out alone once its reader went") }
+  if room.watched() { panic("a read outside any reader made the held room followed again") }
+  room.dispose()
+  room_held.v = Option::None
+}

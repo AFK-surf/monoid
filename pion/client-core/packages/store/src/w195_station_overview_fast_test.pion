@@ -1,0 +1,325 @@
+// Wave 195 unit tests for `station_has_overview_doc` and `station_has_overview_on_write` (`row_cache.pion`).
+// Covers `"a:"` / `"c"` collision resistance, bounded preheat + completeness marker, unverified fallback,
+// 10,000-round churn upper bound, >1,023 truncation, `has_valid` write-through/remove/fail-closed transitions,
+// `SqlResult::Err` non-caching, read-only & unverified `station_part` fallback, and rollback invalidation.
+// (Real disk 4 KiB WAL R16-1/2/3 tests + `W195_BENCH=1` 5-round AB/BA benchmark live in
+// `sync/src/sync_tag_and_overview_doc_cache_test.pion`, since `store` has no `sqlite_shell` dev-dependency.)
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
+fn w195u_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w195_station_overview_fast_test: " + msg)
+  }
+}
+
+fn w195u_pstr(ps : Array[base_codec::Json], i : Int) -> String {
+  match ps[i] {
+    base_codec::Json::Str(s) => s
+    _ => panic("w195_station_overview_fast_test: expected string param")
+  }
+}
+
+struct W195MockDb {
+  rows : Map[String, (Bool, Bool)]
+  mut tx_rows : Option[Map[String, (Bool, Bool)]]
+  mut preheat_sql : Int
+  mut point_idx_sql : Int
+  mut fallback_sql : Int
+  mut fail_preheat : Bool
+  mut fail_point : Bool
+  mut fail_fallback : Bool
+}
+
+fn w195u_clone_rows(src : Map[String, (Bool, Bool)]) -> Map[String, (Bool, Bool)] {
+  let dst : Map[String, (Bool, Bool)] = Map::new()
+  for k in src.keys() {
+    if let Some(v) = src.get(k) { dst.set(k, v) }
+  }
+  dst
+}
+
+fn W195MockDb::new() -> W195MockDb {
+  W195MockDb::{
+    rows: Map::new(),
+    tx_rows: None,
+    preheat_sql: 0,
+    point_idx_sql: 0,
+    fallback_sql: 0,
+    fail_preheat: false,
+    fail_point: false,
+    fail_fallback: false,
+  }
+}
+
+fn W195MockDb::reset_counts(self : W195MockDb) -> Unit {
+  self.preheat_sql = 0
+  self.point_idx_sql = 0
+  self.fallback_sql = 0
+}
+
+fn W195MockDb::handle(self : W195MockDb, op : String, args : base_codec::Json) -> shell::AskResult {
+  if op == "sql.open" {
+    return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+  }
+  if op == "sql.close" {
+    return shell::AskResult::Ok(base_codec::json_obj([]))
+  }
+  let stmt = match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let ps = match base_codec::json_get(args, "params") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  if op == "sql.exec" {
+    if stmt.starts_with("BEGIN") {
+      self.tx_rows = Some(w195u_clone_rows(self.rows))
+    } else if stmt == "COMMIT" {
+      self.tx_rows = None
+    } else if stmt == "ROLLBACK" {
+      if let Some(snap) = self.tx_rows {
+        self.rows.clear()
+        for k in snap.keys() {
+          if let Some(v) = snap.get(k) { self.rows.set(k, v) }
+        }
+      }
+      self.tx_rows = None
+    }
+    return shell::AskResult::Ok(base_codec::json_obj([]))
+  }
+  if op == "sql.all" {
+    if stmt.starts_with("SELECT s.address, p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p") {
+      self.preheat_sql += 1
+      if self.fail_preheat {
+        return shell::AskResult::Err(shell::ShellError::{ message: "preheat err" })
+      }
+      let addrs = self.rows.keys()
+      addrs.sort()
+      let limit = ROW_CACHE_MAX - 1
+      let out : Array[base_codec::Json] = []
+      for i in 0..<addrs.length() {
+        if i >= limit { break }
+        let addr = addrs[i]
+        let has_part = match self.rows.get(addr) { Some((_, hp)) => hp; None => false }
+        out.push(base_codec::json_arr([
+          base_codec::json_str(addr),
+          base_codec::json_int(if has_part { 1 } else { 0 }),
+        ]))
+      }
+      return shell::AskResult::Ok(base_codec::json_arr(out))
+    }
+    if stmt.starts_with("SELECT p.address IS NOT NULL FROM station AS s LEFT JOIN station_part AS p") {
+      self.point_idx_sql += 1
+      if self.fail_point {
+        return shell::AskResult::Err(shell::ShellError::{ message: "point err" })
+      }
+      let addr = w195u_pstr(ps, 0)
+      return shell::AskResult::Ok(match self.rows.get(addr) {
+        Some((_, hp)) => base_codec::json_arr([base_codec::json_arr([base_codec::json_int(if hp { 1 } else { 0 })])])
+        None => base_codec::json_arr([])
+      })
+    }
+    if stmt.starts_with("SELECT 1 FROM station WHERE address = ? AND kind = 'overview' AND json_valid(json) LIMIT 1") {
+      self.fallback_sql += 1
+      if self.fail_fallback {
+        return shell::AskResult::Err(shell::ShellError::{ message: "fallback err" })
+      }
+      let addr = w195u_pstr(ps, 0)
+      return shell::AskResult::Ok(match self.rows.get(addr) {
+        Some((valid, _)) if valid => base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1)])])
+        _ => base_codec::json_arr([])
+      })
+    }
+  }
+  shell::AskResult::Ok(base_codec::json_arr([]))
+}
+
+fn w195u_open(mock : W195MockDb, with_part : Bool) -> sql::Sql {
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      mock.handle(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "w195-unit") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("w195_station_overview_fast_test open failed: " + e.message)
+  }
+  db.verified_tables.set("station_fit", true)
+  if with_part {
+    db.verified_tables.set("station_part", true)
+  }
+  db
+}
+
+fn w195u_cache_map(db : sql::Sql) -> Option[Map[String, (Option[Int64], String)]] {
+  match db.row_caches.get(CACHE_STATION_HAS_OVERVIEW) {
+    Some((_, m)) => Some(m)
+    None => None
+  }
+}
+
+fn w195u_station_gen(db : sql::Sql) -> Int64 {
+  row_cache_lookup_opt_str(db, CACHE_STATION_HAS_OVERVIEW, "station", "a:__probe").0
+}
+
+test "w195 unit: preheat, completeness marker, collision safety, and 10k churn bound" {
+  let mock = W195MockDb::new()
+  mock.rows.set("c", (true, true))
+  mock.rows.set("\u{0}complete", (true, true))
+  mock.rows.set("ws/a", (true, true))
+  let db = w195u_open(mock, true)
+
+  w195u_must(station_has_overview_doc(db, "c"), "literal 'c' true")
+  w195u_must(mock.preheat_sql == 1 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "single preheat only")
+  let m = match w195u_cache_map(db) { Some(x) => x; None => panic("expected warm cache") }
+  w195u_must(m.contains(STATION_HAS_OVERVIEW_COMPLETE), "completeness marker set")
+  w195u_must(m.contains("a:c") && m.contains("a:\u{0}complete") && m.contains("a:ws/a"), "prefixed keys stored")
+
+  mock.reset_counts()
+  w195u_must(station_has_overview_doc(db, "\u{0}complete"), "nul complete true")
+  w195u_must(station_has_overview_doc(db, "ws/a"), "ws/a true")
+  for i in 0..<10000 {
+    w195u_must(!station_has_overview_doc(db, "absent/" + i.to_string()), "complete absent")
+  }
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "10k unknown lookups = 0 SQL")
+  w195u_must(m.length() == 4, "no memory growth under completeness marker")
+  db.close()
+}
+
+test "w195 unit: unverified rows, truncation >1023, non-complete 10k bound" {
+  let mock = W195MockDb::new()
+  mock.rows.set("ws/good", (true, true))
+  mock.rows.set("ws/unbackfilled", (true, false))
+  mock.rows.set("ws/invalid", (false, false))
+  let db = w195u_open(mock, true)
+
+  // Querying unbackfilled row directly skips redundant point index query and hits 1 fallback.
+  w195u_must(station_has_overview_doc(db, "ws/unbackfilled"), "unbackfilled valid returns true")
+  w195u_must(mock.preheat_sql == 1 && mock.point_idx_sql == 0 && mock.fallback_sql == 1, "need_fallback skips point index query")
+  let m = match w195u_cache_map(db) { Some(x) => x; None => panic("expected map") }
+  w195u_must(!m.contains(STATION_HAS_OVERVIEW_COMPLETE), "unverified rows suppress completeness marker")
+
+  // Absent station queried on a cold preheat with unverified rows caches absence directly with 0 extra SQL.
+  db.invalidate_caches()
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/absent-cold"), "cold absent returns false")
+  w195u_must(mock.preheat_sql == 1 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "cold preheat caches absence directly")
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/absent-cold"), "cached absent returns false")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "cached absent = 0 SQL")
+
+  // Absent station queried after a warm non-complete preheat probes covering index once (0 fallback SQL), then hits cache.
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/absent"), "absent returns false")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 1 && mock.fallback_sql == 0, "warm non-complete absent probes index once")
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/absent"), "warm absent cached")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "warm absent cached = 0 SQL")
+
+  // Invalid row triggers 1 fallback (cached negative after).
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/invalid"), "invalid returns false")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 1 && mock.fallback_sql == 1, "invalid probes index then fallback")
+  mock.reset_counts()
+  w195u_must(!station_has_overview_doc(db, "ws/invalid"), "cached invalid returns false")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 0 && mock.fallback_sql == 0, "invalid cached = 0 SQL")
+
+  // 10,000 distinct unknown lookups under non-complete map stay <= 1024 and never carry "c".
+  for i in 0..<10000 {
+    w195u_must(!station_has_overview_doc(db, "nc/" + i.to_string()), "nc absent")
+    let cur = match w195u_cache_map(db) { Some(x) => x; None => panic("expected map") }
+    w195u_must(cur.length() <= ROW_CACHE_MAX, "bounded <= ROW_CACHE_MAX")
+    w195u_must(!cur.contains(STATION_HAS_OVERVIEW_COMPLETE), "no completeness marker after churn")
+  }
+
+  // >1023 rows truncate cleanly without completeness marker.
+  mock.rows.clear()
+  for i in 0..<1030 {
+    mock.rows.set("b/" + i.to_string(), (true, true))
+  }
+  db.invalidate_caches()
+  mock.reset_counts()
+  w195u_must(station_has_overview_doc(db, "b/0"), "b/0 true")
+  w195u_must(station_has_overview_doc(db, "b/999"), "b/999 true")
+  w195u_must(!station_has_overview_doc(db, "b/missing"), "b/missing false")
+  let mb = match w195u_cache_map(db) { Some(x) => x; None => panic("expected map") }
+  w195u_must(!mb.contains(STATION_HAS_OVERVIEW_COMPLETE), "truncated map has no completeness marker")
+  w195u_must(mb.length() <= ROW_CACHE_MAX, "truncated map bounded")
+  w195u_must(mock.fallback_sql == 0, "truncated valid rows use 0 json_valid fallbacks")
+  db.close()
+}
+
+test "w195 unit: has_valid write-through/remove/fail-closed, full-map clear, errors, legacy, read-only" {
+  let mock = W195MockDb::new()
+  mock.rows.set("ws/a", (true, true))
+  let db = w195u_open(mock, true)
+
+  w195u_must(station_has_overview_doc(db, "ws/a"), "warm ws/a")
+  // has_valid = Some(true) writes through and keeps completeness marker.
+  let g0 = w195u_station_gen(db)
+  mock.rows.set("ws/b", (true, true))
+  station_has_overview_on_write(db, g0, g0 + 1L, "ws/b", has_valid=Some(true))
+  let m0 = match w195u_cache_map(db) { Some(x) => x; None => panic("expected map") }
+  w195u_must(m0.contains("a:ws/b") && m0.contains(STATION_HAS_OVERVIEW_COMPLETE), "Some(true) writes through and keeps 'c'")
+
+  // has_valid = Some(false) removes only target key and keeps 'c'.
+  station_has_overview_on_write(db, g0 + 1L, g0 + 2L, "ws/b", has_valid=Some(false))
+  w195u_must(!m0.contains("a:ws/b") && m0.contains(STATION_HAS_OVERVIEW_COMPLETE), "Some(false) removes target and keeps 'c'")
+
+  // has_valid = None drops both target key and completeness marker (fail-closed).
+  station_has_overview_on_write(db, g0 + 2L, g0 + 3L, "ws/a", has_valid=None)
+  w195u_must(!m0.contains("a:ws/a") && !m0.contains(STATION_HAS_OVERVIEW_COMPLETE), "None drops target and 'c'")
+
+  // Some(true) when map is already at ROW_CACHE_MAX clears map (including 'c') safely.
+  m0.clear()
+  for i in 0..<(ROW_CACHE_MAX - 1) {
+    m0.set("a:fill/" + i.to_string(), (Some(0L), ""))
+  }
+  m0.set(STATION_HAS_OVERVIEW_COMPLETE, (None, ""))
+  w195u_must(m0.length() == ROW_CACHE_MAX, "map filled to ROW_CACHE_MAX")
+  station_has_overview_on_write(db, g0 + 3L, g0 + 4L, "ws/overflow", has_valid=Some(true))
+  w195u_must(m0.length() == 1 && m0.contains("a:ws/overflow") && !m0.contains(STATION_HAS_OVERVIEW_COMPLETE), "overflow write-through clears 'c'")
+
+  // Errors are never cached (preheat, point index, fallback).
+  db.invalidate_caches()
+  mock.fail_preheat = true
+  w195u_must(!station_has_overview_doc(db, "ws/a"), "preheat error returns false")
+  w195u_must(w195u_cache_map(db).is_none(), "preheat error not cached")
+  mock.fail_preheat = false
+
+  mock.rows.set("ws/bad", (false, false))
+  mock.fail_point = true
+  w195u_must(station_has_overview_doc(db, "ws/a"), "preheat succeeds for ws/a")
+  w195u_must(!station_has_overview_doc(db, "ws/bad"), "point error returns false")
+  w195u_must(match w195u_cache_map(db) { Some(x) => !x.contains("a:ws/bad"); None => false }, "point error not cached")
+  mock.fail_point = false
+
+  mock.fail_fallback = true
+  w195u_must(!station_has_overview_doc(db, "ws/bad"), "fallback error returns false")
+  w195u_must(match w195u_cache_map(db) { Some(x) => !x.contains("a:ws/bad"); None => false }, "fallback error not cached")
+  mock.fail_fallback = false
+
+  // Read-only bypasses cache and uses covering index.
+  db.set_read_only(true)
+  mock.reset_counts()
+  w195u_must(station_has_overview_doc(db, "ws/a"), "read-only true")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 1 && mock.fallback_sql == 0, "read-only runs point index only")
+  db.set_read_only(false)
+
+  // Legacy handle without station_part uses original fallback query with prefixed key.
+  db.verified_tables.remove("station_part")
+  db.invalidate_caches()
+  mock.reset_counts()
+  w195u_must(station_has_overview_doc(db, "ws/a"), "legacy handle true")
+  w195u_must(mock.preheat_sql == 0 && mock.point_idx_sql == 0 && mock.fallback_sql == 1, "legacy handle uses fallback SQL")
+  w195u_must(match w195u_cache_map(db) { Some(x) => x.contains("a:ws/a") && !x.contains(STATION_HAS_OVERVIEW_COMPLETE); None => false }, "legacy uses prefixed key without 'c'")
+  db.close()
+}

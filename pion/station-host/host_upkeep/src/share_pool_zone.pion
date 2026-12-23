@@ -303,7 +303,7 @@ fn pool_first_of(xs : Array[base_codec::Json], n : Int) -> Array[base_codec::Jso
 // The pool's state kept within POOL_STATE_BUDGET bytes of JSON whatever it says (pool.ts `poolStateWithin`): within
 // it, left as it is; over it, each account's `active_targets` names only the stations told by a whole workspace's
 // target (those its lease names are all in `named_told`), then, each while still over: fewer of them, one at the
-// least; no `check_text`, `label` and `email` cut to 48 then none, no `quota_summary`, a pool's `borrowed_leases` none;
+// least; no `plan`, `workspace_name`, `check_text`, `label` and `email` cut to 48 then none, no `quota_summary`, a pool's `borrowed_leases` none;
 // within it now, as many again as fit; else none of them, fewer `borrowed_leases`, `workspace_counts`, no `named_told`,
 // fewer accounts.
 fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json], said_of : Array[(Array[(String, base_codec::Json)], Array[base_codec::Json], Array[base_codec::Json])]) -> Unit {
@@ -325,6 +325,9 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
   let mut zone = most
   say(zone)
   while zone > 1 && over() { zone = if zone / 2 < 1 { 1 } else { zone / 2 }; say(zone) }
+  if over() { for a in accounts { remove_key(obj_fields(a), "plan") } }
+  if over() { remove_key(obj_fields(out), "workspace_name") }
+  if over() { remove_key(obj_fields(out), "station_name") }
   if over() { for a in accounts { base_codec::json_obj_set(obj_fields(a), "check_text", base_codec::json_null()) } }
   if over() {
     for a in accounts {
@@ -352,6 +355,15 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
     let bl = pool_array(out, "borrowed_leases")
     base_codec::json_obj_set(obj_fields(out), "borrowed_leases", base_codec::json_arr(pool_first_of(bl, bl.length() / 2)))
   }
+  while over() && pool_array(out, "pending_revocations").length() > 0 {
+    let pr = pool_array(out, "pending_revocations")
+    let half = pr.length() / 2
+    if half == 0 {
+      remove_key(obj_fields(out), "pending_revocations")
+    } else {
+      base_codec::json_obj_set(obj_fields(out), "pending_revocations", base_codec::json_arr(pool_first_of(pr, half)))
+    }
+  }
   let mut counts = POOL_COUNTS_MOST
   while over() && counts > 0 {
     counts = counts / 2
@@ -363,6 +375,17 @@ fn pool_state_budgeted(out : base_codec::Json, accounts : Array[base_codec::Json
   while over() && pool_array(out, "accounts").length() > 0 {
     let all = pool_array(out, "accounts")
     base_codec::json_obj_set(obj_fields(out), "accounts", base_codec::json_arr(pool_first_of(all, all.length() / 2)))
+  }
+  while over() && pool_array(out, "applied_profile_ops").length() > 0 {
+    let ops = pool_array(out, "applied_profile_ops")
+    let keep = ops.length() / 2
+    let tail : Array[base_codec::Json] = []
+    for i in (ops.length() - keep)..<ops.length() { tail.push(ops[i]) }
+    base_codec::json_obj_set(obj_fields(out), "applied_profile_ops", base_codec::json_arr(tail))
+  }
+  while over() && pool_array(out, "logins").length() > 0 {
+    let ls = pool_array(out, "logins")
+    base_codec::json_obj_set(obj_fields(out), "logins", base_codec::json_arr(pool_first_of(ls, ls.length() / 2)))
   }
 }
 

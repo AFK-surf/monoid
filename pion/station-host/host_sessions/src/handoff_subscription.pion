@@ -1,0 +1,240 @@
+// A subscription's session whose subscriptions here are spent goes to another station's subscription first; a
+// billed-per-use key here (OpenRouter, an API key: `station_drivers::billed_per_use`) runs it only once no station of
+// the workspace has one free, or it cannot be handed off, so the key is never spent while a subscription is.
+// Before a turn: `preturn_prepare_turn`. At a turn's rate limit: `handle_turn_ended_failover_with`, the turn held here
+// (`HandoffParkedRun`) until the handoff's end says whether it goes on here on the key.
+import "base_codec"
+import "sql_db"
+
+struct HandoffParkedRun {
+  token : Int64
+  run : Running
+  leaving_id : String
+  tried : Array[String]
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
+}
+
+/// Whether session `row` may be handed to another station by itself (spent subscriptions): a pool to do it, not pinned
+/// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
+/// several stations (`session_stations.pion`): one opened on one station stays there.
+fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+  let conn = text_column(row, "connect")
+  if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
+  let ws = {
+    let w = text_column(row, "ws")
+    if w != "" { w } else { failover_home_ws(None, owner.data).unwrap_or("") }
+  }
+  if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here) { return true }
+  session_is_native_connect(row) && session_stations_allow_auto(session_stations_read(db, text_column(row, "key")))
+}
+
+/// Whether a handoff of session `key` failed in the last 30 s. A mark from a clock since set back is let go, never
+/// kept the longer for it.
+fn handoff_in_cooldown(owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
+  match owner.failover.handoff_failed_at.get(key) {
+    Some(at) if now_ms >= at && now_ms - at < 30000L => true
+    Some(_) => { let _ = owner.failover.handoff_failed_at.remove(key); false }
+    None => false
+  }
+}
+
+fn handoff_auto_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, pinned : Bool, now_ms : Int64) -> Bool {
+  !handoff_in_cooldown(owner, key, now_ms) && handoff_session_eligible(db, owner, row, pinned)
+}
+
+/// The rate-limited turn of session `key` goes on here on any account left, a billed-per-use key included, once no
+/// other station took it: its limit was marked already. False: none is left (the turn ends as rate-limited).
+fn rate_limit_paid_fallback(
+  w_opt : Option[World],
+  group_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  leaving_id : String,
+  error_msg : String,
+  now_ms : Int64,
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+) -> Bool {
+  let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms, mark_spent=false, paid_fallback=true)
+  match outcome {
+    Switched(_, _, _, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
+    _ => false
+  }
+}
+
+/// The turn held for handoff `token` of session `key`, taken out (one held for another handoff of it stays).
+fn take_parked_rate_limit_run(owner : TurnOwner, key : String, token : Int64) -> Option[HandoffParkedRun] {
+  match owner.failover.handoff_rate_limit_runs.get(key) {
+    Some(p) if p.token == token => {
+      let _ = owner.failover.handoff_rate_limit_runs.remove(key)
+      Some(p)
+    }
+    _ => None
+  }
+}
+
+/// A person's stop of session `key` while its rate-limited turn is held for a handoff: the turn is not taken up again
+/// here, and the handoff's end settles it as stopped (`rate_limit_handoff_failed_settle`).
+fn stop_parked_rate_limit_run(owner : TurnOwner, key : String) -> Unit {
+  match owner.failover.handoff_rate_limit_runs.get(key) {
+    Some(p) => {
+      let _ = owner.failover.handoff_rate_limit_runs.remove(key)
+      owner.failover.handoff_stopped_tokens.set(key, p.token)
+    }
+    None => ()
+  }
+}
+
+/// Whether a person stopped the turn held for handoff `token` of session `key`, the mark taken out.
+fn take_stopped_handoff(owner : TurnOwner, key : String, token : Int64) -> Bool {
+  match owner.failover.handoff_stopped_tokens.get(key) {
+    Some(t) if t == token => { let _ = owner.failover.handoff_stopped_tokens.remove(key); true }
+    _ => false
+  }
+}
+
+/// A failed rate-limit handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;
+/// otherwise it goes on here on a billed-per-use key if one is left. False: it ends as rate-limited, as before.
+fn rate_limit_handoff_failed_settle(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  turn : String,
+  parked : Option[HandoffParkedRun],
+  stopped : Bool,
+  subscription_only : Bool,
+  retain_in_flight : Bool,
+  error_msg : String,
+  now_ms : Int64,
+) -> Bool {
+  if !subscription_only { return false }
+  // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
+  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
+  if stopped {
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    return true
+  }
+  if retain_in_flight { return false }
+  match parked {
+    Some(p) => rate_limit_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.leaving_id, error_msg, now_ms, p.on_start)
+    None => false
+  }
+}
+
+/// The auth-failed turn of session `key` goes on here on any account left (including a billed-per-use key)
+/// once no other station took it for a subscription. False: none is left (the turn ends as auth-failed).
+fn auth_paid_fallback(
+  w_opt : Option[World],
+  group_opt : Option[Scope],
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  run : Running,
+  next_tried : Array[String],
+  now_ms : Int64,
+  on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]],
+) -> Bool {
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
+  if pinned { return false }
+  let rt = text_column(row, "runtime")
+  let model = optional(text_column(row, "model"))
+  let ws = optional(text_column(row, "ws"))
+  let listed = parse_session_profiles(row)
+  let tried = if next_tried.length() > 0 {
+    next_tried
+  } else {
+    let ts : Array[String] = []
+    for t in run.tried { ts.push(t) }
+    if !has_name(ts, run.profile) { ts.push(run.profile) }
+    ts
+  }
+  if tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, only_paid=false, speed=text_column(row, "speed")) {
+    Ok(p) => p
+    Err(_) => return false
+  }
+  let (updated, _) = match commit_account_switch_tx(db, owner, key, run.profile, next.id, now_ms) {
+    Some(pair) => pair
+    None => return false
+  }
+  begin_failover(w_opt, group_opt, engine, db, owner, key, failover_launch(updated, run, tried, on_start, fallback=station_drivers::GO_ON_AFTER_AUTH), now_ms)
+}
+
+/// A failed auth handoff that asked for subscriptions alone: a turn a person stopped meanwhile ends as stopped;
+/// otherwise it goes on here on a billed-per-use key if one is left. False: it ends as auth-failed.
+fn auth_handoff_failed_settle(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  key : String,
+  turn : String,
+  parked : Option[HandoffParkedRun],
+  stopped : Bool,
+  subscription_only : Bool,
+  retain_in_flight : Bool,
+  now_ms : Int64,
+) -> Bool {
+  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
+  if stopped {
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    return true
+  }
+  if !subscription_only || retain_in_flight { return false }
+  match parked {
+    Some(p) => auth_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.tried, now_ms, p.on_start)
+    None => false
+  }
+}
+
+/// A peer's `describe` as one asked for a subscription alone reads it: its billed-per-use (`metered`) buckets left out,
+/// every other kept whole (circuit, sessions and cap), so a policy spills over on what its subscriptions say.
+fn handoff_desc_without_metered(described : base_codec::Json) -> base_codec::Json {
+  let sched = prop(described, "scheduling")
+  match prop(sched, "accountSummary") {
+    Arr(xs) => {
+      let kept : Array[base_codec::Json] = []
+      for b in xs { if field(b, "billing") != "metered" { kept.push(b) } }
+      with_key(described, "scheduling", with_key(sched, "accountSummary", base_codec::json_arr(kept)))
+    }
+    _ => described
+  }
+}
+
+/// The account a session waiting for its subscription's refill goes on with. A subscription's session that may be
+/// handed off takes no billed-per-use key here: with no subscription back it runs on as it was, its limit then asking
+/// another station first. Only where its account is gone (a lease taken back) does any account here take it, rather
+/// than a start on none.
+fn refill_failover(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  home : Option[String],
+  now_ms : Int64,
+  row : Map[String, base_codec::Json],
+  key : String,
+  pinned : Bool,
+) -> (String, String) {
+  let rt = text_column(row, "runtime")
+  let prof = text_column(row, "profile")
+  let sub_first = handoff_session_eligible(db, owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof, rt)
+  let (rt_w, prof_w) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof, pinned, only_paid=sub_first)
+  if sub_first && failover_profile_config(w_opt, cfg, owner.data, prof_w, rt_w).is_err() {
+    return maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)
+  }
+  (rt_w, prof_w)
+}

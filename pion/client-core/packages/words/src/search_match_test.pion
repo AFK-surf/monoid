@@ -1,0 +1,55 @@
+test "search spelling and initials" {
+  for pair in [("设置", "shezhi"), ("设置", "shez"), ("发布", "fabu"), ("重启", "chongqi"), ("重要", "zhongyao"), ("调试", "tiaoshi"), ("调用", "diaoyong"), ("执行", "zhixing"), ("换行", "huanhang"), ("长度", "changdu"), ("增长", "zengzhang"), ("更新", "gengxin"), ("修复", "xiufu"), ("归档", "guidang"), ("清单", "qingdan"), ("关于 › 更新日志", "guanyugengxin"), ("滤", "lv"), ("滤", "lu")] {
+    if match_title_score(pair.0, [pair.1]) != 250 { panic(pair.1) }
+  }
+  for pair in [("设置", "sz"), ("发布清单", "fbqd"), ("发布清单", "fabuqd"), ("左子健", "zzj")] {
+    if match_title_score(pair.0, [pair.1]) != 220 { panic(pair.1) }
+  }
+  if pinyin_match("设", "sh").is_some() || pinyin_match("english", "english").is_some() { panic("noise") }
+  if match_text_ranges("📄修复说明.md", ["xf"]) != [(2, 4)] { panic("utf16") }
+}
+
+test "search fuzzy boundaries" {
+  if fuzzy_match("client", "ci").is_some() || fuzzy_match("ChatSearch", "cs").is_none() || fuzzy_match("修复搜索滚动位置", "搜滚").is_none() { panic("boundary") }
+  if match_text_ranges("switcher.pion", ["swp"]) != [(0, 2), (9, 10)] { panic("file") }
+}
+
+test "search CJK coverage" {
+  if match_text_ranges("修复登录页的闪退问题", ["登录闪退"]) != [(2, 4), (6, 8)] { panic("marks") }
+  if cjk_fallback_match("登录成功", "登录闪退").is_some() || cjk_fallback_match("搜索列表", "搜索滚动位置").is_some() { panic("coverage") }
+  if !matches_all_with_cjk_fallback("现在搜索的滚动位置", ["搜索滚动位置"]) || !matches_all_with_cjk_fallback("搜索功能有个 bug", ["搜索bug"]) { panic("runs") }
+  if cjk_fallback_terms(["搜索页闪退"]).unwrap_or([]) != ["搜索", "闪退"] { panic("anchors") }
+}
+
+test "search weak shortcuts never take Enter" {
+  for pair in [("chat", "Check for updates"), ("so", "Sign out"), ("de", "我的设置"), ("测试", "测量的尝试")] {
+    if cmd_is_strong([pair.0], pair.1, "other") { panic(pair.0) }
+  }
+  if pinyin_match("星火工作室 › 中继", "sz").is_some() || cmd_is_strong(["sz"], "星火工作室 › 中继", "relay") { panic("breadcrumb") }
+  if !cmd_is_strong(["sz"], "设置", "settings") || !cmd_is_strong(["shezhi"], "设置", "settings") { panic("settings") }
+  if !cmd_is_strong(["équipe"], "ÉQUIPE", "team", folded_label=Some("équipe")) { panic("case folding") }
+  if pinyin_match("设置", "SHEZHI").is_none() || pinyin_match("关于 › 更新", "guanyugengxin").is_none() { panic("spelling") }
+  if pinyin_match("设设设设设设设设设设设设", "sheshesheshesheshesheshesheshesheshe").is_some() { panic("long") }
+  for pair in [("女", "nv"), ("女", "nu"), ("女", "nü"), ("虐", "nve"), ("虐", "nue"), ("略", "lve"), ("略", "lue")] {
+    if pinyin_match(pair.0, pair.1).is_none() { panic(pair.1) }
+  }
+}
+
+test "search skips short Han windows and preserves folded literal ranges" {
+  if has_fallback_query(["迁移", "迁移中"]) { panic("short") }
+  for query in ["登录闪退", "搜索bug", "sz", "a_3"] { if !has_fallback_query([query]) { panic(query) } }
+  if match_text_ranges("ÉQUIPE", ["équipe"], folded=Some("équipe")) != [(0, 6)] { panic("folded") }
+  if !match_text_ranges("İ", ["i"], folded=Some("i\u{0307}")).is_empty() { panic("expanded") }
+}
+
+test "search frecency decays at inclusive boundaries and caps repeated opens" {
+  for pair in [(0L, 100), (14400000L, 100), (14400001L, 70), (86400000L, 70), (86400001L, 40), (604800000L, 40), (604800001L, 20), (2592000000L, 20), (2592000001L, 10)] {
+    if frecency_score(2, 0L, pair.0) != 2 * pair.1 { panic("open decay") }
+  }
+  if frecency_score(0, 1L, 1L) != 0 || frecency_score(21, 2L, 1L) != 2000 { panic("cap") }
+  for pair in [(0L, 60), (3600000L, 60), (3600001L, 30), (86400000L, 30), (86400001L, 10), (604800000L, 10), (604800001L, 0)] {
+    if search_activity_bonus(1L, 1L + pair.0) != pair.1 { panic("activity decay") }
+  }
+  let fresh = search_activity_bonus(1L, 1L)
+  if search_activity_bonus(0L, 1L) != 0 || fresh <= frecency_score(1, 0L, 3000000000L) || fresh >= frecency_score(2, 0L, 86400000L) { panic("activity balance") }
+}

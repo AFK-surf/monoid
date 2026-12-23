@@ -1,3 +1,4 @@
+import "station_sys"
 import "base_codec"
 import "builders_core"
 import "builders_usage"
@@ -354,7 +355,8 @@ test "usage-compact-source: recursive triggers ON/OFF legacy upsert & replace, h
   db3.close()
 }
 
-test "usage-15m: set_sessions_ws migrates deleted sessions' usage_15m rows and usage_maintenance_loop drains moved chats under handover lock" {
+test "usage-15m: set_sessions_ws migrates deleted sessions' usage_15m rows and usage_maintenance_loop drains moved chats under handover lock" (w : World) {
+  station_sys::set_world(w)
   // 1. Deleted sessions' usage_15m rows move on set_sessions_ws(None, Some("B")) and re-inserted key follows new ws.
   let db = ucp_open(":memory:")
   uc_ins_session(db, "a", Some("A"))
@@ -465,7 +467,8 @@ test "usage-15m: set_sessions_ws migrates deleted sessions' usage_15m rows and u
   uc_rm_rf(dir)
 }
 
-test "usage-compact-source: deep call-page boundedness, usage_session EXPLAIN, historyRange/remoteFrom parsing, and worker retirement" {
+test "usage-compact-source: deep call-page boundedness, usage_session EXPLAIN, historyRange/remoteFrom parsing, and worker retirement" (w : World) {
+  station_sys::set_world(w)
   // 1. Deep call page does not revisit newer calls at same or later timestamp + EXPLAIN QUERY PLAN proof.
   let db = ucp_open(":memory:")
   uc_ins_session(db, "a", Some("A"))

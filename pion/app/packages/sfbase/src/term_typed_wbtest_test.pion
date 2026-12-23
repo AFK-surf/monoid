@@ -1,0 +1,164 @@
+import "base_codec"
+import "codec"
+import "collections"
+import "core_bus"
+import "text"
+
+// A job's output handed typed (term.pion's job_log_typed_of, term_line_typed, job_output_typed) is the output its JSON
+// makes, run for run, in both themes and every style; a line more makes that line alone; and a value said before keeps
+// its typed view with it (last_said).
+
+///|
+let tt_value : String = "{\"lines\":[" +
+"{\"n\":4,\"runs\":[{\"text\":\"a\",\"fg\":\"1\",\"bg\":\"#102030\",\"bold\":true,\"dim\":true,\"italic\":true,\"underline\":true}," +
+"{\"text\":\"b\",\"fg\":\"#A0b0C0\",\"bold\":false,\"bold\":true},{\"text\":\"\",\"fg\":\"3\"},{\"text\":\"c\",\"fg\":\"15\",\"bg\":\"16\",\"dim\":true}," +
+"{\"text\":\"d\",\"dim\":true},{\"text\":\"e\",\"fg\":\"#zz0000\",\"italic\":1,\"underline\":\"yes\"},{\"text\":7}]}," +
+"{\"n\":5,\"runs\":[]},{\"n\":6,\"runs\":[{\"text\":\"\"}]},{\"n\":7}," +
+"{\"n\":8,\"runs\":[{\"text\":\"only\",\"fg\":\"8\",\"bg\":\"7\",\"bold\":true}]}],\"said\":\"now\",\"last\":\"only\"}"
+
+///|
+fn tt_base(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("not JSON")
+  }
+}
+
+///|
+fn tt_codec(text : String) -> codec::Json {
+  match codec::parse_json(text) {
+    Ok(j) => j
+    Err(_) => panic("not JSON")
+  }
+}
+
+///|
+fn tt_same_runs(a : Array[text::Run], b : Array[text::Run]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+test "a job's lines handed typed make the runs their JSON makes, in both themes and every style" {
+  let snap = core_bus::typed_job_log_from_base(tt_base(tt_value), Map::new())
+  let json_lines = tt_lines(tt_codec(tt_value))
+  if snap.lines.length() != json_lines.length() {
+    panic("lines")
+  }
+  for dark in [false, true] {
+    for ink in [0xFF0000FFL, 0x112233FFL] {
+      for i in 0..<json_lines.length() {
+        let l = json_lines[i]
+        let from_json = term_line(tt_runs(l), ink, dark)
+        let typed = term_line_typed(snap.lines[i].runs, ink, dark)
+        if !tt_same_runs(from_json, typed) {
+          panic("line " + i.to_string() + " differs, dark " + dark.to_string())
+        }
+      }
+    }
+  }
+}
+
+///|
+fn tt_lines(v : codec::Json) -> Array[codec::Json] {
+  match v {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "lines") {
+      Some(codec::Json::Array(a)) => a
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+fn tt_runs(l : codec::Json) -> Array[codec::Json] {
+  match l {
+    codec::Json::Object(m) =>
+    match collections::ordered_map_get_mapkey(m, "runs") {
+      Some(codec::Json::Array(a)) => a
+      _ => []
+    }
+    _ => []
+  }
+}
+
+///|
+fn tt_rows(from : Int, to : Int) -> base_codec::Json {
+  let rows : Array[base_codec::Json] = []
+  for i in from..<to {
+    rows.push(base_codec::json_obj([("n", base_codec::json_int(i)), ("runs", base_codec::json_arr([base_codec::json_obj([("text", base_codec::json_str("l" + i.to_string()))])]))]))
+  }
+  base_codec::json_arr(rows)
+}
+
+///|
+test "a line more of a typed output makes that line alone, every other the very line drawn" {
+  let memo : Map[Int, (base_codec::Json, core_bus::TypedJobLogLine)] = Map::new()
+  let rows = tt_rows(0, 400)
+  let first = core_bus::typed_job_log_from_base(base_codec::json_obj([("lines", rows)]), memo)
+  let drawn = job_output_typed(first, Option::None, 0xFFL, false)
+  // (the window on by one: the core's shared value keeps the lines it did not touch)
+  let next : Array[base_codec::Json] = []
+  match rows {
+    base_codec::Json::Arr(a) => { for i in 1..<400 { next.push(a[i]) } }
+    _ => panic("rows")
+  }
+  match tt_rows(400, 401) {
+    base_codec::Json::Arr(a) => next.push(a[0])
+    _ => panic("row")
+  }
+  let second = core_bus::typed_job_log_from_base(base_codec::json_obj([("lines", base_codec::json_arr(next))]), memo)
+  let again = job_output_typed(second, Some(drawn), 0xFFL, false)
+  let mut kept = 0
+  for i in 0..<399 {
+    if physical_equal(again.lines[i], drawn.lines[i + 1]) { kept += 1 }
+  }
+  if kept != 399 || again.lines[399].n != 400 || physical_equal(again.lines[399], drawn.lines[0]) {
+    panic("kept " + kept.to_string())
+  }
+  // (lines equal as drawn: by their typed line; one typed and one of JSON never the same)
+  let t = again.lines[0]
+  let copy = TermLine::{ n: t.n, line: codec::Json::Null, typed: t.typed, runs: [] }
+  if !(t == copy) { panic("the very typed line not the same") }
+  let json = TermLine::{ n: t.n, line: codec::Json::Null, typed: Option::None, runs: [] }
+  if t == json { panic("a typed line the same as one of JSON") }
+  if again == drawn { panic("outputs the same though a line came") }
+}
+
+///|
+test "a typed output's value found by the host or kept with it as it was said" {
+  let snap = core_bus::typed_job_log_from_base(tt_base(tt_value), Map::new())
+  let head = tt_codec("{\"said\":\"now\",\"last\":\"only\"}")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::JobLog(snap)) } else { Option::None } }
+  match job_log_typed_of(head) {
+    Some(v) => if !physical_equal(v, snap) { panic("another view") }
+    Option::None => panic("not found by its value")
+  }
+  if job_log_typed_of(tt_codec("{\"said\":\"now\",\"last\":\"only\"}")) is Some(_) { panic("found by another value") }
+  // (said as a lasting list: its view kept with it, found once the host has let it go of)
+  let _ = core_bus::enable()
+  last_said_set([])
+  core_bus::drain_trash()
+  let src = made_source()
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  last_put(src, "jobLog", params, "jobLog\u{1}k", head)
+  chats_typed_lookup.v = fn(_) { Option::None }
+  match job_log_typed_of(head) {
+    Some(v) => if !physical_equal(v, snap) { panic("another view kept") }
+    Option::None => panic("not kept with its value")
+  }
+  last_said_set([])
+  if core_bus::released() != 1 { panic("not let go of on the core's thread") }
+  core_bus::drain_trash()
+  core_bus::disable()
+  chats_typed_lookup.v = was
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { constants } from "node:sqlite";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { Store } from "../src/store/store.ts";
@@ -9,7 +10,7 @@ import { Readers } from "../src/read/pool.ts";
 import { OutflowChatIndex } from "../src/read/chat-index-builder.ts";
 import { installOutflowChatIndex, outflowChatIndexStep } from "./reference/backfill/outflow-index.ts";
 import { openStore } from "./reference/store.ts";
-import { outflowChats } from "./reference/outflow.ts";
+import { OUTFLOW_CHAT_KEYED, outflowChats } from "./reference/outflow.ts";
 import { endsOnce, counted } from "./programs.ts";
 
 function fixture() {
@@ -102,5 +103,32 @@ test("the exported page and its readiness check see the same snapshot", () => {
     assert.throws(() => outflowChats(reader, 0, viewer, { limit: 1, before: null }), /order is still being prepared/);
     while (!outflowChatIndexStep(f.store.db, "WA").done) { /* bounded batches */ }
     assert.equal((outflowChats(reader, 0, viewer, { limit: 1, before: null }) as any).chats[0].lastActiveAt, 70);
+  } finally { reader.db.close(); f.close(); }
+});
+
+test("a keyed read looks each asked chat up by its key in each scope's order, never its window", () => {
+  const f = fixture();
+  installOutflowChatIndex(f.store.db);
+  while (!outflowChatIndexStep(f.store.db, "WA").done) { /* bounded batches */ }
+  const reader = openStore(f.dir), viewer = { workspace: "A", home: false };
+  try {
+    const plan = (reader.db.prepare(`EXPLAIN QUERY PLAN ${OUTFLOW_CHAT_KEYED}`).all(JSON.stringify([f.thread.id]), "WA", 0) as { detail: string }[]).map((r) => r.detail);
+    assert.ok(plan.some((d) => d.startsWith("SCAN k VIRTUAL TABLE INDEX")), plan.join(" | "));
+    assert.ok(plan.includes("SEARCH o USING PRIMARY KEY (thread=? AND scope=?)"), plan.join(" | "));
+    assert.ok(!plan.some((d) => d.includes("outflow_chat_scope_order")), plan.join(" | "));
+    const keyed = (threads: number[], sessions: string[], since = 0) => outflowChats(reader, since, viewer, null, null, { threads, sessions }) as any;
+    const asked = keyed([f.thread.id, 999], []);
+    assert.deepEqual([asked.chats.map((c: any) => c.thread), asked.gone], [[f.thread.id], [999]]);
+    assert.deepEqual(keyed([], ["a"]).chats.map((c: any) => c.thread), [f.thread.id], "by its session");
+    assert.deepEqual(keyed([f.thread.id], [], 21).gone, [f.thread.id], "one before since is gone");
+    let looked = 0;
+    reader.db.setAuthorizer((action, table, column) => { if (table === "outflow_chat_order" && column === "at" && action === constants.SQLITE_READ) looked++; return constants.SQLITE_OK; });
+    try {
+      const none = keyed([], []);
+      assert.deepEqual([none.chats, none.gone], [[], []]);
+      assert.equal(looked, 0, "nothing asked looks nothing up");
+      keyed([f.thread.id], []);
+      assert.ok(looked > 0, "one asked is looked up");
+    } finally { reader.db.setAuthorizer(null); }
   } finally { reader.db.close(); f.close(); }
 });

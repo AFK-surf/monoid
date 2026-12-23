@@ -1,0 +1,104 @@
+// Run the same fixture on each revision with CHATS_MARKS_BENCH=1.
+// Everything up to the last marks answer (or SSE batch) is outside the interval.
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "wire"
+
+fn cm_row(i : Int, done : Bool) -> base_codec::Json {
+  let id = "c-" + i.to_string()
+  let agent = cue_json(if done { "{\"key\":\"a\",\"process\":\"idle\"}" } else { "{\"key\":\"a\",\"process\":\"running\"}" })
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)), ("session", base_codec::json_str("s-" + id)),
+    ("thread", base_codec::json_int(i)), ("lastActiveAt", base_codec::json_int(1000 + i)),
+    ("digest", base_codec::json_str(id + done.to_string())), ("title", base_codec::json_str(id)),
+    ("agents", base_codec::json_arr([agent])), ("tags", cue_json("[\"work\"]")),
+    ("mineOf", cue_json("[{\"email\":\"lin@example.com\"}]")),
+    ("said", cue_json(if done { "{\"n\":2}" } else { "{\"n\":0}" })),
+  ])
+}
+
+fn cm_marks(reads : Int, pins : Int, flags : Int) -> base_codec::Json {
+  let r : Array[(String, base_codec::Json)] = []
+  let p : Array[(String, base_codec::Json)] = []
+  let h : Array[base_codec::Json] = []
+  let m : Array[base_codec::Json] = []
+  for i in 0..<reads { r.push(((i + 1).to_string(), base_codec::json_int(1))) }
+  for i in 0..<pins { p.push(("c-" + (i + 1).to_string(), base_codec::json_int(123))) }
+  for i in 0..<flags {
+    if i % 2 == 0 { h.push(base_codec::json_int(i + 1)) } else { m.push(base_codec::json_int(i + 1)) }
+  }
+  base_codec::json_obj([
+    ("reads", base_codec::json_obj(r)), ("pins", base_codec::json_obj(p)),
+    ("hidden", base_codec::json_arr(h)), ("muted", base_codec::json_arr(m)),
+  ])
+}
+
+fn cm_stage(ev : StationEvents, rows : Array[base_codec::Json]) -> Unit {
+  ev.marks_pending = true
+  cue_must(ev.apply_snapshot(base_codec::json_arr(rows), shared_fence=Some("f")) is sql::SqlResult::Ok(_), "stage")
+}
+
+fn cm_answer(ev : StationEvents, answer : base_codec::Json) -> String {
+  match ev.apply_marks_to_db(answer, true, shared_fence="f") {
+    sql::SqlResult::Err(e) => panic(e.message)
+    sql::SqlResult::Ok(ids) => ids.join(",")
+  }
+}
+
+fn cm_seed(core : ClientCore, n : Int, gone : Int) -> Unit {
+  for i in 0..<n {
+    cue_raw(core, "INSERT INTO thread (station,id,read,last,unread,json) VALUES ('" + TS_ST + "'," + (i + 1).to_string() + ",0,2,1,'{}')")
+  }
+  for i in 0..<gone {
+    cue_raw(core, "INSERT INTO shared_mark VALUES ('" + TS_ST + "','pin','gone-" + i.to_string() + "','1')")
+  }
+}
+
+fn cm_measure(label : String, n : Int, changed : Int, reads : Int) -> Unit {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "cm-" + label)
+  let ev = core.events
+  ev.viewer_email = "lin@example.com"
+  let rows : Array[base_codec::Json] = []
+  let next : Array[base_codec::Json] = []
+  let events : Array[wire::Event] = []
+  for i in 0..<n {
+    rows.push(cm_row(i + 1, false))
+    next.push(cm_row(i + 1, i < changed))
+    if label == "D" { events.push(smf_chat_shared(next[i])) }
+  }
+  cm_stage(ev, rows)
+  let _ = cm_answer(ev, cm_marks(0, 0, 0))
+  cm_seed(core, reads, if label == "C" { 20 } else { 0 })
+  if label == "A" || label == "B" { cm_stage(ev, next) }
+  let marks = if label == "C" { cm_marks(reads, 50, 30) } else { cm_marks(reads, 0, 0) }
+  let from = s.ran.length()
+  let start = clock_monotonic_us()
+  if label == "D" {
+    cue_must(ev.apply_sse_batch(events) is sql::SqlResult::Ok(_), "live")
+  } else {
+    let _ = cm_answer(ev, marks)
+  }
+  let elapsed = clock_monotonic_us() - start
+  let mut steps = 0L
+  let mut targeted = 0
+  for i in from..<s.ran.length() {
+    steps += s.ran_steps[i]
+    if s.ran[i].starts_with("UPDATE chat SET json = ?1,") { targeted += 1 }
+  }
+  smf_say("CM " + label + " " + (s.ran.length() - from).to_string() + " " + steps.to_string() + " " + elapsed.to_string() + " " + targeted.to_string())
+  s.dispose()
+}
+
+test "chats marks SQLite benchmark" {
+  let p = smf_getenv(str_data_ptr("CHATS_MARKS_BENCH\u{0}"))
+  if !ptr_is_null(p) && cstr_to_str(p) == "1" {
+    cm_measure("A", 50, 2, 2)
+    cm_measure("B", 1000, 10, 20)
+    cm_measure("C", 0, 0, 100)
+    cm_measure("D", 50, 50, 0)
+  }
+}

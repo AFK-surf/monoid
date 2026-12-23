@@ -1,5 +1,8 @@
+import "collections"
 import "glass"
 import "motion"
+import "signals"
+import "text"
 import "ui"
 import "view"
 
@@ -21,19 +24,23 @@ test "comma look: palette, sizes of words and corners are Comma's while it is on
   for dark in [false, true] {
     set_dark(Some(dark))
     let p = theme().p
+    let ut = ui_theme()
     comma_look_must(p.primary == 0x205BFFFFL && p.on_primary == 0xFFFFFFFFL, "Comma's primary button, dark \{dark}")
+    comma_look_must(ut.primary == p.primary && ut.on_primary == p.on_primary, "ui_theme mirrors primary/on_primary, dark \{dark}")
     comma_look_must(p.accent != own.accent && p.bg != own.bg, "Comma's accent and ground, dark \{dark}")
-    comma_look_must(ui_theme().radii.xl2 == 16.0, "Comma's corner scale, dark \{dark}")
+    comma_look_must(ut.radii.xl2 == 16.0, "Comma's corner scale, dark \{dark}")
   }
   set_dark(Option::None)
   comma_look_must(look_corner(pane_corner) == comma_card_corner, "a pane's corner Comma's card's")
-  comma_look_must(look_corner(card_corner) == comma_float_corner, "a card's corner Comma's floating one")
+  comma_look_must(look_corner(card_corner) == comma_card_corner, "a card uses Comma's card corner")
   comma_look_must(look_corner(row_corner) == comma_control_corner, "a row's corner Comma's control's")
   comma_look_must(look_corner(1.0e6) == 1.0e6, "a capsule stays a capsule")
   comma_look_must(field_round() == comma_control_corner, "a field no capsule")
   set_comma_look(false)
   let back = theme().p
+  let ut_back = ui_theme()
   comma_look_must(back.accent == own.accent && back.bg == own.bg && back.primary == own.primary, "still.fail's own palette again")
+  comma_look_must(ut_back.primary == back.primary && ut_back.on_primary == back.on_primary, "ui_theme restores primary/on_primary")
   comma_look_must(field_round() == theme().control_h / 2.0, "a field a capsule again")
 }
 
@@ -85,7 +92,7 @@ test "comma look: a field and a button made in it lose its shadow and hairline a
     }
   }
   let t = edge_case(false, make(true))
-  comma_look_must(comma_shadows_drawn(t) == 2, "the field's and the button's shadow while on, \{comma_shadows_drawn(t)}")
+  comma_look_must(comma_shadows_drawn(t) == 3, "the field and button cast shadows and the button has an inset while on, \{comma_shadows_drawn(t)}")
   comma_look_must(edged(t, w=0.0).length() == 2, "the field's and the button's hairline while on, \{edges_said(t)}")
   set_comma_look(false)
   t.draw()
@@ -143,18 +150,16 @@ test "comma look: bar_pill_group buttons match Comma corners on hover instead of
     ui::set_glass_solid(Option::None)
   }
   check_hover_r(true, comma_control_corner, comma_control_corner, 6.0)
-  check_hover_r(false, dialog_corner_key_side / 2.0, pg_back_pill_h / 2.0, 17.0)
+  check_hover_r(false, dialog_corner_key_side / 2.0, nav_pill_h() / 2.0, 17.0)
 }
 
-test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular, pill morph is symmetric and fast" {
+test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular" {
   set_comma_look(true)
   comma_look_must(menu_item_corner() == 6.0, "menu_item_corner is 6pt in Comma look")
-  comma_look_must(composer_box_corner(card_corner) == 20.0, "expanded composer corner is 20pt (radius-3xl) in Comma look")
+  comma_look_must(composer_box_corner(card_corner) == 24.0, "expanded composer corner is 24pt (radius-4xl) in Comma look")
+  comma_look_must(composer_capsule_in(24.0, wide_round.side) == composer_pad, "desktop composer control inset is 8pt")
   comma_look_must(menu_row_reach(theme().rows.pick) == 0.0, "menu_row_reach is 0 in Comma look")
   comma_look_must(look_corner(r_menu) == comma_float_corner, "menu container is 12pt")
-  comma_look_must(comma_morph_open_ms == 160.0 && comma_morph_close_ms == 130.0, "Comma pill morph open/close durations")
-  comma_look_must(comma_morph_ease(0.0) == 0.0 && comma_morph_ease(1.0) == 1.0, "comma_morph_ease endpoints")
-  comma_look_must(comma_morph_ease(0.5) > 0.8, "comma_morph_ease is fast at midpoint")
   // Verify send_button_node stays circular (side / 2) in Comma look
   ui::set_glass_solid(Some(true))
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=120.0, dark=false, platform=0, tree=fn(root) {
@@ -179,6 +184,31 @@ test "comma look: menu items use 6pt corner matching 12pt menu container, send b
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   comma_look_must(menu_item_corner() == small_panel_inner(r_menu), "menu_item_corner restored when off")
+}
+
+test "comma look: composer box corner matches round controls and composer_pad on desk and phone" {
+  for touch in [false, true] {
+    let want_side = if touch { narrow_round.side } else { wide_round.side }
+    let want_corner = if touch { 26.0 } else { 24.0 }
+    let plat = if touch { 2 } else { 0 }
+    let pt : ui::Pointing = if touch { .Finger } else { .Mouse }
+    let t = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, dark=false, platform=plat, pointing=pt, native=pt, tree=fn(root) {
+      set_comma_look(true)
+      root.box(fn(_) { }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    let got_corner = composer_box_corner(card_corner)
+    let got_side = theme().round.side
+    let got_in = composer_capsule_in(got_corner, got_side)
+    let got_round_in = paint::capsule_in(got_corner, got_side)
+    set_comma_look(false)
+    comma_look_must(got_side == want_side, "round side for touch=\{touch}: expected \{want_side}, got \{got_side}")
+    comma_look_must(got_corner == want_corner, "composer corner for touch=\{touch}: expected \{want_corner}, got \{got_corner}")
+    comma_look_must(got_in == composer_pad, "composer control inset for touch=\{touch}: expected \{composer_pad}, got \{got_in}")
+    comma_look_must(got_round_in == composer_pad, "concentric capsule_in for touch=\{touch}: expected \{composer_pad}, got \{got_round_in}")
+    comma_look_must((got_corner - (got_side / 2.0 + got_in)).abs() < 0.01, "concentric formula failed for touch=\{touch}")
+    t.dispose()
+  }
 }
 
 test "comma look: restrained markdown inline code, Comma link blues, and fast spring ease-out specs" {
@@ -269,6 +299,594 @@ test "comma look: touch wide screen (iPad / Duo) uses drill-down submenu instead
   // (touch: the row's own press opens its next level, as the pages' drill-down does; nothing cascades beside it)
   comma_look_must(chosen.length() == 1 && chosen[0] == "parent-click", "tapping 分享 runs its own press on touch wide screen")
   comma_look_must(t.find("复制链接") is Option::None, "no submenu cascades beside the menu on touch wide screen")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: wide-screen menu opens submenu_panel on hover and closes whole menu on pick; touch falls back to select" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let items = [
+    Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")),
+    Some(menu_item_of("设置项目", fn() { chosen.push("fallback-click") }, icon="folder", submenu_panel=fn(body, close) {
+      body.box(fn(col) {
+        input_node(col, ui::Field::new(), placeholder="搜索项目", small=true) |> ignore
+        button_node(col, fn() { "Monoid" }, fn() {
+          chosen.push("Monoid")
+          close()
+        }, loc="src/comma_look_test.pion@ui")
+        |> ignore
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    })),
+  ]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  comma_look_must(t.find("Monoid") is Option::None, "submenu_panel closed initially")
+  let proj_p = match t.find("设置项目") {
+    Some(p) => p
+    Option::None => panic("comma look: root item 设置项目 missing")
+  }
+  t.move_to(proj_p.0, proj_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  comma_look_must(t.find("固定") is Some(_), "parent item 固定 stays visible while submenu_panel open")
+  let monoid_p = match t.find("Monoid") {
+    Some(p) => p
+    Option::None => panic("comma look: submenu_panel item Monoid did not open on hover")
+  }
+  comma_look_must(monoid_p.0 > proj_p.0 + 40.0, "submenu_panel opens to the right of parent row")
+  t.tap_text("Monoid")
+  t.run_for(200.0)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "Monoid", "subpanel pick ran without triggering fallback select")
+  comma_look_must(t.find("固定") is Option::None, "parent menu closed after submenu_panel close()")
+  // Touch wide screen (iPad / Duo): tapping falls back to select instead of cascading
+  presenters_reset()
+  let touch_chosen : Array[String] = []
+  let touch_items = [
+    Some(menu_item_of("设置项目", fn() { touch_chosen.push("fallback-click") }, icon="folder", submenu_panel=fn(body, _close) {
+      button_node(body, fn() { "Monoid" }, fn() { touch_chosen.push("Monoid") }, loc="src/comma_look_test.pion@ui") |> ignore
+    })),
+  ]
+  let tt = ui::Tester::new(fn(_c) { }, w=1024.0, h=768.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(touch_items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  tt.draw()
+  tt.tap_text("更多")
+  tt.run_for(200.0)
+  tt.tap_text("设置项目")
+  tt.run_for(200.0)
+  comma_look_must(touch_chosen.length() == 1 && touch_chosen[0] == "fallback-click", "touch wide screen runs fallback select")
+  comma_look_must(tt.find("Monoid") is Option::None, "no submenu_panel cascades on touch wide screen")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: submenu_panel inside a cascaded submenu opens beside its row" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let organize : Array[Option[MenuItem]] = [
+    Some(menu_item_of("设置项目", fn() { chosen.push("fallback-click") }, icon="folder", further=true, submenu_panel=fn(body, close) {
+      button_node(body, fn() { "Monoid" }, fn() {
+        chosen.push("Monoid")
+        close()
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    })),
+  ]
+  let items = [
+    Some(menu_item_of("固定", fn() { chosen.push("固定") }, icon="pin")),
+    Some(menu_item_of("整理", fn() { chosen.push("group-click") }, icon="folder", submenu=fn() { organize })),
+  ]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  let group_p = match t.find("整理") {
+    Some(p) => p
+    Option::None => panic("comma look: root item 整理 missing")
+  }
+  t.move_to(group_p.0, group_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  let proj_p = match t.find("设置项目") {
+    Some(p) => p
+    Option::None => panic("comma look: 整理 did not cascade 设置项目 on hover")
+  }
+  t.move_to(group_p.0 + 30.0, group_p.1)
+  t.move_to(proj_p.0, proj_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  let monoid_p = match t.find("Monoid") {
+    Some(p) => p
+    Option::None => panic("comma look: nested submenu_panel did not open on hover")
+  }
+  comma_look_must(monoid_p.0 > proj_p.0 + 40.0, "nested submenu_panel opens to the right of its row")
+  t.tap_text("Monoid")
+  t.run_for(200.0)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "Monoid", "nested subpanel pick ran without fallback select")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: closed notice pill drops background and border, uses muted text, and keeps card when opened" {
+  let open = signals::signal(false)
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, dark=true, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    notice_pill_node(root, fn() { "排队中" }, fn() { open.get() }, fn() { false }, fn() { 1 }, fn() { open.set(!open.get()) }, fn(w) {
+      words_node(w, fn() { "排队中" }, fn() { ui::text_style(size=.Meta, color=.Muted) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  // Closed Comma notice has no pill background or border stroke
+  comma_look_must(edged(t, w=0.0).length() == 0, "closed Comma notice has no border")
+  // Opening the notice reveals the quiet detail container with border
+  open.set(true)
+  t.draw()
+  comma_look_must(edged(t, w=0.0).length() == 1, "opened Comma notice shows quiet border")
+  set_comma_look(false)
+}
+
+test "comma look: cascading submenu draws item marks and updates row 0 reactively after loading" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let loaded = signals::signal(false)
+  let sub_items = fn() -> Array[Option[MenuItem]] {
+    if !loaded.get() {
+      return [Some(menu_item_of("加载中…", fn() { }, disabled=true))]
+    }
+    [
+      Some(menu_item_of("Willow · 空闲 420 GB", fn() { }, mark=.OfStation("", "", true, fn() { theme().p.text }))),
+      Some(menu_item_of("Cedar · 空闲 2.1 TB", fn() { }, mark=.OfStation("", "", false, fn() { theme().p.text }))),
+      Some(menu_item_of("Maple · 空闲 120 GB", fn() { }, mark=.OfStation("🍁", "", false, fn() { theme().p.text }))),
+    ]
+  }
+  let items = [Some(menu_item_of("迁移到另一台 station", fn() { }, icon="move", submenu=sub_items))]
+  let t = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(items, from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion:293@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(200.0)
+  let move_p = match t.find("迁移到另一台 station") {
+    Some(p) => p
+    Option::None => panic("comma look: root item missing")
+  }
+  t.move_to(move_p.0, move_p.1)
+  t.run_for(submenu_open_ms + 40.0)
+  comma_look_must(t.find("加载中…") is Some(_), "loading placeholder shown")
+  loaded.set(true)
+  t.run_for(200.0)
+  let check_mark = fn(label : String, expected : String) {
+    let row = match t.query(view::Role::MenuItem, label=label) {
+      Some(r) => r
+      Option::None => panic("comma look: missing submenu row " + label)
+    }
+    let (rx, ry, rw, rh) = row.rect
+    let tree = match ui::view_tree() {
+      Some(tr) => tr
+      Option::None => panic("comma look: missing view tree")
+    }
+    let mut found = ""
+    for d in tree.drawn() {
+      let name = tree.drawn_name(d.id)
+      if (name.starts_with("/icon/") || name.starts_with("sf/pic/glyph/")) && d.x >= rx && d.y >= ry && d.x + d.w <= rx + rw && d.y + d.h <= ry + rh {
+        found = name
+        break
+      }
+    }
+    comma_look_must(found == expected, "row " + label + " expected mark " + expected + ", got " + found)
+  }
+  check_mark("Willow · 空闲 420 GB", "/icon/monitor/")
+  check_mark("Cedar · 空闲 2.1 TB", "/icon/server/")
+  comma_look_must(t.find("🍁") is Some(_), "emoji mark drawn in cascading submenu")
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+test "comma look: a touch sheet's menu row given its mark anew in place draws it as it is now: none, a station's server, this machine's monitor, faint as the row is, none again; the same row throughout" {
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let station = fn(here : Bool, faint : Bool) -> Option[ChoiceMark] {
+    Some(ChoiceMark::OfStation("", "", here, fn() { if faint { theme().p.subtle } else { theme().p.text } }))
+  }
+  // (kept where the page keeps it: given anew, then told, presented_changed; opened in the lower half, a sheet: small_as_popover)
+  let held : Array[Option[MenuItem]] = [Some(menu_item_of("固定", fn() { })), Some(menu_item_of("Cedar", fn() { }))]
+  let give = fn(mark : Option[ChoiceMark], off : Bool) {
+    held[1] = Some(menu_item_of("Cedar", fn() { }, mark?=mark, disabled=off))
+    presented_changed()
+  }
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(held, from=at_point(120.0, 700.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion:351@ui")
+  t.draw()
+  t.tap_text("更多")
+  t.run_for(ui::move_most_ms)
+  let row_id = t.get(view::Role::Button, label="Cedar").id
+  // (the icon drawn in the row and its ink, none where it draws none)
+  let mark_drawn = fn() -> (String, Int64) {
+    let (rx, ry, rw, rh) = t.get(view::Role::Button, label="Cedar").rect
+    let tree = match ui::view_tree() {
+      Some(tr) => tr
+      Option::None => panic("comma look: missing view tree")
+    }
+    let mut found = ("", 0L)
+    for d in tree.drawn() {
+      let name = tree.drawn_name(d.id)
+      if name.starts_with("/icon/") && d.x >= rx && d.y >= ry && d.x + d.w <= rx + rw && d.y + d.h <= ry + rh {
+        found = (name, d.tint)
+        break
+      }
+    }
+    found
+  }
+  let step = fn(what : String, want : String, ink : Int64) {
+    t.run_for(ui::move_most_ms)
+    let (name, got) = mark_drawn()
+    comma_look_must(name == want, what + ": expected mark " + want + ", got " + name)
+    comma_look_must(want == "" || got == ink, what + ": the mark's ink \{got}, expected \{ink}")
+    comma_look_must(t.get(view::Role::Button, label="Cedar").id == row_id, what + ": the row made again")
+  }
+  step("none", "", 0L)
+  give(station(false, false), false)
+  step("a station's", "/icon/server/", theme().p.text)
+  give(station(true, false), false)
+  step("this machine's", "/icon/monitor/", theme().p.text)
+  give(station(true, true), true)
+  step("faint", "/icon/monitor/", theme().p.subtle)
+  give(Option::None, false)
+  step("none again", "", 0L)
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  presenters_reset()
+}
+
+///|
+test "comma look: solid popover enter and exit keep ground_first so words never draw over translucent panel fill" {
+  comma_look_must(comma_pop_in.ground_first, "comma_pop_in must set ground_first=true for solid surfaces")
+  comma_look_must(comma_pop_out.ground_first, "comma_pop_out must set ground_first=true for solid surfaces")
+  let early_in = comma_pop_in.at(0.3, 0.3)
+  comma_look_must(early_in.words == 0.0 && early_in.alpha > 0.0 && early_in.alpha < 1.0, "comma_pop_in hides words while panel ground is translucent")
+  let late_in = comma_pop_in.at(0.7, 0.7)
+  comma_look_must(late_in.alpha == 1.0 && late_in.words > 0.0 && late_in.words < 1.0, "comma_pop_in reaches opaque ground before words fade in")
+  let early_out = comma_pop_out.at(0.3, 0.3)
+  comma_look_must(early_out.words == 0.0 && early_out.alpha < 1.0, "comma_pop_out clears words before panel ground fades out")
+}
+
+test "comma look: floating_capsule_decorate matches glass_capsule_node 1pt border and keep_radius keeps full pill corner" {
+  ui::set_glass_solid(Some(true))
+  let t = ui::Tester::new(fn(_c) { }, w=420.0, h=200.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui").gap(.Is(8.0), loc="src/comma_look_test.pion@ui").ground(.By(fn() { theme().p.bg }), loc="src/comma_look_test.pion@ui") |> ignore
+    root.box(fn(pill) {
+      glass_capsule_node(pill, min_height=Some(30.0), radius=Some(999.0), keep_radius=true)
+      .row(.Is(true), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(pill, fn() { "Capsule" }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+    root.box(fn(ctrl) {
+      glass_capsule_node(ctrl, min_height=Some(30.0), radius=Some(999.0))
+      .row(.Is(true), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(ctrl, fn() { "Control" }, fn() { ui::text_style(size=.Meta, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+    root.box(fn(comp) {
+      floating_capsule_decorate(comp, sharing=true, with_edge=true, with_shadow=true, clips=false)
+      .height(.Is(Some(44.0)), loc="src/comma_look_test.pion@ui")
+      .radius(.Is(22.0), loc="src/comma_look_test.pion@ui")
+      .padding(.Is((12.0, 0.0, 12.0, 0.0)), loc="src/comma_look_test.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/comma_look_test.pion@ui")
+      |> ignore
+      words_node(comp, fn() { "Composer" }, fn() { ui::text_style(size=.Ui, color=.Fg, wrap=false) }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  // All three solid capsules draw a 1.0pt theme().p.line border in Comma look.
+  let line_c = theme().p.line
+  let edges = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 })
+  comma_look_must(edges.length() == 3, "expected 3 bordered capsules, got \{edges.length()}")
+  for e in edges {
+    comma_look_must((e[6] - 1.0).abs() < 0.01, "expected 1.0pt border in Comma look, got \{e[6]}")
+  }
+  // keep_radius=true stays full pill (radius >= 15pt for 30pt height); default stays 8pt comma_control_corner.
+  let mut found_pill = false
+  let mut found_ctrl = false
+  for rc in t.drawn_rect_corners() {
+    if (rc.3 - 30.0).abs() < 0.5 {
+      if rc.5.0 >= 15.0 {
+        found_pill = true
+      }
+      if (rc.5.0 - comma_control_corner).abs() < 0.5 {
+        found_ctrl = true
+      }
+    }
+  }
+  comma_look_must(found_pill, "keep_radius=true capsule keeps full pill corner (>= 15pt)")
+  comma_look_must(found_ctrl, "default glass_capsule_node keeps 8pt comma_control_corner")
+  // Switching Comma look off restores control_edge_w (0.5pt) on floating_capsule_decorate and glass_capsule_node.
+  set_comma_look(false)
+  t.draw()
+  let edges_off = collections::arr_filter(t.drawn_instances(), fn(a) { a.length() > 15 && a[5] == 0.0 && a[6] > 0.0 && a[15] > 0.05 })
+  comma_look_must(edges_off.length() == 3, "expected 3 bordered capsules with commaLook off, got \{edges_off.length()}")
+  for e in edges_off {
+    comma_look_must((e[6] - control_edge_w).abs() < 0.01, "expected control_edge_w border with commaLook off, got \{e[6]}")
+  }
+  ui::set_glass_solid(Option::None)
+}
+
+test "Comma row corner actions keep the icon centered and the neighboring button at its own height" {
+  let nodes : Array[view::View] = []
+  let t = ui::Tester::tree(fn(root) {
+    set_comma_look(true)
+    root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+    root.box(fn(k) {
+      style_node(k, fn() { ui::css("align=ACenter justify=JCenter") })
+      let radius = row_corner_key_look(k, 32.0)
+      comma_look_must(radius() == 8.0, "row key radius")
+      nodes.push(k)
+      hover_ground_node(k)
+      nodes.push(icon_node(k, "more", 16.0, .By(fn() { theme().p.muted })))
+    }) |> ignore
+    nodes.push(row_corner_button_node(root, fn() { "继续" }, fn() { }))
+  }, w=600.0, h=180.0, platform=0)
+  t.draw()
+  let verify = fn() {
+    let (x, y, w, h) = nodes[0].rect()
+    let (ix, iy, iw, ih) = nodes[1].rect()
+    comma_look_must(w == 32.0 && h == w, "the key is square")
+    comma_look_must(ix + iw / 2.0 == x + w / 2.0 && iy + ih / 2.0 == y + h / 2.0, "the icon is centered")
+    comma_look_must(nodes[2].rect().3 == button_height(), "the button keeps its height")
+    for i in [0, 2] {
+      comma_look_must(nodes[i].corners_drawn() == (8.0, 8.0, 8.0, 8.0), "all four corners are 8pt")
+    }
+  }
+  verify()
+  let (x, y, w, h) = nodes[0].rect()
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(dur_ms + 40.0)
+  t.draw()
+  verify()
+  set_comma_look(false)
+}
+
+test "tooltip keycaps have 4pt Comma corners and half-height default corners" {
+  for comma in [false, true] {
+    let t = ui::Tester::tree(fn(root) {
+      set_comma_look(comma)
+      root.row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+      tip_cap_node(root, "Ctrl")
+    }, w=200.0, h=80.0)
+    t.draw()
+    let ink = mix(library_theme().p.text, tip_cap_ground, panel_ground())
+    let mut caps = 0
+    for rect in t.drawn_rect_corners() {
+      if rect.4 == ink {
+        let radius = if comma { 4.0 } else { rect.3 / 2.0 }
+        comma_look_must(rect.5 == (radius, radius, radius, radius), "keycap drawn corners")
+        caps += 1
+      }
+    }
+    comma_look_must(caps == 1, "one tooltip keycap was drawn")
+  }
+  set_comma_look(false)
+}
+
+test "comma look: panel_said_row_node keeps leading avatar inside the row instead of negative left padding" {
+  for comma in [false, true] {
+    presenters_reset()
+    let rows : Array[view::View] = []
+    let faces : Array[view::View] = []
+    let t = ui::Tester::new(fn(_c) { }, w=800.0, h=600.0, dark=false, platform=0, tree=fn(root) {
+      set_comma_look(comma)
+      root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      button_node(root, fn() { "目录" }, fn() {
+        panel_nodes("对话目录", fn(v, _close) {
+          panel_said_row_node(v, fn() { [text::span("单行目录消息")] }, fn() { }, fn() { "单行目录消息" }, lead=fn(col, size) {
+            faces.push(col)
+            avatar_node(col, fn() { "u1" }, fn() { "Ada" }, fn() { "" }, size, loc="src/comma_look_test.pion@ui")
+          }, end=fn() { "21:39" }, lit=fn() { true }, made=fn(r) { rows.push(r) }, loc="src/comma_look_test.pion@ui")
+          panel_said_row_node(v, fn() { [text::span("搜索命中消息")] }, fn() { }, fn() { "搜索命中消息" }, who=(fn() { "Ada · 21:39" }, fn(col, size) {
+            faces.push(col)
+            avatar_node(col, fn() { "u1" }, fn() { "Ada" }, fn() { "" }, size, loc="src/comma_look_test.pion@ui")
+          }), made=fn(r) { rows.push(r) }, loc="src/comma_look_test.pion@ui")
+        }, from=Anchor::At(400.0, 300.0, 32.0, 32.0), w=confirm_w)
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+      presented_nodes(root)
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    t.tap_text("目录")
+    t.run_for(250.0)
+    t.draw()
+    comma_look_must(rows.length() == 2 && faces.length() == 2, "expected 2 said rows and 2 face columns (comma=\{comma})")
+    let want_in = if comma { text_in } else { row_corner - panel_icon / 2.0 }
+    for i in [0, 1] {
+      let (rx, ry, rw, rh) = rows[i].rect()
+      let (fx, fy, fw, fh) = faces[i].rect()
+      let left_in = fx - rx
+      comma_look_must((left_in - want_in).abs() < 0.5, "row \{i} face left inset (comma=\{comma}): expected \{want_in}, got \{left_in}")
+      comma_look_must(fx >= rx && fx + fw <= rx + rw, "row \{i} face stays inside row bounds (comma=\{comma}): face=(\{fx},\{fw}) row=(\{rx},\{rw})")
+      comma_look_must(fy >= ry && fy + fh <= ry + rh, "row \{i} face stays vertically inside row (comma=\{comma}): face=(\{fy},\{fh}) row=(\{ry},\{rh})")
+      if i == 1 {
+        let top_in = fy - ry
+        let want_top = if comma { menu_row_over } else { dmax(menu_row_over, want_in) }
+        comma_look_must((top_in - want_top).abs() < 0.5, "who row top inset (comma=\{comma}): expected \{want_top}, got \{top_in}")
+      }
+    }
+    set_comma_look(false)
+    presenters_reset()
+  }
+}
+
+test "comma look: the send button follows the look switched at run time, made in either look" {
+  ui::set_glass_solid(Some(true))
+  let grounds = fn(t : ui::Tester) { collections::arr_map(t.drawn_rect_corners(), fn(rc) { rc.4 }) }
+  let make = fn(on : Bool) {
+    ui::Tester::new(fn(_c) { }, w=200.0, h=120.0, dark=false, platform=0, tree=fn(root) {
+      set_comma_look(on)
+      root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      send_button_node(root, fn() { "发送" }, fn() { true }, fn() { false }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+  }
+  // (made in the default look: the words' ink as its ground; Comma's primary once the look is switched on)
+  let own = make(false)
+  own.draw()
+  let apple_ground = theme().p.text
+  comma_look_must(grounds(own).contains(apple_ground), "default-made send on the words' ink")
+  set_comma_look(true)
+  own.draw()
+  own.run_for(ui::move_most_ms)
+  comma_look_must(grounds(own).contains(theme().p.primary), "default-made send on Comma's primary once switched on")
+  set_comma_look(false)
+  own.draw()
+  own.run_for(ui::move_most_ms)
+  comma_look_must(grounds(own).contains(theme().p.text), "default-made send back on the words' ink")
+  own.dispose()
+  // (made in Comma's look: back on the default look's ground as it is switched off, and Comma's again)
+  let comma = make(true)
+  comma.draw()
+  comma_look_must(grounds(comma).contains(theme().p.primary), "Comma-made send on Comma's primary")
+  set_comma_look(false)
+  comma.draw()
+  comma.run_for(ui::move_most_ms)
+  comma_look_must(grounds(comma).contains(theme().p.text), "Comma-made send on the words' ink once switched off")
+  set_comma_look(true)
+  comma.draw()
+  comma.run_for(ui::move_most_ms)
+  comma_look_must(grounds(comma).contains(theme().p.primary), "Comma-made send on Comma's primary again")
+  comma.dispose()
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+}
+
+test "menu_submenu_of cascades on wide pointer Comma look and drills down in place on phone, default glass look, and sheet" {
+  // 1. Wide pointer Comma look: hover cascades beside parent
+  presenters_reset()
+  ui::set_glass_solid(Some(true))
+  let chosen : Array[String] = []
+  let leaf_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_item_of("项目 A", fn() { chosen.push("A") }, icon="folder")), Some(menu_item_of("项目 B", fn() { chosen.push("B") }, icon="folder"))]
+  }
+  let nested_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_submenu_of("子层级", leaf_items, icon="folder"))]
+  }
+  let root_items = fn() -> Array[Option[MenuItem]] {
+    [Some(menu_item_of("普通项", fn() { chosen.push("plain") }, icon="pin")), Some(menu_submenu_of("移至文件夹", nested_items, icon="folder"))]
+  }
+  let t1 = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t1.draw()
+  t1.tap_text("更多")
+  t1.run_for(200.0)
+  let move_p = match t1.find("移至文件夹") {
+    Some(p) => p
+    Option::None => panic("menu_submenu_of: root item missing")
+  }
+  t1.move_to(move_p.0, move_p.1)
+  t1.run_for(submenu_open_ms + 40.0)
+  let sub_p = match t1.find("子层级") {
+    Some(p) => p
+    Option::None => panic("menu_submenu_of: cascade submenu missing on wide pointer Comma look")
+  }
+  comma_look_must(sub_p.0 > move_p.0 + 40.0, "menu_submenu_of cascades to the right of parent")
+  t1.dispose()
+
+  // 2. Desktop default glass look (comma_look=false): drills down in place across 2 levels and pops back
+  presenters_reset()
+  chosen.clear()
+  let t2 = ui::Tester::new(fn(_c) { }, w=1000.0, h=700.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(false)
+    root.padding(.Is((40.0, 40.0, 40.0, 40.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, 80.0)) }, loc="src/comma_look_test.pion@ui") |> ignore
+    presented_nodes(root)
+  }, loc="src/comma_look_test.pion@ui")
+  t2.draw()
+  t2.tap_text("更多")
+  t2.run_for(200.0)
+  t2.tap_text("移至文件夹")
+  t2.run_for(200.0)
+  comma_look_must(t2.find("子层级") is Some(_), "default glass look drills down into level 1")
+  t2.tap_text("子层级")
+  t2.run_for(200.0)
+  comma_look_must(t2.find("项目 A") is Some(_), "default glass look drills down into level 2")
+  t2.back()
+  t2.run_for(200.0)
+  comma_look_must(t2.find("子层级") is Some(_), "back pops from level 2 to level 1")
+  t2.tap_text("子层级")
+  t2.run_for(200.0)
+  t2.tap_text("项目 B")
+  t2.run_for(ui::move_most_ms)
+  comma_look_must(chosen.length() == 1 && chosen[0] == "B", "level 2 leaf executed in default glass look")
+  comma_look_must(t2.find("普通项") is Option::None && t2.find("项目 B") is Option::None, "menu closed after leaf chosen")
+  t2.dispose()
+
+  // 3. Phone touch AsPopover (top half) and AsSheet (lower half) both drill down and execute leaf
+  for open_y in [120.0, 700.0] {
+    presenters_reset()
+    chosen.clear()
+    let tp = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, dark=false, platform=2, pointing=.Finger, native=.Finger, tree=fn(root) {
+      set_comma_look(true)
+      root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
+      button_node(root, fn() { "更多" }, fn() { menu(root_items(), from=at_point(120.0, open_y)) }, loc="src/comma_look_test.pion@ui") |> ignore
+      presented_nodes(root)
+    }, loc="src/comma_look_test.pion@ui")
+    tp.draw()
+    tp.tap_text("更多")
+    tp.run_for(ui::move_most_ms)
+    tp.tap_text("移至文件夹")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("子层级") is Some(_), "phone (y=\{open_y}) drills down into level 1")
+    tp.tap_text("子层级")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("项目 A") is Some(_), "phone (y=\{open_y}) drills down into level 2")
+    tp.back()
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(tp.find("子层级") is Some(_), "phone (y=\{open_y}) back pops to level 1")
+    tp.tap_text("子层级")
+    tp.run_for(ui::move_most_ms)
+    tp.tap_text("项目 A")
+    tp.run_for(ui::move_most_ms)
+    comma_look_must(chosen.length() == 1 && chosen[0] == "A", "phone (y=\{open_y}) leaf executed")
+    comma_look_must(tp.find("普通项") is Option::None && tp.find("项目 A") is Option::None, "phone (y=\{open_y}) menu closed")
+    tp.dispose()
+  }
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   presenters_reset()

@@ -1,0 +1,239 @@
+fn py_sql(f : PfFix, q : String) -> Unit {
+  match f.sess.db.exec(q) { sql::SqlResult::Err(e) => panic(e.message); _ => () }
+}
+
+fn py_transport(net : PfNet, i : Int) -> sync::StationTransport {
+  let link = pf_transport(net, i)
+  sync::StationTransport::{ ..link, request_k: fn(m, path, headers, body, k) {
+    if m == "GET" && path == "/profiles/pace?v=2&compact=1" {
+      net.asked.push(path)
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"rev\":\"r1\",\"nowAt\":0,\"fromHour\":0,\"profiles\":{},\"speedHours\":[],\"speedQuarters\":[],\"cacheHours\":[],\"cacheQuarters\":[]}".to_bytes() }))
+    } else { (link.request_k)(m, path, headers, body, k) }
+  } }
+}
+
+fn py_open(batches : Array[Array[base_codec::Json]] = []) -> PfFix {
+  let n = 10
+  let many = 30
+  let base = Harness::new()
+  let s = sqlite_shell::SqliteShell::new(base.rt)
+  s.seed_empty_account("account-u-a")
+  let sh = shell::Shell::stood_in(base.rt, fn(_, _, _, _) {},
+    fn(op, args) {
+      if op == "sql.all" && py_source(present::cj_string(args, "sql").unwrap_or("")) {
+        let params = present::cj_arr(args, "params")
+        if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) { batches.push(slots) }
+      }
+      s.sh.ask(op, args)
+    }, fn(n) { Bytes::new(n) })
+  let h = Harness::{ ..base, sh }
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(db) => db.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  pion_rt_test_emitted_clear()
+  let sess = signed_in_db(h, db, false)
+  set_current_session(Some(sess))
+  pion_rt_test_set_queued(0L, 0L)
+  let core = sess.core
+  core.set_frame_driven(fn() { true })
+  let me = match sync::parse_cloud_me_strict(rh_json(me_json("u-a", [IT_WS1]))) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  pf_must(core.commit_cloud_me(me, req_seq=1L).is_ok(), "the workspace kept")
+  let ids : Array[String] = []
+  for i in 1..<(n + 1) {
+    ids.push("st-" + i.to_string())
+  }
+  match store::upsert_workspace(core.db, IT_WS1, workspace_json(IT_WS1, ids), confirmed=Some(1000L)) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  sess.db.verified_tables.set("station_fit", true)
+  let net = PfNet::{ rounds: [], profiles: [], now: [], asked: [], unexpected: [] }
+  for i in 1..<(n + 1) {
+    net.rounds.push(0)
+    net.profiles.push(pf_profiles(i, 0, many))
+    net.now.push(pf_overview(i, 0, many))
+  }
+  for i in 1..<(n + 1) {
+    let st = pf_address(i)
+    core.attach_station_transport(st, py_transport(net, i), workspace=IT_WS1)
+    core.note_station_link(st, sync::ConnectionState::Connected)
+    sess.station_online.set(st, true)
+    rpi_push_overview(sess, st, net.now[i - 1])
+  }
+  let f = PfFix::{ h, s, sess, net, n, many, keyed: [] }
+  pf_quiet(f, "the setup")
+  pf_marked(f, 10)
+  py_sql(f, "DELETE FROM profile_item; DELETE FROM profile_row")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM station_profile") == 300, "300 source slots")
+  pion_rt_test_emitted_clear()
+  f
+}
+
+fn py_sub(topic : String) -> String {
+  "{\"id\":71,\"subscribe\":{\"topic\":\"" + topic + "\",\"scope\":\"" + IT_WS1 + "\"}}"
+}
+
+fn py_source(q : String) -> Bool { q.starts_with("SELECT sp.address,sp.ord,sp.json FROM json_each") }
+
+fn py_pause(f : PfFix, topic : String) -> Unit {
+  f.sess.db.with_read_trace(fn(q) {
+    if py_source(q) { pion_rt_test_set_queued(1L, 0L) }
+  }, fn() { pf_send(py_sub(topic)) })
+  pion_rt_test_set_queued(0L, 0L)
+  pf_must(pf_frames(71) == 0 && f.sess.deferred_subs.length() == 1, topic + " waits without a frame")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 32, "first 32 saved")
+}
+
+fn py_hash(f : PfFix) -> String {
+  pf_must(pf_frames(71) == 1 && emitted("\"id\":71,\"value\"") == 1, "one complete value")
+  crypto::sha256_hex(base_codec::json_stringify(pf_view(f, 71L)).to_bytes())
+}
+
+test "profiles_yield resumes after chat with the same one value" {
+  let alone = py_open()
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_close(alone, "alone")
+  let batches : Array[Array[base_codec::Json]] = []
+  let f = py_open(batches=batches)
+  batches.clear()
+  py_pause(f, "profiles")
+  pf_send(sgw_chat())
+  pf_must(emitted("\"id\":84,\"value\"") == 1 && pf_frames(71) == 0, "chat value before profiles")
+  pf_quiet(f, "resume")
+  pf_must(py_hash(f) == want, "resumed bytes match")
+  let sizes : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut repeated = 0
+  for batch in batches {
+    sizes.push(batch.length().to_string())
+    for slot in batch {
+      let key = base_codec::json_stringify(slot)
+      if seen.contains(key) { repeated += 1 }
+      seen.set(key, true)
+    }
+  }
+  let detail = " batch sizes=" + sizes.join(",") + " unique=" + seen.length().to_string() + " repeated=" + repeated.to_string()
+  pf_must(repeated == 0 && seen.length() == 300, "each source slot read once" + detail)
+  pf_must(sizes.join(",") == "32,32,32,32,32,32,32,32,32,12", "nine resume batches after the first 32" + detail)
+  pf_close(f, "resumed")
+}
+
+test "profiles_yield unsubscribe cancels every remaining read and write" {
+  for keep in [false, true] {
+    let f = py_open()
+    py_pause(f, "profiles")
+    let from = f.s.ran.length()
+    pf_send("{\"id\":71,\"unsubscribe\":true,\"keep\":" + keep.to_string() + "}")
+    let frames = if keep { 1 } else { 0 }
+    pf_must(pf_frames(71) == frames && emitted("\"id\":71,\"v\":null") == frames, "unsubscribe honors keep")
+    pf_quiet(f, "canceled")
+    pf_must(pf_frames(71) == frames && pf_count(f.s, from, py_source) == 0, "no subsequent reads or frames")
+    pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 32, "no subsequent writes")
+    pf_close(f, "canceled")
+  }
+}
+
+test "profiles_yield invalidated partial slot is read again" {
+  let f = py_open()
+  py_pause(f, "profiles")
+  py_sql(f, "UPDATE station_profile SET json=json_set(json,'$.name','Yield renamed') WHERE (address,ord)=(SELECT address,ord FROM profile_item ORDER BY address,ord LIMIT 1)")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 31, "updated slot invalidated")
+  pf_quiet(f, "updated")
+  let _ = py_hash(f)
+  pf_must(base_codec::json_stringify(pf_view(f, 71L)).contains("Yield renamed"), "latest name")
+  pf_close(f, "updated")
+}
+
+test "profiles_yield overview resumes with its complete value" {
+  let alone = py_open()
+  pf_send(py_sub("profilesOverview"))
+  let want = py_hash(alone)
+  pf_close(alone, "overview alone")
+  let f = py_open()
+  py_pause(f, "profilesOverview")
+  let before = f.net.asked.length()
+  pf_quiet(f, "overview")
+  let mut paced = false
+  for i in before..<f.net.asked.length() { if f.net.asked[i] == "/profiles/pace?v=2&compact=1" { paced = true } }
+  pf_must(paced, "wake requested compact pace")
+  pf_must(py_hash(f) == want, "overview bytes match")
+  pf_close(f, "overview")
+}
+
+test "profiles_yield session generation and stop discard pending subscriptions" {
+  for stop in [false, true] {
+    let f = py_open()
+    py_pause(f, "profiles")
+    if stop { pf_close(f, "stopped") } else { let _ = bump_runtime_session_gen(f.sess) }
+    pf_must(f.sess.deferred_subs.is_empty(), "old generation dropped")
+    if !stop { pf_close(f, "generation changed") }
+  }
+}
+
+test "profiles_yield replacing an id across slots releases the original slot" {
+  let f = py_open()
+  py_pause(f, "profiles")
+  pf_must(is_held_by(f.sess, 71L), "paused id belongs to the original slot")
+  let other = sl_account("other")
+  let dev = sl_session(Harness::new(), other, [other])
+  dev.slots.others.push(f.sess)
+  let topic = protocol::Topic::{ name: "profiles", params: [("scope", base_codec::json_str(IT_WS1))] }
+  note_held(dev, 71L, f.sess, topic, false)
+  pf_must(physical_equal(held_slot(dev, 71L), f.sess), "old route names the secondary")
+  let from = f.s.ran.length()
+  pf_send("{\"id\":71,\"subscribe\":{\"topic\":\"prefs\"}}")
+  pf_must(!is_held_by(f.sess, 71L) && f.sess.deferred_subs.is_empty() && is_held_by(dev, 71L), "replacement moved to primary")
+  for _ in 0..<12 { let _ = pion_core_runtime_on_wake() }
+  pf_must(pf_frames(71) == 1 && pf_count(f.s, from, py_source) == 0, "old slot never resumes")
+  dev.slots.others.clear()
+  stop_runtime_session(dev)
+  pf_close(f, "replacement")
+}
+
+fn py_mixed(batches : Array[Array[base_codec::Json]]) -> PfFix {
+  let f = py_open(batches=batches)
+  store::kept_for_language(f.sess.db, f.sess.core.lang)
+  py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v7',profiled_rev,'' FROM station_part_profiles WHERE address <> '" + pf_address(1) + "'")
+  pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_row WHERE rows=''") == 9, "one missing station and nine kept")
+  batches.clear()
+  f
+}
+
+test "profiles_yield a queued wake preserves both item passes and finishes" {
+  let alone = py_mixed([])
+  pf_send(py_sub("profiles"))
+  let want = py_hash(alone)
+  pf_close(alone, "mixed baseline")
+  let batches : Array[Array[base_codec::Json]] = []
+  let f = py_mixed(batches)
+  pion_rt_test_set_queued(1L, 0L)
+  pf_send(py_sub("profiles"))
+  pf_must(f.sess.deferred_subs.length() == 1 && batches.is_empty(), "initial queued subscribe paused")
+  let mut previous = 0
+  for turn in 0..<12 {
+    let _ = pion_core_runtime_on_wake()
+    let saved = pf_int(f.sess, "SELECT count(*) FROM profile_item")
+    if turn == 0 { pf_must(saved == 30, "first call saved before second call yielded") }
+    pf_must(saved > previous && saved - previous <= 32, "queued wake made bounded progress")
+    previous = saved
+    if pf_frames(71) > 0 { break }
+  }
+  pion_rt_test_set_queued(0L, 0L)
+  pf_must(previous == 300 && py_hash(f) == want, "all 300 slots and one identical frame")
+  let seen : Map[String, Bool] = Map::new()
+  for batch in batches {
+    for pair in batch {
+      let k = base_codec::json_stringify(pair)
+      pf_must(!seen.contains(k), "source slot read only once")
+      seen.set(k, true)
+    }
+  }
+  pf_must(seen.length() == 300, "read each source slot")
+  pf_close(f, "mixed queued")
+}

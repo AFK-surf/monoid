@@ -23,11 +23,11 @@ pub fn is_external_plugin_session(db : sql_db::Db, session : String) -> Bool {
 }
 
 /// The only tools an external user's session is shown and let call, each kept to its own threads.
-pub let PLUGIN_EXTERNAL_TOOLS : Array[String] = ["chat_post", "chat_state", "chat_history", "chat_leave"]
+pub let PLUGIN_EXTERNAL_TOOLS : ImmArray[String] = ["chat_post", "chat_state", "chat_history", "chat_leave"]
 
 /// Whether tool `name` is refused an external user's session.
 pub fn plugin_external_refused(name : String) -> Bool {
-  !PLUGIN_EXTERNAL_TOOLS.contains(name)
+  !base_codec::string_in(PLUGIN_EXTERNAL_TOOLS, name)
 }
 
 /// Whether thread `to` (`channel/thread_ts`) is one `session` is in now: the only kind an external user's session may

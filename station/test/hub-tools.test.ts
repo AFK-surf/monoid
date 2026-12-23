@@ -1,6 +1,6 @@
 // The agents' tools (src/tools/chat.ts, slack.ts, adb.ts, feedback.ts) on the hub: their definitions, and
 // what they do (ported from the Rust station's hub tests): posts, cards, states and what they are about, history, other
-// chats, session_send, slack_api, files, titles, the archive suggestion after all_done.
+// chats, session_send, slack_api, files, titles.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { constants } from "node:sqlite";
@@ -9,34 +9,32 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { cardArg, optionsArg } from "../src/sessions/args.ts";
-import { fingerprint } from "../src/sessions/decision.ts";
 import type { CardPage } from "../src/logins/index.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { fromPeer, sender } from "../src/sessions/messages.ts";
 import { handedOf } from "../src/store/rows.ts";
-import { DecisionSessionsUnavailable } from "../src/store/legacy-decision-session.ts";
 import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, NOTICE, createForPeer, noticeForPeer } from "../src/sessions/opened.ts";
 import { presetCopyOf } from "../src/sessions/presets.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { codeProblems } from "./notice-code-check.ts";
 import { forPeer } from "../src/sessions/others.ts";
+import { Readers } from "../src/read/pool.ts";
+import { makeStore as makeReadStore } from "../src/read/store.ts";
+import { entryViews } from "../src/read/views.ts";
 import { makeStore } from "./reference/store.ts";
-import { chats, untitled } from "./reference/views.ts";
+import { chats } from "./reference/views.ts";
 import { FETCHED, fileForPeer, putForPeer } from "../src/sessions/peer-files.ts";
 import { packWorkspaceIf } from "../src/sessions/archive.ts";
 import { roomOf } from "./footprint-reference.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { Refused } from "../src/jobs/remote.ts";
 import { archive, newSession, say as sayIn } from "../src/sessions/lifecycle.ts";
-import { review, reviewUndecided, startReview } from "../src/sessions/review.ts";
 import { cleanTitle, nameChat } from "../src/sessions/titles.ts";
 import { adbTools } from "../src/adb/tool.ts";
-import { archiveTools } from "../src/tools/archive.ts";
 import { chatTools } from "../src/tools/chat.ts";
 import { feedbackTools } from "../src/tools/feedback.ts";
 import { remoteTools } from "../src/tools/remote.ts";
 import type { Remote } from "../src/jobs/remote.ts";
-import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Rig, matches, message, reply, say, settle } from "./hub-fakes.ts";
 
@@ -46,7 +44,7 @@ type Json = any;
 
 test("every tool has a name, a description and an object's input schema; the chat tools in their order", () => {
   const r = new Rig();
-  const ours = [...chatTools(r.hub), ...archiveTools(r.hub), ...remoteTools({} as Remote), ...adbTools(() => []), ...feedbackTools(r.store, () => null, () => null)];
+  const ours = [...chatTools(r.hub), ...remoteTools({} as Remote), ...adbTools(() => []), ...feedbackTools(r.store, () => null, () => null)];
   assert.deepEqual(
     chatTools(r.hub).map((t) => t.name),
     ["chat_post", "slack_api", "chat_state", "chat_leave", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "session_history", "session_usage"],
@@ -863,6 +861,78 @@ test("web posts deliver local file links, and refuse missing files before postin
   await r.close();
 });
 
+test("inline preview travels with the web post in the thread event and the entries page only", async () => {
+  const r = new Rig();
+  const readers = new Readers(r.dir, 1);
+  try {
+    const [key, thread] = await newSession(r.hub, web("local"));
+    const to = `CHAT/${thread.threadTs}`;
+    const workspace = r.session(key).workspace;
+    const first = "\uFEFF<p>原文</p>\r\n";
+    const last = `{"type":"text","text":"${"🦊".repeat(4085)}a"}`; // 16366 bytes, exactly 16384 with first
+    assert.equal(Buffer.byteLength(first + last), 16384);
+    const bigMbui = `{"type":"text","text":"${"x".repeat(16360)}"}`; // 16385 bytes, valid .mbui over 16384 cap
+    const files = {
+      "bad.html": Buffer.from([0xc3, 0x28]), "zero.htm": "", "nul.html": "a\0b", "demo.wasm": "module",
+      "shot.png": "png", "big.mbui": bigMbui, "page.HTmL": first, "skip.htm": last + "!", "last.MBUI": last, "extra.html": "x",
+    };
+    for (const [name, data] of Object.entries(files)) writeFileSync(join(workspace, name), data);
+    const live: Json[] = [];
+    const api = { store: makeReadStore(r.store.db, r.dir), connects: [], person: () => null };
+    const stop = r.store.subscribe((c) => {
+      if (c.type === "thread" && c.id === thread.id) live.push(...entryViews(api, thread.id, c.entries));
+    });
+    const text = "[page](page.HTmL) [skip](skip.htm) [last](last.MBUI)";
+    const result = await r.call(key, "chat_post", { to, text, files: Object.keys(files) });
+    stop();
+    writeFileSync(join(workspace, "page.HTmL"), "changed");
+    const page = async () => JSON.parse(await readers.read("entries", { thread: thread.id, params: [["limit", "1"]] }, "en")).entries.at(-1);
+    const posted = await page();
+    assert.equal(posted.text, text);
+    assert.deepEqual(posted.attachments, live.at(-1).attachments);
+    assert.deepEqual(posted.attachments.map((a: Json) => a.name), Object.keys(files));
+    assert.deepEqual(posted.attachments.filter((a: Json) => "inlinePreview" in a).map((a: Json) => a.name), ["page.HTmL", "last.MBUI"]);
+    assert.equal(posted.attachments[6].inlinePreview, first);
+    assert.equal(posted.attachments[8].inlinePreview, last);
+    assert.equal(readFileSync(posted.attachments[6].path, "utf8"), first);
+    assert.doesNotMatch(result + await r.call(key, "chat_history", { to }), /原文/);
+    assert.doesNotMatch(JSON.stringify(r.said(thread.id)), /inlinePreview/);
+    assert.doesNotMatch(JSON.stringify(chats(makeStore(r.store.db, r.dir), LIST_VIEWER, false)), /inlinePreview/);
+
+    // Old attachments and invalid optional fields still have a usable file in both views.
+    const old = { name: "old.htm", path: "old.htm", size: 3 };
+    // An old row can still have source after the attachment lost its path.
+    const detached = { name: "gone.html", size: 3, width: 20 };
+    const valid = { ...old, inlinePreview: "abc" };
+    const checkPaths = async (n: number, path: unknown, expected: Json[]) => {
+      const files = [{ ...detached, path, inlinePreview: "xyz" }, valid];
+      r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(JSON.stringify(files), thread.id, n);
+      const node = entryViews(api, thread.id, r.store.entriesBefore(thread.id, null, 1))[0].attachments;
+      const pion = (await page()).attachments;
+      assert.deepEqual({ node, pion }, { node: expected, pion: expected });
+    };
+    for (const path of ["", undefined]) await checkPaths(posted.n, path, [{ ...detached, path: "" }, valid]);
+    for (const path of [null, 42, []]) await checkPaths(posted.n, path, []);
+
+    const broken = [old, ...[42, "a", "a\0b", "a\x01b", "\ud800"].map((inlinePreview) => ({ ...old, inlinePreview }))];
+    r.store.db.prepare("UPDATE entries SET attachments=? WHERE thread=? AND n=?").run(JSON.stringify(broken), thread.id, posted.n);
+    const kept = r.store.entriesBefore(thread.id, null, 1);
+    assert.deepEqual((await page()).attachments, broken.map(() => old));
+    assert.deepEqual(entryViews(api, thread.id, kept)[0].attachments, broken.map(() => old));
+
+    r.store.insertMessage({ thread: thread.id, ts: r.hub.nextTs(), authorKind: "person", author: "lin@example.com", text, attachments: [posted.attachments[6]] });
+    const { name, path, size } = posted.attachments[6];
+    assert.deepEqual((await page()).attachments, [{ name, path, size }]);
+    assert.deepEqual(entryViews(api, thread.id, r.store.entriesBefore(thread.id, null, 1))[0].attachments, [{ name, path, size }]);
+    const person = (await page()).n;
+    await checkPaths(person, undefined, []);
+    await checkPaths(person, "", [{ ...detached, path: "" }, old]);
+  } finally {
+    readers.close();
+    await r.close();
+  }
+});
+
 test("files posted to Slack go into the thread; apps without files:write link to still.fail", async () => {
   const r = new Rig({ link: true });
   const m = say("<@UBOT> chart it");
@@ -880,6 +950,7 @@ test("files posted to Slack go into the thread; apps without files:write link to
   assert.deepEqual(r.chat.files.at(-1), ["shot.png", "weather.html"]);
   const last = r.said(r.thread("C1", m.threadTs).id).at(-1)!;
   assert.deepEqual([last.text, last.attachments.length], ["图表\n\n[weather.html](weather.html)", 2], "still.fail keeps both, the figure placed");
+  assert.doesNotMatch(JSON.stringify(r.store.entriesBefore(r.thread("C1", m.threadTs).id, null, 1)), /inlinePreview/);
   r.chat.noFiles = true;
   await r.call(key, "chat_post", { to, text: "再看", files: ["shot.png"] });
   assert.equal(r.chat.lastText(), `再看\n\n<${link}?file=shot.png|在 still.fail 中查看附件>`, "no files:write: linked as before");
@@ -1358,7 +1429,10 @@ test("an agent opens a chat here: it begins with its message, goes to its starte
   const row = r.session(child);
   assert.equal(row.runtime, "claude");
   const thread = r.store.homeChat(child)!;
-  assert.equal(thread.title, "安卓构建");
+  // Named as its opener named it, an agent's name its leader may change later, not one people gave it.
+  assert.equal(thread.title, null);
+  assert.equal(thread.autoTitle, "安卓构建");
+  assert.equal(r.session(child).title, "安卓构建");
   assert.equal(thread.createdBy, r.thread("C1", a.threadTs).createdBy);
   // Its first message: the opener's, headed as its opening, with the file; handed to its agent.
   const [first] = r.said(thread.id);
@@ -1647,7 +1721,8 @@ test("an agent opens a chat on another station: made there once per key, its fir
   assert.deepEqual(opener.opened, [{ station: "far", session: child, title: "跑测试", led: true, active: true }]);
   assert.deepEqual(near.store.openedBy(keyA).map((o) => [o.childStation, o.child]), [["far", child]]);
   const thread = far.store.homeChat(child!)!;
-  assert.equal(thread.title, "跑测试");
+  assert.equal(thread.title, null);
+  assert.equal(thread.autoTitle, "跑测试");
   assert.equal(thread.createdBy, near.thread("C1", a.threadTs).createdBy);
   const [first] = far.said(thread.id);
   assert.equal(first!.author, `near/${keyA}`);
@@ -1780,6 +1855,12 @@ test("a chat opened here and moved to another station since: that station tells 
   await settle();
   const told = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
   assert.ok(matches(told, ["演练", "ended its turn all_done", "读回 drill.txt"]), told);
+  // Its context could not be compacted there: told why, its state as it was.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "compact_failed", words: "太短" }), { told: true });
+  assert.equal(near.store.openedBy(keyA)[0]!.state, "all_done");
+  await settle();
+  const compact = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
+  assert.ok(matches(compact, ["its context could not be compacted: 太短"]), compact);
   // Only the station it went to.
   assert.throws(() => noticeForPeer(near.hub, "elsewhere", { session: child, to: keyA, state: "all_done" }), /opened no chat/);
   // Handed to a person since (led false): its opener is told no more of it, its row's state left as it was (the Pion
@@ -1790,6 +1871,42 @@ test("a chat opened here and moved to another station since: that station tells 
   await settle();
   const after = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
   assert.ok(!after.includes("不该被告知"), after);
+  await near.close();
+});
+
+test("a chat opened on another station and handed on from there since: its opener here takes the station it is on now by cameFrom", async () => {
+  // (L -> A -> B, L -> A -> B -> C: the opener's station heard of none of its hand-overs, its row still naming A)
+  const near = new Rig({ link: true });
+  const a = say("<@UBOT> lead a drill");
+  await near.accept(a);
+  await settle();
+  const keyA = sessionKey("cl", "C1", a.threadTs);
+  const child = "chat:c-tri";
+  const ws = near.hub.workspaces()[0] ?? "";
+  const on = (station: string) => `https://still.fail/o/${encodeURIComponent(ws)}/${encodeURIComponent(station)}/${encodeURIComponent(child)}`;
+  near.store.insertOpened({ childStation: "mid", child, parentStation: "", parent: keyA, key: "tri", title: "三角", link: on("mid"), led: true });
+  // Not from a station it does not say it came from.
+  assert.throws(() => noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done" }), /opened no chat/);
+  assert.throws(() => noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done", cameFrom: ["other"] }), /opened no chat/);
+  // A link naming another station is not taken.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "need_human", words: "选哪个", cameFrom: ["mid"], link: on("evil") }), { told: true });
+  assert.equal(near.store.openedRecord("mid", child), null);
+  assert.equal(near.store.openedRecord("far", child)?.link, on("mid"));
+  assert.equal(near.store.openedRecord("far", child)?.state, "need_human");
+  // Its link on that station is.
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "all_done", link: on("far") }), { told: true });
+  assert.equal(near.store.openedRecord("far", child)?.link, on("far"));
+  // Handed on again (far -> last) before telling: the chain it says takes it there.
+  assert.throws(() => noticeForPeer(near.hub, "last", { session: child, to: keyA, state: "all_done", cameFrom: ["mid"] }), /opened no chat/);
+  assert.deepEqual(noticeForPeer(near.hub, "last", { session: child, to: keyA, state: "all_done", cameFrom: ["mid", "far"], link: on("last") }), { told: true });
+  assert.deepEqual(near.store.openedBy(keyA).map((o) => [o.childStation, o.link, o.led]), [["last", on("last"), true]]);
+  await settle();
+  const told = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
+  assert.ok(matches(told, ["三角", "asks you", "选哪个", on("last")]), told);
+  // What a chat here says it came from: the station it began on and the one it came from, each once, never this one.
+  near.store.db.prepare("UPDATE sessions SET began_on = 'mid', came_from = 'far' WHERE key = ?").run(keyA);
+  assert.deepEqual(near.store.cameFrom(keyA, "here"), ["mid", "far"]);
+  assert.deepEqual(near.store.cameFrom(keyA, "far"), ["mid"]);
   await near.close();
 });
 
@@ -1940,229 +2057,6 @@ test("a chat opened on another station without a model runs what its starter use
   await far.close();
 });
 
-// ── the archive suggestion after all_done ──
-
-/// A local decision provider (Jev's shape): tests routing and what is recorded, not a model's judgement.
-async function provider(complete: boolean) {
-  const server = createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      // The default policy's options: answered (archive) or awaiting_review (not), the rest hardly.
-      const [done, human] = complete ? [0.96, 0.01] : [0.01, 0.96];
-      const probabilities = { ...Object.fromEntries(defaultPolicy().options.map((o) => [o.id, 0.005])), answered: done, awaiting_review: human };
-      const body = JSON.stringify({ model: "test-jev", answers: { decision: { type: "choice", probabilities } } });
-      res.writeHead(200, { "content-type": "application/json" }).end(body);
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/systemone`, server };
-}
-
-function installDecisionProfile(r: Rig, endpoint: string) {
-  r.edit((raw) => {
-    raw.automaticDecisions = { completion: { enabled: true, model: "test-jev" } };
-    raw.profiles[0].env = { TYPESAFE_API_KEY: "profile-test-key", TYPESAFE_BASE_URL: endpoint.replace(/\/systemone$/, "") };
-  });
-  const profile = r.config.profiles[0]!;
-  const capability = { state: "ready", detail: "test", model: "test-jev", provider: "jev", fingerprint: fingerprint(profile), models: ["test-jev"] };
-  r.hub.accounts.setHealth((id) => (id === profile.id ? { check: { decision: capability, state: "ok", detail: "", models: null, checkedAt: 0 } } : {}));
-}
-
-test("a chat the decision finds finished is recommended for the archive, until anyone speaks", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> what does this setting do?");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const { url, server } = await provider(true);
-  installDecisionProfile(r, url);
-  const before = r.chat.texts().length;
-  // The agent's word is taken at once: it posts, its turn ends all_done, and nothing waited for the model.
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "It controls retention.", kind: "all_done", done: "Explained the setting and its effect" });
-  assert.equal(r.chat.texts().length, before + 1);
-  await review(r.hub, key);
-  assert.ok(r.store.archiveSuggested(r.thread("C1", m.threadTs).id), "the decision found nothing left to do");
-  // Anyone saying anything since makes the recommendation stale: it goes by itself.
-  await r.accept(reply(m, "9999.0001", "and the default?"));
-  await settle();
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  await r.close();
-});
-
-test("an all_done is never held back, and a chat with something left is not recommended", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> ship the requested fix");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const to = `C1/${m.threadTs}`;
-  // The model says a person is needed: all_done and final both post and record all the same.
-  const { url, server } = await provider(false);
-  installDecisionProfile(r, url);
-  for (const [tool, kind] of [["chat_post", "all_done"], ["chat_post", "final"], ["chat_state", "all_done"]] as const) {
-    const before = r.chat.texts().length;
-    await r.call(key, tool, { to, text: "Ready, approve merging?", kind, done: "Branch is ready and tests passed" });
-    assert.equal(r.chat.texts().length, before + (tool === "chat_post" ? 1 : 0));
-  }
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  // An outage of the model does not stop an agent either, and recommends nothing.
-  installDecisionProfile(r, "http://127.0.0.1:1/systemone");
-  await r.call(key, "chat_post", { to, text: "done", kind: "all_done", done: "The release has been confirmed" });
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  await r.close();
-});
-
-test("nothing is recommended while the rule is off or its model is not verified", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const { url, server } = await provider(true);
-  installDecisionProfile(r, url);
-  const args = { to: `C1/${m.threadTs}`, text: "Here is the answer", kind: "all_done", done: "The factual question was answered" };
-  r.edit((raw) => (raw.automaticDecisions.completion.model = "not-the-verified-model"));
-  await r.call(key, "chat_post", args);
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  r.edit((raw) => (raw.automaticDecisions.completion = { model: "test-jev", enabled: false }));
-  await r.call(key, "chat_post", args);
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-  server.close();
-  await r.close();
-});
-
-test("turning the rule on reviews the done chats no decision has answered, once each", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const thread = () => r.thread("C1", m.threadTs).id;
-  const { url, server } = await provider(true);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  // Done while the rule was off: nothing looked at it.
-  r.edit((raw) => (raw.automaticDecisions.completion.enabled = false));
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "It controls retention.", kind: "all_done", done: "Explained the setting" });
-  r.claude.last().complete();
-  await settle();
-  await review(r.hub, key);
-  assert.ok(!r.store.archiveSuggested(thread()));
-  assert.equal(r.store.recentDecisions().length, 0);
-  // Turned on: it is reviewed then, without the agent ending another turn.
-  r.edit((raw) => (raw.automaticDecisions.completion.enabled = true));
-  await reviewUndecided(r.hub);
-  assert.ok(r.store.archiveSuggested(thread()));
-  assert.equal(r.store.recentDecisions().length, 1);
-  // A chat already answered as it stands is not asked about again.
-  await reviewUndecided(r.hub);
-  assert.equal(r.store.recentDecisions().length, 1);
-  await r.close();
-});
-
-test("a review waiting for old checks rechecks the rule and model before scanning chats again", async () => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Done", kind: "all_done", done: "Explained retention" });
-  r.claude.last().complete();
-  await settle();
-  installDecisionProfile(r, "http://127.0.0.1:1/systemone");
-  const ready = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
-  const readyAgain = Promise.withResolvers<void>(), enteredAgain = Promise.withResolvers<void>();
-  let scans = 0;
-  const liveSessions = r.store.liveSessions.bind(r.store);
-  r.store.liveSessions = () => { scans++; return liveSessions(); };
-  r.store.lastDecision = () => { throw new DecisionSessionsUnavailable(); };
-  r.store.prepareDecisionSessions = async () => { entered.resolve(); await ready.promise; };
-  try {
-    const sweep = reviewUndecided(r.hub);
-    await entered.promise;
-    assert.equal(scans, 1);
-    r.edit((raw) => { raw.automaticDecisions.completion.enabled = false; });
-    ready.resolve();
-    await sweep;
-    assert.equal(scans, 1);
-
-    r.edit((raw) => { raw.automaticDecisions.completion.enabled = true; });
-    r.store.prepareDecisionSessions = async () => { enteredAgain.resolve(); await readyAgain.promise; };
-    const requested = startReview(r.hub);
-    await enteredAgain.promise;
-    r.edit((raw) => { raw.profiles[0].enabled = false; });
-    readyAgain.resolve();
-    assert.equal(await requested, null);
-    assert.equal(scans, 2);
-  } finally { ready.resolve(); readyAgain.resolve(); await r.close(); }
-});
-
-test("a review can use a decision in the bounded tail while the old lookup is preparing", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> explain retention");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Done", kind: "all_done", done: "Explained retention" });
-  r.claude.last().complete();
-  await settle();
-  const { url, server } = await provider(true);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  r.store.recordDecision(key, { purpose: "archive", policyAt: 0, result: null, error: "an earlier failure" });
-  r.store.decisionSessionsReady = () => false;
-  r.store.prepareDecisionSessions = async () => { throw new Error("the bounded tail should answer"); };
-  try {
-    await reviewUndecided(r.hub);
-    assert.ok(r.store.archiveSuggested(r.thread("C1", m.threadTs).id));
-    assert.equal(r.store.recentDecisions().length, 2);
-  } finally { await r.close(); }
-});
-
-test("the archive policy decides by the option picked; an agent changing it is kept by its session and asks again", async (t) => {
-  const r = new Rig();
-  const m = say("<@UBOT> make the button blue, show me first");
-  await r.accept(m);
-  await settle();
-  const key = `cl:C1:${m.threadTs}`;
-  const thread = () => r.thread("C1", m.threadTs).id;
-  const { url, server } = await provider(false);
-  t.after(() => server.close());
-  installDecisionProfile(r, url);
-  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "Branch blue-button is up for you to look at.", kind: "all_done", done: "The branch is pushed" });
-  r.claude.last().complete();
-  await settle();
-  await review(r.hub, key);
-  // Picked: awaiting review, which the default policy does not count as archive.
-  assert.ok(!r.store.archiveSuggested(thread()));
-  const decided = r.store.lastDecision(key);
-  assert.deepEqual(decided.option, { id: "awaiting_review", name: "等人看结果", archive: false });
-  assert.equal(decided.policyAt, 0);
-  const [tool] = archiveTools(r.hub);
-  const read = JSON.parse(await tool!.run(key, {}));
-  assert.deepEqual(read, defaultPolicy());
-  await assert.rejects(tool!.run(key, { options: [{ name: "只有一个", rubric: "", archive: true }] }), /2 到 20/);
-  const options = read.options.map((o: Json) => (o.id === "awaiting_review" ? { ...o, archive: true } : o));
-  const said = await tool!.run(key, { options });
-  assert.match(said, /「等人看结果」改成推荐归档/);
-  assert.equal(await tool!.run(key, { options }), "Nothing changed: the policy is already so.");
-  const saved = r.store.archivePolicy()!;
-  assert.deepEqual(saved.change.by, { kind: "agent", session: key });
-  // Under the new policy the chat is asked about again, and now recommended.
-  await reviewUndecided(r.hub);
-  assert.ok(r.store.archiveSuggested(thread()));
-  assert.equal(r.store.lastDecision(key).policyAt, saved.change.id);
-  await r.close();
-});
-
-// ── the tools beside the hub's ──
-
 test("station_* reach the transport, pretty-printed; adb_devices and feedback_send as the Rust says them", async () => {
   const calls: [string, string, Json][] = [];
   const tools = remoteTools({
@@ -2291,12 +2185,12 @@ test("a chat is headed as the chat list calls it: its name, the agent's, else �
   const child = r.store.openedBy(keyA)[0]!.child;
   const thread = r.store.homeChat(child)!;
   assert.equal(sender(r.hub, child)[0], "安卓构建");
-  // (chat_create names its session too)
-  r.store.setThreadTitle(thread.id, null);
-  r.store.setTitle(child, null);
-  assert.equal(sender(r.hub, child)[0], untitled());
+  // (chat_create's name is the agent's: renamed, it is called so)
   r.store.setAutoTitle(thread.id, "安卓发版", true);
   assert.equal(sender(r.hub, child)[0], "安卓发版");
+  // People's name comes first.
+  r.store.setThreadTitle(thread.id, "人起的名字");
+  assert.equal(sender(r.hub, child)[0], "人起的名字");
   await r.close();
 });
 

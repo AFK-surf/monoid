@@ -82,13 +82,13 @@ test "first station on a machine the app adds: 添加这台 Mac alone first, ano
   t.frame()
   let add_here = tr("web-pages.settings.thisMac.add")
   let other = tr("android-settings.station.addOther")
-  let name_label = tr("android-settings.station.firstName")
+  let name_label = tr("android-settings.station.otherWays")
   if !(t.find(add_here) is Some(_)) { panic("添加这台 Mac is offered first") }
   if !(t.find(other) is Some(_)) { panic("another machine's steps are offered folded") }
-  if t.find(name_label) is Some(_) { panic("another machine's name field stays folded until opened") }
+  if t.find(name_label) is Some(_) { panic("another machine's steps stays folded until opened") }
   t.tap_text(other)
   t.frame()
-  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's name field shows") }
+  if !(t.find(name_label) is Some(_)) { panic("opened, another machine's steps shows") }
 }
 
 ///|
@@ -169,50 +169,40 @@ fn first_at(t : ui::Tester, words : String) -> (Double, Double) {
 }
 
 ///|
-test "first station on a phone (station_relay 1): 发送到电脑 the capsule, 复制链接 and the command's link under it in that order" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  let copy = tr("android-settings.station.relayCopy")
-  let by_command = tr("android-settings.station.byCommand")
-  let (sx, sy) = first_at(t, share)
-  let (cx, cy) = first_at(t, copy)
-  let (bx, by) = first_at(t, by_command)
-  if !(sy < cy && cy < by) { panic("the capsule, then 复制链接, then the command's link") }
-  // (each in the middle of the page, as the capsule is: its words a little right of it, after its icon)
-  if (cx - 195.0).abs() > 1.0 || (bx - 195.0).abs() > 1.0 || (sx - 195.0).abs() > 16.0 { panic("the capsule and the links in the middle: \{sx} \{cx} \{bx}") }
-  if t.query(.Button, label=share) is Option::None { panic("发送到电脑 is a button") }
-  // (no field, nor 生成命令, until the command's link is opened)
-  if t.find(tr("android-settings.station.firstName")) is Some(_) { panic("the command's steps stay folded") }
-  if t.find(tr("web-pages.settings.thisMac.add")) is Some(_) { panic("a phone adds no station of its own") }
-  // pressed: the link and who to sign in as, to the share sheet
-  t.tap(sx, sy)
-  t.frame()
-  let shared = t.shared_out()
-  if shared.length() != 1 || !shared[0].0.contains(app_download_url()) || !shared[0].0.contains("lin@example.com") {
-    panic("the share sheet is handed the download link and the account")
+test "first station on a phone offers reuse first when available and keeps the desktop address below the command" {
+  for offered in [false, true] {
+    let t = first_page(first_core([], "owner", offered=offered), 2)
+    let reuse = tr("web-pages.settings.stations.firstExisting")
+    let command = tr("android-settings.station.byCommand")
+    let copy = tr("android-settings.station.copySite")
+    let (x, y) = first_at(t, command)
+    if offered {
+      let (_, first) = first_at(t, reuse)
+      if first >= y { panic("reuse must precede the command") }
+    } else if t.find(reuse) is Some(_) { panic("no station to reuse") }
+    if (x - 195.0).abs() > 1.0 || t.query(.Button, label=command) is None { panic("center the command button") }
+    let (_, tip) = first_at(t, tr("android-settings.station.phoneDesktopTip"))
+    let (cx, cy) = first_at(t, copy)
+    if !(y < tip && tip < cy) || t.find(op_host_of(app_download_url())) is None { panic("missing desktop tip or domain") }
+    if t.query(.Button, label=copy) is None { panic("copy the desktop address") }
+    for s in t.semantics() {
+      if s.role == view::Role::Button && s.label != command && s.label != copy && !(offered && s.label == reuse) {
+        panic("unexpected phone action: " + s.label)
+      }
+    }
+    t.tap(cx, cy)
+    t.frame()
+    if t.clipboard() != app_download_url() { panic("copy the full download address") }
+    let name = tr("android-settings.station.otherWays")
+    if t.find(name) is Some(_) { panic("command starts folded") }
+    t.tap_text(command)
+    t.frame()
+    if t.find(name) is None { panic("show the steps") }
+    t.tap_text(command)
+    t.frame()
+    t.run_for(ui::move_most_ms)
+    if t.find(name) is Some(_) { panic("fold the command again") }
   }
-  // 复制链接: the link alone, copied
-  t.tap(cx, cy)
-  t.frame()
-  if t.clipboard() != app_download_url() { panic("复制链接 copies the download link") }
-  // the command's link opened: the name's field and 生成命令
-  t.tap(bx, by)
-  t.frame()
-  if t.find(tr("android-settings.station.firstName")) is Option::None { panic("opened, the name's field") }
-  if t.find(tr("android-settings.station.make")) is Option::None { panic("opened, 生成命令") }
-}
-
-///|
-test "the phone's capsule with no share sheet copies the link instead; with one, copies nothing" {
-  let copied : Array[Bool] = []
-  relay_send("the words", fn(_) { false }, fn() { copied.push(true) })
-  if copied.length() != 1 { panic("no share sheet: copied") }
-  let handed : Array[String] = []
-  relay_send("the words", fn(w) {
-    handed.push(w)
-    true
-  }, fn() { copied.push(true) })
-  if copied.length() != 1 || handed != ["the words"] { panic("a share sheet: handed the words, nothing copied") }
 }
 
 ///|
@@ -220,32 +210,38 @@ test "first station in a browser on a Mac (station_relay 2): the desktop app's c
   let t = first_page(first_core([], "owner"), 4, keys=0)
   let (_, ty) = first_at(t, tr("android-settings.station.webAppTitle"))
   let (_, dy) = first_at(t, fill("android-settings.station.download", [("app", sf::product())]))
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ty < dy && dy < ny && ny < my) { panic("the card (its title, 下载), then the name's field, then 生成命令") }
-  if t.find(tr("android-settings.station.relayShare")) is Some(_) { panic("no share sheet's capsule in a browser on a computer") }
+  if t.find(tr("android-settings.station.copySite")) is Some(_) { panic("no phone address card in a desktop browser") }
   if t.find(tr("android-settings.station.byCommand")) is Some(_) { panic("the command is not folded under the card") }
 }
 
 ///|
 test "first station where there is nothing to relay to (station_relay 0, no station of its own): the name's field and 生成命令 alone" {
   let t = first_page(first_core([], "owner"), 4, keys=6)
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
   let (_, ny) = first_at(t, tr("android-settings.station.firstName"))
   let (_, my) = first_at(t, tr("android-settings.station.make"))
   if !(ny < my) { panic("the name's field, then 生成命令") }
-  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.relayShare"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
+  for w in [tr("android-settings.station.webAppTitle"), tr("android-settings.station.webAppTitlePc"), tr("android-settings.station.copySite"), tr("android-settings.station.byCommand"), tr("web-pages.settings.thisMac.add")] {
     if t.find(w) is Some(_) { panic("nothing offered over the command: " + w) }
   }
 }
 
 ///|
-test "first station on the desktop app: 添加这台 Mac the capsule, then 添加别的电脑 and another workspace's station, both in the middle" {
+test "first station on the desktop pairs the other machine and reuse buttons under the installer" {
   let t = first_page(first_core([], "owner", offered=true), 0)
-  let (ax, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
-  let (ox, oy) = first_at(t, tr("android-settings.station.addOther"))
-  let (ex, ey) = first_at(t, tr("web-pages.settings.stations.firstExisting"))
-  if !(ay < oy && oy < ey) { panic("添加这台 Mac, then 添加别的电脑, then another workspace's station") }
-  if (ox - 640.0).abs() > 1.0 || (ex - 640.0).abs() > 1.0 || (ax - 640.0).abs() > 16.0 { panic("the capsule and both links in the middle: \{ax} \{ox} \{ex}") }
+  let (_, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))
+  let other = tr("android-settings.station.addOther")
+  let reuse = tr("web-pages.settings.stations.firstExisting")
+  let (ox, oy) = first_at(t, other)
+  let (ex, ey) = first_at(t, reuse)
+  if !(ay < oy && ox < ex && (oy - ey).abs() <= 1.0) { panic("two secondary buttons below the installer") }
+  if t.query(.Button, label=other) is None || t.query(.Button, label=reuse) is None { panic("both alternatives are buttons") }
 }
 
 ///|
@@ -265,14 +261,172 @@ test "Station's add: what the viewer may do whatever the stations (place_action)
 }
 
 ///|
-test "first station on a phone: 发送到电脑 gone once the command is made, as 添加这台 Mac is on a computer" {
-  let t = first_page(first_core([], "owner"), 2)
-  let share = tr("android-settings.station.relayShare")
-  if t.find(share) is Option::None { panic("offered first") }
+test "a phone shows only the command and its next steps once generated" {
+  let t = first_page(first_core([], "owner", offered=true), 2)
+  adding.manual.set(true)
   adding.made.set(Some(("curl x", "", "", "tok")))
   t.frame()
   t.run_for(ui::move_most_ms)
-  if t.find(share) is Some(_) { panic("the command made: what is left to do is the command's") }
-  if t.find(tr("android-settings.station.relayCopy")) is Some(_) { panic("复制链接 gone with it") }
+  for key in ["android-settings.station.copySite", "android-settings.station.phoneDesktopTip", "android-settings.station.byCommand", "web-pages.settings.stations.firstExisting"] {
+    if t.find(tr(key)) is Some(_) { panic("still shown after command: " + key) }
+  }
   if t.find("curl x") is Option::None { panic("the command shown") }
+}
+
+test "trusted devices: when creating a rig, close the panel before opening Security" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "rig-owner", email: "lin@example.com", person: "Lin", picture: "" }
+  adding_reset([], false, workspace=here.workspace)
+  let count = signals::signal(1.0)
+  let steps : Array[String] = []
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let rigs = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("personal", str("member")), ("ownDeviceCount", codec::Json::Number(count.get(), None))])), error: None, version: count.get().to_int() }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "rigs" { rigs } else { (base.topic)(name, params) }
+  }, push: fn(route) { if route is Route::Security { steps.push("security") } } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    add_station_body(root, core, here, true, fn() { steps.push("close") })
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let label = tr("web-pages.security.trustSecond")
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is Some(_) { panic("full station") }
+  adding.tasks.set(pair_holder(), true)
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is None { panic("one device") }
+  count.set(2.0)
+  t.run_for(ui::move_most_ms)
+  if t.find(label) is Some(_) { panic("two devices") }
+  count.set(1.0)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(label)
+  if steps.join(",") != "close,security" { panic(steps.join(",")) }
+  adding_reset([], false)
+}
+
+///|
+/// 添加 station's panel over a core whose pairing is `pairing` and whose calls `answer` answers, what was called in `calls`.
+fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, codec::Json)], answer : (String) -> Result[codec::Json, codec::Json]) -> ui::Tester {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  adding_reset([], false, workspace=here.workspace)
+  let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+  let joinable = signals::computed(fn(_) {
+    Read::{ value: Some(obj([("offered", codec::Json::False), ("items", codec::Json::Array([])), ("pairing", pairing.get())])), error: None, version: 1 }
+  }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  let core = Core::{ ..base, topic: fn(name, params) {
+    if name == "joinable" { joinable } else { (base.topic)(name, params) }
+  }, call: fn(name, params, back) {
+    calls.push((name, params))
+    back(answer(name))
+  } }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    add_station_body(root, core, here, true, fn() { () })
+    root.box(fn(f) { pair_act_node(f, core, here) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a cloud from before codes: the panel says so and offers the other ways at once" {
+  let pairing = signals::signal(codec::Json::Null)
+  let t = pair_panel(pairing, [], fn(name) {
+    if name == "station.pair" { Err(obj([("code", str("not_found")), ("message", str("not found"))])) } else { Ok(obj([])) }
+  })
+  // (as the core says it then: over, with no words of its own)
+  pairing.set(obj([("stage", str("failed")), ("error", str(""))]))
+  t.run_for(ui::move_most_ms)
+  if t.find(tr("android-settings.station.pairOldCloud")) is None { panic("why there is no code") }
+  t.tap_text(tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  if !adding.manual.get() { panic("the one-time command's steps") }
+  adding_reset([], false)
+}
+
+///|
+test "a machine is called what this window has typed, whatever another window's field holds" {
+  let calls : Array[(String, codec::Json)] = []
+  let asking = obj([("stage", str("asking")), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
+  let t = pair_panel(signals::signal(asking), calls, fn(_) { Ok(obj([])) })
+  adding.pair_names.set("window-elsewhere", "theirs")
+  adding.tasks.set(pair_holder(), true)
+  adding.tasks.set("window-elsewhere", false)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(tr("android-settings.station.pairConfirm"))
+  let yes = collections::arr_filter(calls, fn(c) { c.0 == "station.pairConfirm" })
+  if yes.length() != 1 || text(Some(yes[0].1), "name") != "studio" { panic("the name this window shows") }
+  if !flag(Some(yes[0].1), "tasks") { panic("what this window chose it for") }
+  adding_reset([], false)
+}
+
+///|
+test "what the host says of this machine's station: parsed once while the words stay the same, anew as they change" {
+  reset()
+  let raw = "{\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\"}}"
+  let first = local_station_parsed(raw)
+  // the same words again: what was parsed, the very value (never parsed again)
+  if !physical_equal(local_station_parsed(raw), first) {
+    panic("expected the same words answered from what was kept")
+  }
+  // and what is kept for them is what every reader is given (is_this_machine's id, add_here_offered's)
+  local_parsed_kept.v = Some((raw, codec::Json::String("kept")))
+  if !(match local_station_parsed(raw) { codec::Json::String(k) => k == "kept", _ => false }) {
+    panic("expected the kept value for the same words")
+  }
+  // words changed (a test's set_app_said, a station added): parsed anew at once
+  let other = "{\"runner\":\"none\"}"
+  if text(Some(local_station_parsed(other)), "runner") != "none" {
+    panic("expected the new words parsed")
+  }
+  if text(Some(local_station_parsed(raw)), "runner") != "service" {
+    panic("expected the first words parsed anew once others came between")
+  }
+  // what the id of a list's rows is matched with (is_this_machine_of), read once for the list
+  let row = Some(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("st1"))])))
+  if !is_this_machine_of(row, "st1") || is_this_machine_of(row, "st2") || is_this_machine_of(row, "") {
+    panic("expected is_this_machine_of to match the row's id alone")
+  }
+  reset()
+  if !(local_parsed_kept.v is Option::None) {
+    panic("expected reset to forget what was parsed")
+  }
+}
+
+///|
+test "place_action profiles filters console_only stations and station_console_only reads top-level and overview" {
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "u1", email: "lin@example.com", person: "Lin", picture: "" }
+  let std_st = obj([("station", str("ws-a/st1")), ("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True)])
+  let co_top = obj([("station", str("ws-a/st2")), ("id", str("st2")), ("name", str("ConsoleBox")), ("online", codec::Json::True), ("profileMode", str("console_only"))])
+  let co_ov = obj([("station", str("ws-a/st3")), ("id", str("st3")), ("name", str("ConsoleOv")), ("online", codec::Json::True), ("overview", obj([("profileMode", str("console_only"))]))])
+  if station_console_only(Some(std_st)) || !station_console_only(Some(co_top)) || !station_console_only(Some(co_ov)) {
+    panic("station_console_only must match top-level and overview.profileMode only")
+  }
+  let make_core = fn(list : Array[codec::Json], pushed : Array[String]) -> Core {
+    let base = pw_ask_test_core(signals::signal(codec::Json::Null), [])
+    let st_read = signals::computed(fn(_) { Read::{ value: Some(codec::Json::Array(list)), error: Option::None, version: 1 } }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    Core::{ ..base, topic: fn(name, _) { if name == "stations" { st_read } else { (base.topic)(name, collections::ordered_map_new()) } }, push: fn(r) {
+      match r {
+        Route::NewProfile(addr) => pushed.push(addr)
+        _ => ()
+      }
+    } }
+  }
+  let pushed_all_co : Array[String] = []
+  if place_action(make_core([co_top, co_ov], pushed_all_co), here, "profiles") is Some(_) {
+    panic("all online stations console_only must hide profiles add action")
+  }
+  let pushed_mixed : Array[String] = []
+  match place_action(make_core([co_top, std_st], pushed_mixed), here, "profiles") {
+    Some(run) => {
+      run(.At(0.0, 0.0, 0.0, 0.0))
+      if pushed_mixed != ["ws-a/st1"] {
+        panic("single standard station beside console_only must push directly, got: " + pushed_mixed.join(","))
+      }
+    }
+    Option::None => panic("mixed stations must still allow adding on the standard station")
+  }
 }

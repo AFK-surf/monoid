@@ -100,7 +100,7 @@ fn ClientCore::keep_station_marks(self : ClientCore, ws : String, fields : Array
     }
   }
   if changed {
-    match store::put_workspace_pref(self.db, ws, "stationMarks", base_codec::json_stringify(records)) {
+    match self.put_workspace_pref_soon_staged(ws, "stationMarks", base_codec::json_stringify(records)) {
       sql::SqlResult::Ok(_) => {
         self.outbox.tell(CoreEvent::OverlayApplied(ws, "stationMarks", "stationMarks"))
         self.push_subs_where(fn(t : protocol::Topic) -> Bool {
@@ -157,12 +157,8 @@ fn ClientCore::rename_station_mark(self : ClientCore, id : Int64, params : base_
     _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "workspace, station")]))))
   }
   let sub = match op.target { OpTarget::Cloud(s) => s; _ => "" }
-  let view = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(v) => self.station_marks_view(ws, v)
-      _ => base_codec::Json::Null
-    }
+  let view = match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(Some(v)) => self.station_marks_view(ws, v)
     _ => base_codec::Json::Null
   }
   if sub.length() == 0 || self.membership.effective_sub() != sub || !self.can_read_workspace(ws) {

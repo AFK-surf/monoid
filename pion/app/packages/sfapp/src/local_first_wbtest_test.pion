@@ -1,0 +1,356 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+// The app with nobody signed in (sfbase's local_space.pion, sfpages' local_first.pion): this device's own new chat its
+// first screen, its station made to run and its door told the core; what is sent before an agent is ready held.
+
+let lf_can : String = "{\"can\":true}"
+
+let lf_door : String = "{\"port\":4761,\"token\":\"t1\",\"station\":\"ab\"}"
+
+struct LfRun {
+  t : ui::Tester
+  calls : Array[Made]
+  /// Whether the space is open: the accounts and workspaces the core says then.
+  open : signals::Signal[Bool]
+  mode : signals::Signal[String]
+}
+
+/// The app on a machine whose host says `door` of its station.
+fn lf_run(door : String, mode~ : String = "newchat-local") -> LfRun {
+  let calls : Array[Made] = []
+  new_run()
+  let modes = ["newchat-local", "newchat-local-none", "newchat-local-login", "newchat-local-offered", "newchat-local-many", "newchat-local-key"]
+  let made = collections::arr_map(modes, fn(m) { sffixture::fixture(m) })
+  let open = signals::signal(false)
+  let now = signals::signal(mode)
+  let base = made[0]
+  let src : sfbase::Source = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      let mut at = 0
+      for i in 0..<modes.length() { if modes[i] == now.get() { at = i } }
+      let t = (made[at].topic_read)(name, params)
+      if (name == "accounts" || name == "workspaces") && !open.get() {
+        sfbase::Topic::{ ..t, value: Some(codec::Json::Array([])) }
+      } else {
+        t
+      }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      if name == "local.open" { return }
+      let mut at = 0
+      for i in 0..<modes.length() { if modes[i] == now.untracked() { at = i } }
+      (made[at].call)(name, params, done)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest.mbt:52:11-52:90@stillfail")
+  // (a Tester's host says nothing till it is made: the run begun anew with what it says)
+  t.set_app_said("local_door", door)
+  sfbase::local_space_reset()
+  t.frame()
+  t.frame()
+  LfRun::{ t, calls, open, mode: now }
+}
+
+fn LfRun::asked(self : LfRun, name : String) -> Array[Made] {
+  collections::arr_filter(self.calls, fn(m) { m.name == name })
+}
+
+/// The core answers that the space is open, its accounts said.
+fn LfRun::opened(self : LfRun) -> Unit {
+  let asks = self.asked("local.open")
+  self.open.set(true)
+  (asks[asks.length() - 1].done)(Ok(settings::obj([("open", codec::Json::True)])))
+  self.t.frame()
+  self.t.run_for(ui::move_most_ms)
+}
+
+fn lf_expect(ok : Bool, what : String) -> Unit { if !ok { panic(what) } }
+
+test "nobody signed in, a station to run here: its own new chat, never the sign-in page, its station made to run once" {
+  let r = lf_run(lf_can)
+  lf_expect(r.t.find("登录 still.fail") is None && r.t.find("使用 Google 登录") is None, "the sign-in page shown")
+  let asks = r.asked("local.open")
+  lf_expect(asks.length() == 1, "asked " + asks.length().to_string())
+  lf_expect(settings::field(Some(asks[0].params), "door") is Some(codec::Json::Null), "a door said before there is one")
+  r.opened()
+  lf_expect(r.t.app_told("local_station_act") == ["open"], "not made to run")
+  lf_expect(r.t.find("想让 agent 做什么？") is Some(_), "no new chat")
+  // up: its door told the core, and nothing run again
+  r.t.set_app_said("local_door", lf_door)
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"1\"}")
+  r.t.frame()
+  let told = r.asked("local.open")
+  lf_expect(told.length() == 2 && settings::text(settings::field(Some(told[1].params), "door"), "token") == "t1", "its door not told")
+  r.opened()
+  // a door anew (its station took over from itself): told anew
+  r.t.set_app_said("local_door", "{\"port\":4761,\"token\":\"t2\",\"station\":\"ab\"}")
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"2\"}")
+  r.t.frame()
+  lf_expect(r.asked("local.open").length() == 3, "a door anew not told")
+  r.opened()
+  lf_expect(r.t.app_told("local_station_act") == ["open"], "run again while it is up")
+}
+
+test "a station that ends as it starts is tried a few times, then its person is asked" {
+  let r = lf_run(lf_can)
+  r.opened()
+  for i in 0..<5 {
+    settings::local_station_heard("{\"runner\":\"none\",\"doing\":\"open\",\"n\":" + i.to_string() + "}")
+    r.t.frame()
+    settings::local_station_heard("{\"runner\":\"none\",\"failed\":\"ended\",\"n\":" + i.to_string() + "}")
+    r.t.frame()
+  }
+  lf_expect(r.t.app_told("local_station_act").length() == 3, "tried " + r.t.app_told("local_station_act").length().to_string())
+  r.mode.set("newchat-local-none")
+  sfbase::local_space_retry()
+  lf_expect(r.t.app_told("local_station_act").length() == 4, "not tried again as asked")
+}
+
+test "a host slow to say it has a station: this device's own new chat as it does" {
+  let r = lf_run("")
+  lf_expect(r.asked("local.open").length() == 0, "asked before it was said")
+  r.t.set_app_said("local_door", lf_can)
+  settings::local_station_heard("{\"runner\":\"none\"}")
+  r.t.frame()
+  lf_expect(r.asked("local.open").length() == 1, "never opened")
+}
+
+test "a host with no station to run begins at its sign-in page" {
+  let r = lf_run("")
+  lf_expect(r.asked("local.open").length() == 0, "asked of a host with none")
+  r.t.run_for(ui::move_most_ms)
+  lf_expect(r.t.find("想让 agent 做什么？") is None, "a new chat shown")
+}
+
+test "what is sent with no agent here is held in the composer, and goes by itself once one is ready" {
+  let r = lf_run(lf_door, mode="newchat-local-none")
+  r.opened()
+  lf_expect(r.t.find("使用 API key") is Some(_), "no way to an agent offered")
+  desk_field_tap(r.t)
+  r.t.type_text("修好结算")
+  r.t.draw()
+  r.t.key(ui::key_code_enter)
+  r.t.frame()
+  r.t.frame()
+  lf_expect(r.asked("newChat.create").length() == 0, "sent with nothing to run it")
+  lf_expect(r.t.find("消息已留好，agent 就绪后自动发送") is Some(_), "not said held")
+  r.mode.set("newchat-local")
+  r.t.run_for(ui::move_most_ms)
+  let made = r.asked("newChat.create")
+  lf_expect(made.length() == 1, "sent " + made.length().to_string())
+}
+
+test "who signs in new here gets a workspace of their own, this machine joined to it and its chats given to it" {
+  let calls : Array[Made] = []
+  new_run()
+  let base = sffixture::fixture("newchat-local")
+  let account = settings::obj([("sub", settings::str("u9")), ("email", settings::str("lin@example.com")), ("name", settings::str("Lin"))])
+  let signed = signals::signal(false)
+  // (the workspaces of theirs the cloud says, and how many stations the one has)
+  let has = signals::signal(false)
+  let stations = signals::signal(0)
+  let invited = signals::signal(true)
+  let mut refuse = true
+  // (whether the core's status says no connection)
+  let trouble = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..base,
+    topic_read: fn(name, params) {
+      if name == "status" && trouble.get() { return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("state", settings::str("trouble"))])) } }
+      if name == "workspace" && collections::ordered_map_get_mapkey(params, "workspace") == Some(settings::str("w9")) {
+        return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("added", codec::Json::Array([])), ("invitations", codec::Json::Array(if invited.get() { [settings::str("i1")] } else { [] }))])) }
+      }
+      let t = (base.topic_read)(name, params)
+      let more = match name {
+        "accounts" => account
+        "workspaces" => settings::obj([("account", account), ("workspaces", codec::Json::Array(if has.get() { [settings::obj([("id", settings::str("w9")), ("name", settings::str("Lin")), ("role", settings::str("owner")), ("members", codec::Json::Number(1.0, Option::None)), ("stations", codec::Json::Number(stations.get().to_double(), Option::None))])] } else { [] })), ("invitations", codec::Json::Array([])), ("loaded", codec::Json::True)])
+        _ => return t
+      }
+      if !signed.get() { return t }
+      let all = match t.value { Some(codec::Json::Array(xs)) => xs.copy(); _ => [] }
+      all.push(more)
+      sfbase::Topic::{ ..t, value: Some(codec::Json::Array(all)) }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      match name {
+        "local.open" => done(Ok(settings::obj([("open", codec::Json::True)])))
+        "workspace.create" => {
+          has.set(true)
+          done(Ok(settings::obj([("id", settings::str("w9"))])))
+        }
+        "local.give" => done(Ok(codec::Json::Null))
+        "workspace.enroll" => if refuse {
+          done(Err(settings::obj([("message", settings::str("offline"))])))
+        } else {
+          done(Ok(settings::obj([("token", settings::str("tok"))])))
+        }
+        _ => (base.call)(name, params, done)
+      }
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest.mbt:171:11-171:90@stillfail")
+  t.set_app_said("local_door", lf_door)
+  sfbase::local_space_reset()
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"1\",\"bundled\":true}")
+  t.frame()
+  let named = fn(name : String) -> Array[Made] { collections::arr_filter(calls, fn(m) { m.name == name }) }
+  sfpages::local_sign_in(src)
+  t.frame()
+  lf_expect(named("workspace.create").length() == 0, "made before anyone signed in")
+  signed.set(true)
+  t.frame()
+  t.frame()
+  lf_expect(named("workspace.create").length() == 1, "workspaces made: " + named("workspace.create").length().to_string())
+  // someone invited there already would read these chats, their person never asked: not joined while so
+  lf_expect(named("local.give").length() == 0, "given with someone invited")
+  invited.set(false)
+  t.frame()
+  let give = named("local.give")
+  lf_expect(give.length() == 1 && settings::text(Some(give[0].params), "station") == sfbase::local_workspace + "/ab", "not given")
+  lf_expect(settings::text(Some(give[0].params), "workspace") == "w9" && settings::text(Some(give[0].params), "sub") == "u9", "given to another")
+  lf_expect(t.app_told("local_station_act").length() == 0, "joined with no token")
+  // refused: not asked again until the app comes to the front or its station's door moves, then joined
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 1, "asked again at once")
+  lf_expect(settings::flag(Some(named("workspace.enroll")[0].params), "alone"), "not held to nobody else there")
+  lf_expect(settings::text(Some(named("workspace.enroll")[0].params), "computer") == "ab", "not said which: one its person took out would ask for good")
+  sfbase::local_join_again(false, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 1, "asked again behind")
+  sfbase::local_join_again(true, true)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 1, "asked while one is under way")
+  sfbase::local_join_again(true, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 2, "not asked again in front")
+  sfbase::local_join_again(true, true)
+  sfbase::local_join_again(true, false)
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 2, "asked again and again")
+  // (the core's status is looked at once a try failed, and no longer than till this machine is in)
+  let reach = fn() -> Bool { signals::untracked(fn() { sfbase::local_join_reach(src) }) }
+  lf_expect(reach(), "no connection, said with one")
+  trouble.set(true)
+  lf_expect(!reach(), "the network not looked at after a failed try")
+  sfbase::local_join_again(false, false)
+  refuse = false
+  t.set_app_said("local_door", "{\"port\":4761,\"token\":\"t2\",\"station\":\"ab\"}")
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"2\",\"bundled\":true}")
+  t.frame()
+  let acts = t.app_told("local_station_act")
+  lf_expect(acts.length() == 1 && acts[0].starts_with("join ") && acts[0].contains("\"token\":\"tok\""), "not joined: " + acts.join(","))
+  // in it, then taken out of it by its person: never again
+  stations.set(1)
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"2\",\"bundled\":true,\"workspace\":{\"id\":\"w9\"}}")
+  t.frame()
+  lf_expect(reach(), "the network looked at still once in")
+  stations.set(0)
+  t.frame()
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"3\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}")
+  t.frame()
+  lf_expect(named("workspace.enroll").length() == 3, "joined again")
+  // and its chats are this device's own again: asked back once, beside the account
+  let back = fn() -> Int { collections::arr_filter(named("local.open"), fn(m) { settings::flag(Some(m.params), "back") }).length() }
+  lf_expect(back() == 1, "asked back " + back().to_string())
+  settings::local_station_heard("{\"runner\":\"other\",\"door\":\"4\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}")
+  t.frame()
+  lf_expect(back() == 1, "asked back again")
+}
+
+test "an agent signed in to in the terminal that its person took off here is offered again, never waited for" {
+  let r = lf_run(lf_door, mode="newchat-local-offered")
+  r.opened()
+  lf_expect(r.t.find("使用此账号") is Some(_), "no way to use it")
+  r.t.tap_text("使用此账号")
+  r.t.frame()
+  let asks = r.asked("profile.useMachineLogin")
+  lf_expect(asks.length() == 1 && settings::text(Some(asks[0].params), "runtime") == "claude", "not used")
+}
+
+test "the agents of the machine are the ways to one: those it has alone, signed in to with their own plan; Claude Code and Codex only where it has none, put there by the same press" {
+  let r = lf_run(lf_door, mode="newchat-local-many")
+  r.opened()
+  for name in ["Cursor", "GitHub Copilot", "Grok Build", "使用 API key"] {
+    lf_expect(r.t.find(name) is Some(_), "not listed: " + name)
+  }
+  for name in ["Claude Code", "Codex", "Kiro", "Devin"] {
+    lf_expect(r.t.find(name) is None, "one the machine has not listed: " + name)
+  }
+  r.t.tap_text("登录 Cursor")
+  r.t.run_for(ui::move_most_ms)
+  lf_expect(r.t.find("登录 Copilot") is None, "still on the new chat")
+  lf_expect(r.asked("software.update").length() == 0, "one there put there again")
+  let none = lf_run(lf_door, mode="newchat-local-none")
+  none.opened()
+  lf_expect(none.t.find("Claude Code") is Some(_) && none.t.find("Codex") is Some(_) && none.t.find("安装") is None, "none to sign in to where there is none")
+  lf_expect(none.asked("software.update").length() == 0, "put there unasked")
+  none.t.tap_text("登录 ChatGPT")
+  none.t.run_for(ui::move_most_ms)
+  let puts = none.asked("software.update")
+  lf_expect(puts.length() == 1 && settings::text(Some(puts[0].params), "id") == "codex", "Codex not put there by the press")
+}
+
+test "signed in, this machine in a workspace and nothing open of its own: the app's station runs as the app opens, an installed one is let be" {
+  for case in [
+    ("{\"runner\":\"none\",\"bundled\":true,\"workspace\":{\"id\":\"w9\"}}", true),
+    // (taken out while the app was closed: run too, to give its chats back)
+    ("{\"runner\":\"none\",\"bundled\":true,\"workspace\":{\"id\":\"w9\",\"removed\":true}}", true),
+    ("{\"runner\":\"none\",\"bundled\":true,\"installed\":true,\"service\":\"x\",\"workspace\":{\"id\":\"w9\"}}", false),
+    ("{\"runner\":\"none\",\"bundled\":true}", false),
+  ] {
+    let (said, runs) = case
+    new_run()
+    let base = sffixture::fixture("home")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "local.open" { done(Ok(settings::obj([("open", codec::Json::False)]))) } else { (base.call)(name, params, done) }
+    } }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_first_wbtest.mbt:171:11-171:90@stillfail")
+    t.set_app_said("local_door", lf_can)
+    sfbase::local_space_reset()
+    settings::local_station_heard(said)
+    t.frame()
+    t.frame()
+    lf_expect((t.app_told("local_station_act") == ["open"]) == runs, said + ": " + t.app_told("local_station_act").join(","))
+  }
+}
+
+test "a key added where there is no agent starts the new chat on the station's own, nothing installed" {
+  let r = lf_run(lf_door, mode="newchat-local-none")
+  r.opened()
+  lf_expect(r.t.find("还没有能用的 agent，登录一个，或填 API key，就能开始") is Some(_), "the key not said beside signing in")
+  r.t.tap_text("使用 API key")
+  r.t.run_for(2.0 * ui::move_most_ms)
+  r.t.tap_text("DeepSeek")
+  r.t.run_for(2.0 * ui::move_most_ms)
+  r.t.click(.TextField, label="验证可用后再添加")
+  r.t.type_text("sk-1")
+  r.t.draw()
+  r.t.tap_text("验证并添加")
+  r.t.run_for(3.0 * ui::move_most_ms)
+  lf_expect(r.asked("profile.flow.submit").length() == 1 && r.asked("software.update").length() == 0, "something installed")
+  lf_expect(r.t.find("想让 agent 做什么？") is Some(_) && r.t.find("使用 API key") is None, "not at a new chat that can start")
+}
+
+test "with nobody signed in the settings open at 通用, no account's row over it" {
+  let r = lf_run(lf_door)
+  r.opened()
+  sfdesk::open_settings()
+  r.t.run_for(2.0 * ui::move_most_ms)
+  lf_expect(sfbase::app.nav.top() == sfbase::Page::Setting(.General), "not at the first page there is")
+  r.t.draw()
+}
+
+test "on a key set up in the terminal the first page says so, and nothing is asked" {
+  let r = lf_run(lf_door, mode="newchat-local-key")
+  r.opened()
+  lf_expect(r.t.find("用你在终端里给") is Some(_), "whose key it is not said")
+  lf_expect(r.t.find("使用 API key") is None, "a key asked for again")
+}

@@ -297,6 +297,10 @@ fn compact_projects_jsonl(text : String) -> String {
   let parsed_has_refs_ats : Array[Bool] = []
   let parsed_note_cleared : Array[Option[Double]] = []
   let parsed_refs_cleared : Array[Option[Double]] = []
+  let parsed_icons : Array[String] = []
+  let parsed_icon_ats : Array[Double] = []
+  let parsed_has_icon_ats : Array[Bool] = []
+  let parsed_icon_cleared : Array[Option[Double]] = []
   let extra : Array[String] = []
   let lines = text.split("\n")
   // Pass 1: parse and collect max deletion watermarks.
@@ -342,6 +346,14 @@ fn compact_projects_jsonl(text : String) -> String {
               Some(s) => s
               None => ""
             }
+            let (icon_at, has_icon_at) = match num_field(obj, "iconAt") {
+              Some(n) => (n, true)
+              None => (at, has_at)
+            }
+            let icon = match str_field(obj, "icon") {
+              Some(s) => s
+              None => ""
+            }
             let raw_refs = dedup_refs_pion(strs_field(obj, "refs"), [])
             let r_names : Array[String] = []
             let r_ats : Array[Double] = []
@@ -375,6 +387,10 @@ fn compact_projects_jsonl(text : String) -> String {
             parsed_has_refs_ats.push(has_any_ref_at)
             parsed_note_cleared.push(num_field(obj, "noteClearedAt"))
             parsed_refs_cleared.push(num_field(obj, "refsClearedAt"))
+            parsed_icons.push(icon)
+            parsed_icon_ats.push(icon_at)
+            parsed_has_icon_ats.push(has_icon_at)
+            parsed_icon_cleared.push(num_field(obj, "iconClearedAt"))
           }
           _ => extra.push(trimmed)
         }
@@ -385,6 +401,7 @@ fn compact_projects_jsonl(text : String) -> String {
   // Filter surviving live rows (at > max_del) and collect field-level clear watermarks.
   let max_note_cleared : Map[String, Double] = Map::new()
   let max_refs_cleared : Map[String, Double] = Map::new()
+  let max_icon_cleared : Map[String, Double] = Map::new()
   let surv_idx : Array[Int] = []
   for i in 0..<parsed_names.length() {
     let name = parsed_names[i]
@@ -412,6 +429,15 @@ fn compact_projects_jsonl(text : String) -> String {
       }
       None => ()
     }
+    match parsed_icon_cleared[i] {
+      Some(v) => {
+        match max_icon_cleared.get(name) {
+          Some(prev) if prev >= v => ()
+          _ => max_icon_cleared.set(name, v)
+        }
+      }
+      None => ()
+    }
   }
   // Pass 2: filter cleared fields by `noteAt` and per-ref `refAts`, and merge associatively.
   let index_by_name : Map[String, Int] = Map::new()
@@ -425,6 +451,9 @@ fn compact_projects_jsonl(text : String) -> String {
   let merged_ref_names : Array[Array[String]] = []
   let merged_ref_ats : Array[Array[Double]] = []
   let has_refs_ats : Array[Bool] = []
+  let icons : Array[String] = []
+  let icon_ats : Array[Double] = []
+  let has_icon_ats : Array[Bool] = []
   for j in 0..<surv_idx.length() {
     let i = surv_idx[j]
     let name = parsed_names[i]
@@ -455,6 +484,22 @@ fn compact_projects_jsonl(text : String) -> String {
     let note = if raw_note != "" && !note_suppressed { raw_note } else { "" }
     let note_at = if note != "" { raw_note_at } else { -1.0 }
     let has_note_at = note != "" && raw_has_note_at
+    let eff_icon_cut = match max_icon_cleared.get(name) {
+      Some(a) => match del_cut {
+        Some(b) => Some(if a > b { a } else { b })
+        None => Some(a)
+      }
+      None => del_cut
+    }
+    let raw_icon = parsed_icons[i]
+    let raw_icon_at = parsed_icon_ats[i]
+    let icon_suppressed = match eff_icon_cut {
+      Some(cut) if raw_icon_at <= cut => true
+      _ => false
+    }
+    let icon = if raw_icon != "" && !icon_suppressed { raw_icon } else { "" }
+    let icon_at = if icon != "" { raw_icon_at } else { -1.0 }
+    let has_icon_at = icon != "" && parsed_has_icon_ats[i]
     let r_names_in = parsed_ref_names[i]
     let r_ats_in = parsed_ref_ats[i]
     let raw_has_refs_at = parsed_has_refs_ats[i]
@@ -514,6 +559,12 @@ fn compact_projects_jsonl(text : String) -> String {
           }
         }
         has_refs_ats[found] = has_refs_ats[found] || row_has_refs_at
+        let prev_icon = icons[found]
+        if icon != "" && (prev_icon == "" || (if icon_at != icon_ats[found] { icon_at > icon_ats[found] } else { js_after(icon, prev_icon) })) {
+          icons[found] = icon
+          icon_ats[found] = icon_at
+          has_icon_ats[found] = has_icon_at
+        }
         has_ats[found] = has_at || prev_has_at
         ats[found] = if at > prev_at { at } else { prev_at }
       }
@@ -527,6 +578,9 @@ fn compact_projects_jsonl(text : String) -> String {
         merged_ref_names.push(kept_rn)
         merged_ref_ats.push(kept_ra)
         has_refs_ats.push(row_has_refs_at)
+        icons.push(icon)
+        icon_ats.push(icon_at)
+        has_icon_ats.push(has_icon_at)
         if !all_names_seen.contains(name) {
           all_names_seen.set(name, true)
           all_names.push(name)
@@ -590,6 +644,12 @@ fn compact_projects_jsonl(text : String) -> String {
             fields.push(("refAts", base_codec::json_obj(ra_fields)))
           }
         }
+        if icons[idx] != "" {
+          fields.push(("icon", base_codec::json_str(icons[idx])))
+          if has_icon_ats[idx] {
+            fields.push(("iconAt", json_number_clean(icon_ats[idx])))
+          }
+        }
         if has_ats[idx] {
           fields.push(("updatedAt", json_number_clean(ats[idx])))
         }
@@ -603,6 +663,10 @@ fn compact_projects_jsonl(text : String) -> String {
         }
         match max_refs_cleared.get(nm) {
           Some(rc) => fields.push(("refsClearedAt", json_number_clean(rc)))
+          None => ()
+        }
+        match max_icon_cleared.get(nm) {
+          Some(ic) => fields.push(("iconClearedAt", json_number_clean(ic)))
           None => ()
         }
         out.push(base_codec::json_stringify(base_codec::json_obj(fields)))

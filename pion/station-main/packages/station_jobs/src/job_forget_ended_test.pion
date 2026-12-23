@@ -1,0 +1,40 @@
+// Jobs that ended long ago (`JOB_ENDED_KEPT_MS`) are let go as later jobs start and are not loaded again by
+// `relaunch`: a station running many tasks keeps the last hour's, never every one it ran.
+
+fn fe_ended(id : String, ended_at : Int64) -> JobRecord {
+  JobRecord::{ ..g5_job(id, JobState::Exited, None), ended_at: Some(ended_at), exit_code: Some(0) }
+}
+
+test "jobs: those ended long ago are let go, those just ended, running or restarting are kept" {
+  let (backend, _, _, _) = make_test_backend()
+  let jm = activity_manager(MemFs::new(0L), backend)
+  let now = 100L * JOB_ENDED_KEPT_MS
+  let old = fe_ended("old", now - JOB_ENDED_KEPT_MS - 1L)
+  let recent = fe_ended("recent", now - 1000L)
+  let edge = fe_ended("edge", now - JOB_ENDED_KEPT_MS)
+  let running = g5_job("running", JobState::Running, None)
+  let restarting = JobRecord::{ ..fe_ended("restarting", now - 2L * JOB_ENDED_KEPT_MS), next_restart_at: Some(now + 1000L) }
+  for j in [old, recent, edge, running, restarting] { expect(jm.load_from_store(j), "register") }
+  check_activity(jm)
+  expect(jm.forget_ended(now) == ["old"], "one let go")
+  expect(jm.get("old").is_none(), "the old one let go")
+  for id in ["recent", "edge", "running", "restarting"] { expect(jm.get(id).is_some(), id + " kept") }
+  check_activity(jm)
+  expect(jm.forget_ended(now).length() == 0, "nothing more")
+  expect(jm.forget_ended(now + JOB_ENDED_KEPT_MS + 1L).length() == 2, "then the next ones")
+  expect(jm.get("recent").is_none() && jm.get("edge").is_none() && jm.get("running").is_some(), "running kept")
+  check_activity(jm)
+}
+
+test "jobs: relaunch loads no job that ended long ago" {
+  let (backend, _, _, _) = make_test_backend()
+  let mem = MemFs::new(0L)
+  let jm = activity_manager(mem, backend)
+  let now = 100L * JOB_ENDED_KEPT_MS
+  mem.put_file(jm.state_file("old"), job_state_persist_json(fe_ended("old", now - JOB_ENDED_KEPT_MS - 1L)))
+  mem.put_file(jm.state_file("recent"), job_state_persist_json(fe_ended("recent", now - 1000L)))
+  let _ = jm.relaunch(now)
+  expect(jm.get("old").is_none(), "an old end left to the store")
+  expect(jm.get("recent").is_some(), "a recent end loaded")
+  check_activity(jm)
+}

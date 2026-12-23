@@ -1,0 +1,324 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w174_text(n : Int) -> String {
+  let mut s = "x"
+  while s.length() < n { s = s + s }
+  "\"" + s.slice(0, n - 2) + "\""
+}
+
+test "w174 immediate overwrite displaces only its own staged key" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "direct")
+  let db = c.db
+  let a = w174_text(9216)
+  let b = w174_text(55296)
+  wpk_ok(store::put_workspace_pref(db, "ws", "inboxState", a), "seed")
+  wpk_ok(store::put_workspace_pref(db, "ws", "presetRecords", b), "seed")
+  let start = sh.ran.length()
+  wpk_ok(c.put_workspace_pref_soon_staged("ws", "inboxState", a + " "), "stage")
+  wpk_ok(c.put_workspace_pref_soon_staged("ws", "presetRecords", b + " "), "stage")
+  wpk_ok(c.put_workspace_pref_soon("ws", "inboxState", a + "  "), "replace")
+  wpk_must(hb_count(sh, start, "INSERT INTO workspace_pref") == 1 && store::pref_pending_count(db) == 1 && store::pref_pending_has(db, "ws", "presetRecords"), "one overwrite only")
+  wpk_ok(db.flush_soon(), "commit")
+  db.close()
+  let d = css_real_db(sh, "direct")
+  wpk_must(wpk_ok(store::get_workspace_pref(d, "ws", "inboxState"), "read") == Some(a + "  "), "replacement")
+  wpk_must(wpk_ok(store::get_workspace_pref(d, "ws", "presetRecords"), "read") == Some(b + " "), "other key")
+  d.close()
+  sh.dispose()
+}
+
+test "w174 only matching lists materialize pending records" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "range")
+  let db = c.db
+  let raw = w174_text(9216)
+  let start = sh.ran.length()
+  wpk_ok(c.put_workspace_pref_soon_staged("ws", "inboxState", raw), "stage")
+  wpk_ok(store::heard_stage_in_soon(db, "ws", "ws/st1", "42"), "heard")
+  let _ = wpk_ok(store::list_workspace_prefs_prefix(db, "ws", "choice:usual:", "choice:usual;"), "choices")
+  let _ = wpk_ok(store::list_workspace_prefs(db, "other-ws"), "other")
+  wpk_must(hb_count(sh, start, "INSERT INTO workspace_pref") == 0 && store::pref_pending_count(db) == 1 && store::heard_pending_count(db) == 1, "no early writes")
+  let rows = wpk_ok(store::list_workspace_prefs_prefix(db, "ws", "inbox", "inboy"), "match")
+  wpk_must(rows.length() == 1 && rows[0].json == raw && store::pref_pending_count(db) == 0 && store::heard_pending_count(db) == 1, "only preference materialized")
+  wpk_ok(db.flush_soon(), "commit")
+  db.close()
+  sh.dispose()
+}
+
+test "w174 lazy and nested rollbacks restore the staged preference without prewriting" {
+  for name in ["lazy", "nested"] {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let c = or_core(rt, sh, name)
+    let db = c.db
+    wpk_ok(c.put_workspace_pref_soon_staged("ws", "inboxState", "1"), "stage")
+    let start = sh.ran.length()
+    let outer = sql::Burst::new(db)
+    if name == "nested" { wpk_ok(outer.begin(), "begin") }
+    let inner = if name == "nested" { sql::Burst::new(db) } else { outer }
+    wpk_ok(store::put_workspace_pref_in_burst(inner, "ws", "inboxState", "2"), "overwrite")
+    if name == "nested" { wpk_ok(inner.commit(), "release") }
+    outer.rollback()
+    wpk_must(hb_count(sh, start, "INSERT INTO workspace_pref") == 1 && store::pref_pending_get(db, "ws", "inboxState") == Some("1"), name)
+    wpk_ok(db.flush_soon(), "commit")
+    db.close()
+    let d = css_real_db(sh, name)
+    wpk_must(wpk_ok(store::get_workspace_pref(d, "ws", "inboxState"), "read") == Some("1"), name)
+    d.close()
+    sh.dispose()
+  }
+}
+
+test "w174 handled memo follows staged overwrites and returns to committed items on rollback" {
+  let rt = effect::Runtime::new()
+  let (c, sh) = pcs_open(rt, 1)
+  let sub = c.progress_who(OPS_WS).unwrap_or("")
+  wpk_ok(c.db.flush_soon(), "setup")
+  let raw = fn(key : String) -> String {
+    "{\"sub\":\"" + sub + "\",\"items\":[{\"key\":\"lock_pair:" + key + "\"}]}"
+  }
+  wpk_ok(store::put_workspace_pref(c.db, OPS_WS, INBOX_HANDLED_PREF, raw("old")), "seed")
+  let read = fn(key : String) -> Array[base_codec::Json] {
+    let xs = c.inbox_handled_kept(OPS_WS)
+    wpk_must(xs.length() == 1 && im_str(xs[0], "key") == "lock_pair:" + key, key)
+    xs
+  }
+  let _ = read("old")
+  for key in ["new", "latest"] {
+    wpk_ok(c.put_workspace_pref_soon_staged(OPS_WS, INBOX_HANDLED_PREF, raw(key)), "stage")
+    let first = read(key)
+    let _ = or_asked(sh)
+    wpk_must(physical_equal(first, read(key)), "same parsed entries")
+    let (calls, _) = or_asked(sh)
+    wpk_must(calls == 0, "no SQL on memo hit")
+  }
+  sh.fail_commits = 1
+  wpk_must(c.db.flush_soon() is sql::SqlResult::Err(_), "commit refused")
+  let old = read("old")
+  wpk_must(physical_equal(old, read("old")), "committed memo restored")
+  c.db.close()
+  sh.dispose()
+}
+
+test "w174 SQLite BINARY and staged range checks agree across Unicode planes" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "planes")
+  let db = c.db
+  for key in ["\u{E000}", "\u{FFFF}", "\u{10000}"] {
+    wpk_ok(store::put_workspace_pref(db, "oracle", key, "1"), "seed")
+    wpk_ok(c.put_workspace_pref_soon_staged("ws", key, "1"), "stage")
+    let expected = wpk_ok(store::list_workspace_prefs_prefix(db, "oracle", "\u{E000}", "\u{10000}"), "SQLite")
+    let got = wpk_ok(store::list_workspace_prefs_prefix(db, "ws", "\u{E000}", "\u{10000}"), "pending")
+    wpk_must(got.length() == expected.length() && store::pref_pending_count(db) == 1 - expected.length(), "range " + key)
+    wpk_ok(db.flush_soon(), "commit")
+    wpk_ok(store::delete_workspace_pref(db, "oracle", key), "clear")
+    wpk_ok(store::delete_workspace_pref(db, "ws", key), "clear")
+  }
+  db.close()
+  sh.dispose()
+}
+
+test "w174 heard cursors survive lazy and nested savepoint rollback and commit" {
+  for mode in ["lazy", "release inner", "release outer", "commit both"] {
+    let nested = mode != "lazy"
+    let ops = if mode == "commit both" { ["put", "delete"] } else { ["put", "delete", "heard", "workspace", "prefs-only"] }
+    for op in ops {
+      let rt = effect::Runtime::new()
+      let sh = sqlite_shell::SqliteShell::new(rt)
+      let c = or_core(rt, sh, op)
+      let db = c.db
+      let key = store::heard_pref_key("ws/st")
+      wpk_ok(c.put_workspace_pref_soon_staged("ws", "other", "1"), "open batch")
+      wpk_ok(store::heard_stage_in_soon(db, "ws", "ws/st", "42"), "stage")
+      let outer = sql::Burst::new(db)
+      if nested { wpk_ok(outer.begin(), "begin") }
+      let b = if nested { sql::Burst::new(db) } else { outer }
+      wpk_ok(match op {
+        "put" => store::put_workspace_pref_in_burst(b, "ws", key, "\"43\"")
+        "delete" => store::delete_workspace_pref_in_burst(b, "ws", key)
+        "heard" => store::heard_put_in_burst(b, "ws", "ws/st", "44")
+        "workspace" => run_drop_plan_in_burst(b, drop_workspace_sql_plan("ws", []))
+        _ => run_drop_plan_in_burst(b, [("DELETE FROM workspace_pref WHERE workspace = ?", [base_codec::json_str("ws")])])
+      }, op)
+      wpk_must(store::heard_pending_count(db) == 0, "displaced " + op)
+      let restored = fn() -> Bool {
+        store::heard_pending_get(db, "ws", key) == Some("\"42\"") && store::pref_pending_get(db, "ws", "other") == Some("1")
+      }
+      if mode == "release outer" || mode == "commit both" {
+        if mode == "release outer" {
+          b.rollback()
+          wpk_must(restored(), "inner rollback " + op)
+        } else {
+          wpk_ok(b.commit(), "release inner")
+        }
+        // Outside in_soon_tx, releasing the last savepoint also flushes the batch.
+        wpk_ok(outer.commit(), "release outer")
+        wpk_must(!db.has_soon_open() && store::heard_pending_count(db) == 0 && store::pref_pending_count(db) == 0, "outer commit flushed " + op)
+      } else {
+        if nested { wpk_ok(b.commit(), "release inner") }
+        outer.rollback()
+        wpk_must(restored(), "restored " + op)
+        wpk_ok(db.flush_soon(), "commit")
+      }
+      let expected = if mode != "commit both" { Some("\"42\"") } else if op == "put" { Some("\"43\"") } else { None }
+      wpk_must(wpk_ok(store::get_workspace_pref(db, "ws", key), "persisted heard") == expected &&
+        wpk_ok(store::get_workspace_pref(db, "ws", "other"), "persisted other") == Some("1"), "persisted " + mode + op)
+      db.close()
+      let reopened = css_real_db(sh, op)
+      wpk_must(wpk_ok(store::get_workspace_pref(reopened, "ws", key), "reopened heard") == expected &&
+        wpk_ok(store::get_workspace_pref(reopened, "ws", "other"), "reopened other") == Some("1"), "reopened " + mode + op)
+      if mode != "commit both" { wpk_must(store::heard_read(reopened, "ws", "ws/st") == Some("42"), "cursor " + op) }
+      reopened.close()
+      sh.dispose()
+    }
+  }
+}
+
+fn w174_seed() -> String {
+  let state = inbox_empty()
+  for i in 0..<92 {
+    let key = "chat:" + pcs_address(1) + "/seed" + i.to_string()
+    if i < 45 {
+      state.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor: "a", counter: i.to_int64() + 1L, at: 900000L, seq: Some(4L) }]))
+    } else {
+      state.dismissed.set(key, InboxDismissed::{ at: 900000L, deleted: false })
+    }
+  }
+  state.kept_ctx.set("a", 45L)
+  let raw = "{\"sub\":\"u-alice\",\"actor\":\"a\",\"met\":[\"st1\"],\"owed\":[\"st2\"],\"state\":" + base_codec::json_stringify(inbox_state_json(state)) + "}"
+  let mut pad = " "
+  while pad.length() < 9216 { pad = pad + pad }
+  if raw.length() < 9216 { raw + pad.slice(0, 9216 - raw.length()) } else { raw }
+}
+
+fn w174_core(rt : effect::Runtime, db : sql::Sql, peers : Array[HeldStation]) -> ClientCore {
+  let c = ClientCore::new(CH_WS, pcs_address(1), rt, db, peers[0].transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L)
+  c.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  c.set_choose_host(fn(_ : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  let stations : Array[String] = []
+  for i in 1..<11 {
+    let id = "st" + i.to_string()
+    stations.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"online\":true,\"joined\":true}")
+    if i > 1 { c.attach_station_transport(pcs_address(i), peers[i - 1].transport(), workspace=CH_WS) }
+  }
+  wpk_ok(store::upsert_workspace(db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[" + stations.join(",") + "]}", confirmed=Some(1000L)), "workspace")
+  c.set_online(true)
+  let _ = bp_call(c, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = rt.run_ready()
+  c
+}
+
+fn w174_all(db : sql::Sql) -> Array[String] {
+  let out : Array[String] = []
+  for p in wpk_ok(store::list_workspace_prefs(db, CH_WS), "list") { out.push(p.key + ":" + p.json) }
+  out
+}
+
+fn w174_scene(bench : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/w174-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("w174", path)
+  let bytes = [0L]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if op == "sql.run" && j_str(args, "sql") == store::sql_pref_put() {
+      if let Some(base_codec::Json::Arr(params)) = base_codec::json_get(args, "params") {
+        for p in params {
+          if let base_codec::Json::Str(s) = p { bytes[0] += s.to_bytes().length().to_int64() }
+        }
+      }
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "w174"), "open").db
+  mt_exec(db, "PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0")
+  let peers : Array[HeldStation] = []
+  for _ in 0..<10 { peers.push(HeldStation::new()) }
+  let c = w174_core(rt, db, peers)
+  for i in 1..<4 {
+    let id = "chat" + i.to_string()
+    ig_put_chat(c, id, i, nr_row(id, i, "", 7, true, "agent", "hello"))
+  }
+  let seed = w174_seed()
+  let preset = "{\"records\":{},\"text\":" + w174_text(20458) + "}"
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "inboxState", seed), "seed")
+  wpk_ok(store::put_workspace_pref(db, CH_WS, "presetRecords", preset), "preset")
+  wpk_ok(db.flush_soon(), "setup")
+  wpk_must(pcs_int(c, "PRAGMA page_size") == 4096 && sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "empty 4 KiB WAL")
+  let from = sh.ran.length()
+  bytes[0] = 0L
+  let start = clock_monotonic_us()
+  let choice = fn() -> Unit {
+    let _ = wpk_ok(store::list_workspace_prefs_prefix(db, CH_WS, "choice:usual:", "choice:usual;"), "usual")
+  }
+  for i in 0..<5 {
+    c.inbox_auto_keep_batch(CH_WS, [("chat:" + pcs_address(1) + "/notice" + i.to_string(), Some(6L), 999000L)])
+  }
+  for i in 1..<4 { c.inbox_auto_keep_chat(pcs_address(1), i, seq=Some(7L)) }
+  c.inbox_handled_bind()
+  c.inbox_memo.handled_pending.set(CH_WS, [nr_json("{\"key\":\"lock_pair:item\",\"at\":999000}")])
+  c.inbox_handled_flush()
+  for i in 0..<10 {
+    let peer = peers[i]
+    let _ = rt.run_ready()
+    sr_answer(peer, "GET /inbox-state", 200, "{\"state\":null}")
+    let _ = rt.run_ready()
+    sr_answer(peer, "PUT /inbox-state", 200, "{}")
+    let _ = rt.run_ready()
+    if i % 2 == 1 { choice() }
+  }
+  if bench { choice() }
+  let result = bp_call(c, 2, "inbox.keep", "{\"workspace\":\"" + CH_WS + "\",\"key\":\"chat:" + pcs_address(1) + "/manual\"}")
+  wpk_must(result.contains("\"ok\":true"), result)
+  wpk_ok(db.flush_soon(), "commit")
+  let us = clock_monotonic_us() - start
+  let writes = hb_count(sh, from, "INSERT INTO workspace_pref")
+  let mut steps = 0L
+  for i in from..<sh.ran.length() { steps += sh.ran_steps[i] }
+  let (busy, frames, done) = wci_ckpt_now(db)
+  wpk_must(busy == 0L && frames > 0L && done == frames, "physical frames")
+  if !bench { wpk_must(writes <= 3, "preference writes " + writes.to_string()) }
+  let state = c.inbox_state_shown(CH_WS)
+  wpk_must(state.kept.length() == 54 && state.dismissed.length() == 47, "all edits " + state.kept.length().to_string())
+  wpk_must(c.inbox_handled_kept(CH_WS).length() == 1 && bp_pref(c, "presetRecords") == preset, "handled and preset")
+  let marks = match c.own_workspace_marks(summary=false) { Ok(j) => base_codec::json_stringify(j); Err(e) => panic(e) }
+  let all = w174_all(db)
+  db.close()
+  let d = css_real_db(sh, "w174")
+  wpk_must(w174_all(d).join("\n") == all.join("\n"), "every preference reopened")
+  let next = w174_core(effect::Runtime::new(), d, peers)
+  wpk_must(ig_marks(next) == marks && marks.length() > 0, "workspace marks after reopen")
+  d.close()
+  sh.dispose()
+  if bench {
+    cw_say("W174 " + writes.to_string() + " " + bytes[0].to_string() + " " + frames.to_string() + " " + steps.to_string() + " " + us.to_string() + " " + seed.length().to_string() + " " + path)
+  }
+  if !bench || ptr_is_null(cw_getenv(str_data_ptr("W174_KEEP_DB\u{0}"))) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+      let file = path + suffix
+      let _ = unlink(file.as_cstr())
+      let _ = file.length()
+    }
+  }
+}
+
+test "w174 ten stations keep notices and chats across reopen" {
+  w174_scene(false)
+}
+
+test "w174 physical WAL benchmark" {
+  let enabled = cw_getenv(str_data_ptr("W174_BENCH\u{0}"))
+  if !ptr_is_null(enabled) && cstr_to_str(enabled) == "1" { w174_scene(true) }
+}

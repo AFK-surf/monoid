@@ -12,6 +12,10 @@ import "builders_core"
 
 let USAGE_CACHE_QUARTER_MS : Int64 = 900000L
 
+/// The first and last quarters there are (what a write told as changing every quarter from or up to one names).
+let UC_LOWEST_Q : Int64 = -9223372036854775807L - 1L
+let UC_HIGHEST_Q : Int64 = 9223372036854775807L
+
 /// A row of usage_cache_15m: its key and its metrics in `CACHE_METRICS`' order (records, calls, total_in, cache_read,
 /// cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in).
 pub struct UsageCacheRow {
@@ -26,7 +30,7 @@ pub struct UsageCacheRow {
 }
 
 /// The columns a read gives past its key, in `CACHE_METRICS`' order from `calls` on.
-let UC_SUMMED : Array[String] = ["calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
+let UC_SUMMED : ImmArray[String] = ["calls", "total_in", "cache_read", "cont", "drop_count", "drop_hot", "drop_ttl", "drop_switch", "expected_tok", "lost_tok", "lost_1h", "lost_5m", "lost_in"]
 
 fn uc_i64(row : Map[String, base_codec::Json], name : String) -> Int64 {
   match row.get(name) {
@@ -74,10 +78,39 @@ pub fn has_usage_cache(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   db.has_schema("table", "usage_cache_dirty")
 }
 
+fn uc_dirty_has_column(db : sql_db::Db, column : String) -> Result[Bool, sql_db::SqlError] {
+  db.has_column("usage_cache_dirty", column)
+}
+
+/// Whether `usage_cache_dirty` says from when its sessions' calls were only added (`since_at`) and how often they were
+/// noted (`rev`): a store an older make installed and not yet upgraded does not, and every note is made again whole.
+fn uc_has_dirty_meta(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  Ok(uc_dirty_has_column(db, "since_at")? && uc_dirty_has_column(db, "rev")?)
+}
+
+/// `uc_has_dirty_meta` for the store's install: whether this make's `usage_cache_dirty` is here whole (else
+/// `install_usage_cache_in` upgrades it).
+pub fn has_usage_cache_dirty_meta(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  uc_has_dirty_meta(db)
+}
+
 /// `usage-cache.ts` `installUsageCache`, in the caller's write: an older make let go of, the statistic made, the
 /// sessions of the calls before `now_ms` left for the steps' fill to note.
 pub fn install_usage_cache_in(t : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   if has_usage_cache(t)? {
+    // (an older `usage_cache_dirty`, its session alone: given `since_at` and `rev`, its triggers made again, its notes
+    // made again whole)
+    let has_since = uc_dirty_has_column(t, "since_at")?
+    let has_rev = uc_dirty_has_column(t, "rev")?
+    if !has_since || !has_rev {
+      if !has_since {
+        t.exec(USAGE_CACHE_DIRTY_ADD_SINCE)?
+      }
+      if !has_rev {
+        t.exec(USAGE_CACHE_DIRTY_ADD_REV)?
+      }
+      t.exec(USAGE_CACHE_DIRTY_UPGRADE)?
+    }
     return Ok(())
   }
   t.exec(USAGE_CACHE_DROP_OLD)?
@@ -102,8 +135,22 @@ pub fn move_usage_cache(t : sql_db::Db, from : String, to : String) -> Result[Un
 /// `usage-cache.ts` `cacheOfSession`: a session's quarters from `from_ms` on (a quarter's first ms), made of its main
 /// calls alone, the same whoever makes them and whatever order its calls were written in.
 pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64) -> Result[Array[UsageCacheRow], sql_db::SqlError] {
+  let scope_ws = match uc_scope_read(db, session)? { Some(ws) => ws; None => "" }
+  uc_cache_of_session_in(db, session, from_ms, scope_ws)
+}
+
+/// A session's workspace as its quarters are kept under (`USAGE_CACHE_SCOPE_READ`; none: no row read).
+fn uc_scope_read(db : sql_db::Db, session : String) -> Result[Option[String], sql_db::SqlError] {
+  match db.first(USAGE_CACHE_SCOPE_READ, [base_codec::json_str(session)])? {
+    Some(r) => Ok(Some(uc_str(r, "scope")))
+    None => Ok(None)
+  }
+}
+
+/// `usage_cache_of_session` with the session's workspace read already (`uc_scope_read`), as a step's snapshot reads it
+/// once for its quarters and what its write is made of.
+fn uc_cache_of_session_in(db : sql_db::Db, session : String, from_ms : Int64, scope_ws : String) -> Result[Array[UsageCacheRow], sql_db::SqlError] {
   let s = base_codec::json_str(session)
-  let scope_ws = match db.first(USAGE_CACHE_SCOPE_READ, [s])? { Some(r) => uc_str(r, "scope"); None => "" }
   let prev_at = match db.first(USAGE_CACHE_PREV_AT_READ, [s, base_codec::json_int64(from_ms)])? {
     Some(r) => uc_i64_opt(r, "prev_at")
     None => None
@@ -167,7 +214,7 @@ pub fn usage_cache_of_session(db : sql_db::Db, session : String, from_ms : Int64
     let same_model = has_last && model == last_model
     let same_runtime = has_last && runtime == last_runtime
     let key = if same_model { last_model_key } else { cached_model_key(model) }
-    let turn = if same_runtime { last_is_turn } else { USAGE_CACHE_TURN_RUNTIMES.contains(runtime) }
+    let turn = if same_runtime { last_is_turn } else { base_codec::string_in(USAGE_CACHE_TURN_RUNTIMES, runtime) }
     let m = if has_last && quarter == last_quarter && fast == last_fast && same_runtime && same_model && profile == last_profile {
       last_m
     } else {
@@ -264,17 +311,243 @@ fn uc_is_dirty(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlErr
   }
 }
 
-fn uc_write_precomputed_in(t : sql_db::Db, session : String, rows : Array[UsageCacheRow]) -> Result[Unit, sql_db::SqlError] {
-  let s = base_codec::json_str(session)
-  let _ = t.run(USAGE_CACHE_SESSION_DROP, [s])?
-  for r in rows {
-    let args = [base_codec::json_str(r.ws), base_codec::json_int64(r.quarter), base_codec::json_str(r.session), base_codec::json_str(r.profile), base_codec::json_str(r.runtime), base_codec::json_str(r.model), base_codec::json_int64(r.fast)]
+/// The most rows one put of a session's quarters names: 21 parameters a row, under SQLite's 999.
+let UC_PUT_CHUNK_MAX : Int = 45
+
+/// The rows the next put takes of `left`: the most there are, else the largest power of two not past them, so a
+/// session of any count is put by few statements of few shapes (each kept prepared).
+fn uc_put_chunk(left : Int) -> Int {
+  if left >= UC_PUT_CHUNK_MAX {
+    return UC_PUT_CHUNK_MAX
+  }
+  let mut n = 1
+  while n * 2 <= left {
+    n = n * 2
+  }
+  n
+}
+
+/// `USAGE_CACHE_SESSION_PUT` of `n` rows in one statement: its columns, then a `VALUES` row a row.
+fn uc_put_sql(n : Int) -> String {
+  if n == 1 {
+    return USAGE_CACHE_SESSION_PUT
+  }
+  let row = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  let out = StringBuilder::new()
+  out.write_string(USAGE_CACHE_SESSION_PUT.split("VALUES")[0])
+  out.write_string("VALUES ")
+  for i in 0..<n {
+    if i > 0 {
+      out.write_string(", ")
+    }
+    out.write_string(row)
+  }
+  out.to_string()
+}
+
+fn uc_put_args(rows : Array[UsageCacheRow], at : Int, n : Int) -> Array[base_codec::Json] {
+  let args : Array[base_codec::Json] = []
+  for i in at..<(at + n) {
+    let r = rows[i]
+    args.push(base_codec::json_str(r.ws))
+    args.push(base_codec::json_int64(r.quarter))
+    args.push(base_codec::json_str(r.session))
+    args.push(base_codec::json_str(r.profile))
+    args.push(base_codec::json_str(r.runtime))
+    args.push(base_codec::json_str(r.model))
+    args.push(base_codec::json_int64(r.fast))
     for v in r.m {
       args.push(base_codec::json_int64(v))
     }
-    let _ = t.run(USAGE_CACHE_SESSION_PUT, args)?
   }
-  let _ = t.run(USAGE_CACHE_SESSION_DONE, [s])?
+  args
+}
+
+/// A session's quarters read as they are kept, by its index (`usage_cache_15m_session`): one seek, its rows alone.
+pub let UC_EXISTING_READ : String = "SELECT scope, quarter, profile, runtime, model, fast, records, calls, total_in, cache_read, cont, drop_count, drop_hot, drop_ttl, drop_switch, expected_tok, lost_tok, lost_1h, lost_5m, lost_in FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1"
+
+/// One kept quarter let go of by its whole key (the primary key's one seek).
+pub let UC_ROW_DROP : String = "DELETE FROM usage_cache_15m WHERE scope = ?1 AND quarter = ?2 AND session = ?3 AND profile = ?4 AND runtime = ?5 AND model = ?6 AND fast = ?7"
+
+/// What keys a kept quarter and a made one alike: every column of the primary key but the session, theirs both.
+fn uc_row_key(ws : String, quarter : Int64, profile : String, runtime : String, model : String, fast : Int64) -> String {
+  ws + "\u{0}" + quarter.to_string() + "\u{0}" + profile + "\u{0}" + runtime + "\u{0}" + model + "\u{0}" + fast.to_string()
+}
+
+/// The quarters kept of `session` from `?2` on: `UC_EXISTING_READ`'s seek, the quarter looked at in the index before
+/// the row is.
+pub let UC_EXISTING_READ_FROM : String = UC_EXISTING_READ + " AND quarter >= ?2"
+
+/// The first quarter kept of a session (none: none kept), by its index alone.
+pub let UC_EXISTING_MIN_Q : String = "SELECT MIN(quarter) AS min_q FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1"
+
+/// What a session's quarters from `?2` on add up to, by its index: whether another wrote them between a step's
+/// snapshot and its write.
+pub let UC_EXISTING_SIG_FROM : String = "SELECT COUNT(*) AS n, COALESCE(SUM(records), 0) AS recs, COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(total_in), 0) AS tin, COALESCE(SUM(lost_tok), 0) AS ltok FROM usage_cache_15m INDEXED BY usage_cache_15m_session WHERE session = ?1 AND quarter >= ?2"
+
+/// A session's note: from when its calls were only added (NULL: made again whole), and how often it was noted.
+pub let UC_DIRTY_META_READ : String = "SELECT since_at, rev FROM usage_cache_dirty WHERE session = ?1"
+
+/// How many calls a session has from `?2` (ms) on and the last written of them, by its time index alone (`(session,
+/// at)` and the rowid: no row looked up): whether one was added between a snapshot and a write (a main call added after
+/// the note's `since_at` leaves the note as it is). A subagent's call counts too, as the index cannot tell it: one
+/// added between costs a retry, never a main call missed.
+pub let UC_SESSION_CALLS_SIG_FROM : String = "SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS last FROM usage INDEXED BY usage_session WHERE session = ?1 AND at >= ?2"
+
+/// The quarters kept of `session` now, by `uc_row_key`.
+pub fn uc_existing_session_rows(db : sql_db::Db, session : String) -> Result[Map[String, UsageCacheRow], sql_db::SqlError] {
+  uc_existing_rows_by(db, session, UC_EXISTING_READ, [base_codec::json_str(session)])
+}
+
+/// The quarters kept of `session` from `from_q` on, by `uc_row_key`.
+pub fn uc_existing_session_rows_from(db : sql_db::Db, session : String, from_q : Int64) -> Result[Map[String, UsageCacheRow], sql_db::SqlError] {
+  uc_existing_rows_by(db, session, UC_EXISTING_READ_FROM, [base_codec::json_str(session), base_codec::json_int64(from_q)])
+}
+
+fn uc_existing_rows_by(
+  db : sql_db::Db,
+  session : String,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[Map[String, UsageCacheRow], sql_db::SqlError] {
+  let out : Map[String, UsageCacheRow] = Map::new()
+  db.each_row(sql, params, fn(c : sql_db::RowCursor) -> Unit {
+    let ws = c.str(0)
+    let quarter = c.raw_i64(1)
+    let profile = c.str(2)
+    let runtime = c.str(3)
+    let model = c.str(4)
+    let fast = c.raw_i64(5)
+    let m : Array[Int64] = []
+    for i in 0..<14 {
+      m.push(c.raw_i64(6 + i))
+    }
+    out.set(uc_row_key(ws, quarter, profile, runtime, model, fast), UsageCacheRow::{ ws, quarter, session, profile, runtime, model, fast, m })
+  })?
+  Ok(out)
+}
+
+/// What writing a session's quarters made afresh changes of those kept: `changed`, the made ones not kept as they are
+/// (new keys, or a metric apart); `removed`, the kept ones no longer made.
+pub struct UsageCacheSessionDiff {
+  pub existing_count : Int
+  pub total_want : Int
+  pub removed : Array[UsageCacheRow]
+  pub changed : Array[UsageCacheRow]
+}
+
+pub fn uc_diff_session_rows(existing : Map[String, UsageCacheRow], rows : Array[UsageCacheRow]) -> UsageCacheSessionDiff {
+  let changed : Array[UsageCacheRow] = []
+  let wanted : Map[String, Bool] = Map::new()
+  for r in rows {
+    let k = uc_row_key(r.ws, r.quarter, r.profile, r.runtime, r.model, r.fast)
+    wanted.set(k, true)
+    match existing.get(k) {
+      Some(e) => {
+        let mut same = e.m.length() == r.m.length()
+        let mut i = 0
+        while same && i < r.m.length() {
+          if e.m[i] != r.m[i] {
+            same = false
+          }
+          i = i + 1
+        }
+        if !same {
+          changed.push(r)
+        }
+      }
+      None => changed.push(r)
+    }
+  }
+  let removed : Array[UsageCacheRow] = []
+  for k in existing.keys() {
+    if !wanted.contains(k) {
+      removed.push(existing[k])
+    }
+  }
+  UsageCacheSessionDiff::{ existing_count: existing.length(), total_want: rows.length(), removed, changed }
+}
+
+/// `USAGE_CACHE_SESSION_PUT` of `n` rows as an upsert: a kept quarter's metrics set in place, its key and so its
+/// indexes (`usage_cache_15m_quarter`, `usage_cache_15m_session`) untouched; a new key put.
+fn uc_upsert_sql(n : Int) -> String {
+  uc_put_sql(n) +
+  " ON CONFLICT (scope, quarter, session, profile, runtime, model, fast) DO UPDATE SET records = excluded.records, calls = excluded.calls, total_in = excluded.total_in, cache_read = excluded.cache_read, cont = excluded.cont, drop_count = excluded.drop_count, drop_hot = excluded.drop_hot, drop_ttl = excluded.drop_ttl, drop_switch = excluded.drop_switch, expected_tok = excluded.expected_tok, lost_tok = excluded.lost_tok, lost_1h = excluded.lost_1h, lost_5m = excluded.lost_5m, lost_in = excluded.lost_in"
+}
+
+/// A session's quarters made afresh (`rows`, whole: `cacheOfSession`'s) written over those kept, `diff` being what they
+/// change of them as read in the same snapshot, and its note let go of. What is kept after is `rows`, row for row, as
+/// a whole rewrite leaves it; only what changed is written: a session a new call adds to changes its last quarter
+/// alone, and one noted again for nothing writes no quarter.
+///
+/// `incremental`: `rows` and `diff` are the quarters from one on alone (`uc_existing_session_rows_from`), those before it
+/// kept as they are: never let go of whole, only by key.
+fn uc_write_diff_in(
+  t : sql_db::Db,
+  session : String,
+  rows : Array[UsageCacheRow],
+  diff : UsageCacheSessionDiff,
+  incremental : Bool,
+) -> Result[Unit, sql_db::SqlError] {
+  let s = base_codec::json_str(session)
+  // (each statement told the quarters it may change, from the first it writes on: `sql_db::usage_range_touched`)
+  let mut lo = UC_HIGHEST_Q
+  // (by key while some kept quarter stays and few go: each one let go of is a statement of its own; always where the
+  // quarters before the made ones stay)
+  if incremental || diff.existing_count > 0 && rows.length() > 0 && diff.removed.length() < diff.existing_count &&
+  diff.removed.length() <= UC_PUT_CHUNK_MAX {
+    for r in diff.removed {
+      lo = uc_min(lo, r.quarter)
+    }
+    for r in diff.changed {
+      lo = uc_min(lo, r.quarter)
+    }
+    for r in diff.removed {
+      let _ = t.run_usage_cache_range(
+        UC_ROW_DROP,
+        [
+          base_codec::json_str(r.ws),
+          base_codec::json_int64(r.quarter),
+          s,
+          base_codec::json_str(r.profile),
+          base_codec::json_str(r.runtime),
+          base_codec::json_str(r.model),
+          base_codec::json_int64(r.fast),
+        ],
+        lo,
+        UC_HIGHEST_Q,
+      )?
+    }
+    let mut at = 0
+    while at < diff.changed.length() {
+      let n = uc_put_chunk(diff.changed.length() - at)
+      let _ = t.run_usage_cache_range(uc_upsert_sql(n), uc_put_args(diff.changed, at, n), lo, UC_HIGHEST_Q)?
+      at = at + n
+    }
+  } else {
+    // (a session not kept yet, one let go of whole, or one whose kept quarters mostly go: made again whole)
+    for r in rows {
+      lo = uc_min(lo, r.quarter)
+    }
+    if diff.existing_count > 0 {
+      match t.first(UC_EXISTING_MIN_Q, [s])? {
+        Some(r) => match uc_i64_opt(r, "min_q") {
+          Some(q) => lo = uc_min(lo, q)
+          None => ()
+        }
+        None => ()
+      }
+      let _ = t.run_usage_cache_range(USAGE_CACHE_SESSION_DROP, [s], lo, UC_HIGHEST_Q)?
+    }
+    let mut at = 0
+    while at < rows.length() {
+      let n = uc_put_chunk(rows.length() - at)
+      let _ = t.run_usage_cache_range(uc_put_sql(n), uc_put_args(rows, at, n), lo, UC_HIGHEST_Q)?
+      at = at + n
+    }
+  }
+  // (its note let go of: what a read makes of it in memory is what it wrote, so nothing more)
+  let _ = t.run_usage_cache_range(USAGE_CACHE_SESSION_DONE, [s], lo, UC_HIGHEST_Q)?
   Ok(())
 }
 
@@ -282,7 +555,8 @@ fn uc_write_precomputed_in(t : sql_db::Db, session : String, rows : Array[UsageC
 /// quarter kept on, its note let go of.
 pub fn usage_cache_write_session(t : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let rows = usage_cache_of_session(t, session, usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS)?
-  uc_write_precomputed_in(t, session, rows)
+  let diff = uc_diff_session_rows(uc_existing_session_rows(t, session)?, rows)
+  uc_write_diff_in(t, session, rows, diff, false)
 }
 
 fn uc_sessions(db : sql_db::Db, most : Int) -> Result[Array[String], sql_db::SqlError] {
@@ -312,18 +586,23 @@ fn uc_fill_step_in(t : sql_db::Db, limit : Int) -> Result[Bool, sql_db::SqlError
         }
       }
       let seen : Map[String, Bool] = Map::new()
+      let cand : Array[base_codec::Json] = []
       for r in rows {
-        // (a session made since the fill began was made of all its calls: a long one is made once, not a page at a time)
         if uc_i64(r, "subagent") == 0L {
           let sess = uc_str(r, "session")
           if !seen.contains(sess) {
             seen.set(sess, true)
-            let sf = uc_field(r, "session")
-            if t.first(USAGE_CACHE_SESSION_MADE, [sf])?.is_none() {
-              let _ = t.run("INSERT OR IGNORE INTO usage_cache_dirty (session) VALUES (?1)", [sf])?
-            }
+            cand.push(uc_field(r, "session"))
           }
         }
+      }
+      // (a session made since the fill began was made of all its calls: a long one is made once, not a page at a time;
+      // the page's main sessions noted by one statement)
+      if cand.length() > 0 {
+        let _ = t.run(
+          "INSERT OR IGNORE INTO usage_cache_dirty (session) SELECT j.value FROM json_each(?1) j WHERE NOT EXISTS (SELECT 1 FROM usage_cache_15m c INDEXED BY usage_cache_15m_session WHERE c.session = j.value)",
+          [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(cand)))],
+        )?
       }
       let filled = rows.length() < limit
       if rows.length() > 0 {
@@ -344,27 +623,213 @@ fn uc_fill_step_in(t : sql_db::Db, limit : Int) -> Result[Bool, sql_db::SqlError
 }
 
 /// `usage-cache.ts` `usageCacheStep`'s body, in the caller's write: while the fill is under way, up to `limit` usage
-/// rows from before looked at and their main calls' sessions noted; up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted
-/// sessions made again; the quarters past USAGE_CACHE_KEEP_MS let go of. `true` once all is looked at and none is left
-/// noted.
+/// rows from before looked at and their main calls' sessions noted; the quarters past USAGE_CACHE_KEEP_MS let go of;
+/// up to min(`limit`, USAGE_CACHE_STEP_SESSIONS) noted sessions made again, each only added to since it was noted from
+/// its note's quarter on (`uc_write_session_planned_in`). `true` once all is looked at and none is left noted.
 pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Result[Bool, sql_db::SqlError] {
   let filled = uc_fill_step_in(t, limit)?
+  // (the quarters slid out let go of before the sessions are made: a long session the window slid past is then kept
+  // from no earlier than the first quarter kept, and made from its note's quarter on, not whole)
+  let cutoff = usage_cache_kept_from(now_ms) - 1L
+  let _ = t.run_usage_cache_range(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(cutoff)], UC_LOWEST_Q, cutoff)?
   let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
   let sessions = uc_sessions(t, most)?
   for s in sessions {
-    usage_cache_write_session(t, s, now_ms)?
+    uc_write_session_planned_in(t, s, now_ms, true)?
   }
-  let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(usage_cache_kept_from(now_ms) - 1L)])?
   Ok(filled && sessions.length() < most)
 }
 
+/// A noted session made again in the caller's write as `uc_plan_session` plans it there: only added to since it was
+/// noted (`may_part`, the note says `since_at`), from its note's quarter on, its quarters before kept as they are; else
+/// whole (`usage_cache_write_session`). A session no longer noted is left as it is.
+fn uc_write_session_planned_in(t : sql_db::Db, session : String, now_ms : Int64, may_part : Bool) -> Result[Unit, sql_db::SqlError] {
+  if !may_part || !uc_has_dirty_meta(t)? {
+    return usage_cache_write_session(t, session, now_ms)
+  }
+  let since = match t.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+    Some(r) => uc_i64_opt(r, "since_at")
+    None => return Ok(())
+  }
+  let plan = uc_plan_session(t, session, usage_cache_kept_from(now_ms), true, true, since)?
+  if !plan.incremental {
+    return usage_cache_write_session(t, session, now_ms)
+  }
+  let rows = usage_cache_of_session(t, session, plan.from_q * USAGE_CACHE_QUARTER_MS)?
+  let diff = uc_diff_session_rows(uc_existing_session_rows_from(t, session, plan.from_q)?, rows)
+  uc_write_diff_in(t, session, rows, diff, true)
+}
+
+/// Where a noted session is made again from (`uc_plan_session`): `from_q` on, its quarters before kept as they are
+/// where `incremental`.
+struct UcPlan {
+  from_q : Int64
+  incremental : Bool
+}
+
+/// The quarter a noted session is made again from. Only added to since it was noted (`since_at`), every quarter
+/// before since_at's is as kept: each depends on its own calls and the one before them alone. So from since_at's
+/// quarter on alone, where the fill is done, since_at is past the first quarter kept, and the session is kept from no
+/// earlier (nothing slid out to let go of: `usage_cache_step` lets those go before it makes any session, so only a step
+/// of a session alone meets them); else whole from the first quarter kept. `meta`: whether the note says
+/// `since_at` (`uc_has_dirty_meta`), `since` the note's as the caller's snapshot read it; `may_part` false: whole.
+fn uc_plan_session(
+  db : sql_db::Db,
+  session : String,
+  kept_from_q : Int64,
+  may_part : Bool,
+  meta : Bool,
+  since : Option[Int64],
+) -> Result[UcPlan, sql_db::SqlError] {
+  let whole = UcPlan::{ from_q: kept_from_q, incremental: false }
+  if !may_part || !meta {
+    return Ok(whole)
+  }
+  let filled = match db.first("SELECT done FROM usage_cache_fill WHERE id = 1", [])? {
+    Some(r) => uc_i64(r, "done") == 1L
+    None => true
+  }
+  if !filled {
+    return Ok(whole)
+  }
+  let start_q = match since {
+    Some(sa) => uc_quarter_of(sa)
+    None => return Ok(whole)
+  }
+  if start_q <= kept_from_q {
+    return Ok(whole)
+  }
+  match db.first(UC_EXISTING_MIN_Q, [base_codec::json_str(session)])? {
+    Some(r) => match uc_i64_opt(r, "min_q") {
+      Some(min_q) => if min_q >= kept_from_q {
+        Ok(UcPlan::{ from_q: start_q, incremental: true })
+      } else {
+        Ok(whole)
+      }
+      None => Ok(whole)
+    }
+    None => Ok(whole)
+  }
+}
+
+/// What a write of a session's quarters from `from_q` on was made of, each part as one text: its note (`since_at`,
+/// `rev`), its workspace, its calls from `from_q` on (`UC_SESSION_CALLS_SIG_FROM`) and what its kept quarters from it
+/// on add up to (`UC_EXISTING_SIG_FROM`'s, or `uc_existing_sig_mem` of those the snapshot read).
+/// The same in a step's snapshot and its write: what moved `PRAGMA main.data_version` between them was another
+/// table's or another session's, and what the snapshot made is still the session's.
+struct UcWriteSig {
+  dirty : String
+  ws : String
+  calls : String
+  existing : String
+}
+
+fn uc_dirty_sig(r : Map[String, base_codec::Json]) -> String {
+  let since = match uc_i64_opt(r, "since_at") { Some(sa) => sa.to_string(); None => "-" }
+  since + "|" + uc_i64(r, "rev").to_string()
+}
+
+fn uc_scope_sig(ws_read : Option[String]) -> String {
+  match ws_read {
+    Some(ws) => ws.length().to_string() + ":" + ws
+    None => ""
+  }
+}
+
+fn uc_calls_sig(db : sql_db::Db, session : String, from_q : Int64) -> Result[String, sql_db::SqlError] {
+  let mut out = "-"
+  db.each_row(UC_SESSION_CALLS_SIG_FROM, [base_codec::json_str(session), base_codec::json_int64(from_q * USAGE_CACHE_QUARTER_MS)], fn(c : sql_db::RowCursor) -> Unit {
+    out = c.raw_i64(0).to_string() + "," + c.raw_i64(1).to_string()
+  })?
+  Ok(out)
+}
+
+fn uc_existing_sig_text(n : Int64, recs : Int64, calls : Int64, tin : Int64, ltok : Int64) -> String {
+  n.to_string() + "," + recs.to_string() + "," + calls.to_string() + "," + tin.to_string() + "," + ltok.to_string() + ","
+}
+
+/// What a session's kept quarters from `from_q` on add up to, read by `UC_EXISTING_SIG_FROM` (each sum as the Int64 it
+/// is, past 2^53 too).
+pub fn uc_existing_sig_sql(db : sql_db::Db, session : String, from_q : Int64) -> Result[String, sql_db::SqlError] {
+  let mut out = ""
+  db.each_row(UC_EXISTING_SIG_FROM, [base_codec::json_str(session), base_codec::json_int64(from_q)], fn(c : sql_db::RowCursor) -> Unit {
+    out = uc_existing_sig_text(c.raw_i64(0), c.raw_i64(1), c.raw_i64(2), c.raw_i64(3), c.raw_i64(4))
+  })?
+  Ok(out)
+}
+
+/// `uc_existing_sig_sql` of the quarters a snapshot read already (`uc_existing_rows_by`, every row of the session's
+/// primary key once), by their metrics (`m`: records 0, calls 1, total_in 2, lost_tok 10): the same text, no read.
+pub fn uc_existing_sig_mem(existing : Map[String, UsageCacheRow], from_q : Int64) -> String {
+  let mut n = 0L
+  let mut recs = 0L
+  let mut calls = 0L
+  let mut tin = 0L
+  let mut ltok = 0L
+  for k in existing.keys() {
+    let r = existing[k]
+    if r.quarter >= from_q {
+      n = n + 1L
+      recs = recs + r.m[0]
+      calls = calls + r.m[1]
+      tin = tin + r.m[2]
+      ltok = ltok + r.m[10]
+    }
+  }
+  uc_existing_sig_text(n, recs, calls, tin, ltok)
+}
+
+/// What `uc_write_sig_check` found of a session in a write.
+enum UcSigCheck {
+  /// Noted no more: another made it.
+  Gone
+  /// As the snapshot read it.
+  Same
+  /// Its own write between, its note or workspace among it, or what its kept quarters add up to.
+  Moved
+  /// Calls of its own added between alone (a main call after the note's `since_at`, or a subagent's): the note, and so
+  /// the quarter it is made from, as they were.
+  CallsMoved
+}
+
+/// Whether a session is in a write as `want` (its snapshot's) says, the cheapest part first and stopping at the first
+/// apart: its note and workspace by their keys, its calls by their index alone, and only where all three are as they
+/// were (another table's or session's write moved `data_version`) what its kept quarters add up to.
+fn uc_write_sig_check(t : sql_db::Db, session : String, from_q : Int64, want : UcWriteSig) -> Result[UcSigCheck, sql_db::SqlError] {
+  match t.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+    Some(r) => if uc_dirty_sig(r) != want.dirty { return Ok(UcSigCheck::Moved) }
+    None => return Ok(UcSigCheck::Gone)
+  }
+  if uc_scope_sig(uc_scope_read(t, session)?) != want.ws {
+    return Ok(UcSigCheck::Moved)
+  }
+  if uc_calls_sig(t, session, from_q)? != want.calls {
+    return Ok(UcSigCheck::CallsMoved)
+  }
+  if uc_existing_sig_sql(t, session, from_q)? != want.existing {
+    return Ok(UcSigCheck::Moved)
+  }
+  Ok(UcSigCheck::Same)
+}
+
 /// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
-/// 1. Compute `rows` inside a deferred read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
-/// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, commit `rows` directly.
-/// 3. `PRAGMA main.data_version` ticks on any table write (`jobs`, `processes`, `sessions`, etc.). On the first
-///    mismatch, release the zero-write transaction immediately and retry the lockless snapshot once while the session's
-///    B-tree pages are warm in cache; only if the warm retry also collides, recompute this single session inside
-///    `BEGIN IMMEDIATE` so progress is guaranteed without livelock.
+/// 1. Compute `rows`, and what they change of the session's kept quarters (`uc_diff_session_rows`), inside a deferred
+///    read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version` and what the write is made of
+///    (`UcWriteSig`: its note and workspace each read once for the plan and the quarters too, its calls by their index
+///    alone, its kept quarters added up in memory of those read). On the first attempt a session only added to since it
+///    was noted is made from the quarter of the earliest call added on alone (`uc_plan_session`): a long session's new
+///    call reads its last calls, not its days of them.
+/// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, write only that change
+///    (`uc_write_diff_in`): the kept quarters are still those the snapshot read.
+/// 3. `PRAGMA main.data_version` ticks on any table write (`jobs`, `processes`, `sessions`, another session's `usage`,
+///    etc.): where `uc_write_sig_check` finds the session as the snapshot read it, the write was another's and the
+///    change is written as made. Else, on the first mismatch, release the zero-write transaction immediately and retry
+///    the lockless snapshot once while the session's B-tree pages are warm in cache: whole, but where only calls were
+///    added (`UcSigCheck::CallsMoved`: a main call after the note's `since_at`, or a subagent's) from the quarter the
+///    note says again; only if the warm retry also collides, recompute this single session inside `BEGIN IMMEDIATE` so
+///    progress is guaranteed without livelock: where its calls alone were added again, as the note plans it there
+///    (`uc_write_session_planned_in`: a hot session's two calls between read its last quarter, not its days of calls,
+///    under the writer's lock); else whole.
 /// Returns `(attempts, fell_back)` for deterministic concurrency testing (`on_after_snapshot` runs inside each lockless
 /// snapshot right after reading `data_version`, before `BEGIN IMMEDIATE`).
 pub fn uc_step_session_observed(
@@ -373,23 +838,51 @@ pub fn uc_step_session_observed(
   now_ms : Int64,
   on_after_snapshot : (Int) -> Unit,
 ) -> Result[(Int, Bool), sql_db::SqlError] {
-  let from_ms = usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS
+  let kept_from_q = usage_cache_kept_from(now_ms)
   let mut attempt = 0
+  let mut may_part = true
   while attempt < 2 {
     let snap = db.read_snapshot_err(
       fn(e : sql_db::SqlError) { e },
-      fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
-        if !uc_is_dirty(db, session)? {
+      fn() -> Result[Option[(Int64, Array[UsageCacheRow], UsageCacheSessionDiff, Bool, Int64, Option[UcWriteSig])], sql_db::SqlError] {
+        let meta = uc_has_dirty_meta(db)?
+        // (the note read once: whether it is still there, where it is made from, what the write is made of)
+        let (dirty, since) = if meta {
+          match db.first(UC_DIRTY_META_READ, [base_codec::json_str(session)])? {
+            Some(r) => (uc_dirty_sig(r), uc_i64_opt(r, "since_at"))
+            None => return Ok(None)
+          }
+        } else if uc_is_dirty(db, session)? {
+          ("", None)
+        } else {
           return Ok(None)
         }
-        let rows = usage_cache_of_session(db, session, from_ms)?
+        let plan = uc_plan_session(db, session, kept_from_q, may_part, meta, since)?
+        let ws_read = uc_scope_read(db, session)?
+        let rows = uc_cache_of_session_in(db, session, plan.from_q * USAGE_CACHE_QUARTER_MS, match ws_read { Some(ws) => ws; None => "" })?
+        let existing = if plan.incremental {
+          uc_existing_session_rows_from(db, session, plan.from_q)?
+        } else {
+          uc_existing_session_rows(db, session)?
+        }
+        let sig = if meta {
+          Some(UcWriteSig::{
+            dirty,
+            ws: uc_scope_sig(ws_read),
+            calls: uc_calls_sig(db, session, plan.from_q)?,
+            existing: uc_existing_sig_mem(existing, plan.from_q),
+          })
+        } else {
+          None
+        }
+        let diff = uc_diff_session_rows(existing, rows)
         let ver = uc_data_version(db)?
         on_after_snapshot(attempt)
-        Ok(Some((ver, rows)))
+        Ok(Some((ver, rows, diff, plan.incremental, plan.from_q, sig)))
       },
     )?
-    let (read_ver, rows) = match snap {
-      Some(pair) => pair
+    let (read_ver, rows, diff, incremental, from_q, read_sig) = match snap {
+      Some(got) => got
       None => return Ok((attempt, false))
     }
     let last_attempt = attempt == 1
@@ -397,16 +890,31 @@ pub fn uc_step_session_observed(
       fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
         let cur_ver = uc_data_version(t)?
         if cur_ver == read_ver {
-          uc_write_precomputed_in(t, session, rows)?
+          uc_write_diff_in(t, session, rows, diff, incremental)?
           return Ok(1)
         }
-        if !uc_is_dirty(t, session)? {
-          return Ok(1)
+        let mut calls_only = false
+        match read_sig {
+          Some(want) => match uc_write_sig_check(t, session, from_q, want)? {
+            UcSigCheck::Gone => return Ok(1)
+            UcSigCheck::Same => {
+              uc_write_diff_in(t, session, rows, diff, incremental)?
+              return Ok(1)
+            }
+            UcSigCheck::Moved => ()
+            UcSigCheck::CallsMoved => {
+              if !last_attempt {
+                return Ok(3)
+              }
+              calls_only = true
+            }
+          }
+          None => if !uc_is_dirty(t, session)? { return Ok(1) }
         }
         if !last_attempt {
           return Ok(0)
         }
-        usage_cache_write_session(t, session, now_ms)?
+        uc_write_session_planned_in(t, session, now_ms, calls_only && may_part)?
         Ok(2)
       },
       fn(e : sql_db::SqlError) { e },
@@ -417,6 +925,7 @@ pub fn uc_step_session_observed(
     if outcome == 2 {
       return Ok((attempt + 1, true))
     }
+    may_part = outcome == 3
     attempt = attempt + 1
   }
   Ok((2, false))
@@ -459,11 +968,8 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
   } else {
     true
   }
-  let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
-  let sessions = uc_sessions(db, most)?
-  for s in sessions {
-    uc_step_session(db, s, now_ms)?
-  }
+  // (the quarters slid out let go of before the sessions are made: a long session the window slid past this quarter is
+  // then kept from no earlier than the first quarter kept, and made from its note's quarter on, not whole)
   let old_cutoff = usage_cache_kept_from(now_ms) - 1L
   let has_old = match db.first(
     "SELECT EXISTS (SELECT 1 FROM usage_cache_15m INDEXED BY usage_cache_15m_quarter WHERE quarter <= ?1) AS any_old",
@@ -475,26 +981,98 @@ pub fn usage_cache_step(db : sql_db::Db, now_ms : Int64, limit~ : Int = 256) -> 
   if has_old {
     let _ = db.tx_err(
       fn(t : sql_db::Db) {
-        let _ = t.run(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(old_cutoff)])?
+        let _ = t.run_usage_cache_range(USAGE_CACHE_OLD_QUARTERS, [base_codec::json_int64(old_cutoff)], UC_LOWEST_Q, old_cutoff)?
         Ok(())
       },
       fn(e : sql_db::SqlError) { e },
     )?
   }
+  let most = if limit < USAGE_CACHE_STEP_SESSIONS { limit } else { USAGE_CACHE_STEP_SESSIONS }
+  let sessions = uc_sessions(db, most)?
+  for s in sessions {
+    uc_step_session(db, s, now_ms)?
+  }
   Ok(filled && sessions.length() < most)
+}
+
+/// A noted session as a read plans it (`USAGE_CACHE_DIRTY_PLAN_READ`): its note's `since_at`, whether the fill is done
+/// (`fill`: none, nothing to fill), the first quarter kept of it (`kept_q`) and whether it has a main call from the
+/// read's first quarter until its note's time (`before`).
+struct UcDirtyPlan {
+  session : String
+  since_at : Option[Int64]
+  fill : Option[Int64]
+  kept_q : Option[Int64]
+  before : Bool
+}
+
+/// `usage-cache.ts` `dirtyFrom`: the quarter a read makes a noted session from (`from_quarter`: whole). Only added to
+/// since it was noted (`since_at`) where the fill is done, its quarters before since_at's are as kept: each depends on
+/// its own calls and the one before them alone. So from since_at's quarter on, those before it read as kept, unless a
+/// quarter from `from_quarter` on with a main call is not kept (let go of past the window): then whole, as a step would
+/// make it.
+fn uc_dirty_from(db : sql_db::Db, d : UcDirtyPlan, from_quarter : Int64) -> Result[Int64, sql_db::SqlError] {
+  let sa = match d.since_at {
+    Some(sa) => sa
+    None => return Ok(from_quarter)
+  }
+  match d.fill {
+    Some(done) => if done != 1L { return Ok(from_quarter) }
+    None => ()
+  }
+  let start_q = uc_quarter_of(sa)
+  if start_q <= from_quarter {
+    return Ok(from_quarter)
+  }
+  let until = match d.kept_q {
+    Some(q) => if !d.before || q <= from_quarter { return Ok(start_q) } else { uc_min(q, start_q) }
+    None => if !d.before { return Ok(start_q) } else { start_q }
+  }
+  let params = [base_codec::json_str(d.session), base_codec::json_int64(from_quarter * USAGE_CACHE_QUARTER_MS), base_codec::json_int64(until * USAGE_CACHE_QUARTER_MS)]
+  match db.first(USAGE_CACHE_CALL_IN_RANGE, params)? {
+    Some(_) => Ok(from_quarter)
+    None => Ok(start_q)
+  }
 }
 
 /// `usage-cache.ts` `dirtyCache`: every noted session made in memory from the quarter `from_quarter` on, and which they
 /// are (a read leaves out what is kept of those very sessions, by name, so a step making one meanwhile never has it
-/// counted twice).
+/// counted twice). A session only added to since it was noted is made from its note's quarter on alone, its quarters
+/// before read as kept (`uc_dirty_from`): the same rows a whole make gives.
 pub fn usage_cache_dirty(db : sql_db::Db, from_quarter : Int64) -> Result[(Array[UsageCacheRow], Array[String]), sql_db::SqlError] {
-  let made : Array[String] = []
-  for r in db.all(USAGE_CACHE_DIRTY_ALL_READ, [])? {
-    made.push(uc_str(r, "session"))
+  let plans : Array[UcDirtyPlan] = []
+  if uc_has_dirty_meta(db)? {
+    // (`USAGE_CACHE_DIRTY_PLAN_READ`: 0=session, 1=since_at, 2=fill, 3=kept_q, 4=before)
+    db.each_row(USAGE_CACHE_DIRTY_PLAN_READ, [base_codec::json_int64(from_quarter * USAGE_CACHE_QUARTER_MS)], fn(c : sql_db::RowCursor) -> Unit {
+      plans.push(UcDirtyPlan::{ session: c.str(0), since_at: c.opt_i64(1), fill: c.opt_i64(2), kept_q: c.opt_i64(3), before: c.raw_i64(4) != 0L })
+    })?
+  } else {
+    db.each_row(USAGE_CACHE_DIRTY_ALL_READ, [], fn(c : sql_db::RowCursor) -> Unit {
+      plans.push(UcDirtyPlan::{ session: c.str(0), since_at: None, fill: None, kept_q: None, before: true })
+    })?
   }
+  let made : Array[String] = []
   let rows : Array[UsageCacheRow] = []
-  for s in made {
-    for r in usage_cache_of_session(db, s, from_quarter * USAGE_CACHE_QUARTER_MS)? {
+  for d in plans {
+    let s = d.session
+    made.push(s)
+    let from_q = uc_dirty_from(db, d, from_quarter)?
+    let kept_before = match d.kept_q { Some(q) => q < from_q; None => false }
+    if from_q > from_quarter && kept_before {
+      // (`USAGE_CACHE_KEPT_RANGE_READ`: 0=scope, 1=quarter, 2=profile, 3=runtime, 4=model, 5=fast, 6.. the metrics)
+      db.each_row(
+        USAGE_CACHE_KEPT_RANGE_READ,
+        [base_codec::json_str(s), base_codec::json_int64(from_quarter), base_codec::json_int64(from_q)],
+        fn(c : sql_db::RowCursor) -> Unit {
+          let m : Array[Int64] = []
+          for j in 0..<14 {
+            m.push(c.raw_i64(6 + j))
+          }
+          rows.push(UsageCacheRow::{ ws: c.str(0), quarter: c.raw_i64(1), session: s, profile: c.str(2), runtime: c.str(3), model: c.str(4), fast: c.raw_i64(5), m })
+        },
+      )?
+    }
+    for r in usage_cache_of_session(db, s, from_q * USAGE_CACHE_QUARTER_MS)? {
       rows.push(r)
     }
   }
@@ -527,58 +1105,150 @@ pub fn usage_cache_read(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> 
     return Ok([])
   }
   let (noted, made) = usage_cache_dirty(db, from_quarter)?
-  let kept = db.all(if hours { USAGE_CACHE_HOURS_READ } else { USAGE_CACHE_QUARTERS_READ }, [base_codec::json_int64(from_quarter), usage_cache_noted_arg(made)])?
-  if noted.length() == 0 {
-    return Ok(kept)
-  }
-  let keys : Array[String] = []
-  let heads : Map[String, (Int64, String, String, String, String, Int64)] = Map::new()
-  let sums : Map[String, Array[Int64]] = Map::new()
-  for r in kept {
-    let head = (uc_i64(r, "at"), uc_str(r, "scope"), uc_str(r, "profile"), uc_str(r, "runtime"), uc_str(r, "model"), uc_i64(r, "fast"))
-    let k = uc_order_key(head.0, head.1, head.2, head.3, head.4, head.5)
-    keys.push(k)
-    heads.set(k, head)
-    let v : Array[Int64] = []
-    for name in UC_SUMMED {
-      v.push(uc_i64(r, name))
-    }
-    sums.set(k, v)
-  }
-  for r in noted {
-    if r.quarter < from_quarter || r.profile == "" || r.m[0] <= 0L {
-      continue
-    }
-    let at = if hours { uc_floor_div(r.quarter, 4L) } else { r.quarter }
-    let k = uc_order_key(at, r.ws, r.profile, r.runtime, r.model, r.fast)
-    if !heads.contains(k) {
-      keys.push(k)
-      heads.set(k, (at, r.ws, r.profile, r.runtime, r.model, r.fast))
-      sums.set(k, [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L])
-    }
-    let v = sums[k]
-    for i in 0..<UC_SUMMED.length() {
-      v[i] = v[i] + r.m[i + 1]
-    }
-  }
-  keys.sort()
+  usage_cache_with_dirty(db, hours, from_quarter, noted, made)
+}
+
+/// Pace reads two windows with the same set of sessions made in memory.
+pub fn usage_cache_with_dirty(db : sql_db::Db, hours : Bool, from_quarter : Int64, noted : Array[UsageCacheRow], made : Array[String]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let (by_hour, by_quarter) = uc_buckets(db, if hours { Some(from_quarter) } else { None }, if hours { None } else { Some(from_quarter) }, noted, made)?
   let out : Array[Map[String, base_codec::Json]] = []
-  for k in keys {
-    let (at, scope_ws, profile, runtime, model, fast) = heads[k]
+  for b in (if hours { by_hour } else { by_quarter }) {
     let row : Map[String, base_codec::Json] = Map::new()
-    row.set("at", base_codec::json_int64(at))
-    row.set("scope", base_codec::json_str(scope_ws))
-    row.set("profile", base_codec::json_str(profile))
-    row.set("runtime", base_codec::json_str(runtime))
-    row.set("model", base_codec::json_str(model))
-    row.set("fast", base_codec::json_int64(fast))
-    let v = sums[k]
+    row.set("at", base_codec::json_int64(b.at))
+    row.set("scope", base_codec::json_str(b.ws))
+    row.set("profile", base_codec::json_str(b.profile))
+    row.set("runtime", base_codec::json_str(b.runtime))
+    row.set("model", base_codec::json_str(b.model))
+    row.set("fast", base_codec::json_int64(b.fast))
     for i in 0..<UC_SUMMED.length() {
-      row.set(UC_SUMMED[i], base_codec::json_int64(v[i]))
+      row.set(UC_SUMMED[i], base_codec::json_int64(b.sums[i]))
     }
     out.push(row)
   }
   Ok(out)
+}
+
+/// A bucket of the cache statistic as `usage_cache_read` gives it: its key (`at` an hour or a quarter, `ws` its
+/// `scope`) and its sums in `UC_SUMMED`'s order.
+pub struct UsageCacheBucket {
+  pub at : Int64
+  pub ws : String
+  pub profile : String
+  pub runtime : String
+  pub model : String
+  pub fast : Int64
+  pub sums : Array[Int64]
+}
+
+/// `usage_cache_read`'s rows as buckets.
+pub fn usage_cache_read_buckets(db : sql_db::Db, hours : Bool, from_quarter : Int64) -> Result[Array[UsageCacheBucket], sql_db::SqlError] {
+  if !has_usage_cache(db)? {
+    return Ok([])
+  }
+  let (noted, made) = usage_cache_dirty(db, from_quarter)?
+  let (by_hour, by_quarter) = uc_buckets(db, if hours { Some(from_quarter) } else { None }, if hours { None } else { Some(from_quarter) }, noted, made)?
+  Ok(if hours { by_hour } else { by_quarter })
+}
+
+/// `usage_cache_read` of the hours from the quarter `hours_from_quarter` on and of the quarters from
+/// `quarters_from_quarter` on together: the noted sessions made in memory once and what is kept read once, from the
+/// earlier of the two (none where the statistic is not there yet).
+pub fn usage_cache_read_buckets_both(db : sql_db::Db, hours_from_quarter : Int64, quarters_from_quarter : Int64) -> Result[(Array[UsageCacheBucket], Array[UsageCacheBucket]), sql_db::SqlError] {
+  if !has_usage_cache(db)? {
+    return Ok(([], []))
+  }
+  let (noted, made) = usage_cache_dirty(db, uc_min(hours_from_quarter, quarters_from_quarter))?
+  uc_buckets(db, Some(hours_from_quarter), Some(quarters_from_quarter), noted, made)
+}
+
+/// The buckets one read of what is kept makes in each window asked (by hour from a quarter on, by quarter from one on),
+/// the noted sessions (`noted`, made in memory, those kept of the sessions `made` left out) added in, each window in the
+/// order `CACHE_HOURS_READ` / `CACHE_QUARTERS_READ` would read it.
+struct UcGroups {
+  hours : Bool
+  from : Int64
+  keys : Array[String]
+  heads : Map[String, UsageCacheBucket]
+  // (adjacent quarters often share a bucket: its sort key not made again for each row)
+  mut last : Option[UsageCacheBucket]
+}
+
+fn uc_groups(hours : Bool, from : Int64) -> UcGroups {
+  UcGroups::{ hours, from, keys: [], heads: Map::new(), last: None }
+}
+
+fn UcGroups::sums(self : UcGroups, q : Int64, ws : String, profile : String, runtime : String, model : String, fast : Int64) -> Array[Int64] {
+  let at = if self.hours { uc_floor_div(q, 4L) } else { q }
+  match self.last {
+    Some(b) if b.at == at && b.ws == ws && b.profile == profile && b.runtime == runtime && b.model == model && b.fast == fast => return b.sums
+    _ => ()
+  }
+  let k = uc_order_key(at, ws, profile, runtime, model, fast)
+  let b = match self.heads.get(k) {
+    Some(b) => b
+    None => {
+      let b = UsageCacheBucket::{ at, ws, profile, runtime, model, fast, sums: [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L] }
+      self.keys.push(k)
+      self.heads.set(k, b)
+      b
+    }
+  }
+  self.last = Some(b)
+  b.sums
+}
+
+fn UcGroups::ordered(self : UcGroups) -> Array[UsageCacheBucket] {
+  self.keys.sort()
+  let out : Array[UsageCacheBucket] = []
+  for k in self.keys {
+    out.push(self.heads[k])
+  }
+  out
+}
+
+fn uc_buckets(db : sql_db::Db, hours_from : Option[Int64], quarters_from : Option[Int64], noted : Array[UsageCacheRow], made : Array[String]) -> Result[(Array[UsageCacheBucket], Array[UsageCacheBucket]), sql_db::SqlError] {
+  let skip : Map[String, Bool] = Map::new()
+  for session in made { skip.set(session, true) }
+  let windows : Array[UcGroups] = []
+  match hours_from { Some(f) => windows.push(uc_groups(true, f)); None => () }
+  match quarters_from { Some(f) => windows.push(uc_groups(false, f)); None => () }
+  if windows.length() == 0 {
+    return Ok(([], []))
+  }
+  let mut from = windows[0].from
+  for g in windows { from = uc_min(from, g.from) }
+  let _ = db.each_row(USAGE_CACHE_RAW_READ, [base_codec::json_int64(from)], fn(cur : sql_db::RowCursor) -> Unit {
+    if made.length() > 0 && skip.contains(cur.str(2)) { return }
+    let q = cur.raw_i64(0)
+    let ws = cur.str(1)
+    let profile = cur.str(3)
+    let runtime = cur.str(4)
+    let model = cur.str(5)
+    let fast = cur.raw_i64(6)
+    for g in windows {
+      if q < g.from { continue }
+      let v = g.sums(q, ws, profile, runtime, model, fast)
+      for i in 0..<UC_SUMMED.length() {
+        v[i] = v[i] + cur.raw_i64(i + 7)
+      }
+    }
+  })?
+  for r in noted {
+    if r.profile == "" || r.m[0] <= 0L { continue }
+    for g in windows {
+      if r.quarter < g.from { continue }
+      let v = g.sums(r.quarter, r.ws, r.profile, r.runtime, r.model, r.fast)
+      for i in 0..<UC_SUMMED.length() {
+        v[i] = v[i] + r.m[i + 1]
+      }
+    }
+  }
+  let mut by_hour : Array[UsageCacheBucket] = []
+  let mut by_quarter : Array[UsageCacheBucket] = []
+  for g in windows {
+    if g.hours { by_hour = g.ordered() } else { by_quarter = g.ordered() }
+  }
+  Ok((by_hour, by_quarter))
 }
 
 /// `--builder usage-cache`: a step a request (`{"now": <ms>}`), answered `{done}` as `builder_loop` answers.

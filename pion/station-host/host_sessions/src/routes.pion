@@ -1,3 +1,4 @@
+import "station_store"
 import "base_codec"
 import "host_connects"
 import "host_http"
@@ -6,10 +7,19 @@ import "host_shim"
 import "host_upkeep"
 import "http"
 import "json"
+import "station_common"
 
 pub enum Command {
   JobUpkeep
+  // A pass asked by hand: the ended jobs it cached are looked up again (`JobUpkeepGate::request`).
+  JobUpkeepFresh
   StopJob(String)
+  // A schedule paused, resumed or run now (`pause`, `resume`, `trigger`: job_schedules.pion).
+  ManageSchedule(String, String)
+  // A schedule a move brought here: its session, name, command, directory and carried schedule (JSON).
+  AdoptSchedule(String, String, String, String, String)
+  // A schedule stopped for a move back (its session, id and the stop's `op`): job_schedules.pion `schedule_stop_for_move`.
+  StopScheduleForMove(String, String, String)
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
   UpJobsIn(String)
@@ -20,7 +30,6 @@ pub enum Command {
   JobLog(String, Int)
   ListChats
   PutArchiving(String)
-  PutDecisionPolicy(Option[String], String)
   GetOverview(Option[String])
   PutConnect(String, String)
   DeleteConnect(String)
@@ -31,6 +40,8 @@ pub enum Command {
   GetUsage
   GetSessionDetail(String)
   DeleteSession(String)
+  Subchats(String)
+  DeleteCascade(String)
   Mcp(String, String)
   McpScoped(String, String, String)
   Open(String)
@@ -39,11 +50,13 @@ pub enum Command {
   SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
+  JobReport(String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
   SessionFile(String,String,String)
   Compact(String)
+  SessionHandoff(String, String)
   Retry(String, String)
   Evict(String)
   Archive(String)
@@ -60,31 +73,59 @@ pub enum Command {
   GitIdentities(String, String, String)
   // A connects' route of the station's own door (connects_door.pion): method, path under /admin-api, query, language, body.
   Connects(String, String, String, String, String)
+  // Local account-lease Unix socket (`<data>/run/account-lease.sock`, account_lease.pion): action, lease id, query, body.
+  AccountLease(String, String, String, String)
 }
 
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
+  LeaseArchive(String, Int64, String, String, Channel[Option[ImmArray[String]]])
   LeasePath(String,Channel[Bool])
   Release(String)
   Serving
   Http(Command, host_http::Pending)
+  PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
-  ConnectRouteSettled(String, String, String, String, String, Bool)
+  ConnectRouteSettled(String, String, String, String, String, Bool, Bool)
+  // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
+  // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
+  ConnectRouteChosen(String, String, String, String, String, Int)
+  CrossStationHandoffDone(CrossStationHandoffOutcome)
+  NativeChatHandoffPrepared(NativeChatHandoffOutcome)
+  HandoffChatActivateDone(String, String, String, String, Int64, Int64, String, Bool, Option[HandoffWaiter], Int64)
+  CrossStationHandoffRecovered(ImmArray[String], ImmArray[String], Int)
+  HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
+  HandoffPreparedVerified(String, Bool, Bool)
+  HandoffActivateDone(String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
-  CardPostsPrepared(Int64, Result[Unit, String])
+  MessagePrepared(Int64, Result[String, String])
   SubagentsCarried(SubagentsCarried)
   // What a turn's login renewal came to, by its lend key (claude_handed.pion).
-  ClaudeHanded(String, Int64, Result[(Option[String], Bool, Int64), String])
+  ClaudeHanded(String, Int64, Result[HandedToken, String])
+  // A start's Kimi sign-in made current on the wait pool, by profile (claude_handed.pion `kimi_waiting`; accounts_kimi.pion
+  // `KimiHandedJob`): what waited on it goes on and reads the file as it is now.
+  KimiHanded(String)
+  CommitShared(SharedCommit)
+  ReplayDeletion(station_store::CloudReplay)
   DeleteSessionDone(Int64, String, host_http::Reply)
+  CascadeDeleteStep(Int64)
+  CascadeCommitShared(CascadeSharedCommit)
+  CascadeDeleteDone(Int64, host_http::Reply)
   PostProgress(String, String, Bool)
-  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
+  // (key, turn_id, kind, wait_secs, is_watch, set_progress, posted, decl_seq, progress_seq, held_id, done_opt)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Bool, Int64, Int64, String, Option[(host_http::Pending, host_http::Reply)])
+  McpAsksWritten
+  RuntimeChanged(String, Bool, Bool)
   PublishOverview
+  ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)
+  ColabQuotaRefresh(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
+  RemoteUpkeep(host_upkeep::RemoteMaintenance)
   RemoteJobsEndsDone(Int64, Result[String, String])
   PlaceDrain
   PostFiled(PostFiled)
@@ -99,18 +140,27 @@ pub enum Request {
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
   Notice(String,String,String)
+  // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
+  OverloadNotice(String,String)
   // Runtime compacted its context mid-turn or between turns (`long-chat.test.ts`): (key, turn).
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
   ToolsLost(String,String,String)
   // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
   StationNotice(String,String)
+  MoveResult(String,String,String) // workspace, home workspace, request
   // Trigger off-actor fixed bug-report poll (`feedback.pion` `tell_fixed_for_station`) on `WaitPool`.
   TellFixed
   // A station-generated notice (e.g. kernel OOM kill) for a remote task, persisted on the sessions single writer.
   RemoteJobNotice(String,String)
   // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
   StopJobNow(String)
+  // A platform user's verified email was resolved off-actor (`starter_email.pion` / `remote_meta.pion`):
+  // auto-bind `(viewer_email, slack_user)` in `identities` if they are a current workspace member and not opted out.
+  PlatformIdentityResolved(PlatformIdentityResolved)
+  // A span another thread timed (the copies' `replica.level`) as JSON text, recorded through
+  // `host_mesh::record_trace_payload`'s allow list on the actor's one `Traces`.
+  TracePayload(String)
   // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
   MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
@@ -139,17 +189,28 @@ pub enum Request {
   TaskPlaced(TaskPlaced)
   // Asynchronous cc forwarding results from `connect_pool` (cc.pion).
   CcDone(CcDone)
+  // Station words written on another connection than the actor's, committed: `(thread, n, session)` to be said in
+  // their platform thread (station_says.pion).
+  StationSaid(Int64, Int64, String)
+  // Platform `ts` returned by `post_to_connect_thread` for a station notice entry `(thread, n, platform_ts, expected_ts)`.
+  StationSaidTs(Int64, Int64, String, Option[String])
+  // Station words for a platform thread alone, kept nowhere (station_says.pion `say_station_only`).
+  StationSaysOnly(StationSaysOnly)
   // Quoted Feishu parent message fetched off-actor on `connect_pool` (connect_peer_forward.pion):
   // (inflight_key, ev, parent_id, quoted_text, quoted_files_json).
   FeishuQuotedDone(String, host_connects::ConnectInboundEvent, String, String, String)
+  SelfStarted(String,String,Channel[Option[WarmTurn]])
   WarmClosed(String,String,Bool)
   // A turn taken up from the process before followed to its end (adopt_turn.pion): its key, turn, whether its runner was
   // let go for whoever takes it up next (else ended: whether it was seen to exit), and the turn's error and fail kind.
   FollowedEnded(String,String,Bool,Bool,Option[String],TurnFailKind)
-  AccountClosed(String)
+  AccountClosed(String,Int)
   Written(String,String)
-  Background(String,String)
+  WarmBackground(String,String,Bool)
   Read(String,String)
+  // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
+  // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.
+  SteerRejected(String,String)
   // Unified turn-end settlement: (key, turn, error, fail_kind).
   Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
@@ -164,16 +225,24 @@ pub enum Request {
   ReleaseStopped(String)
   // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
   Moved(String)
+  // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
+  MoveShown
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.
   SharesChanged(String)
+  // The store's changes another thread wrote, kept in `PendingStoreChanges` (store_changes.pion): the actor told to take
+  // them up, as it does after any request it takes.
+  StoreChanged
+  ToldRows(String)
   // config.json's connects changed (one moved here or away): run as it says now.
   ConnectsChanged
   // What a connects' route came to (connects_door.pion), answered by the actor.
   ConnectsDone(ConnectsDone)
   RelayClaim(RelayClaimReq)
-  RelayRelease(String,String)
+  RelayRelease(String,String,String)
+  RelayCommitTarget(RelayCommitTargetReq)
+  RelayOriginPosted(RelayOriginPostedReq)
   // These connects (\n-joined ids) to stop taking what their platforms say, told true once they did and what they
   // took before is in the store (a whole move's, before its chats go).
   ConnectsPause(String,Channel[Bool])
@@ -198,6 +267,10 @@ pub enum Request {
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
+  // Ephemeral live SSE event (no replay log entry, no id; e.g., billed-fallback).
+  TellLive(String, String, String)
+  // Single-flight off-actor `rigs` snapshot result: `(workspace, Some(body_json) | None)`.
+  RigsSnapshotDone(String, Option[String])
   // A session told something by the station from another thread (its inbox read again).
   Notified(String)
   MachineProfileFinish(String, String, host_http::Pending)
@@ -206,6 +279,7 @@ pub enum Request {
   // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
   Profiled(ProfileDone)
   SiteSigninFound(SiteSigninReady)
+  SiteSigninRechecked(SiteSigninRechecked)
   SiteSigninPostFailed(String)
   ReplaySiteSignins
   SiteSigninFilled(SiteSigninFilled)
@@ -213,20 +287,20 @@ pub enum Request {
   Titled(TitleDone)
   // A machine-login callback relayed on the wait pool succeeded (P2-3: mark_relayed + broadcast on actor).
   LoginRelayed(String, Option[station_devices::LoginPerson])
-  // Automatic-decision refresh or review completed off-thread (decisions_member.pion).
-  Decisions(DecisionsDone)
   // A profile created on the wait pool (POST /profiles or /profiles/machine): answer with scrubbed viewer overview & publish (P0).
   ProfileCreated(String, host_mesh::MemberAsk, Bool, String)
   // A handoff's chat to open (member_handoff.pion `handoff_open`), its answer as JSON.
   HandoffOpen(String,Channel[String])
   // A machine session going on in a chat, as far as the wait pool took it (machine_sessions.pion).
   GoingOn(Int64,MachineGoOn)
+  // Off-actor credential fetch / slot claim finished for `<data>/run/account-lease.sock` (account_lease.pion).
+  AccountLeaseDone(AccountLeaseJobDone)
 }
 
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
 // full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_))
+  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_)) || (command is AccountLease(_,_,_,_))
   if box.try_send(Request::Http(command, done)) { wake() } else {
     let words = "the station is busy or stopping; try again shortly"
     let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
@@ -276,41 +350,63 @@ fn pool_login_command(kind : String, id : String, text : String, left : Int64) -
   if text.length() > POOL_LOGIN_BODY_MOST { Command::PoolLogin(kind, id, "", true, left) } else { Command::PoolLogin(kind, id, text, false, left) }
 }
 
+// The scope a request on the agents' door asks for: its path's (`path_scope`, "" for `/mcp`'s merged list), or on
+// `/mcp` the one `X-Stillfail-Mcp-Scope` names (station_drivers `MCP_SCOPE_HEADER`: `core`, `plugins` or
+// `x:<encoded server>`), which a process reaching the station over `unix://` names, always asking `/mcp`. None where it
+// names none of them, says it twice, or names one its path does not agree with (http.ts `parseMcpScope`): answered
+// 400, never the merged list.
+fn mcp_scope_of(path_scope : String, named : Array[String]) -> Option[String] {
+  if named.length() == 0 { return Some(path_scope) }
+  if named.length() > 1 { return None }
+  let h = named[0]
+  let asked = if h == "core" || h == "plugins" {
+    h
+  } else if h.starts_with("x:") {
+    let raw = h.slice(2, h.length()) // cap: strips fixed "x:" prefix
+    // (`encodeURIComponent` leaves no `,`: one is two headers joined)
+    if raw == "" || raw.contains("/") || raw.contains(",") { return None }
+    match station_common::decode_uri_component(raw) {
+      Some(srv) if srv != "" && !srv.contains("/") => "x:" + srv
+      _ => return None
+    }
+  } else {
+    return None
+  }
+  if path_scope == "" || path_scope == asked { Some(asked) } else { None }
+}
+
+let MCP_BAD_SCOPE : String = "{\"error\":\"X-Stillfail-Mcp-Scope must be core, plugins or x:<server>, and agree with the path\"}"
+
+// Hands an MCP request on with the scope its path and header ask for (`mcp_scope_of`), or refuses it.
+fn mcp_route(box : host_runtime::Mailbox[Request], req : host_http::Request, path_scope : String) -> host_http::Handler {
+  let auth = req.head.header("authorization").unwrap_or("")
+  let asked = mcp_scope_of(path_scope, req.head.headers_named("x-stillfail-mcp-scope"))
+  // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
+  host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+    match asked {
+      None => { let _ = done.send(host_http::Reply::{status:400,body:MCP_BAD_SCOPE}) }
+      Some(sc) => if sc == "" { dispatch_later(box, Command::Mcp(auth,body), done) } else { dispatch_later(box, Command::McpScoped(auth,body,sc), done) }
+    }
+  })
+}
+
 // Registers `POST /mcp`, `/mcp/core`, `/mcp/plugins` and `/mcp/x/:server` (shared by the TCP agents' door and
 // `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::Mcp(auth,body), done)
-    })
-  }))
-  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::McpScoped(auth,body,"core"), done)
-    })
-  }))
-  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      dispatch_later(box, Command::McpScoped(auth,body,"plugins"), done)
-    })
-  }))
+  routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "") }))
+  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "core") }))
+  routes.add("POST","/mcp/plugins",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler { mcp_route(box, req, "plugins") }))
   routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
-    let auth = req.head.header("authorization").unwrap_or("")
     let parts = req.path.split("/")
     let raw_srv = if parts.length() == 4 { parts[3] } else { "" }
     let decoded = if raw_srv != "" { http::url_decode(raw_srv.replace("+", "%2B")) } else { "" }
     let srv = if decoded != "" && !decoded.contains("/") { decoded } else { "" }
-    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
-      if srv == "" {
+    if srv == "" {
+      return host_http::Handler::LaterText(fn(_body : String, done : host_http::Pending) -> Unit {
         let _ = done.send(host_http::Reply::{status:404,body:"{\"error\":\"unknown MCP server\"}"})
-        return
-      }
-      dispatch_later(box, Command::McpScoped(auth,body,"x:" + srv), done)
-    })
+      })
+    }
+    mcp_route(box, req, "x:" + srv)
   }))
 }
 
@@ -319,6 +415,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobNotify(auth,text), done) })
+  }))
+  routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
@@ -334,8 +434,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
       let query = req.query
       let last_id = req.head.header("last-event-id")
-      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
-        serve_local_events_fd(hw, box, query, last_id, fd, tok)
+      host_http::HijackDecision::Accept(fn(workers : Scope, conn : host_http::HijackConn) -> Unit {
+        spawn(workers, fn() -> Unit {
+          conn.serve(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+            serve_local_events_fd(hw, box, query, last_id, fd, tok)
+          })
+        })
       })
     }))
     if data != "" {
@@ -366,6 +470,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Compact(key), done) })
     }))
+    routes.pattern("POST","/admin-api/sessions/:key/handoff",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SessionHandoff(key, json::stringify(body)), done) })
+    }))
     routes.pattern("POST","/admin-api/sessions/:key/retry",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Retry(key, json::stringify(body)), done) })
@@ -381,6 +489,16 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/sessions/:key/archive",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::Archive(key), done) })
+    }))
+    routes.add("POST","/admin-api/sessions/subchats",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::Subchats(text), done)
+      })
+    }))
+    routes.add("POST","/admin-api/sessions/delete",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
+        dispatch_later(box, Command::DeleteCascade(text), done)
+      })
     }))
     routes.pattern("DELETE","/admin-api/sessions/:key",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
@@ -419,19 +537,30 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::StopJob(id), done) })
     }))
+    routes.pattern("POST","/admin-api/jobs/:id/pause",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "pause"), done) })
+    }))
+    routes.pattern("POST","/admin-api/jobs/:id/resume",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "resume"), done) })
+    }))
+    routes.pattern("POST","/admin-api/jobs/:id/trigger",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ManageSchedule(id, "trigger"), done) })
+    }))
     routes.get("/admin-api/chats",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::ListChats, done) })
     }))
     routes.add("PUT","/admin-api/archiving",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutArchiving(text), done) })
     }))
-    routes.add("PUT","/admin-api/automatic-decisions/policy",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-      let ws = req.params.get("ws")
-      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutDecisionPolicy(ws, text), done) })
-    }))
     match share {
       // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
       Some(sh) => routes.pattern("POST","/admin-api/profiles/:id/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        if sh.profile_mode_console_only() {
+          return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+        }
         let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
         host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
           if !sh.send(host_upkeep::ShareMsg::Profile(id,json::stringify(body),"",done)) { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
@@ -451,17 +580,29 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       None => ()
     }
     routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
     }))
     routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
     }))
     routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
     }))
     routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      if is_console_only_mode(share) {
+        return host_http::Handler::Respond(coded(403, "This station's accounts are managed by Monoid Console; manage them in Monoid Console or contact your administrator.", "station.refused.profile.consoleManaged"))
+      }
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })
     }))
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
@@ -503,6 +644,12 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("POST","/admin-api/weixin/registrations/:id/verify",connects_route("POST"))
     routes.pattern("DELETE","/admin-api/weixin/registrations/:id",connects_route("DELETE"))
     routes.add("POST","/admin-api/weixin/connects",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/verify",connects_route("POST"))
+    routes.add("POST","/admin-api/telegram/connects",connects_route("POST"))
+    routes.pattern("POST","/admin-api/telegram/connects/:id/pairings",connects_route("POST"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/pairings",connects_route("DELETE"))
+    routes.pattern("DELETE","/admin-api/telegram/connects/:id/users/:user",connects_route("DELETE"))
+    routes.pattern("PUT","/admin-api/telegram/connects/:id/token",connects_route("PUT"))
     routes.add("POST","/admin-api/comma/connects",connects_route("POST"))
     routes.add("POST","/admin-api/group/connects",connects_route("POST"))
     routes.pattern("GET","/admin-api/threads/:id/relay",connects_route("GET"))
@@ -595,9 +742,15 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
 
 // The jobs' upkeep asked of the sessions actor, its answer not waited for (an upkeep pass goes on without it): the
 // pool's thread never held by a sessions actor that stalled.
-pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request]) -> Unit {
+pub fn ask_job_upkeep(box : host_runtime::Mailbox[Request], fresh : Bool = false) -> Unit {
   let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.try_send(Request::Http(Command::JobUpkeep, host_http::Pending::waiting(done))) { wake() }
+  let command = if fresh { Command::JobUpkeepFresh } else { Command::JobUpkeep }
+  if box.try_send(Request::Http(command, host_http::Pending::waiting(done))) { wake() }
+}
+
+// Only the disk worker waits for relief. A rejected ask must wake it too.
+pub fn ask_remote_upkeep(box : host_runtime::Mailbox[Request], task : host_upkeep::RemoteMaintenance) -> Unit {
+  if box.try_send(Request::RemoteUpkeep(task)) { wake() } else { task.finish(false) }
 }
 
 pub fn ask_stop_job(box : host_runtime::Mailbox[Request], id : String, done : host_http::Pending) -> Unit {

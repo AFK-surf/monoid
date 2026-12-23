@@ -119,7 +119,7 @@ sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d'
 # test/release-write-once.test.ts. Such a name is written once: what the cloud's data centers, and any cache between a
 # client and them, kept of it is never asked again, so other bytes put over it are answered with the first for a year
 # against a feed naming the second's (FB-138: a stable run made twice of one version, 2026-12-09).
-immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
+immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^web-deltas/(stillfail_web|core)-[0-9a-f]{16}-to-[0-9a-f]{16}\.delta$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
 immutable() { printf '%s\n' "$1" | grep -Eq "$immutable_re"; }
 # published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
 # which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
@@ -245,21 +245,35 @@ feed() { case $1 in station*.json | */latest.json | desktop/*.yml | modules/*.js
 pass_of() { case $1 in node/*) echo node ;; *) if feed "$1"; then echo feeds; else echo files; fi ;; esac; }
 
 passes="node files feeds"
+unstage() (
+  status=0; pids=""
+  for dir in "$@"; do
+    for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
+      file="$dir/${marker%.staged}"
+      [ -f "$file" ] && continue
+      case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
+      {
+        if get "$(cat "$dir/$marker")" "$file.part" && mv "$file.part" "$file"; then
+          if [ -z "$taken" ]; then echo "got ${marker%.staged} back"; fi
+        else
+          rm -f "$file.part"
+          echo "could not get ${marker%.staged} back" >&2
+          exit 1
+        fi
+      } &
+      pids="$pids $!"
+    done
+  done
+  for pid in $pids; do wait "$pid" || status=1; done
+  exit "$status"
+)
 taken=""
 case "${1:-}" in
   --files) passes="node files"; taken=yes; shift ;;
   --feeds) passes=feeds; shift ;;
   --unstage)
     shift
-    for dir in "$@"; do
-      for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
-        file="$dir/${marker%.staged}"
-        [ -f "$file" ] && continue
-        case ${STILLFAIL_UNSTAGE_MATCH:-} in "") ;; *) case $marker in *"$STILLFAIL_UNSTAGE_MATCH"*) ;; *) continue ;; esac ;; esac
-        get "$(cat "$dir/$marker")" "$file.part" || { rm -f "$file.part"; echo "could not get ${marker%.staged} back" >&2; exit 1; }
-        mv "$file.part" "$file"; echo "got ${marker%.staged} back"
-      done
-    done
+    unstage "$@"
     exit 0 ;;
   --clean-uploaded)
     [ "$#" -eq 3 ] || { echo "usage: release-put.sh --clean-uploaded <name> <local copy>" >&2; exit 1; }
@@ -322,13 +336,15 @@ case "${1:-}" in
 esac
 # The files staged before (--stage), taken back first (by a put of the files: --feeds leaves them).
 staged=""
+case $passes in *files*)
+  # Keep every marker until all directories are ready for the put.
+  STILLFAIL_UNSTAGE_MATCH="" taken=yes unstage "$@" || exit 1 ;;
+esac
 for dir in "$@"; do
   [ -d "$dir" ] || { echo "no releases in $dir" >&2; exit 1; }
   case $passes in *files*) ;; *) continue ;; esac
   for marker in $(cd "$dir" && find . -type f -name '*.staged' | sed 's|^\./||' | sort); do
     key=$(cat "$dir/$marker")
-    # (taken back already by --unstage)
-    [ -f "$dir/${marker%.staged}" ] || get "$key" "$dir/${marker%.staged}" || { echo "could not get $key back" >&2; exit 1; }
     rm "$dir/$marker"; staged="$staged $key"
     echo "got ${marker%.staged} back from $key"
   done

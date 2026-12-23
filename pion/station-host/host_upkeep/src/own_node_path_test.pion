@@ -25,7 +25,8 @@ test "files: safe_absolute and within accept Windows drive paths and reject trav
   debug_assert(remove_tree_under_root("C:\\data\\node", "D:\\data\\node\\x").is_err(), "win cross-drive removal refused")
 }
 
-test "own_node_path: discovers bins newest-first, preserves system precedence, and enriches child env" {
+test "own_node_path: discovers bins newest-first, preserves system precedence, and enriches child env" (w : World) {
+  station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-upkeep-ownnode-" + station_sys::random_hex(4).unwrap_or("0000")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   let data = root + "/data"
@@ -57,5 +58,39 @@ test "own_node_path: discovers bins newest-first, preserves system precedence, a
   apply_own_nodes_to_env(env2, sys_bin, data, "linux", "x64")
   debug_assert(env2.length() == 2 && env2[1].0 == "PATH" && env2[1].1 == combined, "PATH added when missing")
 
+  // Once <data>/node/global/bin exists, it precedes all node-v* bins and stays behind system PATH,
+  // even when node-v* was already present on PATH.
+  let global_bin = data + "/node/global/bin"
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+  let bins_with_global = own_node_bins_in(data, "linux", "x64")
+  debug_assert(bins_with_global.length() == 3 && bins_with_global[0] == global_bin && bins_with_global[1] == new_bin && bins_with_global[2] == old_bin, "global_bin precedes node-v* bins")
+  let want_with_global = sys_bin + ":" + global_bin + ":" + new_bin + ":" + old_bin
+  debug_assert(path_with_own_nodes_for(sys_bin, data, "linux", "x64") == want_with_global, "fresh PATH puts global_bin ahead of node-v*")
+  debug_assert(path_with_own_nodes_for(combined, data, "linux", "x64") == want_with_global, "existing PATH with node-v* inserts global_bin ahead of node-v*")
+  debug_assert(path_with_own_nodes_for(want_with_global, data, "linux", "x64") == want_with_global, "idempotent with global_bin")
+  apply_own_nodes_to_env(env1, sys_bin, data, "linux", "x64")
+  debug_assert(env1[1].1 == want_with_global, "apply_own_nodes_to_env inserts global_bin ahead of existing node-v*")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "own_node_path: resolve commands with Windows suffixes and POSIX execute permissions" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-path-" + station_sys::random_hex(8).unwrap_or("test")
+  let bin = root + "/tool bin/"
+  debug_assert(station_sys::mkdir_p(bin), "make bin")
+  let path = root + ";\"" + bin + "\""
+  for suffix in [".cmd", ".exe"] {
+    let file = bin + "tool" + suffix
+    debug_assert(station_sys::write_file_atomic(file, "test".to_bytes()), "create command")
+    debug_assert(resolve_program_on_path_for_os(path, "tool", "win32") == Some(file), "resolve " + suffix)
+  }
+  if station_sys::os_name() != "win32" {
+    let file = bin + "tool"
+    debug_assert(station_sys::write_file_atomic(file, "test".to_bytes(), mode=420), "create non-executable")
+    debug_assert(resolve_program_on_path_for_os(root + ":" + bin, "tool", "linux").is_none(), "skip non-executable")
+    debug_assert(station_sys::chmod(file, 493), "make executable")
+    debug_assert(resolve_program_on_path_for_os(root + ":" + bin, "tool", "linux") == Some(file), "POSIX lookup")
+  }
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }

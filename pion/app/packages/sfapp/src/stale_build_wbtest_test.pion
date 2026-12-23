@@ -89,9 +89,9 @@ test "stale build prompt on iOS (no update source) opens TestFlight via itms-bet
 }
 
 ///|
-/// The App Store's build (MBUI_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
+/// The App Store's build (STILLFAIL_STORE=appstore, apple_engine.m) with the same over-7-day prefs: no prompt, no TestFlight.
 test "stale build prompt on iOS from the App Store: none shown, TestFlight never opened" {
-  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("MBUI_STORE", "appstore")], before=fn(_) {
+  let t = wide_tester([], mode="home-stale-build", w=390.0, h=844.0, platform=1, env=[("STILLFAIL_STORE", "appstore")], before=fn(_) {
     sfbase::set_update_source(Option::None)
     sfbase::update_version.v = 0
   })
@@ -149,13 +149,13 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
     (390.0, 844.0, 2, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/android"),
     (1280.0, 800.0, 0, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/mac"),
     (1280.0, 800.0, 3, "home-monoid-hint-stable", [], "下载 monoid", "https://app.monoid.build/releases/latest/win"),
-    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
+    (1280.0, 800.0, 3, "home-monoid-hint-stable", [("STILLFAIL_UPDATE_FEED", "win-arm64")], "下载 monoid", "https://app.monoid.build/releases/latest/win-arm64"),
     (1280.0, 800.0, 4, "home-monoid-hint-stable", [], "打开 app.monoid.build", "https://app.monoid.build"),
     (390.0, 844.0, 1, "home-monoid-hint-stable", [], "前往 monoid.build", "https://monoid.build/"),
     (390.0, 844.0, 2, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/android-beta"),
     (1280.0, 800.0, 0, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/mac-beta"),
     (1280.0, 800.0, 3, "home-monoid-hint", [], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-beta"),
-    (1280.0, 800.0, 3, "home-monoid-hint", [("MBUI_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
+    (1280.0, 800.0, 3, "home-monoid-hint", [("STILLFAIL_UPDATE_FEED", "win-arm64")], "下载 monoid.zone", "https://app.monoid.build/releases/latest/win-arm64-beta"),
     (1280.0, 800.0, 4, "home-monoid-hint", [], "打开 app.monoid.zone", "https://app.monoid.zone"),
     (390.0, 844.0, 1, "home-monoid-hint", [], "前往 monoid.zone", "https://monoid.zone/"),
   ] {
@@ -173,7 +173,7 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
     let t = wide_tester([], mode=mode, w=w, h=h, platform=platform, env=env)
     t.run_for(ui::move_most_ms)
     if !(t.query(.Button, label="迁移至 monoid") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:162: " + at) }
-    if !(t.find("密钥与授权已在 monoid，在新客户端用当前设备批准一次即可。点击查看指引。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:163: " + at) }
+    if !(t.find("密钥与授权都在 Station 上；请先在 monoid 逐个确认所有工作区可用，再停用或卸载旧客户端。点击查看指引。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:163: " + at) }
     if !(t.query(.Button, label="暂不提示") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:164: " + at) }
     let faults = added(t.audit())
     if !(faults.is_empty()) { panic("assertion failed at stale_build_wbtest.mbt:166: " + at + ": " + faults.join(" | ")) }
@@ -183,7 +183,7 @@ test "monoid migration hint card appears on Small and Large with zero new audit 
     t.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("assertion failed at stale_build_wbtest.mbt:171: " + at) }
     if !(t.find("无需迁移数据") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:172: " + at) }
-    if !(t.find("批准一次即完成") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:173: " + at) }
+    if !(t.find("逐个确认全部工作区") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:173: " + at) }
     if !(t.find("不要混用两个客户端") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:174: " + at) }
     if !(t.query(.Button, label=action_label) is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:175: " + at) }
     t.click(.Button, label=action_label)
@@ -216,7 +216,7 @@ test "monoid mixed-brand hint card dismisses for good on still.fail and is suppr
     let t = wide_tester(calls, mode="home-monoid-mixed", w=w, h=h, platform=platform)
     t.run_for(ui::move_most_ms)
     if !(t.query(.Button, label="请勿混用两个客户端") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:204: " + at) }
-    if !(t.find("检测到你已有 monoid 设备，混用 still.fail 与 monoid 会导致审批发错应用。确认正常后请停用 still.fail。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:205: " + at) }
+    if !(t.find("检测到你已有 monoid 设备，混用 still.fail 与 monoid 会导致审批发错应用。确认所有工作区在 monoid 均正常后，再停用或卸载 still.fail。") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:205: " + at) }
     if !(t.query(.Button, label="暂不提示") is Some(_)) { panic("assertion failed at stale_build_wbtest.mbt:206: " + at + ": mixed hint is dismissible") }
     let faults = added(t.audit())
     if !(faults.is_empty()) { panic("assertion failed at stale_build_wbtest.mbt:208: " + at + ": " + faults.join(" | ")) }
@@ -235,7 +235,7 @@ test "monoid mixed-brand hint card dismisses for good on still.fail and is suppr
     if !(kept.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("mixed hint stays gone by prefs: " + at) }
 
     // Never shown on monoid builds
-    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("MBUI_PRODUCT", "monoid")])
+    let on_monoid = wide_tester([], mode="home-monoid-mixed", w=w, h=h, platform=platform, env=[("STILLFAIL_PRODUCT", "monoid")])
     on_monoid.run_for(ui::move_most_ms)
     if !(on_monoid.query(.Button, label="请勿混用两个客户端") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:213: " + at + ": suppressed on monoid") }
     if !(on_monoid.query(.Button, label="迁移至 monoid") is Option::None) { panic("assertion failed at stale_build_wbtest.mbt:214: " + at + ": suppressed on monoid") }

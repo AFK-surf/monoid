@@ -564,7 +564,7 @@ fn Remoting::resolve_peer_route(
   }
 }
 
-// Streams an open `ReadOnlyFile` to `peer` via `PlaneInbox::ask_file_to` (0 full-file copy on the sessions actor).
+// Streams an open `ReadOnlyFile` to `peer` via `PlaneInbox::try_ask_file_to` (0 full-file copy on the sessions actor).
 fn Remoting::ask_file(
   self : Remoting,
   ws : Option[String],
@@ -586,7 +586,7 @@ fn Remoting::ask_file(
       _ => done(r.result)
     }
   })
-  let _ = plane.ask_file_to(ws, peer, request, file, self.reply_to(token), allow_rig=true, keep_on_no_bytes=keep_on_no_bytes)
+  let _ = plane.try_ask_file_to(ws, peer, request, file, self.reply_to(token), allow_rig=true, keep_on_no_bytes=keep_on_no_bytes)
 }
 
 // Local/sandbox upload: ONE `bulk_queue` slot owns the entire lifecycle from off-actor `WaitPool` copy

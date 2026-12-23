@@ -1,7 +1,8 @@
 // still.fail's desktop app's (Electron's) data directory taken whole by the Pion core, macOS alone: a userData made as
 // that app and its TypeScript core leave it (`sealed/` with the lock's signing seed and the vault's box key sealed by
-// Electron's safeStorage, `core/accounts`, `core/databases/account-<sub>.db` made by `client/core-ts`'s own
-// `schema.ts` `migrate` with a draft, a workspace's pref and the account's documents in it), opened by the native
+// Electron's safeStorage, `core/accounts`, `core/databases/account-<sub>.db` made as `client/core-ts`'s own
+// `schema.ts` `migrate` makes it (`fixtures/ts-core-made.json` `migrated`) with a draft, a workspace's pref and the account's
+// documents in it), opened by the native
 // `core_runtime` (`packages/core_runtime/native/core_runtime_electron_e2e.m`: `core_secure_apple.m` as an app links it,
 // the Keychain in memory, the Safe Storage password given) on the real Rust shell:
 //   1. `core_secure_apple.m` opens `sealed/lock-signer` (`user: false`) as the core reads this device's keys at start
@@ -27,8 +28,8 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { tsMade } from "./ts-core-made.mjs";
 
-import { migrate } from "../../../client/core-ts/src/db/schema.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
@@ -85,6 +86,8 @@ function rowsOf(file, skip = []) {
 }
 
 function findShellLib() {
+  const override = process.env.STILLFAIL_SHELL_LIB;
+  if (override) return { lib: path.resolve(override), extra: [] };
   const kind = "shell-apple";
   const target = `darwin-${process.arch === "arm64" ? "arm64" : "x64"}`;
   const dir = execFileSync(process.execPath, ["scripts/native.ts", "path", kind, target], { cwd: repoRoot, encoding: "utf8" }).trim();
@@ -101,8 +104,8 @@ before(() => {
   buildDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-electron-e2e-"));
   const { lib: shellLib, extra } = findShellLib();
   const staticLib = path.join(buildDir, "libpion_core_runtime.a");
-  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime"], { cwd: repoRoot, stdio: "pipe" });
-  const inc = [`-I${path.join(repoRoot, "client/hermes-host")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
+  execFileSync(pioncBin, ["build", "--no-main", "--emit-staticlib", staticLib, "pion/client-core/packages/core_runtime_direct"], { cwd: repoRoot, stdio: "pipe" });
+  const inc = [`-I${path.join(repoRoot, "pion/client-core/packages/core_abi/native")}`, `-I${path.join(repoRoot, "pion/app/native")}`];
   const cc = (src, out, flags = []) => execFileSync("cc", ["-O1", "-Wall", "-Wextra", "-Werror", ...flags, ...inc, "-c", path.join(repoRoot, src), "-o", out], { cwd: repoRoot, stdio: "pipe" });
   const objs = [
     ["pion/base/packages/shell/native/shell_pion.c", []],
@@ -118,7 +121,7 @@ before(() => {
   driverBin = path.join(buildDir, "core_runtime_electron_e2e");
   execFileSync(
     "cc",
-    [...objs, staticLib, ...rt, shellLib, ...extra, "-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-lpthread", "-lm", "-o", driverBin],
+    [...objs, staticLib, ...rt, shellLib, ...extra, "-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-liconv", "-lresolv", "-lpthread", "-lm", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note", "-o", driverBin],
     { cwd: repoRoot, stdio: "pipe" },
   );
 });
@@ -244,7 +247,7 @@ test("electron data directory: sealed keys opened and kept, the TypeScript core'
     );
     const dbFile = path.join(dataDir, "databases", `${dbName(SUB)}.db`);
     const ts = nodeSql(dbFile);
-    migrate(ts);
+    tsMade(ts, "migrated");
     ts.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", [`${WS}/st1`, "s-1", JSON.stringify({ text: "written by the desktop app" })]);
     ts.run("INSERT INTO workspace_pref (workspace, key, json) VALUES (?, ?, ?)", [WS, "place:st1/7", JSON.stringify({ at: 3 })]);
     ts.run("INSERT INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)", ["login_sessions", JSON.stringify({ sessions: [] }), 1]);

@@ -55,39 +55,79 @@ fn vm_put_vault(w : VmWorld, id : String, shared : Bool) -> Unit {
   let _ = vm_ok(w.db.run("INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES(?,?,0,?)", [text(VM_WS), text(id), text(body)]), "vault")
 }
 
+struct VmWorldTplSlot {
+  mut tpl : Option[sql_db::BackupTemplate]
+}
+
+let VM_WORLD_TPL : Mutex[VmWorldTplSlot] = Mutex::new(VmWorldTplSlot::{ tpl: None })
+
+fn vm_world_template() -> sql_db::BackupTemplate {
+  let cached = VM_WORLD_TPL.with_lock(fn(slot : VmWorldTplSlot) -> Option[sql_db::BackupTemplate] { slot.tpl })
+  match cached {
+    Some(t) => return t
+    None => ()
+  }
+  let tpl = vm_ok(sql_db::Db::create(":memory:"), "create vm template")
+  vm_ok(
+    tpl.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER, came_from TEXT, began_on TEXT)")?
+      t.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")?
+      t.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")?
+      t.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)")?
+      t.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)")?
+      t.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, state TEXT, PRIMARY KEY (child_station, child))")?
+      t.exec("CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station)")?
+      t.exec("CREATE TABLE moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID")?
+      station_store::install_agent_writers(t)?
+      ensure_vault_use_index_schema(t)?
+      Ok(())
+    }),
+    "vm template ddl",
+  )
+  match station_vault::VaultStore::new(tpl) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
+  vm_ok(
+    tpl.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = t.run("INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES(?,?,0,?)", [text(VM_WS), text(VM_VAULT), text("{\"epoch\":0,\"owner\":\"alice\",\"members\":[\"alice\",\"bob\"]}")])?
+      let _ = t.run("INSERT OR REPLACE INTO vaults(ws,id,seq,body) VALUES(?,?,0,?)", [text(VM_WS), text(VM_SHARED), text("{\"epoch\":0,\"owner\":\"alice\",\"members\":[\"alice\",\"bob\"],\"scope\":\"workspace\"}")])?
+      let _ = t.run("INSERT OR REPLACE INTO vault_items(ws,vault,id,version,body) VALUES(?,?,?,0,?)", [text(VM_WS), text(VM_VAULT), text(VM_ITEM), text("{\"epoch\":0,\"listing\":" + vm_listing("GitHub", true) + "}")])?
+      let _ = t.run("INSERT OR REPLACE INTO vault_items(ws,vault,id,version,body) VALUES(?,?,?,0,?)", [text(VM_WS), text(VM_SHARED), text(VM_SHARED_ITEM), text("{\"epoch\":0,\"listing\":" + vm_listing("Team GitHub", true) + "}")])?
+      Ok(())
+    }),
+    "vm template seed",
+  )
+  let bt = match tpl.into_backup_template() {
+    Some(s) => s
+    None => panic("vm into_backup_template failed")
+  }
+  VM_WORLD_TPL.with_lock(fn(slot : VmWorldTplSlot) -> sql_db::BackupTemplate {
+    match slot.tpl {
+      Some(existing) => existing
+      None => {
+        slot.tpl = Some(bt)
+        bt
+      }
+    }
+  })
+}
+
 fn vm_actor(path : String) -> (VaultActor, VaultDoor) {
   let opened : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(4)
   let reads = match opened { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), request_changes: Mutex::new(Map::new()), card_outbox_dirty: AtomicInt::new(0), handover: VaultHandover::new() }
   (actor, VaultDoor::{ actor: actor, data: "", stop: stop, station: "st1" })
 }
 
 fn vm_world(tag : String) -> VmWorld {
   let (dir, path) = p3_wal_dir(tag)
   let db = vm_ok(sql_db::Db::create(path), "create db")
+  vm_ok(db.backup_from_template(vm_world_template()), "backup vm template")
   vm_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")
-  vm_ok(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER, came_from TEXT, began_on TEXT)"), "sessions")
-  vm_ok(db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)"), "threads")
-  vm_ok(db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)"), "thread_sessions")
-  vm_ok(db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)"), "entries")
-  vm_ok(db.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)"), "letters")
-  vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, state TEXT, PRIMARY KEY (child_station, child))"), "opened_chats")
-  vm_ok(db.exec("CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station)"), "opened_chats_by_key")
-  vm_ok(db.exec("CREATE TABLE moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"), "moved_in_sessions")
-  vm_ok(station_store::install_agent_writers(db), "agent_writers")
-  vm_ok(ensure_vault_use_index_schema(db), "schema")
-  match station_vault::VaultStore::new(db) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
   let alice_seed = test_seed32(71)
   let bob_seed = test_seed32(72)
   let (lock_st, _, _) = cg_make_lock_two_members(VM_WS, VM_ALICE_DEV, alice_seed, VM_BOB_DEV, bob_seed)
   let (actor, door) = vm_actor(path)
-  let w = VmWorld::{ db, dir, path, lock_st, alice_seed, bob_seed, actor, door, now: VM_T0, threads: 0 }
-  vm_put_vault(w, VM_VAULT, false)
-  vm_put_vault(w, VM_SHARED, true)
-  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", true)
-  vm_put_item(w, VM_SHARED, VM_SHARED_ITEM, "Team GitHub", true)
-  w
+  VmWorld::{ db, dir, path, lock_st, alice_seed, bob_seed, actor, door, now: VM_T0, threads: 0 }
 }
 
 fn vm_close(w : VmWorld) -> Unit {
@@ -99,12 +139,18 @@ fn vm_close(w : VmWorld) -> Unit {
 fn vm_open(w : VmWorld, session : String, starter : String, people : Array[String]) -> Unit {
   w.threads = w.threads + 1
   let t = base_codec::json_int(w.threads)
-  let _ = vm_ok(w.db.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES(?,?,?,?,NULL)", [text(session), text(VM_WS), text(session + "-tok"), text(starter)]), "session")
-  let _ = vm_ok(w.db.run("INSERT INTO threads(id,surface) VALUES(?,'chat')", [t]), "thread")
-  let _ = vm_ok(w.db.run("INSERT INTO thread_sessions(thread,session) VALUES(?,?)", [t, text(session)]), "thread_sessions")
-  for i in 0..<people.length() {
-    let _ = vm_ok(w.db.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(?,?,'message','person',?,?)", [t, base_codec::json_int(i + 1), text(people[i]), base_codec::json_int(i + 1)]), "entry")
-  }
+  vm_ok(
+    w.db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = tx.run("INSERT INTO sessions(key,ws,token,created_by,archived_at) VALUES(?,?,?,?,NULL)", [text(session), text(VM_WS), text(session + "-tok"), text(starter)])?
+      let _ = tx.run("INSERT INTO threads(id,surface) VALUES(?,'chat')", [t])?
+      let _ = tx.run("INSERT INTO thread_sessions(thread,session) VALUES(?,?)", [t, text(session)])?
+      for i in 0..<people.length() {
+        let _ = tx.run("INSERT INTO entries(thread,n,kind,author_kind,author,at) VALUES(?,?,'message','person',?,?)", [t, base_codec::json_int(i + 1), text(people[i]), base_codec::json_int(i + 1)])?
+      }
+      Ok(())
+    }),
+    "vm_open",
+  )
 }
 
 // Chat `child` opened by session `parent` (of station `station`, "" this one: chat_create, a led chat).
@@ -181,9 +227,9 @@ fn vm_approved(w : VmWorld, session : String = "s1", timeout : String = "idle", 
 }
 
 fn vm_lease(w : VmWorld, id : String) -> Option[(Lease, Int64)] {
-  let entries = w.actor.held.lock()
-  let out = match entries.get(held_key(VM_WS, id)) { Some(Granted(l, until, _)) => Some((l, until)); _ => None }
-  w.actor.held.unlock()
+  let out = w.actor.held.with_lock(fn(entries) {
+    match entries.get(held_key(VM_WS, id)) { Some(Granted(l, until, _)) => Some((l, until)); _ => None }
+  })
   out
 }
 
@@ -372,13 +418,13 @@ fn vm_archive(w : VmWorld, session : String) -> Unit {
 
 // How many shared grants the station keeps.
 fn vm_pooled(w : VmWorld) -> Int {
-  let _ = w.actor.held.lock()
-  let pool = w.actor.handover.pool.lock()
-  let mut n = 0
-  for _ in pool.keys() { n = n + 1 }
-  w.actor.handover.pool.unlock()
-  w.actor.held.unlock()
-  n
+  w.actor.held.with_lock(fn(_) {
+    w.actor.handover.pool.with_lock(fn(pool) {
+      let mut n = 0
+      for _ in pool.keys() { n = n + 1 }
+      n
+    })
+  })
 }
 
 test "parity(vault-mine): the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them" {
@@ -393,8 +439,8 @@ test "parity(vault-mine): the station keeps its shared grant when the chats that
   vm_archive(w, "s2")
   // Unarchived: nothing of its own comes back.
   let _ = vm_ok(w.db.run("UPDATE sessions SET archived_at=NULL WHERE key IN ('s1','s2')", []), "unarchive")
-  debug_assert(vm_lease(w, source) is None && vm_claim_refused(w, "s1", source, "no such grant"), "s1's own stays gone")
-  debug_assert(vm_lease(w, second.request) is None && vm_claim_refused(w, "s2", second.request, "no such grant"), "s2's own stays gone")
+  debug_assert(vm_lease(w, source) is None && vm_claim_refused(w, "s1", source, "ended with its chat"), "s1's own stays gone")
+  debug_assert(vm_lease(w, second.request) is None && vm_claim_refused(w, "s2", second.request, "ended with its chat"), "s2's own stays gone")
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
   let third = vm_asked(w, "s3", "GitHub")
   debug_assert(third.reused == source, "still from the station's shared grant: " + third.reply)
@@ -656,8 +702,7 @@ test "parity(vault-mine): a handover carries a reused grant as it carries every 
     Ok(g) => debug_assert(g.secret == VM_TOKEN, "carried with its value")
     Err(e) => panic(grant_error(e))
   }
-  let carried_lease = next.held.lock().get(held_key(VM_WS, second))
-  next.held.unlock()
+  let carried_lease = next.held.with_lock(fn(entries) { entries.get(held_key(VM_WS, second)) })
   debug_assert(match carried_lease { Some(Granted(l, _, _)) => l.mine && l.reused == source && l.idle_sec == 3600L; _ => false }, "carried as one reused, for all the owner's chats")
   // And is a source there too.
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
@@ -813,13 +858,16 @@ test "parity(vault-mine): the agents' writers of an older store, copied in steps
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, author_kind TEXT, author TEXT, PRIMARY KEY (thread, n))"), "letters")
   let _ = vm_ok(db.run("INSERT INTO thread_sessions VALUES (1, 's')", []), "joined")
   // 300 messages of two other agents and the chat's own, 70 letters: more than a step of each.
-  for i in 0..<300 {
-    let who = if i % 3 == 0 { "z9" } else if i % 3 == 1 { "a1" } else { "s" }
-    let _ = vm_ok(db.run("INSERT INTO entries VALUES (1, ?1, 'message', 'agent', ?2, 0)", [base_codec::json_int(i), text(who)]), "said")
-  }
-  for i in 0..<70 {
-    let _ = vm_ok(db.run("INSERT INTO letters VALUES (1, ?1, 'agent', 'm5')", [base_codec::json_int(i)]), "letter")
-  }
+  vm_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<300 {
+      let who = if i % 3 == 0 { "z9" } else if i % 3 == 1 { "a1" } else { "s" }
+      let _ = t.run("INSERT INTO entries VALUES (1, ?1, 'message', 'agent', ?2, 0)", [base_codec::json_int(i), text(who)])?
+    }
+    for i in 0..<70 {
+      let _ = t.run("INSERT INTO letters VALUES (1, ?1, 'agent', 'm5')", [base_codec::json_int(i)])?
+    }
+    Ok(())
+  }), "seed old messages and letters")
   vm_ok(station_store::install_agent_writers(db), "install")
   debug_assert(!station_store::agent_writers_ready(db) && station_store::agent_writers_of(db, "s", 9) is None, "not before it is copied")
   let mut steps = 0

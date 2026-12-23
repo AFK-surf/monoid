@@ -3,8 +3,8 @@
 import type { Answer, Asked } from "./previewBridge.ts";
 
 type Entry = Answer & { stored: number; lifetime: number; validate: boolean };
-const MAX_BODY = 4 * 1024 * 1024;
-const MAX_TOTAL = 32 * 1024 * 1024;
+const MAX_BODY = 16 * 1024 * 1024;
+const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_ENTRIES = 256;
 const directives = (value: string | null) => (value ?? "").toLowerCase().split(",").map((v) => v.trim());
 const has = (parts: string[], name: string) => parts.some((p) => p === name || p.startsWith(name + "="));

@@ -1,0 +1,62 @@
+// The accounts' list and place shown on one page (`profiles`, `profilesOverview`) on real SQLite (`sqlite_shell`): the
+// stations' parts read once for both (`profile_rows_cached` taking the other list's where it stands as its own would),
+// in either order and after a station is written, each saying byte for byte what it says made alone.
+
+import "effect"
+import "sqlite_shell"
+
+fn pop_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("profiles parts shared: " + what)
+  }
+}
+
+test "a page showing profiles and profilesOverview reads the stations' parts once" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 12, 2)
+  for i in 1..<11 {
+    ppc_keep(core, i, 2)
+  }
+  ppc_forget(core)
+  let parts_reads = fn(from : Int) -> Int {
+    let mut c = 0
+    for k in from..<s.ran.length() {
+      if s.ran[k].contains("CASE WHEN r.meta IS NULL THEN (SELECT profiled FROM station_part_profiles") { c += 1 }
+    }
+    c
+  }
+  // (as the page asks them: the list first; its rows kept as the first read writes them)
+  let _ = ppc_value(core, ppc_topic("profiles"))
+  core.profiles_overview.clear()
+  core.clear_profile_rows_memos()
+  let from = s.ran.length()
+  let listed = ppc_value(core, ppc_topic("profiles"))
+  let shown = ppc_value(core, ppc_topic("profilesOverview"))
+  pop_must(core.profile_rows_memo.get(OPS_WS).is_some(), "the list made of the stations' parts")
+  pop_must(parts_reads(from) == 1, "the stations' parts read " + parts_reads(from).to_string() + " times")
+  // (as a core that made the overview alone says, byte for byte)
+  core.profiles_overview.clear()
+  core.clear_profile_rows_memos()
+  let alone = ppc_value(core, ppc_topic("profilesOverview"))
+  pop_must(alone == shown, "the overview made of the list's parts differs:\n" + shown + "\n" + alone)
+  pop_must(ppc_value(core, ppc_topic("profiles")) == listed, "the list made of the overview's parts differs")
+  // (the other way: the overview first, the list of its parts)
+  core.profiles_overview.clear()
+  core.clear_profile_rows_memos()
+  let from2 = s.ran.length()
+  let _ = ppc_value(core, ppc_topic("profilesOverview"))
+  let _ = ppc_value(core, ppc_topic("profiles"))
+  pop_must(parts_reads(from2) <= 1, "overview first: the stations' parts read " + parts_reads(from2).to_string() + " times")
+  // (a station written: read again, once for both)
+  pow_write(core, 3, pow_overview(3, 2, 0, k=1, used=77))
+  let from3 = s.ran.length()
+  let listed3 = ppc_value(core, ppc_topic("profiles"))
+  let shown3 = ppc_value(core, ppc_topic("profilesOverview"))
+  pop_must(parts_reads(from3) <= 1, "written: the stations' parts read " + parts_reads(from3).to_string() + " times")
+  core.profiles_overview.clear()
+  core.clear_profile_rows_memos()
+  pop_must(ppc_value(core, ppc_topic("profilesOverview")) == shown3, "written: the overview as made alone")
+  pop_must(ppc_value(core, ppc_topic("profiles")) == listed3, "written: the list as made alone")
+  core.stop()
+}

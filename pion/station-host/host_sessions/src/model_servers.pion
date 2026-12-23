@@ -113,8 +113,8 @@ fn program_in_dirs(name : String, dirs : Array[String], exists : (String) -> Boo
 }
 
 fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> ModelServerProbe {
-  let path_env = env_get(w, "PATH").unwrap_or("")
-  let home = env_get(w, "HOME").unwrap_or(env_get(w, "USERPROFILE").unwrap_or(""))
+  let path_env = session_env_get(w, "PATH").unwrap_or("")
+  let home = station_sys::env_homedir()
   ModelServerProbe::{
     probe: fn(url : String, timeout_ms : Int) -> Option[(Int, String)] {
       match host_connects::http_request_cancel(w, stop, "GET", url, [], "", timeout_ms) {
@@ -137,7 +137,7 @@ fn default_model_server_probe(w : World, stop : host_runtime::CancelToken) -> Mo
     arch: station_sys::arch_name(),
     ollama_base: "http://127.0.0.1:11434",
     lmstudio_host: "http://127.0.0.1",
-    splash_data_dir: env_get(w, "SPLASH_DATA_DIR"),
+    splash_data_dir: session_env_get(w, "SPLASH_DATA_DIR"),
   }
 }
 
@@ -293,33 +293,35 @@ fn discover_local_model_servers(p : ModelServerProbe) -> Array[ModelServerStatus
 
 fn refresh_model_servers_cache_with(p : ModelServerProbe, now_ms : Int64) -> (Array[ModelServerStatus], Bool) {
   let results = discover_local_model_servers(p)
-  let c = MODEL_SERVERS_CACHE.lock()
-  let mut changed = false
-  for r in results {
-    if c.offered.get(r.id).unwrap_or(false) != r.offered {
-      changed = true
+  let changed = MODEL_SERVERS_CACHE.with_lock(fn(c) {
+    let mut changed = false
+    for r in results {
+      if c.offered.get(r.id).unwrap_or(false) != r.offered {
+        changed = true
+      }
     }
-  }
-  c.offered.clear()
-  c.external_ports.clear()
-  for r in results {
-    c.offered.set(r.id, r.offered)
-    match r.external_port {
-      Some(port) => c.external_ports.set(r.id, port)
-      None => ()
+    c.offered.clear()
+    c.external_ports.clear()
+    for r in results {
+      c.offered.set(r.id, r.offered)
+      match r.external_port {
+        Some(port) => c.external_ports.set(r.id, port)
+        None => ()
+      }
     }
-  }
-  c.checked_at_ms = now_ms
-  MODEL_SERVERS_CACHE.unlock()
+    c.checked_at_ms = now_ms
+    changed
+  })
   (results, changed)
 }
 
 fn maybe_refresh_model_servers_bg(w : World, stop : host_runtime::CancelToken, now_ms : Int64) -> Bool {
   if host_runtime::cancelled(stop) { return false }
   let stale = {
-    let c = MODEL_SERVERS_CACHE.lock()
-    let s = c.checked_at_ms == 0L || now_ms - c.checked_at_ms >= MODEL_SERVER_OFFERED_MS
-    MODEL_SERVERS_CACHE.unlock()
+    let s = MODEL_SERVERS_CACHE.with_lock(fn(c) {
+      let s = c.checked_at_ms == 0L || now_ms - c.checked_at_ms >= MODEL_SERVER_OFFERED_MS
+      s
+    })
     s
   }
   if !stale { return false }
@@ -328,9 +330,10 @@ fn maybe_refresh_model_servers_bg(w : World, stop : host_runtime::CancelToken, n
 }
 
 fn model_server_offered(id : String) -> Bool {
-  let c = MODEL_SERVERS_CACHE.lock()
-  let res = c.offered.get(id).unwrap_or(false)
-  MODEL_SERVERS_CACHE.unlock()
+  let res = MODEL_SERVERS_CACHE.with_lock(fn(c) {
+    let res = c.offered.get(id).unwrap_or(false)
+    res
+  })
   res
 }
 
@@ -359,15 +362,15 @@ fn is_legacy_provider_id(id : String) -> Bool {
 fn api_providers_overview_json() -> Array[base_codec::Json] {
   let offered : Map[String, Bool] = Map::new()
   {
-    let c = MODEL_SERVERS_CACHE.lock()
-    for k in c.offered.keys() { offered.set(k, c.offered[k]) }
-    MODEL_SERVERS_CACHE.unlock()
+    MODEL_SERVERS_CACHE.with_lock(fn(c) {
+      for k in c.offered.keys() { offered.set(k, c.offered[k]) }
+    })
   }
   match active_model_servers() {
     Some(ms) => {
-      let b = ms.snap.lock()
-      for k in b.by_id.keys() { offered.set(k, b.by_id[k].offered) }
-      ms.snap.unlock()
+      ms.snap.with_lock(fn(b) {
+        for k in b.by_id.keys() { offered.set(k, b.by_id[k].offered) }
+      })
     }
     None => ()
   }
@@ -598,7 +601,7 @@ fn splash_recipe(p : ModelServerProbe, app : String) -> ModelServerRecipe {
     let splash_dir = match p.splash_data_dir {
       Some(raw) => {
         let trimmed = raw.trim()
-        if trimmed != "" && (trimmed.starts_with("/") || trimmed == "~" || trimmed.starts_with("~/")) {
+        if trimmed != "" && (station_sys::is_abs_path(trimmed) || trimmed == "~" || trimmed.starts_with("~/")) {
           expand_home_path(trimmed, p.home)
         } else {
           support

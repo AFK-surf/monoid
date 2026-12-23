@@ -77,18 +77,117 @@ int64_t tui_oauth_timeout_ms(void) {
     return left > 0 ? left : 0;
 }
 
-static void respond(const char *status, const char *words) {
-    if (peer < 0) return;
-    char body[512];
+// The page's words come from the host (tui_oauth_set_words), copied here, said in the TUI's language. Until it
+// says, and for any it cannot fit, these English ones: this file holds no other words.
+#define WORDS_MAX 384
+#define ESCAPED_MAX (WORDS_MAX * 6)
+#define BODY_MAX (ESCAPED_MAX + 256)
+#define RESPONSE_MAX (BODY_MAX + 512)
+
+enum { DONE, FAILED, INVALID, KINDS };
+
+static const char *const fallback[KINDS] = {
+    "Sign-in complete. Return to the terminal.",
+    "Sign-in did not finish. Return to the terminal to retry.",
+    "Invalid sign-in callback. Return to the terminal.",
+};
+static char said[KINDS][WORDS_MAX] = {
+    "Sign-in complete. Return to the terminal.",
+    "Sign-in did not finish. Return to the terminal to retry.",
+    "Invalid sign-in callback. Return to the terminal.",
+};
+static char page_lang[8] = "en";
+
+static const char *const languages[] = {"zh", "zh-TW", "en", "ja", "ko"};
+
+static void copy_words(char *dst, const char *src, int64_t len, const char *otherwise) {
+    size_t n = 0;
+    if (src && len > 0) {
+        const void *nul = memchr(src, 0, len < WORDS_MAX ? (size_t)len : WORDS_MAX);
+        n = nul ? (size_t)((const char *)nul - src) : (len < WORDS_MAX ? (size_t)len : WORDS_MAX);
+    }
+    if (n >= WORDS_MAX) {
+        n = WORDS_MAX - 1;
+        // cut before a UTF-8 character, not through one
+        while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
+    }
+    if (n == 0) {
+        snprintf(dst, WORDS_MAX, "%s", otherwise);
+        return;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void tui_oauth_set_words(const char *lang, int64_t lang_len,
+                         const char *done, int64_t done_len,
+                         const char *failed, int64_t failed_len,
+                         const char *invalid, int64_t invalid_len) {
+    snprintf(page_lang, sizeof(page_lang), "en");
+    if (lang && lang_len > 0 && lang_len < (int64_t)sizeof(page_lang)) {
+        for (size_t i = 0; i < sizeof(languages) / sizeof(languages[0]); i++) {
+            if (strlen(languages[i]) == (size_t)lang_len && memcmp(languages[i], lang, (size_t)lang_len) == 0) {
+                snprintf(page_lang, sizeof(page_lang), "%s", languages[i]);
+            }
+        }
+    }
+    copy_words(said[DONE], done, done_len, fallback[DONE]);
+    copy_words(said[FAILED], failed, failed_len, fallback[FAILED]);
+    copy_words(said[INVALID], invalid, invalid_len, fallback[INVALID]);
+}
+
+// Text for an HTML element's content: false when it does not fit.
+static bool escape_html(char *out, size_t cap, const char *text) {
+    size_t used = 0;
+    for (; *text; text++) {
+        const char *piece;
+        char one[2] = {*text, '\0'};
+        switch (*text) {
+        case '&': piece = "&amp;"; break;
+        case '<': piece = "&lt;"; break;
+        case '>': piece = "&gt;"; break;
+        case '"': piece = "&quot;"; break;
+        case '\'': piece = "&#39;"; break;
+        default: piece = one;
+        }
+        size_t n = strlen(piece);
+        if (used + n >= cap) return false;
+        memcpy(out + used, piece, n);
+        used += n;
+    }
+    out[used] = '\0';
+    return true;
+}
+
+// The whole response, its length in bytes (snprintf says what it would write, which is no length until it is
+// checked against the buffer), or -1 when it does not fit.
+static int build_response(char *response, size_t cap, const char *status, const char *lang, const char *words) {
+    char escaped[ESCAPED_MAX + 1];
+    if (!escape_html(escaped, sizeof(escaped), words)) return -1;
+    char body[BODY_MAX];
     int size = snprintf(body, sizeof(body),
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
-        "<title>Monoid</title><p>%s</p></html>", words);
-    char response[1024];
-    int n = snprintf(response, sizeof(response),
+        "<!doctype html><html lang=\"%s\"><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width\">"
+        "<title>Monoid</title><p>%s</p></html>", lang, escaped);
+    if (size < 0 || (size_t)size >= sizeof(body)) return -1;
+    int n = snprintf(response, cap,
         "HTTP/1.1 %s\r\nContent-Type: text/html; charset=utf-8\r\n"
         "Content-Length: %d\r\nCache-Control: no-store\r\n"
         "Referrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'\r\n"
         "Connection: close\r\n\r\n%s", status, size, body);
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return n;
+}
+
+static void respond(const char *status, int kind) {
+    if (peer < 0) return;
+    char response[RESPONSE_MAX];
+    int n = build_response(response, sizeof(response), status, page_lang, said[kind]);
+    if (n < 0) n = build_response(response, sizeof(response), status, "en", fallback[kind]);
+    if (n < 0) {
+        close_peer();
+        return;
+    }
 #ifdef MSG_NOSIGNAL
     const int flags = MSG_NOSIGNAL;
 #else
@@ -105,14 +204,14 @@ static void respond(const char *status, const char *words) {
 }
 
 void tui_oauth_reject(void) {
-    respond("400 Bad Request", "登录回调无效，请返回终端。 Invalid sign-in callback. Return to the terminal.");
+    respond("400 Bad Request", INVALID);
 }
 
 void tui_oauth_finish(int64_t ok) {
     if (ok) {
-        respond("200 OK", "登录完成，请返回终端。 Sign-in complete. Return to the terminal.");
+        respond("200 OK", DONE);
     } else {
-        respond("400 Bad Request", "登录未完成，请返回终端重试。 Return to the terminal to retry sign-in.");
+        respond("400 Bad Request", FAILED);
     }
     tui_oauth_close();
 }

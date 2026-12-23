@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { FeatureSpec } from "../../client/core-ts/src/features.ts";
+import { experimentalItemsOf, experimentalOf, featureEnabled, type FeatureSpec } from "../../shared/features.ts";
 import { GRADUATED_SAID, stationFeature, stationFeatures } from "../src/features.ts";
 
 const REGISTRY: Record<string, FeatureSpec> = {
@@ -42,11 +42,29 @@ test("the_overview_says_what_is_on_and_graduated_features_on_every_channel", () 
   const beta = app("beta");
   const stable = app("stable");
   const before = app(null);
-  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "stationMove"]);
-  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "stationMove"]);
+  assert.deepEqual(GRADUATED_SAID, ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({}, beta), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({}, stable), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({}, before), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({ updateChannel: "beta" }, stable), ["stationBackupSlowTiming", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({}, beta, REGISTRY), ["sampleBeta", "terminal", "projects", "folders", "stationMove", "memberMentions"]);
+  assert.deepEqual(stationFeatures({}, stable, REGISTRY), ["terminal", "projects", "folders", "stationMove", "memberMentions"]);
+});
+
+test("an_experimental_feature_on_by_default_is_on_until_the_device_turns_it_off", () => {
+  const registry: Record<string, FeatureSpec> = { board: { stage: "experimental" }, look: { stage: "experimental", defaultOn: true } };
+  const on = (prefs: unknown, id: string) => featureEnabled(id as never, prefs, false, registry);
+  // none said, or the default said: on; the device's false: off, kept as the one override
+  for (const prefs of [{}, { experimental: {} }, { experimental: { look: true } }, null]) assert.equal(on(prefs, "look"), true);
+  assert.equal(on({ experimental: { look: false } }, "look"), false);
+  assert.deepEqual(experimentalOf({ experimental: { look: true, board: false } }, registry), {});
+  assert.deepEqual(experimentalOf({ experimental: { look: false, board: true } }, registry), { look: false, board: true });
+  // one off by default as before: only true turns it on
+  assert.equal(on({ experimental: { board: false } }, "board"), false);
+  assert.equal(on({ experimental: { board: true } }, "board"), true);
+  assert.deepEqual(experimentalItemsOf({}, false, registry), [{ id: "board", enabled: false }, { id: "look", enabled: true }]);
+  assert.deepEqual(experimentalItemsOf({ experimental: { look: false } }, false, registry), [{ id: "board", enabled: false }, { id: "look", enabled: false }]);
+  // the registry's own: commaLook on by default
+  assert.equal(featureEnabled("commaLook", {}, false), true);
+  assert.equal(featureEnabled("commaLook", { experimental: { commaLook: false } }, true), false);
 });

@@ -7,7 +7,7 @@
 // and a selection's intent asked of a fake Claude Code run text-only, the title kept. Under scripts/native.ts run (mesh
 // runner), as member-reads.test.ts.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -122,6 +122,8 @@ async function start(s: ReturnType<typeof station>) {
   return { host, ep, conn, out };
 }
 
+// Each case owns its station, data, grant keys, fake bin directory and loopback ports.
+describe("member archive and inference", { concurrency: 2 }, () => {
 test("a chat archived and packed comes back whole as a member shows it again: its tree, what was written beside it, its worktree and transcripts", { skip, timeout: 90000 }, async () => {
   const s = station();
   const { host, ep, conn, out } = await start(s);
@@ -583,4 +585,5 @@ test("member GET /events pairs per-key from/last, honors last=0, ignores spare o
     await ep.close();
     await host.stop();
   }
+});
 });

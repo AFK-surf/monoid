@@ -68,9 +68,10 @@ fn ChromeHost::apply_user(self : ChromeHost, w : World, s : Scope, tab : UserBro
       }
     }
     if action == "close" || tab.popup {
-      let _ = self.users.tabs.lock().remove(tab.id)
-      self.users.tabs.unlock()
+      self.users.tabs.with_lock(fn(rows) { let _ = rows.remove(tab.id) })
     } else { self.users.put(UserBrowserTab::{ ..tab,target:"" }) }
+    let _ = self.views.change_view("browser:"+tab.id,"","end","")
+    if action == "close" || tab.popup { self.views.forget_screen("browser:"+tab.id) }
     return if tab.popup { Ok(()) } else { self.users.save(self.data) }
   }
   let (p,active) = self.wake_user(w,s,tab)?

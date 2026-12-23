@@ -59,9 +59,9 @@ pub fn try_now_db[T](
     Some(r) => row_i64(r, "timeout", 5000L).to_int()
     None => 5000
   }
-  db.exec("PRAGMA busy_timeout = 0")?
+  db.set_busy_timeout_ms(0)?
   let res = body()
-  let _ = db.exec("PRAGMA busy_timeout = " + prev.to_string())
+  let _ = db.set_busy_timeout_ms(if prev < 0 { 0 } else { prev })
   res
 }
 
@@ -115,15 +115,14 @@ pub fn save_card_outcome(
           )? {
             Some(r) => {
               let n_val = row_i64(r, "n", 0L)
-              let inserted = tx.run(
+              let inserted = tx.run_thread_entry(
                 "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
                 [
                   sql_db::int64_to_json(thread),
                   sql_db::int64_to_json(n_val),
                   base_codec::json_str(agent),
                   sql_db::int64_to_json(now_ms),
-                ],
-              )?
+                ], thread)?
               if inserted > 0 {
                 closed_n = Some(n_val)
               }
@@ -544,10 +543,9 @@ pub fn restate_queued_card(
         }
         let mut closed_n : Option[Int64] = None
         if item.close {
-          let changed = t.run(
+          let changed = t.run_thread_entry(
             "INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?3,?4)",
-            [tj, sql_db::int64_to_json(msg.n), base_codec::json_str(item.agent), sql_db::int64_to_json(now_ms)],
-          )?
+            [tj, sql_db::int64_to_json(msg.n), base_codec::json_str(item.agent), sql_db::int64_to_json(now_ms)], item.thread)?
           if changed > 0 {
             closed_n = Some(msg.n)
           }
@@ -557,7 +555,7 @@ pub fn restate_queued_card(
           None => 1L
         }
         let updated_card = base_codec::json_stringify(merge_outcome_into_card(msg.card, item.field, item.outcome_json))
-        let _ = t.run(
+        let _ = t.run_thread_entry(
           "INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,declared,client,card,at)" +
           " VALUES(?1,?2,'edit',?3,NULL,?4,?5,?6,?7,?8,NULL,NULL,?9,?10)",
           [
@@ -572,6 +570,7 @@ pub fn restate_queued_card(
             base_codec::json_str(updated_card),
             sql_db::int64_to_json(now_ms),
           ],
+          item.thread,
         )?
         Ok(("applied", Some(RestateApplied::{
           thread: item.thread,

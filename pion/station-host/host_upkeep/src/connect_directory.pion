@@ -18,6 +18,8 @@ pub let PAGE_SIZE : Int = 500
 
 let CLAIMS_MOST : Int = 1000
 
+pub let MAX_ALLOWLIST : Int = 512
+
 // The hash a claim is ordered by among those of one term: of what makes it the claim (never a time), a line each.
 pub fn claim_hash(ws : String, id : String, origin : String, holder : String, epoch : Int64, print : String, removed : Bool) -> String {
   let text = ["connect-claim/1",ws,id,origin,holder,epoch.to_string(),print,if removed { "1" } else { "0" }].join("\n")
@@ -32,7 +34,7 @@ fn text_or_null(s : String) -> base_codec::Json { if s == "" { base_codec::json_
 
 fn strs_of(j : base_codec::Json) -> Array[String] {
   let out : Array[String] = []
-  match j { Arr(xs) => { for x in xs { match x { Str(s) if s != "" && !out.contains(s) && out.length() < 64 => out.push(s); _ => () } } }; _ => () }
+  match j { Arr(xs) => { for x in xs { match x { Str(s) if s != "" && !out.contains(s) && out.length() < MAX_ALLOWLIST => out.push(s); _ => () } } }; _ => () }
   out
 }
 
@@ -91,6 +93,102 @@ fn claims_kept(data : String) -> Array[base_codec::Json] {
   out
 }
 
+fn claims_kept_strict(data : String) -> Result[Array[base_codec::Json],String] {
+  let path = data + "/" + DIRECTORY_FILE
+  match host_native::read_text_strict(path) {
+    Ok(None) => Ok([])
+    Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      Ok(j) => {
+        let out : Array[base_codec::Json] = []
+        match jget(j,"claims") {
+          Arr(xs) => { for x in xs { match claim_in(x) { Some(c) => out.push(c); None => () } } }
+          _ => ()
+        }
+        Ok(out)
+      }
+      Err(_) => Err("corrupt JSON in " + path)
+    }
+    Err(e) => Err("cannot read " + path + ": " + e)
+  }
+}
+
+// Merges a single claim under `upkeep_config_lock()`, distinguishing NotFound from read errors,
+// returning `(won, prev_claim)` so a caller can abort publish when `!won` and compare-and-restore on rollback.
+pub fn directory_merge_one_with_prev(data : String, claim : base_codec::Json) -> Result[(Bool,Option[base_codec::Json]),String] {
+  upkeep_config_lock()
+  let r = directory_merge_one_now(data,claim)
+  upkeep_config_unlock()
+  r
+}
+
+fn directory_merge_one_now(data : String, claim : base_codec::Json) -> Result[(Bool,Option[base_codec::Json]),String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(claim)
+  let mut idx = -1
+  for i in 0..<kept.length() { if claim_key(kept[i]) == k { idx = i; break } }
+  if idx < 0 {
+    kept.push(claim)
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,None))
+  }
+  let prev = kept[idx]
+  if compare_claims(claim,prev) > 0 {
+    kept[idx] = claim
+    write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(kept))])) + "\n")?
+    return Ok((true,Some(prev)))
+  }
+  Ok((false,Some(prev)))
+}
+
+// Per-claim compare-and-restore under `upkeep_config_lock()`: restores `prev_claim` (or removes the entry)
+// ONLY if the current entry still equals `expected_written`, preserving any concurrent newer claim.
+pub fn directory_restore_if_matches(data : String, expected_written : base_codec::Json, prev_claim : Option[base_codec::Json]) -> Result[Unit,String] {
+  upkeep_config_lock()
+  let r = directory_restore_if_matches_now(data,expected_written,prev_claim)
+  upkeep_config_unlock()
+  r
+}
+
+fn directory_restore_if_matches_now(data : String, expected_written : base_codec::Json, prev_claim : Option[base_codec::Json]) -> Result[Unit,String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(expected_written)
+  let want = base_codec::json_stringify(expected_written)
+  let mut idx = -1
+  for i in 0..<kept.length() { if claim_key(kept[i]) == k { idx = i; break } }
+  if idx < 0 || base_codec::json_stringify(kept[idx]) != want { return Ok(()) }
+  let next : Array[base_codec::Json] = []
+  for i in 0..<kept.length() {
+    if i == idx {
+      match prev_claim { Some(p) => next.push(p); None => () }
+    } else {
+      next.push(kept[i])
+    }
+  }
+  write_private(data + "/" + DIRECTORY_FILE,base_codec::json_stringify(base_codec::json_obj([("v",base_codec::json_int(1)),("claims",base_codec::json_arr(next))])) + "\n")
+}
+
+// Strict check (caller MUST already hold `upkeep_config_lock()`, e.g. inside `update_config` callback):
+// returns `Ok(true)` iff `claim` is still the winning entry in `DIRECTORY_FILE`.
+pub fn directory_claim_still_wins_unlocked(data : String, claim : base_codec::Json) -> Result[Bool,String] {
+  let kept = claims_kept_strict(data)?
+  let k = claim_key(claim)
+  let want = base_codec::json_stringify(claim)
+  for c in kept {
+    if claim_key(c) == k {
+      return Ok(base_codec::json_stringify(c) == want)
+    }
+  }
+  Ok(false)
+}
+
+// Whether the connect directory currently records `holder` as holding `(id, origin)` in `ws` (not removed).
+pub fn directory_holder_is(data : String, ws : String, id : String, origin : String, holder : String) -> Bool {
+  match claim_at(data,ws,id,origin) {
+    Some(c) => !jtrue(c,"removed") && jstr(c,"holder") == holder
+    None => false
+  }
+}
+
 // The claims that win among `claims` merged into the file (each kept only over an older one of its connect), under
 // config.json's lock (the one writer of the station's settings files in this process); what won returned.
 pub fn directory_merge(_w : World, data : String, claims : Array[base_codec::Json]) -> Result[Array[base_codec::Json],String] {
@@ -147,9 +245,131 @@ pub fn directory_page(w : World, data : String, ws : String, after : String, siz
 
 fn directory_get(_w : World, data : String, ws : String, id : String, origin : String) -> Option[base_codec::Json] { claim_at(data,ws,id,origin) }
 
+pub fn directory_claim_of(data : String, ws : String, id : String, origin : String) -> Option[base_codec::Json] { claim_at(data,ws,id,origin) }
+
 fn claim_at(data : String, ws : String, id : String, origin : String) -> Option[base_codec::Json] {
   for c in claims_kept(data) { if jstr(c,"workspace") == ws && jstr(jget(c,"known"),"id") == id && jstr(jget(c,"known"),"origin") == origin { return Some(c) } }
   None
+}
+
+// Deterministic Hub connector id matching `hub_connect_id_for` (used for cross-file Hub ownership matching).
+fn dir_hub_connect_id_for(local_id : String) -> String {
+  let sb = StringBuilder()
+  let bs = local_id.to_bytes()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int()
+    let ok = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+    sb.write_byte((if ok { b } else { 95 }) as Byte)
+  }
+  let safe = sb.to_string()
+  if safe == local_id && safe.length() > 0 && safe.length() <= 128 { return safe }
+  let digest = crypto::sha256_hex(("hub-connect-id\n" + local_id).to_bytes()).slice(0, 16)
+  let prefix = if safe.length() > 111 { safe.slice(0, 111) } else { safe }
+  if prefix == "" { "hub_" + digest } else { prefix + "_" + digest }
+}
+
+fn remote_connects_has_hub_entry(data : String, ws : String, id : String, cid : String) -> Bool {
+  let kept = match read_json_disk(data + "/remote-connects.json") { Some(Obj(fs)) => fs; _ => return false }
+  let hid_local = dir_hub_connect_id_for(id)
+  let hid_cid = dir_hub_connect_id_for(cid)
+  for kv in kept {
+    let rec = kv.1
+    if jstr(rec, "station") != "hub" { continue }
+    let rws = jstr(jget(rec, "described"), "workspace")
+    if ws != "" && rws != "" && rws != ws { continue }
+    let rcid = jstr(rec, "connectId")
+    if kv.0 == id || kv.0 == cid || (rcid != "" && (rcid == id || rcid == cid || rcid == hid_local || rcid == hid_cid)) {
+      return true
+    }
+  }
+  false
+}
+
+/// Multi-layer anti-hijack guard for local `config.json` connect entries during hot-reload or directory refresh.
+/// Combines (1) live Hub active connector list, (2) `remote-connects.json` Hub records, and (3) `connects-directory.json`
+/// latest ownership (`removed: true` / Hub holder / non-local holder / stale epoch), while preserving explicit
+/// `hubImported` migrations back from Hub once Hub is stopped.
+pub fn connect_hub_hijack_reason(
+  data : String,
+  here : String,
+  ws : String,
+  e : base_codec::Json,
+  had : Option[base_codec::Json],
+  added : Bool,
+  hub_active_fps~ : Array[String] = [],
+  hub_active_ids~ : Array[String] = [],
+  allow_readd_removed~ : Bool = true,
+) -> Option[String] {
+  let id = jstr(e, "id")
+  if id == "" { return None }
+  let known = known_of(id, here)
+  let cid = jstr(known, "id")
+  let origin = jstr(known, "origin")
+  let fp = fingerprint_of(e)
+  let hid_local = dir_hub_connect_id_for(id)
+  let hid_cid = dir_hub_connect_id_for(cid)
+  // 1. Live Hub active connector status always wins (never hijack an active Hub connector, even if `hubImported` is set).
+  if fp != "" && hub_active_fps.contains(fp) {
+    return Some("live Hub connector is active with matching credentials fingerprint")
+  }
+  if hub_active_ids.contains(id) || hub_active_ids.contains(cid) || hub_active_ids.contains(hid_local) || hub_active_ids.contains(hid_cid) {
+    return Some("live Hub connector is active with matching connector id")
+  }
+  let imported = jstr(e, "hubImported") != ""
+  // 2. Local `remote-connects.json` records this connect as hosted by Hub (unless explicitly imported back).
+  if !imported && remote_connects_has_hub_entry(data, ws, id, cid) {
+    return Some("remote-connects.json records connector as Hub-hosted")
+  }
+  // 3. `connects-directory.json` latest ownership (catches stale/lagging `remote-connects.json`).
+  match had {
+    Some(h) if !imported => {
+      let holder = jstr(h, "holder")
+      let removed = jtrue(h, "removed")
+      let had_epoch = epoch_of(h, "epoch")
+      let term = epoch_of(e, "epoch")
+      if holder == "hub" {
+        return Some("connects-directory.json records connector as Hub-hosted (epoch " + had_epoch.to_string() + ")")
+      }
+      if holder != "" && here != "" && holder != here && term <= had_epoch {
+        return Some("connects-directory.json records connector as " + (if removed { "removed by " } else { "held by " }) + short_id(holder) + " (epoch " + had_epoch.to_string() + ")")
+      }
+      if removed {
+        // External hot-reload or stale-epoch backup re-injecting a removed/retired connector must not bump epoch.
+        if !allow_readd_removed || (term > 0L && term <= had_epoch) || (origin != "" && here != "" && origin != here) {
+          return Some("connects-directory.json marks connector removed at epoch " + had_epoch.to_string())
+        }
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
+/// Checks whether local worker activation of connect `id` in `config.json` must be blocked because the connect
+/// is currently Hub-hosted or retired/owned elsewhere.
+pub fn connect_local_activation_blocked(
+  data : String,
+  here : String,
+  home : String,
+  id : String,
+  hub_active_fps~ : Array[String] = [],
+  hub_active_ids~ : Array[String] = [],
+) -> Option[String] {
+  let e = match read_json_disk(data + "/config.json") {
+    Some(cfg) => {
+      let mut found : Option[base_codec::Json] = None
+      match jget(cfg, "connects") {
+        Arr(xs) => { for x in xs { if jstr(x, "id") == id { found = Some(x); break } } }
+        _ => ()
+      }
+      match found { Some(x) => x; None => return None }
+    }
+    None => return None
+  }
+  let ws = connect_ws(e, home)
+  let known = known_of(id, here)
+  let had = claim_at(data, ws, jstr(known, "id"), jstr(known, "origin"))
+  connect_hub_hijack_reason(data, here, ws, e, had, true, hub_active_fps~, hub_active_ids~, allow_readd_removed=false)
 }
 
 // Which of `online` (the full stations of `ws` that could run plugin `id`'s connect and answered just now, this one
@@ -316,7 +536,7 @@ pub fn claim_of_entry(e : base_codec::Json, id : String, origin : String, ws : S
   let named = match jget(e,"stations") { Arr(xs) => xs; _ => if jstr(e,"station") != "" { [base_codec::json_str(jstr(e,"station"))] } else { [] } }
   for s in named {
     match s {
-      Str(x) => { let bare = bare_station(x); if bare != "" && !stations.contains(bare) { stations.push(bare) } }
+      Str(x) => { let bare = bare_station(x); if bare != "" && !stations.contains(bare) && stations.length() < MAX_ALLOWLIST { stations.push(bare) } }
       _ => ()
     }
   }
@@ -357,7 +577,16 @@ pub struct Refreshed {
 // in a new term (written back as its entry's `epoch`), one gone by a person's delete claimed removed, one whose claim
 // another station won since to be yielded. `before`: config.json's ids as last brought in line (None: not yet, so none
 // is taken for added or deleted).
-pub fn directory_refresh(w : World, data : String, here : String, home : String, before : Option[Array[String]]) -> Result[Refreshed,String] {
+pub fn directory_refresh(
+  w : World,
+  data : String,
+  here : String,
+  home : String,
+  before : Option[Array[String]],
+  hub_active_fps~ : Array[String] = [],
+  hub_active_ids~ : Array[String] = [],
+  allow_readd_removed~ : Bool = true,
+) -> Result[Refreshed,String] {
   let entries = connect_entries(w,data)?
   let moving = moves_kept(w,data,"")
   let is_moving = fn(id : String) -> Bool { for m in moving { if m.id == id { return true } }; false }
@@ -380,7 +609,15 @@ pub fn directory_refresh(w : World, data : String, here : String, home : String,
       // (none said is the first term: one first claimed in it keeps its entry as it was)
       if epoch != (if term > 0L { term } else { 1L }) { epochs.set(id,epoch) }
     }
-    match directory_get(w,data,ws,cid,origin) {
+    let had_opt = directory_get(w,data,ws,cid,origin)
+    match connect_hub_hijack_reason(data, here, ws, e, had_opt, added, hub_active_fps~, hub_active_ids~, allow_readd_removed~) {
+      Some(why) => {
+        io_eprintln(w, "connects: WARN skipping local directory claim for " + id + " (ws=" + ws + "): " + why)
+        continue
+      }
+      None => ()
+    }
+    match had_opt {
       None => claim(if added { next_claim_epoch(0L,term) } else if term > 0L { term } else { 1L })
       Some(had) if jstr(had,"holder") == here && !jtrue(had,"removed") => {
         let at = if term > epoch_of(had,"epoch") { term } else { epoch_of(had,"epoch") }
@@ -430,7 +667,7 @@ pub fn directory_merge_from(w : World, data : String, here : String, home : Stri
       for x in xs {
         if claims.length() >= CLAIMS_MOST { break }
         match claim_in(x) {
-          Some(c) if jstr(c,"workspace") == ws && (if pusher != "" { jstr(c,"holder") == pusher } else { jstr(c,"holder") == here || full(jstr(c,"holder")) }) => claims.push(c)
+          Some(c) if jstr(c,"workspace") == ws && (if pusher != "" { jstr(c,"holder") == pusher } else { jstr(c,"holder") == here || jstr(c,"holder") == "hub" || full(jstr(c,"holder")) }) => claims.push(c)
           _ => ()
         }
       }
@@ -488,26 +725,25 @@ let CONNECT_ASKING : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
 
 pub fn connect_asking_begin(data : String, id : String) -> Bool {
   let k = data + "\u{0}" + id
-  let m = CONNECT_ASKING.lock()
-  let busy = m.get(k) is Some(true)
-  if !busy { m.set(k,true) }
-  CONNECT_ASKING.unlock()
+  let busy = CONNECT_ASKING.with_lock(fn(m) {
+    let busy = m.get(k) is Some(true)
+    if !busy { m.set(k,true) }
+    busy
+  })
   !busy
 }
 
 pub fn connect_asking_end(data : String, id : String) -> Unit {
   let k = data + "\u{0}" + id
-  let m = CONNECT_ASKING.lock()
-  let _ = m.remove(k)
-  CONNECT_ASKING.unlock()
+  CONNECT_ASKING.with_lock(fn(m) {
+    let _ = m.remove(k)
+  })
 }
 
 // Whether connect `id` is moving now (in its pause/hand-off window or kept on disk until settled): not edited nor deleted meanwhile (409).
 pub fn connect_busy(w : World, data : String, id : String) -> Bool {
   let k = data + "\u{0}" + id
-  let m = CONNECT_ASKING.lock()
-  let asking = m.get(k) is Some(true)
-  CONNECT_ASKING.unlock()
+  let asking = CONNECT_ASKING.with_lock(fn(m) { m.get(k) is Some(true) })
   if asking { return true }
   for m in moves_kept(w,data,"") { if m.id == id { return true } }
   false

@@ -11,24 +11,100 @@ import "sql_db"
 // anyone listens or may come back for it (`shared_listening`, events.ts `listening`: a stream open or opening, or one
 // gone within the log's keep, which `?since=` tells it again).
 
+// Active and warm may overlap. Keep the previous keys so an unchanged
+// actor tick compares membership without allocating fresh key arrays.
+struct OverviewProcTracker {
+  mut active : Array[String]
+  mut warm : Array[String]
+  mut failed : Array[String]
+}
+
+fn overview_same_keys[T](before : Array[String], now : Map[String, T]) -> Bool {
+  if before.length() != now.length() { return false }
+  for k in before {
+    if !now.contains(k) { return false }
+  }
+  true
+}
+
+fn OverviewProcTracker::sync(self : OverviewProcTracker, active : Map[String, Running], warm : Map[String, WarmRunner], failed~ : Map[String, String] = Map::new()) -> Bool {
+  let a = overview_same_keys(self.active, active)
+  let w = overview_same_keys(self.warm, warm)
+  if !a { self.active = active.keys() }
+  if !w { self.warm = warm.keys() }
+  let f = overview_same_keys(self.failed, failed)
+  if !f { self.failed = failed.keys() }
+  !a || !w || !f
+}
+
 struct SessionEventsState {
+  procs : OverviewProcTracker
+  overview_sig : Map[String, String]
   mut seq : Int64
   mut reading : Bool
   mut inflight_done : Option[Channel[SessionsOfDone]]
   mut inflight_cancel : Option[host_runtime::CancelToken]
+  // The sessions to read next, in the order asked, each at most once: a key counts at its place in `pending` alone
+  // (`pending_at`), so one removed (and asked again) leaves a stale place behind, skipped as `pending` is taken.
   pending : Array[String]
+  pending_at : Map[String, Int]
   // Sessions removed while their read was out: what it brings back of them is dropped, or its `session` would take
   // the place of their `session-removed` in the log (both keyed `session\0<key>`).
-  removed_inflight : Array[String]
+  removed_inflight : Map[String, Bool]
+  // How many times each session's messages were told taken (`session-pending`, events.ts `taken`), and what that was
+  // for each key as the read out now was asked: a summary read while they were taken says the turn before with them
+  // waiting, told after `session-pending` said they were taken; it is dropped, and the change that told it reads again.
+  taken : Map[String, Int64]
+  taken_inflight : Map[String, Int64]
 }
 
 fn SessionEventsState::new() -> SessionEventsState {
-  SessionEventsState::{ seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], removed_inflight: [] }
+  SessionEventsState::{ procs: OverviewProcTracker::{ active: [], warm: [], failed: [] }, overview_sig: Map::new(), seq: 0L, reading: false, inflight_done: None, inflight_cancel: None, pending: [], pending_at: Map::new(), removed_inflight: Map::new(), taken: Map::new(), taken_inflight: Map::new() }
+}
+
+/// Queue `key` to be read unless it already waits.
+fn SessionEventsState::ask(self : SessionEventsState, key : String) -> Unit {
+  if self.pending_at.contains(key) { return }
+  if self.pending.length() >= 2 * self.pending_at.length() + 16 { self.compact() }
+  self.pending_at.set(key, self.pending.length())
+  self.pending.push(key)
+}
+
+/// Drop the stale places of `pending`, keeping the live keys in order.
+fn SessionEventsState::compact(self : SessionEventsState) -> Unit {
+  let live = self.pending_keys()
+  self.pending.clear()
+  for k in live {
+    self.pending_at.set(k, self.pending.length())
+    self.pending.push(k)
+  }
+}
+
+/// The keys waiting, in the order asked.
+fn SessionEventsState::pending_keys(self : SessionEventsState) -> Array[String] {
+  keys_at_places(self.pending, self.pending_at)
+}
+
+/// The keys of `keys` each at the place `at` says, in order: one put again, or let go, leaves a stale place skipped.
+fn keys_at_places(keys : Array[String], at : Map[String, Int]) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<keys.length() {
+    match at.get(keys[i]) {
+      Some(place) if place == i => out.push(keys[i])
+      _ => ()
+    }
+  }
+  out
+}
+
+fn SessionEventsState::clear_pending(self : SessionEventsState) -> Unit {
+  self.pending.clear()
+  self.pending_at.clear()
 }
 
 pub struct SessionsOfDone {
   pub seq : Int64
-  // Each session read and its summary, `[[key, summary], …]` (a session gone meanwhile left out: its
+  // Each session read and its summary, `[[key, summary, private signature], …]` (a session gone meanwhile left out: its
   // `session-removed` tells it); a string, as what crosses to the actor is.
   pub told : String
   pub ok : Bool
@@ -43,6 +119,17 @@ struct SessionsOfJob {
   box : host_runtime::Mailbox[Request]
   reply : Channel[SessionsOfDone]
   cancel : host_runtime::CancelToken
+}
+
+// The summary exposes a directory (workspace), not the nullable scope (ws).
+// Preserve NULL vs empty and arbitrary delimiters. A missing signature fails open.
+fn session_overview_sig(db : sql_db::Db, key : String) -> base_codec::Json {
+  match db.first("SELECT connect, ws, running FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => base_codec::json_str(base_codec::json_stringify(base_codec::json_arr([
+      sql_db::row_val(r, "connect"), sql_db::row_val(r, "ws"), sql_db::row_val(r, "running"),
+    ])))
+    _ => base_codec::json_null()
+  }
 }
 
 // On the members' read lane's connection (`LaneJob::SessionsOf`).
@@ -65,7 +152,7 @@ fn SessionsOfJob::execute(self : SessionsOfJob, conn : ReadConn, now_ms : Int64,
     }
     if rep.status == 200 {
       match base_codec::json_parse(rep.body) {
-        Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary]))
+        Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary, session_overview_sig(conn.db, key)]))
         Err(_) => {
           ok = false
           break
@@ -99,21 +186,27 @@ fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Uni
   }
   let st = self.shared.sessions
   for k in keys {
-    if !st.pending.contains(k) {
-      st.pending.push(k)
-    }
-    // (made again since it was removed: what its read brings back stands)
-    sessions_drop(st.removed_inflight, k)
+    st.ask(k)
+    // (made again since it was removed: one the read out now does not read stands; one it reads may be the one
+    // removed, so it stays marked until that read is back and is read again in the next, never told over its
+    // `session-removed`)
+    if !st.taken_inflight.contains(k) { let _ = st.removed_inflight.remove(k) }
   }
   self.flush_sessions()
+}
+
+fn MemberEvents::transcript_lengths(self : MemberEvents, sep~ : String = transcript_path_sep()) -> TranscriptLengthsGatherer {
+  TranscriptLengthsGatherer::new(sep=sep, on_written=fn(keys : Array[String]) -> Unit { self.tell_sessions(keys) })
 }
 
 /// A session removed: never read for again, and what a read out now brings back of it dropped.
 fn MemberEvents::session_removed(self : MemberEvents, key : String) -> Unit {
   let st = self.shared.sessions
-  sessions_drop(st.pending, key)
-  if st.reading && !st.removed_inflight.contains(key) {
-    st.removed_inflight.push(key)
+  let _ = st.pending_at.remove(key)
+  let _ = st.overview_sig.remove(key)
+  let _ = st.taken.remove(key)
+  if st.reading {
+    st.removed_inflight.set(key, true)
   }
 }
 
@@ -129,44 +222,36 @@ fn MemberEvents::reset_sessions(self : MemberEvents) -> Unit {
   st.inflight_done = None
   st.reading = false
   st.seq += 1L
-  st.pending.clear()
+  st.clear_pending()
   st.removed_inflight.clear()
-}
-
-fn sessions_drop(xs : Array[String], key : String) -> Unit {
-  let kept : Array[String] = []
-  for x in xs {
-    if x != key {
-      kept.push(x)
-    }
-  }
-  xs.clear()
-  for x in kept {
-    xs.push(x)
-  }
+  st.overview_sig.clear()
+  st.taken.clear()
+  st.taken_inflight.clear()
 }
 
 fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
   let st = self.shared.sessions
   if !self.shared_listening() {
-    st.pending.clear()
+    st.clear_pending()
     return
   }
-  if st.reading || st.pending.length() == 0 {
+  if st.reading || st.pending_at.length() == 0 {
     return
   }
   let (_, box) = match (self.shared.pool, self.shared.box) {
     (Some(p), Some(b)) => (p, b)
     _ => {
-      st.pending.clear()
+      st.clear_pending()
       return
     }
   }
   let keys : Array[String] = []
-  for k in st.pending {
+  st.taken_inflight.clear()
+  for k in st.pending_keys() {
     keys.push(own_str(k))
+    st.taken_inflight.set(k, st.taken.get(k).unwrap_or(0L))
   }
-  st.pending.clear()
+  st.clear_pending()
   let names : Array[(String, String)] = []
   for k in self.shared.names.keys() {
     match self.shared.names.get(k) {
@@ -194,7 +279,7 @@ fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
     st.inflight_cancel = Some(cancel)
   } else {
     // (pool full or stopping: as a shared read refused, every stream told to read afresh, nothing let drift)
-    self.fail_shared()
+    self.fail_shared(reason="sessions_submit")
   }
 }
 
@@ -208,22 +293,43 @@ fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) 
   st.inflight_done = None
   st.inflight_cancel = None
   if !done.ok {
-    self.fail_shared()
+    self.fail_shared(reason="sessions_read_failed")
     return
   }
   let rows = match base_codec::json_parse(done.told) {
     Ok(base_codec::Json::Arr(rows)) => rows
     _ => []
   }
+  let mut changed = false
   for row in rows {
     match row {
-      base_codec::Json::Arr(pair) if pair.length() == 2 => match pair[0] {
-        base_codec::Json::Str(key) if !st.removed_inflight.contains(key) => self.tell("session", pair[1], base_codec::json_obj([("sees", base_codec::json_obj([("session", pair[0])]))]), Some("session\u{0}" + key))
+      base_codec::Json::Arr(pair) if pair.length() == 2 || pair.length() == 3 => match pair[0] {
+        base_codec::Json::Str(key) if !st.removed_inflight.contains(key) => {
+          // A pending acknowledgement only invalidates the summary payload.
+          let sig_or_null = if pair.length() == 3 { pair[2] } else { base_codec::json_null() }
+          match sig_or_null {
+            base_codec::Json::Str(sig) => {
+              if st.overview_sig.get(key) != Some(sig) {
+                st.overview_sig.set(key, sig)
+                changed = true
+              }
+            }
+            _ => {
+              let _ = st.overview_sig.remove(key)
+              changed = true
+            }
+          }
+          if st.taken.get(key).unwrap_or(0L) == st.taken_inflight.get(key).unwrap_or(0L) {
+            self.tell("session", pair[1], base_codec::json_obj([("sees", base_codec::json_obj([("session", pair[0])]))]), Some("session\u{0}" + key))
+          }
+        }
         _ => ()
       }
       _ => ()
     }
   }
+  if changed { self.overview_soon() }
   st.removed_inflight.clear()
+  st.taken_inflight.clear()
   self.flush_sessions()
 }

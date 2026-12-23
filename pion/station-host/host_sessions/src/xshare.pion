@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_common"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
@@ -56,12 +57,23 @@ pub struct XshareHandle {
 // This station as the plane and cloud.json say now (index.ts `cloud`): its id, home workspace, whether the control
 // plane's word on its stations is current, and each workspace it is a full station of with its name and stations.
 struct XWorld {
+  share_workspaces : Option[Array[String]]
   station : String
   home : String
   current : Bool
   origin : String
   names : Map[String, String]
   peers : Map[String, Array[(String, String)]]
+}
+
+fn XWorld::allows(self : XWorld, ws : String) -> Bool {
+  match self.share_workspaces { None => true; Some(ids) => ws != "" && ids.contains(ws) }
+}
+
+fn XWorld::allowed_pairs(self : XWorld, pairs : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for pair in pairs { if self.allows(pair.1) { out.push(pair) } }
+  out
 }
 
 fn XWorld::member(self : XWorld, ws : String) -> Bool { ws != "" && self.peers.get(ws).is_some() }
@@ -86,10 +98,26 @@ fn xs_peer_list(peers : base_codec::Json) -> Array[(String, String)] {
   out
 }
 
+fn share_workspaces_of(rosters : base_codec::Json, cloud : base_codec::Json) -> Option[Array[String]] {
+  match base_codec::json_get(rosters, "share_workspaces") {
+    Some(Null) => None
+    Some(Arr(_)) => Some(station_common::json_str_list(rosters, "share_workspaces"))
+    _ => {
+      let org = base_codec::json_get(cloud, "org").unwrap_or(base_codec::json_null())
+      if prop(org, "managed") is Bool(true) && !(prop(org, "allow_external_xshare") is Bool(true)) {
+        Some(station_common::json_str_list(org, "workspaces"))
+      } else {
+        None
+      }
+    }
+  }
+}
+
 fn read_world(w : World, data : String, plane : host_mesh::PlaneInbox) -> XWorld {
   let rosters = plane_answer(plane, false, "")
   let cloud = disk_json(w, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null())
-  let world = XWorld::{ station: field(rosters, "station"), home: field(rosters, "home"), current: prop(rosters, "current") is Bool(true), origin: field(cloud, "origin"), names: Map::new(), peers: Map::new() }
+  let allowed = share_workspaces_of(rosters, cloud)
+  let world = XWorld::{ share_workspaces: allowed, station: field(rosters, "station"), home: field(rosters, "home"), current: prop(rosters, "current") is Bool(true), origin: field(cloud, "origin"), names: Map::new(), peers: Map::new() }
   if world.station == "" { return world }
   let full : Array[String] = []
   for m in values(prop(rosters, "workspaces")) { full.push(field(m, "workspace")) }
@@ -244,7 +272,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(XPeer(req))) => self.serve(req)
       Ok(Some(XHeard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(a, r) }; None => () }
-      Ok(Some(XChanged)) => { h.roster_pending.store(0); match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
+      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.dirty = true; match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
@@ -327,9 +355,10 @@ fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String,
     let target_ws = self.chat_ws(chat)
     if target_ws == "" { continue }
     for t in share.to {
+      if !self.world.allows(t.workspace) { continue }
       match self.state.chat_guest_stations(chat, t.workspace) {
         Some(g) => {
-          let exp = t.used + station_store::XSHARE_IDLE_MS
+          let exp = if t.idle_ms == 0L { 0L } else { t.used + t.idle_ms }
           for st in g.stations.keys { out.push((st, t.workspace, target_ws, chat, exp)) }
         }
         None => ()
@@ -372,6 +401,7 @@ fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
     let (chat, share) = cs
     if share.thread.is_none() { continue }
     for t in share.to {
+      if !self.world.allows(t.workspace) { continue }
       match self.state.chat_guest_stations(chat, t.workspace) {
         Some(g) => { for st in g.stations.keys { out.push((st, t.workspace, chat)) } }
         None => ()
@@ -382,9 +412,11 @@ fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
 }
 
 fn XShares::sync_reach(self : XShares) -> Unit {
-  self.plane.reach(self.state.reach_pairs(), owed=self.state.owed_pairs())
+  self.plane.reach(self.world.allowed_pairs(self.state.reach_pairs()), owed=self.world.allowed_pairs(self.state.owed_pairs()))
   self.plane.reach_read(self.read_grants())
-  self.plane.reach_put(self.put_grants())
+  let put : Array[(String, String, String, String, Int64)] = []
+  for g in self.put_grants() { if self.world.allows(g.1) { put.push(g) } }
+  self.plane.reach_put(put)
 }
 
 // The views of these chats changed (a share given, gone or lapsed): told as the store's changes are (store.ts:2376,2418).
@@ -476,6 +508,7 @@ fn XShares::has_inflight_host(self : XShares, key : String) -> Bool {
 }
 
 fn XShares::ask(self : XShares, station : String, ws : String, request : base_codec::Json, what : XAsk) -> Unit {
+  if !self.world.allows(ws) { return }
   self.next += 1L
   let round_ask = match what { XTell(_, _, _, _) | XList(_, _) | XRoster(_, _) => true; _ => false }
   self.asks.set(self.next, what)
@@ -498,7 +531,7 @@ fn outside_request(request : base_codec::Json, workspace : String, as_ws : Strin
 // index.ts `askTrust`: whether another station of workspace `as_ws` was told to take chats from `station` (of `from`,
 // when given), each of them asked at once; what it comes to goes on to `then`.
 fn XShares::ask_trust(self : XShares, station : String, as_ws : String, from : String, then : XThen) -> Unit {
-  if !self.world.member(as_ws) { self.trusted(then, None, false); return }
+  if !self.world.allows(as_ws) || (from != "" && !self.world.allows(from)) || !self.world.member(as_ws) { self.trusted(then, None, false); return }
   if !self.world.current { self.trusted(then, None, true); return }
   let peers : Array[String] = []
   for p in self.world.peers.get(as_ws).unwrap_or([]) { let (id, _) = p; if id != self.world.station { peers.push(id) } }
@@ -518,7 +551,7 @@ fn XShares::trust_heard(self : XShares, id : Int64, r : host_mesh::PeerReply) ->
     Ok(a) => {
       let ans = a.json()
       match prop(ans, "trusted") {
-        Bool(true) if t.host.is_none() && xs_is_id(field(ans, "workspace")) && (t.from == "" || field(ans, "workspace") == t.from) => {
+        Bool(true) if t.host.is_none() && self.world.allows(field(ans, "workspace")) && xs_is_id(field(ans, "workspace")) && (t.from == "" || field(ans, "workspace") == t.from) => {
           let name = xs_text(prop(ans, "name"), 80)
           t.host = Some(Host::{ workspace: field(ans, "workspace"), name: if name == "" { field(ans, "workspace") } else { name }, station_name: xs_text(prop(ans, "stationName"), 80), as_ws: t.as_ws })
         }
@@ -531,7 +564,10 @@ fn XShares::trust_heard(self : XShares, id : Int64, r : host_mesh::PeerReply) ->
   }
   if t.left > 0 && t.host.is_none() { return }
   let _ = self.trusts.remove(id)
-  self.trusted(t.then, t.host, t.unavailable)
+  match t.host {
+    Some(h) if !self.world.allows(h.workspace) || !self.world.allows(t.as_ws) => self.trusted(t.then, None, false)
+    _ => self.trusted(t.then, t.host, t.unavailable)
+  }
 }
 
 // A vouch come to `host` (None: none vouched; `unavailable`: one could not say, asked again later).
@@ -619,6 +655,7 @@ fn host_key_parts(key : String) -> (String, String, String) {
 // place of what was had from it for `as_ws` (index.ts `took`).
 fn XShares::took(self : XShares, host : String, workspace : String, as_ws : String, got : base_codec::Json) -> Unit {
   for k in self.state.borrowed.list() { match self.state.borrowed.get(k) { Some(b) if b.station == host && b.workspace == workspace && as_of(b.as_ws, self.home()) == as_ws => self.state.borrowed.remove(k); _ => () } }
+  if !self.world.allows(workspace) { return }
   let named = xs_text(prop(got, "fromName"), 80)
   for c in values(prop(got, "chats")) {
     match borrowed_from(host, workspace, if named == "" { workspace } else { named }, c) { Some(b) => self.state.put_borrowed(as_ws, b, self.home()); None => () }
@@ -631,7 +668,5 @@ fn XShares::list_borrowed(self : XShares) -> Unit {
   self.dirty = false
   let now : Map[String, String] = Map::new()
   for ws in self.world.workspaces() { now.set(ws, self.borrowed_json(ws)) }
-  let _ = self.listed_now.lock()
-  self.listed_now.set(now)
-  self.listed_now.unlock()
+  self.listed_now.update(fn(_) { now })
 }

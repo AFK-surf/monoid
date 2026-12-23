@@ -167,12 +167,8 @@ fn JobFenceProbeTask::ready_result(self : JobFenceProbeTask) -> JobFenceOutcome 
 // Where a command is on PATH, as the shell finds it.
 fn command_on_path(w : World, name : String) -> Option[String] {
   let os = station_sys::os_name()
-  for dir in env_get(w, "PATH").unwrap_or("").split(":") {
-    if dir != "" && host_upkeep::program_on_path_for_os(dir, name, os) && station_sys::is_executable(dir + "/" + name) {
-      return Some(dir + "/" + name)
-    }
-  }
-  None
+  let path = session_env_get(w, "PATH")
+  host_upkeep::resolve_program_on_path_for_os(path.unwrap_or(""), name, os)
 }
 
 fn meminfo_now(key : String) -> Int64 {

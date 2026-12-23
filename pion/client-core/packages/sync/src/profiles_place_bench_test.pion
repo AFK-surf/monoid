@@ -1,0 +1,263 @@
+// What opening the accounts' place cold costs (`profiles`, `profilesOverview`, `modelCache` subscribed in turn, as
+// `sfdesk`'s place asks them) on real SQLite, each station's pace kept as `profile_pace` writes it (`compact=1`, a
+// week of hours of every profile, its speeds and its caches; a few stations that run no account): each step's µs and
+// statements, the median of five cold opens, printed only where `PROFILES_PLACE_BENCH=1` (the wall clock moves between
+// runs, so nothing here is held to it).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let PPB_STATIONS : Int = 25
+/// Stations of the workspace that run no account (their pace only their speeds and caches).
+let PPB_BARE : Int = 5
+let PPB_PER : Int = 4
+let PPB_HOURS : Int = 168
+/// The quarters a station says: its last eight hours (`fromHour + 184`, `pace-codec.ts`).
+let PPB_QUARTERS : Int = 32
+let PPB_ROUNDS : Int = 5
+let PPB_MODELS : Array[String] = ["claude-opus-4", "gpt-5-codex", "gemini-3-pro"]
+
+fn ppb_on() -> Bool {
+  let p = cw_getenv(str_data_ptr("PROFILES_PLACE_BENCH\u{0}"))
+  !ptr_is_null(p) && cstr_to_str(p) == "1"
+}
+
+/// Station `i`'s pace as a station says it (canonical), of `per` profiles: a week of hours of each, its speeds and its
+/// caches by hour and by quarter.
+fn ppb_pace(i : Int, per : Int) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for k in 0..<per {
+    let quotas : Array[base_codec::Json] = []
+    let spend : Array[base_codec::Json] = []
+    for h in 0..<PPB_HOURS {
+      let hour = h - PPB_HOURS
+      quotas.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(hour)), ("at", base_codec::json_int64(hour.to_int64() * 3600000L + 1800000L)),
+        ("windows", base_codec::json_arr([
+          base_codec::json_obj([
+            ("label", base_codec::json_str("每周")), ("scope", base_codec::Json::Null), ("usedPercent", base_codec::json_int(10 + h / 4)),
+            ("resetsAt", base_codec::json_int64(POW_RESET)), ("minutes", base_codec::json_int(10080)), ("kind", base_codec::json_str("weekly")),
+          ]),
+          base_codec::json_obj([
+            ("label", base_codec::json_str("5 小时")), ("scope", base_codec::Json::Null), ("usedPercent", base_codec::json_int((h * 7 + k) % 100)),
+            ("resetsAt", base_codec::json_int64(3L * 3600000L)), ("minutes", base_codec::json_int(300)), ("kind", base_codec::json_str("rolling")),
+          ]),
+        ])),
+      ]))
+      spend.push(base_codec::json_obj([
+        ("hour", base_codec::json_int(hour)), ("scope", base_codec::json_str("")), ("weight", base_codec::json_num(1.25 + ((h + k) % 5).to_double())),
+      ]))
+      if h % 3 == 0 {
+        spend.push(base_codec::json_obj([
+          ("hour", base_codec::json_int(hour)), ("scope", base_codec::json_str("Fable")), ("weight", base_codec::json_num(0.5 + (h % 4).to_double())),
+        ]))
+      }
+    }
+    fs.push(("p" + i.to_string() + "-" + k.to_string(), base_codec::json_obj([("quotas", base_codec::json_arr(quotas)), ("spend", base_codec::json_arr(spend))])))
+  }
+  let speed_h : Array[base_codec::Json] = []
+  let cache_h : Array[base_codec::Json] = []
+  for h in 0..<PPB_HOURS {
+    for m in PPB_MODELS {
+      speed_h.push(ppb_speed(h - PPB_HOURS, m, h))
+      cache_h.push(ppb_cache(h - PPB_HOURS, m, h))
+    }
+  }
+  let speed_q : Array[base_codec::Json] = []
+  let cache_q : Array[base_codec::Json] = []
+  for q in 0..<PPB_QUARTERS {
+    for m in PPB_MODELS {
+      speed_q.push(ppb_speed(q - PPB_QUARTERS, m, q))
+      cache_q.push(ppb_cache(q - PPB_QUARTERS, m, q))
+    }
+  }
+  base_codec::json_obj([
+    ("rev", base_codec::json_str("r1")), ("nowAt", base_codec::json_int(0)), ("fromHour", base_codec::json_int(-PPB_HOURS)),
+    ("profiles", base_codec::json_obj(fs)), ("speedHours", base_codec::json_arr(speed_h)), ("speedQuarters", base_codec::json_arr(speed_q)),
+    ("cacheHours", base_codec::json_arr(cache_h)), ("cacheQuarters", base_codec::json_arr(cache_q)),
+  ])
+}
+
+fn ppb_speed(at : Int, model : String, n : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("at", base_codec::json_int(at)), ("model", base_codec::json_str(model)),
+    ("output", base_codec::json_int(1000 + n * 13 % 977)), ("ms", base_codec::json_int(20000 + n * 31 % 5003)),
+  ])
+}
+
+fn ppb_cache(at : Int, model : String, n : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("at", base_codec::json_int(at)), ("model", base_codec::json_str(model)), ("runtime", base_codec::json_str("claude")),
+    ("totalIn", base_codec::json_int(500000 + n * 101 % 9973)), ("cacheRead", base_codec::json_int(400000 + n * 37 % 7919)),
+    ("cont", base_codec::json_int(40 + n % 7)), ("drop", base_codec::json_int(n % 3)), ("dropHot", base_codec::json_int(n % 2)),
+    ("dropTtl", base_codec::json_int(n % 4)), ("dropSwitch", base_codec::json_int(0)), ("expTok", base_codec::json_int(1000 + n % 311)),
+    ("lostTok", base_codec::json_int(n % 97)), ("penaltyUsd", base_codec::json_num(0.012345 * (n % 5).to_double())),
+  ])
+}
+
+/// A core over the database `s` keeps, as `pow_open_on` makes it, nothing written: a run's first open of the place.
+fn ppb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, n : Int) -> ClientCore {
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  let stations : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    stations.push(base_codec::json_obj([
+      ("id", base_codec::json_str("st" + i.to_string())), ("name", base_codec::json_str("Station " + i.to_string())),
+      ("online", base_codec::json_bool(true)), ("joined", base_codec::json_bool(true)),
+    ]))
+  }
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("W")), ("rev", base_codec::json_int(1)), ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])), ("stations", base_codec::json_arr(stations)),
+  ])
+  let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws), confirmed=Some(1000L))
+  for i in 1..<(n + 1) {
+    let a = pow_address(i)
+    if a != DL_ST {
+      core.attach_station_transport(a, st.transport(), workspace=OPS_WS)
+    }
+    core.note_station_link(a, ConnectionState::Connected)
+  }
+  core
+}
+
+fn ppb_topic(name : String) -> protocol::Topic {
+  protocol::Topic::{ name, params: [("scope", base_codec::json_str(OPS_WS))] }
+}
+
+fn ppb_sub(core : ClientCore, id : Int64, name : String) -> Unit {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, ppb_topic(name), false, None, None, protocol::SubGen::none())) {
+    Some(protocol::CoreEvent::Value(_, _, _)) => ()
+    other => panic("profiles place bench: " + name + " answered " + (match other { Some(_) => "not a value"; None => "nothing" }))
+  }
+}
+
+/// A step's µs and statements, added to `into` by its name.
+fn ppb_take(into : Map[String, Array[(Int64, Int)]], order : Array[String], name : String, us : Int64, stmts : Int) -> Unit {
+  match into.get(name) {
+    Some(xs) => xs.push((us, stmts))
+    None => {
+      order.push(name)
+      into.set(name, [(us, stmts)])
+    }
+  }
+}
+
+fn ppb_median(xs : Array[(Int64, Int)]) -> (Int64, Int) {
+  let us : Array[Int64] = []
+  for x in xs { us.push(x.0) }
+  for i in 0..<us.length() {
+    for j in (i + 1)..<us.length() {
+      if us[j] < us[i] {
+        let t = us[i]
+        us[i] = us[j]
+        us[j] = t
+      }
+    }
+  }
+  (us[us.length() / 2], xs[0].1)
+}
+
+test "profiles place bench: a cold open of 25 stations of 4 profiles, a week of pace kept" {
+  if !ppb_on() {
+    return
+  }
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let all = PPB_STATIONS + PPB_BARE
+  let (seed, _) = pow_open_on(rt, s, all, PPB_PER)
+  for i in (PPB_STATIONS + 1)..<(all + 1) {
+    pow_write(seed, i, pow_overview(i, 0, 0))
+  }
+  let mut bytes = 0
+  for i in 1..<(all + 1) {
+    let compact = encode_pace_compact(ppb_pace(i, if i > PPB_STATIONS { 0 } else { PPB_PER }))
+    let (fh, mh, mq) = pace_bounds(compact)
+    let body = base_codec::json_stringify(compact)
+    bytes += body.length()
+    match store::put_profile_pace(seed.db, pow_address(i), "\"e" + i.to_string() + "\"", "r1", fh, mh, mq, body, 1000L) {
+      sql::SqlResult::Err(e) => panic("profiles place bench: put pace: " + e.message)
+      _ => ()
+    }
+  }
+  // (the accounts' list made once, as a run that showed any page of them before keeps it)
+  let _ = seed.evaluate_view_topic(0L, ppb_topic("profiles"))
+  rt.run_ready()
+  let _ = seed.db.flush_soon()
+  seed.stop()
+  cw_say("profiles-place-bench stations=" + PPB_STATIONS.to_string() + "+" + PPB_BARE.to_string() + " per=" + PPB_PER.to_string() + " pace_bytes=" + bytes.to_string())
+  let got : Map[String, Array[(Int64, Int)]] = Map::new()
+  let order : Array[String] = []
+  for _round in 0..<PPB_ROUNDS {
+    // (the place as the app opens it: each topic subscribed, its answer said, what it set going run after)
+    let core = ppb_core(rt, s, all)
+    rt.run_ready()
+    let mut from = s.ran.length()
+    let t_all = clock_monotonic_us()
+    let mut id = 10L
+    for name in ["profiles", "profilesOverview", "modelCache"] {
+      from = s.ran.length()
+      let t0 = clock_monotonic_us()
+      ppb_sub(core, id, name)
+      ppb_take(got, order, "flow." + name + ".subscribe", clock_monotonic_us() - t0, s.ran.length() - from)
+      from = s.ran.length()
+      let t1 = clock_monotonic_us()
+      rt.run_ready()
+      ppb_take(got, order, "flow." + name + ".after", clock_monotonic_us() - t1, s.ran.length() - from)
+      id += 1L
+    }
+    ppb_take(got, order, "flow.total", clock_monotonic_us() - t_all, 0)
+    core.stop()
+    // (the same, each step of `profilesOverview` and `modelCache` apart)
+    let c = ppb_core(rt, s, all)
+    rt.run_ready()
+    from = s.ran.length()
+    let t2 = clock_monotonic_us()
+    ppb_sub(c, 20L, "profiles")
+    ppb_take(got, order, "part.profiles.subscribe", clock_monotonic_us() - t2, s.ran.length() - from)
+    rt.run_ready()
+    from = s.ran.length()
+    let t3 = clock_monotonic_us()
+    let infos = match c.page_stations(21L, OPS_WS) { Ok(xs) => xs; Err(_) => panic("profiles place bench: no stations") }
+    match c.profile_rows_cached(c.profiles_overview_rows_memo, OPS_WS, infos, true) {
+      Ok(_) => ()
+      Err(e) => panic("profiles place bench: rows: " + e)
+    }
+    ppb_take(got, order, "part.overview.rows", clock_monotonic_us() - t3, s.ran.length() - from)
+    from = s.ran.length()
+    let t4 = clock_monotonic_us()
+    let _ = c.evaluate_view_topic(21L, ppb_topic("profilesOverview"))
+    ppb_take(got, order, "part.overview.evaluate", clock_monotonic_us() - t4, s.ran.length() - from)
+    from = s.ran.length()
+    let t5 = clock_monotonic_us()
+    c.topic_shown(ppb_topic("profilesOverview"))
+    rt.run_ready()
+    ppb_take(got, order, "part.overview.topic_shown", clock_monotonic_us() - t5, s.ran.length() - from)
+    from = s.ran.length()
+    let t6 = clock_monotonic_us()
+    let _ = c.evaluate_view_topic(21L, ppb_topic("profilesOverview"))
+    ppb_take(got, order, "part.overview.evaluate_again", clock_monotonic_us() - t6, s.ran.length() - from)
+    from = s.ran.length()
+    let t7 = clock_monotonic_us()
+    let _ = c.evaluate_model_cache_topic(22L, ppb_topic("modelCache"))
+    ppb_take(got, order, "part.modelCache.evaluate", clock_monotonic_us() - t7, s.ran.length() - from)
+    from = s.ran.length()
+    let t8 = clock_monotonic_us()
+    let _ = c.evaluate_model_cache_topic(22L, ppb_topic("modelCache"))
+    ppb_take(got, order, "part.modelCache.evaluate_again", clock_monotonic_us() - t8, s.ran.length() - from)
+    c.stop()
+  }
+  for name in order {
+    match got.get(name) {
+      Some(xs) => {
+        let (us, stmts) = ppb_median(xs)
+        cw_say("profiles-place-bench step=" + name + " median_us=" + us.to_string() + " statements=" + stmts.to_string())
+      }
+      None => ()
+    }
+  }
+}

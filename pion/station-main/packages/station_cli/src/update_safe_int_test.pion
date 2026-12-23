@@ -1,0 +1,33 @@
+import "base_codec"
+
+test "wait specs and versions use the JavaScript safe integer range" {
+  for spec in ["pr:9007199254740991", "#9007199254740991"] {
+    debug_assert(parse_wait_spec(spec) is Ok(WaitCondition::Pr(n)) && n == 9007199254740991L, spec)
+  }
+  debug_assert(parse_wait_spec("fix:FB-9007199254740991") is Ok(WaitCondition::Fix(n)) && n == 9007199254740991L, "maximum fix")
+  debug_assert(parse_wait_spec("pr:00000000000000001") is Ok(WaitCondition::Pr(1L)), "leading zeros in PR")
+  for spec in ["pr:9007199254740992", "#9999999999999999", "fix:9007199254740992", "FB-9007199254740992", "pr:0"] {
+    debug_assert(parse_wait_spec(spec) is Err(_), spec)
+  }
+  debug_assert(version_build(Some("0.1.9007199254740991")) == Some(9007199254740991L), "maximum build")
+  for version in ["0.1.9007199254740992", "0.1.010"] {
+    debug_assert(version_build(Some(version)) is None, version)
+  }
+}
+
+test "stored PR and fix numbers must be positive safe integers" {
+  for kind in ["pr", "fix"] {
+    for value in ["9007199254740991", "9007199254740992", "9007199254740993", "0", "1.5"] {
+      let raw = "{\"kind\":\"" + kind + "\",\"value\":" + value + "}"
+      let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => panic(raw) }
+      let condition = parse_wait_condition(j)
+      if value != "9007199254740991" {
+        debug_assert(condition is None, raw)
+      } else if kind == "pr" {
+        debug_assert(condition is Some(WaitCondition::Pr(n)) && n == 9007199254740991L, raw)
+      } else {
+        debug_assert(condition is Some(WaitCondition::Fix(n)) && n == 9007199254740991L, raw)
+      }
+    }
+  }
+}

@@ -1,0 +1,168 @@
+// A job's output (`jobLog`, a topic the core's router answers) handed typed on the bus where the app asked for typed
+// views (`bus_out.pion` `install_bus_sinks`): every value of it whole and typed, never JSON nor a keyed change; a line
+// more reads that line alone; told nothing new, nothing goes; typed views turned off between, the next goes whole as
+// JSON, never a change of what went typed; what was read of it let go of with its subscription.
+
+import "base_codec"
+import "core_bus"
+
+fn rtj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("runtime typed jobLog: " + msg + "\nemitted:\n" + emitted_text())
+  }
+}
+
+/// The typed outputs said for `id`, and the kinds of anything else said for it.
+fn rtj_typed(id : Int64) -> (Array[core_bus::TypedJobLogView], String) {
+  let views : Array[core_bus::TypedJobLogView] = []
+  let other = StringBuilder::new()
+  for f in rtc_frames() {
+    if core_bus::frame_id(f) != id {
+      continue
+    }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::JobLog(v)) => views.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+    }
+  }
+  (views, other.to_string())
+}
+
+/// Job `j1`'s log told with lines `from` to `to` (its last ones).
+fn rtj_told(sess : RuntimeSession, from : Int, to : Int) -> Unit {
+  let text = StringBuilder::new()
+  for i in from..<to {
+    if i > from { text.write_string("\n") }
+    text.write_string("\u{1b}[1;32mline " + i.to_string() + "\u{1b}[0m")
+  }
+  sess.core.job_log_told(
+    IT_WS1 + "/" + IT_ST1,
+    base_codec::json_obj([
+      ("id", base_codec::json_str("j1")),
+      ("lines", base_codec::json_int(400)),
+      ("text", base_codec::json_str(text.to_string())),
+      ("outputAt", base_codec::json_int(to)),
+    ]),
+  )
+}
+
+fn rtj_subscribe(h : Harness, sess : RuntimeSession, id : Int) -> Unit {
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"jobLog\",\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"job\":\"j1\",\"lines\":400},\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+}
+
+fn rtj_memo(sess : RuntimeSession, id : Int64) -> Int {
+  match sess.router_typed.job_log_memos.get(id) { Some(m) => m.length(); None => -1 }
+}
+
+fn rtj_has_lines(h : core_bus::BusJson) -> Bool {
+  match h {
+    core_bus::BusJson::Obj(fields) => {
+      for f in fields {
+        if f.0 == "lines" { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+test "runtime: a job's output handed typed goes whole and typed, a line more read alone, nothing new nothing said" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let _ = core_bus::enable(typed=true)
+  rtj_told(sess, 0, 400)
+  pion_rt_test_emitted_clear()
+  rtj_subscribe(h, sess, 40)
+  rtj_must(emitted("{\"id\":40") == 0, "a typed output said as JSON")
+  let (first, other1) = rtj_typed(40L)
+  rtj_must(first.length() == 1 && other1 == "", "one typed value first: " + other1)
+  rtj_must(first[0].lines.length() == 400 && !rtj_has_lines(first[0].head), "its 400 lines beside its head: " + first[0].lines.length().to_string())
+  let r = first[0].lines[0].runs
+  rtj_must(r.length() == 1 && r[0].text == "line 0" && r[0].bold && r[0].fg == "2", "a line's runs read as the core says them")
+  rtj_must(rtj_memo(sess, 40L) == 400, "its lines kept as read")
+  // a line more: the output whole and typed, never a keyed change; the lines it had the very ones read
+  for step in 0..<3 {
+    pion_rt_test_emitted_clear()
+    rtj_told(sess, step + 1, step + 401)
+    emit_topic_refresh(sess, "jobLog")
+    let (grown, other2) = rtj_typed(40L)
+    rtj_must(grown.length() == 1 && other2 == "", "a line more typed whole: " + other2)
+    let was = first[0]
+    let now = grown[0]
+    rtj_must(now.lines.length() == 400 && now.lines[399].n == step + 400, "the new line last: " + now.lines.length().to_string() + " " + now.lines[now.lines.length() - 1].n.to_string())
+    if step == 0 {
+      let mut kept = 0
+      for i in 0..<399 {
+        if physical_equal(now.lines[i], was.lines[i + 1]) { kept += 1 }
+      }
+      rtj_must(kept == 399, "lines read again though they did not change: kept " + kept.to_string())
+    }
+    rtj_must(rtj_memo(sess, 40L) == 400, "the lines kept are the output's")
+  }
+  // a refresh that changes nothing: nothing goes
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "jobLog")
+  let (none, other3) = rtj_typed(40L)
+  rtj_must(none.length() == 0 && other3 == "", "a refresh of the same said again: " + other3)
+  // typed views off between: the next whole as JSON, never a change of what went typed; nothing typed kept
+  let _ = core_bus::enable(typed=false)
+  pion_rt_test_emitted_clear()
+  rtj_told(sess, 10, 410)
+  emit_topic_refresh(sess, "jobLog")
+  let (off, other4) = rtj_typed(40L)
+  rtj_must(off.length() == 0 && other4 == "v", "typed off: the value whole as JSON: " + other4)
+  rtj_must(sess.router_typed.views.length() == 0 && sess.router_typed.job_log_memos.length() == 0, "typed kept while off")
+  // and the next after that, a change again as ever
+  pion_rt_test_emitted_clear()
+  rtj_told(sess, 11, 411)
+  emit_topic_refresh(sess, "jobLog")
+  let (_, other5) = rtj_typed(40L)
+  rtj_must(other5 == "d" && sess.router_typed.views.length() == 0 && sess.router_typed.job_log_memos.length() == 0, "with typed off a keyed change as before: " + other5)
+  // typed on again, a new subscription: whole and typed; let go of, nothing of it kept
+  let _ = core_bus::enable(typed=true)
+  pion_rt_test_emitted_clear()
+  rtj_subscribe(h, sess, 41)
+  let (again, other6) = rtj_typed(41L)
+  rtj_must(again.length() == 1 && other6 == "" && sess.router_typed.views.length() == 1 && sess.router_typed.job_log_memos.length() == 1, "typed again: " + other6)
+  send(h, sess, "{\"id\":41,\"unsubscribe\":true}")
+  send(h, sess, "{\"id\":40,\"unsubscribe\":true}")
+  let _ = drain_and_emit(sess)
+  rtj_must(sess.router_typed.views.length() == 0 && sess.router_typed.job_log_memos.length() == 0, "kept past its subscription")
+  core_bus::disable()
+}
+
+test "runtime: a job's output reset by its router forgets what went typed, and goes typed whole again" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  let _ = core_bus::enable(typed=true)
+  rtj_told(sess, 0, 3)
+  rtj_subscribe(h, sess, 50)
+  rtj_must(rtj_memo(sess, 50L) == 3, "went typed")
+  // (a boundary resets it: nothing of what went typed is the app's base any more)
+  sess.core.router.invalidate_sub_cache_by_id(50L)
+  rtj_must(sess.router_typed.views.length() == 0 && sess.router_typed.job_log_memos.length() == 0, "a reset kept what went typed")
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "jobLog")
+  let (whole, other) = rtj_typed(50L)
+  rtj_must(whole.length() == 1 && other == "" && whole[0].lines.length() == 3, "whole and typed again: " + other)
+  core_bus::disable()
+}
+
+test "runtime: a job's output of an id the bus never carries, or with the bus off, goes as JSON, nothing typed kept" {
+  let h = Harness::new()
+  let sess = rtc_session(h, 1)
+  rtj_told(sess, 0, 3)
+  pion_rt_test_emitted_clear()
+  rtj_subscribe(h, sess, 60)
+  rtj_must(emitted("{\"id\":60") == 1 && emitted("\"lines\":[") >= 1, "JSON with the bus off")
+  rtj_must(sess.router_typed.views.length() == 0 && sess.router_typed.job_log_memos.length() == 0, "typed kept with the bus off")
+  core_bus::disable()
+}

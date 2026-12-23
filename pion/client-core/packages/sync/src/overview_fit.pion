@@ -5,25 +5,23 @@ import "store"
 import "present"
 
 /// Fields projected into `station_part_profiles.profiled` (`schema.ts` `OVERVIEW_PROFILED`).
-let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+let OVERVIEW_PROFILED_FIELDS : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// Non-volatile overview fields read by model pickers (`choose.ts` `MODEL_OVERVIEW_FIELDS`).
-let MODEL_OVERVIEW_FIELDS : Array[String] = [
-  "profiles", "sharing", "modelMakers", "contextCaps", "accountSubsets", "modelSpeeds",
-  "claudeTui", "sessionRuntimeChange", "connectRuntimeChange", "updates", "schedulingEnforced",
-]
+let MODEL_OVERVIEW_FIELDS : Array[String] = ["profiles", "sharing", "modelMakers", "contextCaps", "updates", "schedulingEnforced"]
 
 /// Non-volatile overview fields read by `agentCard` (`views.ts` `AGENT_OVERVIEW_FIELDS`).
 let AGENT_OVERVIEW_FIELDS : Array[String] = ["profiles", "connects", "modelMakers", "contextCaps", "disk"]
 
-/// Overview fields projected into `station_part.settings`.
+/// Overview fields projected into `station_part.settings` (`automaticDecisions`, a station's from before: the archive
+/// review's, kept by the store's triggers as they were made).
 let SETTINGS_OVERVIEW_FIELDS : Array[String] = ["automaticDecisions", "archiving"]
 
 /// Overview fields projected into `station_part.row`.
-let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features"]
+let ROW_OVERVIEW_FIELDS : Array[String] = ["viewer", "counts", "disk", "drive", "autoChats", "features", "profileMode", "consoleManaged"]
 
 /// Overview fields projected into `station_part.connects`.
-let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectRuntimeChange", "connectDirectory"]
+let CONNECTS_OVERVIEW_FIELDS : Array[String] = ["connects", "slackApps", "profiles", "connectDirectory"]
 
 /// Project `raw` to only the keys in `fields` (preserving SQLite `json_group_object` omission of absent keys).
 pub fn project_overview_fields(raw : base_codec::Json, fields : Array[String]) -> base_codec::Json {
@@ -220,9 +218,19 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
     Some(c) => out.push(("contextDefault", present::cj_opt_num(Some(c))))
     None => ()
   }
-  let check_efforts = present::cj_at(present::cj_at(p, "check"), "modelEfforts")
-  if present::cj_is_obj(check_efforts) {
-    out.push(("check", base_codec::json_obj([("modelEfforts", check_efforts)])))
+  let check = present::cj_at(p, "check")
+  let efforts = present::cj_at(check, "modelEfforts")
+  // Keep transient failures distinct from recovery even though both allow borrowing.
+  let state = present::cj_string(check, "state")
+  let unavailable = state == Some("failed") || state == Some("login") || state == Some("needs_login")
+  if present::cj_is_obj(efforts) || unavailable {
+    let fields : Array[(String, base_codec::Json)] = []
+    if present::cj_is_obj(efforts) { fields.push(("modelEfforts", efforts)) }
+    if unavailable {
+      fields.push(("state", present::cj_at(check, "state")))
+      if present::cj_string(check, "reason") is Some(reason) { fields.push(("reason", base_codec::json_str(reason))) }
+    }
+    out.push(("check", base_codec::json_obj(fields)))
   }
   let quota = project_borrow_quota(present::cj_at(p, "quota"))
   if !present::cj_none(quota) {
@@ -261,9 +269,12 @@ pub fn project_borrow_overview(raw : base_codec::Json) -> base_codec::Json {
 struct OverviewProfiledShown {
   raw : base_codec::Json
   minute : Int64
+  offset_min : Int
   lang : String
   origin : String
   shown : base_codec::Json
+  parts : Map[String, base_codec::Json]
+  mut used : Int64
 }
 
 /// Per-core in-memory overview & projection cache + work counters (`data.ts` `#docCache` & `work.ts`).
@@ -293,14 +304,30 @@ pub struct OverviewCache {
   connects : Map[String, Option[base_codec::Json]]
   /// The `stations` topic as one evaluation reads it, by scope (`choose_stations_answer`): made once a scope.
   stations_answers : Map[String, Option[protocol::CoreEvent]]
+  /// The pool the page just read, for its stamp in the same evaluation.
+  mut page_pool : Option[(String, Array[base_codec::Json])]
   /// The account's `/v1/me` record as one evaluation reads it (`me_doc`): parsed once.
   mut me_doc : Option[Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
-  mut borrow_db_id : Int
-  mut borrow_st_gen : Int64
-  mut borrow_pp_gen : Int64
-  mut borrow_fit_gen : Int64
+  /// Each station's overview decorated whole, as last made (`overview_full_shown.pion`).
+  full_shown : Map[String, OverviewFullShown]
+  /// A count of the takings of full and profiled overviews, which says which was taken least lately (`OverviewFullShown::used`).
+  mut full_shown_tick : Int64
+  // The last station table versions for which every changed lender was removed.
+  mut borrow_accounted : String
   borrow_overviews : Map[String, base_codec::Json]
+  /// Each station's model overview (`choose_model_overview`, before what is shown over it), kept across evaluations
+  /// on a writable connection by what `borrow_accounted` accounts for, let go of as the lenders' are (`drop_borrow`,
+  /// `reset_borrow`, `drop_stations`), or as the least lately read past `kept_budget` of the text read cold for them.
+  model_overviews : Map[String, ModelKept]
+  /// The text `model_overviews` was read cold of, summed (`ModelKept::text`): one made of a station's stream's overview
+  /// in memory counts none, as it shares what it is made of.
+  pub mut model_text : Int
+  /// Each station's profiled projection (`overview_profiled_raw`), kept across evaluations as `model_overviews` is.
+  profiled_overviews : Map[String, Option[base_codec::Json]]
+  liked_profiles : Map[String, Option[base_codec::Json]]
+  ov_index_cache : Map[String, (base_codec::Json, ChooseOvIndex)]
+  pool_profiles : Map[String, Bool]
   fit_readable : Map[String, Option[Bool]]
   /// The stations whose overview one evaluation read (`note_overview_read`), while one is noted.
   mut reading : Option[Map[String, Bool]]
@@ -310,6 +337,10 @@ pub struct OverviewCache {
   new_chat_reads : Map[String, Map[String, Bool]]
   /// Each station's overview's version as its row reads it (`cc_station_rows_memo.pion`): moved as it is let go of.
   row_versions : Map[String, Int64]
+  /// Per-station `(rows_tables(), row_bumped)` already invalidated, so a hook + frame tally (or same-burst
+  /// `[overview, overview-patch]`) for the same overview table generations skips duplicate invalidation while still
+  /// allowing a later `bump_row=true` upgrade.
+  invalidated_tables : Map[String, (String, Bool)]
   /// Moved as every overview, or a workspace's, is let go of: every row made again.
   mut row_epoch : Int64
   /// The stations' rows as last made (`cc_station_rows_memo.pion`).
@@ -322,6 +353,9 @@ pub struct OverviewCache {
   pub mut station_part_runs : Int
   pub mut agent_card_runs : Int
   pub mut overview_bytes_read : Int
+  /// The model overviews read cut by SQLite (`store::get_station_model_overview`), and their text: never parsed whole.
+  pub mut model_slim_reads : Int
+  pub mut model_slim_bytes : Int
   pub mut station_rows_made : Int
   pub mut stations_runs : Int
 }
@@ -344,17 +378,24 @@ pub fn OverviewCache::new() -> OverviewCache {
     agent: Map::new(),
     connects: Map::new(),
     stations_answers: Map::new(),
+    page_pool: None,
     me_doc: None,
     profiled_shown: Map::new(),
-    borrow_db_id: -1,
-    borrow_st_gen: -1L,
-    borrow_pp_gen: -1L,
-    borrow_fit_gen: -1L,
+    full_shown: Map::new(),
+    full_shown_tick: 0L,
+    borrow_accounted: "",
     borrow_overviews: Map::new(),
+    model_overviews: Map::new(),
+    model_text: 0,
+    profiled_overviews: Map::new(),
+    liked_profiles: Map::new(),
+    ov_index_cache: Map::new(),
+    pool_profiles: Map::new(),
     fit_readable: Map::new(),
     reading: None,
     new_chat_reads: Map::new(),
     row_versions: Map::new(),
+    invalidated_tables: Map::new(),
     row_epoch: 0L,
     station_rows: StationRowsMemo::new(),
     overviews_read: 0,
@@ -365,6 +406,8 @@ pub fn OverviewCache::new() -> OverviewCache {
     station_part_runs: 0,
     agent_card_runs: 0,
     overview_bytes_read: 0,
+    model_slim_reads: 0,
+    model_slim_bytes: 0,
     station_rows_made: 0,
     stations_runs: 0,
   }
@@ -377,6 +420,7 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
   self.agent.clear()
   self.connects.clear()
   self.stations_answers.clear()
+  self.page_pool = None
   self.me_doc = None
 }
 
@@ -385,16 +429,19 @@ pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.kept.clear()
   self.kept_text = 0
   self.profiled_shown.clear()
-  self.borrow_overviews.clear()
-  self.fit_readable.clear()
+  self.full_shown.clear()
+  self.reset_borrow("")
   self.new_chat_reads.clear()
   self.row_epoch += 1L
   self.row_versions.clear()
+  self.invalidated_tables.clear()
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
+  self.station_rows.chat_parts.clear()
+  self.station_rows.chat_parts_absent.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L
@@ -409,20 +456,24 @@ pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
   self.station_part_runs = 0
   self.agent_card_runs = 0
   self.overview_bytes_read = 0
+  self.model_slim_reads = 0
+  self.model_slim_bytes = 0
   self.station_rows_made = 0
   self.stations_runs = 0
   self.station_rows.unaccounted = 0
 }
 
-pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true) -> Unit {
+pub fn OverviewCache::drop_station(self : OverviewCache, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None) -> Unit {
   self.full.remove(station)
   self.profiled.remove(station)
   self.model.remove(station)
   self.agent.remove(station)
   self.connects.remove(station)
   self.profiled_shown.remove(station)
-  self.borrow_overviews.remove(station)
-  self.fit_readable.remove(station)
+  self.full_shown.remove(station)
+  self.drop_borrow_delta(station, delta)
+  self.station_rows.chat_parts.remove(station)
+  self.station_rows.chat_parts_absent.remove(station)
   // (its row made again only when a row-visible part moved: `cc_station_rows_memo.pion`)
   if bump_row {
     self.row_versions.set(station, self.row_versions.get(station).unwrap_or(0L) + 1L)
@@ -439,15 +490,25 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.agent.keys() { if owns(st) { self.agent.remove(st) } }
   for st in self.connects.keys() { if owns(st) { self.connects.remove(st) } }
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
+  for st in self.full_shown.keys() { if owns(st) { self.full_shown.remove(st) } }
   for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
+  for st in self.model_overviews.keys() { if owns(st) { self.model_let_go(st) } }
+  for st in self.profiled_overviews.keys() { if owns(st) { self.profiled_overviews.remove(st) } }
+  for st in self.liked_profiles.keys() { if owns(st) { self.liked_profiles.remove(st) } }
+  for st in self.ov_index_cache.keys() { if owns(st) { self.ov_index_cache.remove(st) } }
+  self.page_pool = None
+  for st in self.pool_profiles.keys() { if owns(st) { self.pool_profiles.remove(st) } }
   for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
   for st in self.row_versions.keys() { if owns(st) { self.row_versions.remove(st) } }
+  for st in self.invalidated_tables.keys() { if owns(st) { self.invalidated_tables.remove(st) } }
   self.row_epoch += 1L
   self.station_rows.rows.clear()
   self.station_rows.homes.clear()
   self.station_rows.fits_checked.clear()
   self.station_rows.kept_by_ws.clear()
   self.station_rows.choose_row_parts.clear()
+  self.station_rows.chat_parts.clear()
+  self.station_rows.chat_parts_absent.clear()
   self.station_rows.last_seen_kept.clear()
   self.station_rows.last_seen_db_id = -1
   self.station_rows.last_seen_gen = -1L
@@ -488,13 +549,24 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
   out
 }
 
-pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true) -> Unit {
+pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String, bump_row : Bool = true, delta : Option[OverviewDelta] = None, stale_gpus : Bool = true) -> Unit {
+  if stale_gpus { self.chat_gpus_kept.stale(station) }
   if station.length() == 0 {
     self.overview_cache.clear_entries()
     self.clear_profile_rows_memos()
     self.rows_accounted_now()
   } else {
-    self.overview_cache.drop_station(station, bump_row=bump_row)
+    self.overview_cache.drop_station(station, bump_row=bump_row, delta=delta)
+    let tables = self.rows_tables()
+    let prev_bumped = match self.overview_cache.invalidated_tables.get(station) {
+      Some((prev_t, b)) if prev_t == tables => b
+      _ => false
+    }
+    self.overview_cache.invalidated_tables.set(station, (tables, prev_bumped || bump_row))
+    // (what it says of the moves asked here of its chats: cc_moving_gate.pion `moves_asked_heard`)
+    if self.any_move_asked(station) {
+      self.moves_asked_heard(station, self.moving_part(station))
+    }
     self.forget_profile_rows_workspace(choose_scope_of(station))
     let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
     if ws.length() > 0 {
@@ -583,10 +655,24 @@ fn ClientCore::overview_from_read(
   self : ClientCore,
   station : String,
   read : sql::SqlResult[Option[store::StationDocRow]],
+  row_gen : Option[Int64] = None,
 ) -> Option[base_codec::Json] {
-  // (the row as parsed: what it was kept as where it reads the same, else parsed now and kept)
-  let raw = match read {
-    sql::SqlResult::Ok(Some(row)) if self.overview_cache.kept_same(self.db.id, station, row.json) => self.overview_cache.kept_doc(station)
+  // (`kept` holds only the row as parsed: what is shown over it is put on from here on)
+  self.overview_with_held(station, self.overview_parsed_kept(station, read, row_gen~))
+}
+
+/// The overview row `read` as parsed, nothing held over it: what it was kept as where it reads the same, else parsed
+/// now and kept.
+fn ClientCore::overview_parsed_kept(
+  self : ClientCore,
+  station : String,
+  read : sql::SqlResult[Option[store::StationDocRow]],
+  row_gen : Option[Int64] = None,
+) -> Option[base_codec::Json] {
+  // (the row as parsed: what it was kept as where it reads the same, else parsed now and kept; either bound to the
+  // row's generation it was read at, `overview_kept.pion`)
+  match read {
+    sql::SqlResult::Ok(Some(row)) if self.overview_cache.kept_same(self.db.id, station, row.json) => self.overview_cache.kept_doc(station, row_gen~)
     sql::SqlResult::Ok(Some(row)) => {
       let parsed = match base_codec::json_parse(row.json) {
         base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) {
@@ -598,7 +684,7 @@ fn ClientCore::overview_from_read(
         }
         base_codec::JsonParseResult::Err(_) => None
       }
-      self.overview_cache.keep(self.db.id, station, read, parsed)
+      self.overview_cache.keep(self.db.id, station, read, parsed, row_gen~)
       parsed
     }
     _ => {
@@ -606,128 +692,155 @@ fn ClientCore::overview_from_read(
       None
     }
   }
-  // (`kept` holds only the row as parsed: what is shown over it is put on `raw` from here on)
-  match raw {
-    Some(base_codec::Json::Obj(fs)) =>
-    // (its readings held over it, `overview_readings.pion`)
-    Some(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station))))
-    other => other
-  }
 }
 
-/// Preload all persisted overviews of workspace `ws` into the active read scope in one range query.
-fn ClientCore::preload_workspace_overviews(
-  self : ClientCore,
-  ws : String,
-  infos : Array[present::StationInfo],
-) -> Unit {
+/// Raw persisted overview for `station` along with whether the SQLite read succeeded (false on `SqlResult::Err`),
+/// cached within an active read scope only on `Ok` and across evaluations in `kept`.
+fn ClientCore::overview_raw_cached_checked(self : ClientCore, station : String) -> (Option[base_codec::Json], Bool) {
+  self.note_overview_read(station)
   self.sync_overview_cache()
-  if self.overview_cache.scope_depth == 0 || ws.length() == 0 {
-    return
-  }
-  let rows = match store::list_workspace_station_docs(self.db, ws, kind="overview") {
-    sql::SqlResult::Ok(rs) => rs
-    sql::SqlResult::Err(_) => return
-  }
-  for row in rows {
-    if self.overview_cache.full.get(row.address).is_none() {
-      let shown = self.overview_from_read(row.address, sql::SqlResult::Ok(Some(row)))
-      self.overview_cache.full.set(row.address, shown)
+  if self.overview_cache.scope_depth > 0 {
+    match self.overview_cache.full.get(station) {
+      Some(cached) => return (cached, true)
+      None => ()
     }
   }
-  let prefix = ws + "/"
-  for s in infos {
-    if s.address.starts_with(prefix) && self.overview_cache.full.get(s.address).is_none() {
-      let shown = self.overview_from_read(s.address, sql::SqlResult::Ok(None))
-      self.overview_cache.full.set(s.address, shown)
+  // (its row not written since it was kept: no statement, nothing copied or compared, `overview_kept.pion`)
+  let row_gen = self.overview_row_gen(station)
+  match row_gen {
+    Some(gen) => {
+      // Reuse the stream row, loading only missing slots after a readings-only patch.
+      let doc = match self.overview_cache.kept_at_gen(self.db.id, station, gen) {
+        Some(doc) => Some(doc)
+        None => match self.warm_overview_fields(station) {
+          Some((at, fs)) if at == gen => Some(Some(base_codec::json_obj(fs)))
+          _ => None
+        }
+      }
+      match doc {
+        Some(doc) => {
+          let shown = self.overview_with_held(station, doc)
+          if self.overview_cache.scope_depth > 0 {
+            self.overview_cache.full.set(station, shown)
+          }
+          return (shown, true)
+        }
+        None => ()
+      }
     }
+    None => ()
   }
+  let read = store::get_station_doc(self.db, station, kind="overview")
+  let ok = match read {
+    sql::SqlResult::Err(_) => false
+    _ => true
+  }
+  let shown = self.overview_from_read(station, read, row_gen~)
+  if ok && self.overview_cache.scope_depth > 0 {
+    self.overview_cache.full.set(station, shown)
+  }
+  (shown, ok)
 }
 
 /// Raw persisted overview for `station`, cached in memory within an active read scope and, while its row reads the
 /// same, across them (`kept`). What it answers is shared by every reader and never written: each that changes it makes
 /// its own (`cj_with`, a copy of an array).
 pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  self.note_overview_read(station)
-  self.sync_overview_cache()
-  if self.overview_cache.scope_depth > 0 {
-    match self.overview_cache.full.get(station) {
-      Some(cached) => return cached
-      None => ()
-    }
-  }
-  let shown = self.overview_from_read(station, store::get_station_doc(self.db, station, kind="overview"))
-  if self.overview_cache.scope_depth > 0 {
-    self.overview_cache.full.set(station, shown)
-  }
-  shown
+  self.overview_raw_cached_checked(station).0
 }
 
-/// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
-/// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
-/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  self.note_overview_read(station)
+/// The last parsed station row, as written or read without the readings held over it, only while this connection
+/// (open and writable) can prove it is current. Readers that take it in place of the row read whole hold it to the
+/// generation they can vouch for (`overview_row_gen`, verified too).
+fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote_base : Bool = true) -> Option[(Int64, Array[(String, base_codec::Json)])] {
+  if self.db.is_closed() || self.db.is_read_only() { return None }
+  let events = if self.events.station == station { Some(self.events) } else { self.extra_events.get(station) }
+  let ev = match events { Some(e) => e; None => return None }
+  let gen = store::station_overview_row_gen_sync(self.db, station)
+  match ev.rd.kept {
+    Some((id, at, fs)) if id == self.db.id && at == gen => return Some((at, fs))
+    _ => ()
+  }
+  match ev.rd.kept_base {
+    Some((id, at, base)) if promote_base && id == self.db.id && at == gen =>
+    match ev.promote_overview_base(self.db, at, base, true) {
+      sql::SqlResult::Ok(Some(fs)) => Some((at, fs))
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Chat readers need only fields in the chat part. The four live readings do not apply here.
+fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option[base_codec::Json] {
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
-  self.sync_overview_cache()
-  let scoped = self.overview_cache.scope_depth > 0
-  match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
-    Some(cached) => cached
-    None => {
-      let computed = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
-        Some(Some(full_ov)) => Some(project_overview_profiled(full_ov))
-        Some(None) => None
-        None => {
-          let v = store::station_view_part(self.db, station, "profiled")
-          if present::cj_is_obj(v) { Some(v) } else { None }
-        }
-      }
-      if scoped {
-        self.overview_cache.profiled.set(station, computed)
-      }
-      computed
-    }
+  match self.warm_overview_fields(station, promote_base=!self.db.verified_tables.contains("station_part")) {
+    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true))
+    None => ()
   }
+  if self.db.verified_tables.contains("station_part") {
+    return self.overview_part(station, "chat")
+  }
+  self.choose_overview(station)
 }
 
-/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
-/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
-/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  match self.overview_profiled_raw(station) {
-    Some(v) => Some(self.overview_profiles_shown(station, v))
-    None => None
-  }
+fn OverviewCache::drop_borrow(self : OverviewCache, station : String) -> Unit {
+  self.borrow_overviews.remove(station)
+  self.model_let_go(station)
+  self.profiled_overviews.remove(station)
+  self.liked_profiles.remove(station)
+  self.ov_index_cache.remove(station)
+  self.page_pool = None
+  self.pool_profiles.remove(station)
+  self.fit_readable.remove(station)
 }
 
+fn OverviewCache::reset_borrow(self : OverviewCache, tables : String) -> Unit {
+  self.borrow_overviews.clear()
+  self.model_clear()
+  self.profiled_overviews.clear()
+  self.liked_profiles.clear()
+  self.ov_index_cache.clear()
+  self.page_pool = None
+  self.pool_profiles.clear()
+  self.fit_readable.clear()
+  self.borrow_accounted = tables
+}
+
+/// A known overview write removes one lender in rows_account_step. A gap can affect any lender.
+/// A read-only connection cannot observe another connection's writes through these generations.
 fn ClientCore::sync_borrow_cache(self : ClientCore) -> Unit {
-  let st_gen = self.db.table_generation("station")
-  let pp_gen = self.db.table_generation("station_part_profiles")
-  let fit_gen = self.db.table_generation("station_fit")
-  if self.overview_cache.borrow_db_id != self.db.id || self.overview_cache.borrow_st_gen != st_gen || self.overview_cache.borrow_pp_gen != pp_gen || self.overview_cache.borrow_fit_gen != fit_gen {
-    self.overview_cache.borrow_overviews.clear()
-    self.overview_cache.fit_readable.clear()
-    self.overview_cache.borrow_db_id = self.db.id
-    self.overview_cache.borrow_st_gen = st_gen
-    self.overview_cache.borrow_pp_gen = pp_gen
-    self.overview_cache.borrow_fit_gen = fit_gen
+  if self.db.is_read_only() {
+    self.overview_cache.reset_borrow("")
+    return
+  }
+  let tables = self.rows_tables()
+  if self.overview_cache.borrow_accounted != tables {
+    self.overview_cache.reset_borrow(tables)
   }
 }
 
-/// Cached `overview_readable(station)` across `pick` reopens & draft edits, invalidated by
-/// `(db.id, station/station_part_profiles/station_fit table_generation)` and explicit station drops.
 fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> Option[Bool] {
+  self.sync_borrow_cache()
+  self.borrow_fit_after_sync(station)
+}
+
+/// Both callers check the table versions once, even when the projection is missing.
+fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Option[Bool] {
   if !self.db.verified_tables.contains("station_fit") {
     return None
   }
-  self.sync_borrow_cache()
   match self.overview_cache.fit_readable.get(station) {
     Some(cached) => return cached
     None => ()
   }
-  let res = self.overview_readable(station)
+  let res = match self.overview_readable_result(station) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(_) => return None
+  }
+  if self.db.is_read_only() { return res }
   if self.overview_cache.fit_readable.length() >= 512 {
     self.overview_cache.fit_readable.clear()
   }
@@ -736,8 +849,7 @@ fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> 
 }
 
 /// Cross-call cached borrow-relevant overview projection for `station` (`choose.ts` `#stationBorrowOverviewOf`):
-/// survives `with_overview_read_scope` exit so `pick` reopens & draft edits perform 0 SQLite reads while
-/// `station`/`station_part_profiles`/`station_fit` table generations stay unchanged. Short-circuits `!sharing`
+/// Repeated reads of an unchanged lender on a writable connection need no SQL. Short-circuits `!sharing`
 /// to `NOT_SHARING_BORROW_OVERVIEW`; for sharing stations, sorts & projects via `project_borrow_overview`
 /// (preserving `profile_name_of` fallback, `present_overview` profile order, and volatile `<100%` quota stripping
 /// for `choose_lent_models` cache isolation). While optimistic `profile_models.edits` are in flight, applies
@@ -755,7 +867,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => ()
     }
   }
-  let computed = if self.overview_readable_cached(station) == Some(false) {
+  let computed = if self.borrow_fit_after_sync(station) == Some(false) {
     base_codec::Json::Null
   } else {
     match self.overview_profiled_raw(station) {
@@ -773,7 +885,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
       None => base_codec::Json::Null
     }
   }
-  if !has_edits {
+  if !has_edits && !self.db.is_read_only() {
     if self.overview_cache.borrow_overviews.length() >= 512 {
       self.overview_cache.borrow_overviews.clear()
     }
@@ -789,7 +901,15 @@ fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) ->
   }
 }
 
-/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`), projected from cached full overview.
+/// Non-volatile model overview slice (`MODEL_OVERVIEW_FIELDS`). On a writable connection it is kept across evaluations
+/// as the lenders' are (`model_overviews`, `sync_borrow_cache`): one known overview write lets go of its station alone,
+/// any other write to the stations' tables of every one, so an unchanged station's is read again with no statement and
+/// stays the same object (`choose_models_of` keeps its list by it). Where none is kept it is made of what the station's
+/// stream holds of its row while that is provably the row (`warm_overview_fields`: no statement, nothing parsed), else
+/// of the overview parsed whole where this evaluation or `kept` has it, else of the row cut by SQLite to these fields
+/// alone (`model_overview_read`). The readings held over an overview (`overview_readings.pion`: `machine`, `disk`,
+/// `processes`, `copies`) are none of its fields. What is shown over it (`overview_profiles_shown`) is put on as it
+/// is read, never kept.
 fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
@@ -797,21 +917,32 @@ fn ClientCore::choose_model_overview(self : ClientCore, station : String) -> Opt
   }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
-  let raw = match (if scoped { self.overview_cache.model.get(station) } else { None }) {
-    Some(cached) => cached
+  let verified = self.db.verified_tables.contains("station_fit")
+  if verified || self.db.is_read_only() {
+    self.sync_borrow_cache()
+  } else if self.overview_cache.model_overviews.length() > 0 {
+    self.overview_cache.model_clear()
+  }
+  let kept = !self.db.is_read_only() && verified
+  let cached = match (if kept { self.overview_cache.model_held(station) } else { None }) {
+    Some(c) => Some(c)
+    None => if scoped { self.overview_cache.model.get(station) } else { None }
+  }
+  let raw = match cached {
+    Some(c) => c
     None => {
-      let computed = match self.overview_raw_cached(station) {
-        Some(full_ov) => Some(project_model_overview(full_ov))
-        None => None
+      let (computed, text) = match self.model_overview_read(station) {
+        Some(read) => read
+        None => return None
       }
-      if scoped {
+      if !(kept && self.overview_cache.model_keep(station, computed, text)) && scoped {
         self.overview_cache.model.set(station, computed)
       }
       computed
     }
   }
   match raw {
-    Some(v) => Some(self.overview_profiles_shown(station, v))
+    Some(v) => Some(self.choose_model_overview_shown(station, v, kept))
     None => None
   }
 }
@@ -823,7 +954,8 @@ fn ClientCore::choose_model_overview_or_null(self : ClientCore, station : String
   }
 }
 
-/// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from cached full overview.
+/// Non-volatile agent overview slice (`AGENT_OVERVIEW_FIELDS`), projected from what the station's stream holds of its
+/// row where that is provably the row (`warm_overview_fields`), else from the cached full overview.
 fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
@@ -834,9 +966,13 @@ fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String
   let raw = match (if scoped { self.overview_cache.agent.get(station) } else { None }) {
     Some(cached) => cached
     None => {
-      let computed = match self.overview_raw_cached(station) {
-        Some(full_ov) => Some(project_agent_overview(full_ov))
-        None => None
+      let computed = match self.warm_overview_fields(station) {
+        // (what the stream holds is the row: its readings held over it, as `overview_from_read` puts them)
+        Some((_, fs)) => Some(project_agent_overview(base_codec::json_obj(overview_with_readings(fs, self.overview_readings.of(self.db.id, station)))))
+        None => match self.overview_raw_cached(station) {
+          Some(full_ov) => Some(project_agent_overview(full_ov))
+          None => None
+        }
       }
       if scoped {
         self.overview_cache.agent.set(station, computed)
@@ -854,6 +990,10 @@ fn ClientCore::choose_agent_overview_or_null(self : ClientCore, station : String
 fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Array[base_codec::Json] {
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return []
+  }
+  match self.overview_readings.connects_of(self.db.id, station) {
+    Some(base_codec::Json::Arr(xs)) => return xs
+    _ => ()
   }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
@@ -880,28 +1020,63 @@ fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Arra
   }
 }
 
-/// Shared profiled overview decoration for `stationPart(profiles)` and `stationPart(machineLogins)`.
-fn ClientCore::profiled_overview_shown(self : ClientCore, station : String, raw : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
+/// Only a request for profiles needs the model catalog. Both fields can use it once it exists.
+fn ClientCore::profiled_overview_part(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> base_codec::Json {
   let minute = c.now / 60000L
-  match self.overview_cache.profiled_shown.get(station) {
-    Some(entry) if entry.minute == minute && entry.lang == c.lang && entry.origin == c.origin => {
+  let cache = self.overview_cache
+  let kept = cache.profiled_shown
+  match kept.get(station) {
+    Some(entry) if entry.minute == minute && entry.offset_min == c.offset_min && entry.lang == c.lang && entry.origin == c.origin => {
       if physical_equal(entry.raw, raw) || present::cj_eq(entry.raw, raw) {
-        return entry.shown
+        cache.full_shown_tick += 1L
+        entry.used = cache.full_shown_tick
+        return entry.part(part, c)
       }
     }
     _ => ()
   }
-  self.overview_cache.profiled_parts_decorated += 1
+  if part == "machineLogins" {
+    return present::readable_station_part(raw, part, c)
+  }
+  kept.remove(station)
+  if kept.length() >= FULL_SHOWN_MOST {
+    let mut oldest = station
+    let mut tick = cache.full_shown_tick + 1L
+    for key in kept.keys() {
+      match kept.get(key) {
+        Some(e) if e.used < tick => { oldest = key; tick = e.used }
+        _ => ()
+      }
+    }
+    kept.remove(oldest)
+  }
+  cache.profiled_parts_decorated += 1
+  cache.full_shown_tick += 1L
   let shown = present::decorate_overview(raw, c, Some(station))
-  self.overview_cache.profiled_shown.set(station, OverviewProfiledShown::{ raw, minute, lang: c.lang, origin: c.origin, shown })
-  shown
+  let entry = OverviewProfiledShown::{ raw, minute, offset_min: c.offset_min, lang: c.lang, origin: c.origin, shown, parts: Map::new(), used: cache.full_shown_tick }
+  kept.set(station, entry)
+  entry.part(part, c)
 }
 
-fn keep_overview_fit(db : sql::Sql, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
+fn OverviewProfiledShown::part(self : OverviewProfiledShown, part : String, c : present::PresentClock) -> base_codec::Json {
+  match self.parts.get(part) {
+    Some(v) => v
+    None => {
+      let v = present::station_part_from_shown(self.shown, part, c)
+      if part == "profiles" || part == "machineLogins" { self.parts.set(part, v) }
+      v
+    }
+  }
+}
+
+fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool) -> sql::SqlResult[Int] {
+  b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })])
+}
+
+fn keep_overview_fit(b : sql::Burst, station : String, value : base_codec::Json) -> sql::SqlResult[Int] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
-  db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
-    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })])
+  keep_overview_fit_value_in_burst(b, station, present::overview_fits(value, clock, station))
 }
 
 /// Read persisted `station_fit.readable` directly from SQLite (trigger-invalidated on any station.json write).
@@ -913,23 +1088,56 @@ fn read_overview_fit_db(db : sql::Sql, station : String) -> Option[Bool] {
   }
 }
 
-/// Read persisted `station_fit.readable` before an overview write (the station UPDATE trigger deletes the row).
-fn read_overview_fit_prior(db : sql::Sql, station : String, cached : Option[Bool]) -> Option[Bool] {
-  match cached {
-    Some(b) => Some(b)
-    None => read_overview_fit_db(db, station)
-  }
-}
-
-/// Non-`Overview` top-level metadata keys that `present_overview` ignores and `as_shaped("Overview")`
-/// immediately discards (skipping them avoids `present_times` cloning ~35 KB of catalog data).
-let NON_OVERVIEW_FIT_FIELDS : Array[String] = [
-  "modelMakers", "contextCaps", "apiProviders", "connectDirectory", "profileModelDelta",
-  "accountSubsets", "modelSpeeds", "claudeTui", "sessionRuntimeChange", "connectRuntimeChange",
+let PATCH_EMPTY_ARR_FIT_FIELDS : Array[String] = [
+  "connects", "processes", "updates", "slackUsers", "slackTeams", "slackApps", "logins", "agentEnv", "mcpServers", "features",
+]
+let PATCH_SKIP_OPT_OBJ_FIT_FIELDS : Array[String] = [
+  "archiving", "permissions", "elevation", "screenService", "copies", "move", "drive", "search", "network", "context", "diagnostics", "disk", "mesh", "autoChats",
 ]
 
-/// Strip non-`Overview` metadata keys and (when `prior_fit == true`) already-validated unchanged
-/// `profiles` / `machineLogins` entries before `present::overview_shown` checks `Overview` shape fit.
+/// Each item fits independently. After a shift, use the id only to find candidates.
+/// Duplicate and missing ids share a bucket and still require a full match.
+fn diff_validated_array(prev : Array[base_codec::Json], next : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let changed : Array[base_codec::Json] = []
+  let mut index : Option[Map[String, Array[base_codec::Json]]] = None
+  for i in 0..<next.length() {
+    let item = next[i]
+    if i < prev.length() && present::cj_eq(prev[i], item) { continue }
+    let by_id = match index {
+      Some(m) => m
+      None => {
+        let m : Map[String, Array[base_codec::Json]] = Map::new()
+        for p in prev {
+          let id = present::cj_string(p, "id").unwrap_or("")
+          match m.get(id) {
+            Some(items) => items.push(p)
+            None => m.set(id, [p])
+          }
+        }
+        index = Some(m)
+        m
+      }
+    }
+    let mut found = false
+    if by_id.get(present::cj_string(item, "id").unwrap_or("")) is Some(items) {
+      for p in items {
+        if present::cj_eq(p, item) {
+          found = true
+          break
+        }
+      }
+    }
+    if !found { changed.push(item) }
+  }
+  changed
+}
+
+/// Strip the keys `Overview` does not say and (when `prior_fit == true`) already-validated unchanged
+/// `profiles` / `machineLogins` and untouched patch fields before `present::overview_fits`. A key `Overview` does not
+/// say counts for nothing in it: `conforms_shape` passes it by, `present_overview` reads only keys it says, and what
+/// `present_times` puts in an object of keys it does not say (`time`, `reauthText`, `creditsText`, `resets`, a
+/// `windows` and `scoped` made one) are keys it does not say either (the catalogs, `connectDirectory`, ...: ~35 KB
+/// a station's overview carries, walked for nothing).
 fn overview_for_fit_check(
   value : base_codec::Json,
   prior_fit : Bool,
@@ -939,66 +1147,67 @@ fn overview_for_fit_check(
 ) -> base_codec::Json {
   match value {
     base_codec::Json::Obj(fields) => {
-      let ml_edited = match edited {
-        Some(ed) => ed.contains("machineLogins")
-        None => true
-      }
-      let prev_profiles_opt = if prior_fit && !profiled_unchanged && !ml_edited {
-        match prev_fields {
-          Some(pfs) => match base_codec::json_obj_get(pfs, "profiles") {
-            Some(base_codec::Json::Arr(pa)) => Some(pa)
-            _ => None
-          }
-          None => None
-        }
-      } else {
-        None
-      }
+      let said = present::shape_field_names("Overview")
       let out : Array[(String, base_codec::Json)] = []
       for pair in fields {
         let k = pair.0
-        if NON_OVERVIEW_FIT_FIELDS.contains(k) {
+        if !said.contains(k) {
           continue
         }
-        if k == "profiles" {
-          if prior_fit && profiled_unchanged {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("profiles", base_codec::json_arr([])))
-              _ => return value
-            }
+        if prior_fit && (k == "profiles" || k == "machineLogins") {
+          let next = match pair.1 {
+            base_codec::Json::Arr(items) => items
+            _ => return value
+          }
+          if profiled_unchanged || (edited is Some(ed) && !ed.contains(k)) {
+            out.push((k, base_codec::json_arr([])))
           } else {
-            match (prev_profiles_opt, pair.1) {
-              (Some(prev_ps), base_codec::Json::Arr(next_ps)) => {
-                // Keep only profile entries that differ from the previously validated array.
-                let changed_ps : Array[base_codec::Json] = []
-                for i in 0..<next_ps.length() {
-                  let item = next_ps[i]
-                  if i < prev_ps.length() && present::cj_eq(prev_ps[i], item) {
-                    continue
-                  }
-                  changed_ps.push(item)
-                }
-                out.push(("profiles", base_codec::json_arr(changed_ps)))
-              }
+            let previous = match prev_fields {
+              Some(prev) => base_codec::json_obj_get(prev, k)
+              None => None
+            }
+            match previous {
+              Some(base_codec::Json::Arr(items)) => out.push((k, base_codec::json_arr(diff_validated_array(items, next))))
               _ => out.push(pair)
             }
           }
-        } else if k == "machineLogins" {
-          if prior_fit && (profiled_unchanged || !ml_edited) {
-            match pair.1 {
-              base_codec::Json::Arr(_) => out.push(("machineLogins", base_codec::json_arr([])))
-              _ => return value
-            }
-          } else {
-            out.push(pair)
-          }
         } else {
-          out.push(pair)
+          match edited {
+            Some(ed) if prior_fit && !ed.contains(k) && PATCH_EMPTY_ARR_FIT_FIELDS.contains(k) =>
+            if pair.1 is base_codec::Json::Arr(_) { out.push((k, base_codec::json_arr([]))) } else { return value }
+            Some(ed) if prior_fit && !ed.contains(k) && (k == "automaticDecisions" || PATCH_SKIP_OPT_OBJ_FIT_FIELDS.contains(k)) =>
+            if pair.1 is base_codec::Json::Obj(_) || pair.1 is base_codec::Json::Null { () } else { return value }
+            _ => out.push(pair)
+          }
         }
       }
       base_codec::json_obj(out)
     }
     _ => value
+  }
+}
+
+// Page inputs outside the software and settings part revisions, including older nested documents.
+fn page_fields(value : base_codec::Json) -> (base_codec::Json, base_codec::Json, Bool) {
+  let nested = base_codec::json_get(value, "overview").unwrap_or(base_codec::Json::Null)
+  let common = project_overview_fields(value, ["name", "online"])
+  let updates = ["software", "dismissedUpdate"]
+  (base_codec::json_arr([common, project_overview_fields(value, updates), project_overview_fields(nested, updates)]),
+    base_codec::json_arr([common, project_overview_fields(nested, ["automaticDecisions", "archiving"])]),
+    present::cj_true(value, "schedulingEnforced"))
+}
+
+fn StationEvents::page_changes(self : StationEvents, value : base_codec::Json, edits : Option[Map[String, Option[base_codec::Json]]]) -> (Bool, Bool, Bool) {
+  match edits {
+    Some(ed) if !edits_touch_any(ed, ["name", "online", "software", "dismissedUpdate", "overview", "schedulingEnforced"]) => return (false, false, false)
+    _ => ()
+  }
+  let prev = self.last_page_fields
+  let next = page_fields(value)
+  self.last_page_fields = Some(next)
+  match prev {
+    Some(p) => (!present::cj_eq(p.0, next.0), !present::cj_eq(p.1, next.1), p.2 != next.2)
+    None => (true, true, true)
   }
 }
 
@@ -1011,20 +1220,29 @@ fn edits_touch_any(edits : Map[String, Option[base_codec::Json]], fields : Array
   false
 }
 
-/// Update `station_fit` (always re-inserting because the station UPDATE trigger invalidates it) and report `(readable, changed)`.
-fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool]) -> sql::SqlResult[(Bool, Bool)] {
+/// Only a companion write can keep the prior row. A station update invalidates it in the trigger.
+fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec::Json, prior : Option[Bool], kept_readable : Option[Bool] = None) -> sql::SqlResult[(Bool, Bool)] {
   let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let fit = present::cj_is_obj(present::overview_shown(value, clock, station))
-  match db.run("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
-    params=[base_codec::json_str(station), base_codec::json_str(store::OVERVIEW_FIT_KEY), base_codec::json_int(if fit { 1 } else { 0 })]) {
+  let fit = present::overview_fits(value, clock, station)
+  if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
+  let fit_gen_before = db.table_generation("station_fit")
+  match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+    params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok((fit, prior != Some(fit)))
+    sql::SqlResult::Ok(_) => {
+      store::station_fit_row_written(db, station, fit_gen_before)
+      sql::SqlResult::Ok((fit, prior != Some(fit)))
+    }
   }
 }
 
 /// Per-write projection change flags computed alongside `StationEvents::write_overview`
 /// without altering `CoreEvent::OverviewChanged`'s SQL column contract.
 pub struct OverviewDelta {
+  pub pc_changed : Bool
+  pub updates_changed : Bool
+  pub settings_page_changed : Bool
+  pub scheduling_enforced_changed : Bool
   pub model_changed : Bool
   pub agent_changed : Bool
   pub fit_changed : Bool
@@ -1033,10 +1251,15 @@ pub struct OverviewDelta {
   pub settings_changed : Bool
   pub row_changed : Bool
   pub connects_changed : Bool
+  pub trusted : Bool
 }
 
 pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> OverviewDelta {
   OverviewDelta::{
+    pc_changed: self.pc_changed || other.pc_changed,
+    updates_changed: self.updates_changed || other.updates_changed,
+    settings_page_changed: self.settings_page_changed || other.settings_page_changed,
+    scheduling_enforced_changed: self.scheduling_enforced_changed || other.scheduling_enforced_changed,
     model_changed: self.model_changed || other.model_changed,
     agent_changed: self.agent_changed || other.agent_changed,
     fit_changed: self.fit_changed || other.fit_changed,
@@ -1045,6 +1268,7 @@ pub fn OverviewDelta::merge(self : OverviewDelta, other : OverviewDelta) -> Over
     settings_changed: self.settings_changed || other.settings_changed,
     row_changed: self.row_changed || other.row_changed,
     connects_changed: self.connects_changed || other.connects_changed,
+    trusted: self.trusted && other.trusted,
   }
 }
 
@@ -1078,6 +1302,15 @@ pub fn ClientCore::take_station_overview_delta(self : ClientCore, station : Stri
   let d = ev.pending_overview_delta
   ev.pending_overview_delta = None
   d
+}
+
+// The immediate subscription hook and the frame drain must agree about these pages.
+fn overview_changes_updates(cols : Array[String], delta : Option[OverviewDelta]) -> Bool {
+  cols.contains("software") || match delta { Some(d) => d.updates_changed; None => true }
+}
+
+fn overview_changes_settings_page(cols : Array[String], delta : Option[OverviewDelta]) -> Bool {
+  cols.contains("settings") || match delta { Some(d) => d.settings_page_changed || d.settings_changed; None => true }
 }
 
 /// Whether `OverviewChanged` indicates a change in `station_fit` readability.
@@ -1127,7 +1360,7 @@ pub fn overview_changes_profiled(cols : Array[String], delta : Option[OverviewDe
 pub fn overview_changes_station_part(cols : Array[String], part : String, delta : Option[OverviewDelta] = None) -> Bool {
   if part == "profiles" || part == "machineLogins" {
     overview_changes_profiled(cols, delta=delta)
-  } else if part == "archiving" || part == "automaticDecisions" {
+  } else if part == "archiving" {
     match delta {
       Some(d) => d.settings_changed || d.fit_changed
       None => cols.length() == 0 || cols.contains("settings") || cols.contains("fit")
@@ -1164,8 +1397,8 @@ pub fn overview_changes_pick(cols : Array[String], changed_station : String, top
 /// Whether an overview change affects `newChat` in the same workspace.
 pub fn overview_changes_new_chat(cols : Array[String], delta : Option[OverviewDelta] = None, read : Bool = true) -> Bool {
   match delta {
-    // (its row is in the page's stations whichever it is; what else it says, only where the page read it)
-    Some(d) => d.fit_changed || d.row_changed || (read && (d.model_changed || d.profiled_changed))
+    // Any station can change the pool. Only a station the page read can change its models.
+    Some(d) => d.fit_changed || d.row_changed || d.scheduling_enforced_changed || (read && (d.model_changed || d.profiled_changed))
     None => cols.length() == 0 || cols.contains("row") || cols.contains("profiled") || cols.contains("fit") || overview_changes_model(cols)
   }
 }
@@ -1190,111 +1423,56 @@ fn ClientCore::overview_readable(self : ClientCore, station : String) -> Option[
 
 pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : String) -> Bool {
   if !self.db.verified_tables.contains("station_fit") { return true }
-  let rows = match self.db.all("SELECT s.address,s.json FROM station s WHERE s.kind='overview' AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/') AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?2)",
-    params=[base_codec::json_str(workspace), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
+  // Read only index keys until a missing fit actually needs the overview.
+  let source = "SELECT s.address FROM station s"
+  let (stmt, params) = if workspace.length() > 0 {
+    (
+      source + " WHERE s.address >= ?2 AND s.address < ?3 AND s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Text(workspace + "/"), sql::SqlParam::Text(workspace + "0")],
+    )
+  } else {
+    (
+      source + " WHERE s.kind='overview' AND NOT EXISTS (SELECT 1 FROM station_fit f WHERE f.address=s.address AND f.shapes=?1)",
+      [sql::SqlParam::Text(store::OVERVIEW_FIT_KEY)],
+    )
+  }
+  let missing = match store::rows_typed(self.db, stmt, params, fn(r : sql::SqlRow) -> base_codec::Json { base_codec::json_str(r.col_text(0)) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => return false
   }
-  let mut all_ok = true
+  if missing.length() == 0 { return true }
+  let split = store::has_overview_profiles(self.db)
+  let has_fields = store::has_overview_fields(self.db)
+  let fill = "SELECT s.address,s.json," + store::overview_fields_json_sql(self.db) +
+  "," + (if split { store::overview_profiles_sql(self.db) } else { "NULL" }) +
+  " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
+  let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+  let rows = match store::rows_typed(self.db, fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> (String, String) {
+    (r.col_text(0), store::merge_overview_fields_and_profiles_json(r.col_text(1), if has_fields { r.col_opt_text(2) } else { None }, if split { r.col_opt_text(3) } else { None }))
+  }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return false
+  }
+  let clock = present::PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
+  let fits : Array[(String, Bool)] = []
   for r in rows {
-    match base_codec::json_parse(sql::col_text(r, 1)) {
-      base_codec::JsonParseResult::Ok(v) => {
-        if keep_overview_fit(self.db, sql::col_text(r, 0), v) is sql::SqlResult::Err(_) {
-          all_ok = false
-        }
-      }
+    match base_codec::json_parse(r.1) {
+      base_codec::JsonParseResult::Ok(v) => fits.push((r.0, present::overview_fits(v, clock, r.0)))
       _ => ()
     }
   }
-  all_ok
-}
-
-/// The most text of overview rows `OverviewCache::kept` holds: 6 MB of rows, which parse to about 66 MB. A
-/// workspace of twelve stations of 300 KB each holds 3.7 MB; one of two such workspaces read after the other lets go
-/// of the overviews read least lately.
-pub let KEPT_TEXT_BUDGET : Int = 6291456
-
-/// A station's overview row as last parsed (`OverviewCache::kept`): the database it was read of, the row's text, what
-/// it parses to (none where it is not a JSON object), and when it was last read (`OverviewCache::kept_tick`). The
-/// parsed value is never written: shared by every reader of it.
-struct KeptOverview {
-  db_id : Int
-  text : String
-  doc : Option[base_codec::Json]
-  mut used : Int64
-}
-
-/// Whether `station`'s overview row, read of database `db_id` as `text`, reads as it read when last parsed.
-fn OverviewCache::kept_same(self : OverviewCache, db_id : Int, station : String, text : String) -> Bool {
-  match self.kept.get(station) {
-    Some(k) => k.db_id == db_id && k.text == text
-    None => false
-  }
-}
-
-/// What `station`'s overview row parsed to when last parsed (`kept_same` said it reads the same), marked read now.
-fn OverviewCache::kept_doc(self : OverviewCache, station : String) -> Option[base_codec::Json] {
-  match self.kept.get(station) {
-    Some(k) => {
-      self.kept_tick += 1L
-      k.used = self.kept_tick
-      k.doc
-    }
-    None => None
-  }
-}
-
-/// Keep what `station`'s overview row, as `read` of database `db_id`, parsed to; a row gone lets go of what was kept,
-/// and a read that failed keeps nothing new. Past `kept_budget`, the others read least lately are let go of; a row
-/// longer than the budget alone is not kept (it is answered as parsed, and parsed again as it is read again).
-fn OverviewCache::keep(self : OverviewCache, db_id : Int, station : String, read : sql::SqlResult[Option[store::StationDocRow]], parsed : Option[base_codec::Json]) -> Unit {
-  match read {
-    sql::SqlResult::Ok(Some(row)) => {
-      self.kept_let_go(station)
-      if row.json.length() > self.kept_budget {
-        return
-      }
-      self.kept_tick += 1L
-      self.kept.set(station, KeptOverview::{ db_id, text: row.json, doc: parsed, used: self.kept_tick })
-      self.kept_text += row.json.length()
-      self.kept_fit(station)
-    }
-    sql::SqlResult::Ok(None) => self.kept_let_go(station)
-    sql::SqlResult::Err(_) => ()
-  }
-}
-
-/// Let go of what `station`'s overview was kept as, and its text's count.
-fn OverviewCache::kept_let_go(self : OverviewCache, station : String) -> Unit {
-  match self.kept.get(station) {
-    Some(k) => {
-      self.kept_text -= k.text.length()
-      self.kept.remove(station)
-    }
-    None => ()
-  }
-}
-
-/// Let go of the overviews read least lately, other than `station`'s, while `kept` holds more than `kept_budget`.
-fn OverviewCache::kept_fit(self : OverviewCache, station : String) -> Unit {
-  while self.kept_text > self.kept_budget {
-    let mut oldest = ""
-    let mut at = 0L
-    for st in self.kept.keys() {
-      if st == station {
-        continue
-      }
-      match self.kept.get(st) {
-        Some(k) => if oldest == "" || k.used < at {
-          oldest = st
-          at = k.used
-        }
-        None => ()
+  if fits.length() == 0 { return true }
+  match self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let mut all_ok = true
+    for pair in fits {
+      let (st, fit) = pair
+      if keep_overview_fit_value_in_burst(b, st, fit) is sql::SqlResult::Err(_) {
+        all_ok = false
       }
     }
-    if oldest == "" {
-      return
-    }
-    self.kept_let_go(oldest)
+    sql::SqlResult::Ok(all_ok)
+  }) {
+    sql::SqlResult::Ok(ok) => ok
+    sql::SqlResult::Err(_) => false
   }
 }

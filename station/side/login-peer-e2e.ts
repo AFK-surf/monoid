@@ -15,8 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endRunner, groupAlive } from "../src/agents/process.ts";
 import { liveRunners } from "../src/agents/runner.ts";
-// The core, as the desktop app runs it: imported by its path at run time (see lock-e2e.ts).
-const CORE = "../../client/core-ts/src/hosts/node.ts";
+// The core, as the desktop app runs it (still.fail's Pion core in a process of its own, e2e/pion-core-driver.ts):
+// imported by its path at run time (see lock-e2e.ts).
+const CORE = "../../e2e/pion-core-driver.ts";
 type CoreAuth = { needsAuth(name: string): boolean; whenReady(): Promise<void>; takeMessage(m: unknown): boolean; callAuth(name: string, params: unknown): unknown };
 const { start, ClientAuthTracker } = (await import(CORE)) as {
   start: (dir: string, origin: string, listener: (client: number, json: string) => void) => { connect(): number; receive(client: number, json: string): void; close(): Promise<void> };

@@ -299,7 +299,7 @@ test "b6e3 usage [16-25]: unread/404/offline notes, money/count/scale, period co
   b6e3_uv_must(cj_true(cj_at(v16, "wait"), "reading") && cj_true(v16, "empty") && cj_arr(v16, "notes").length() == 2, "unread/404/offline notes")
 
   // 17 & 18. money, countIn, scale
-  b6e3_uv_must(usage_money(1911.16) == "$1,911" && usage_money(191.4) == "$191" && usage_money(12.346) == "$12.35" && usage_money(0.004) == "<$0.01" && usage_money(0.0) == "$0", "usage_money")
+  b6e3_uv_must(usage_money(1911.16) == "$1,911" && usage_money(191.4) == "$191" && usage_money(12.346) == "$12.35" && usage_money(0.004) == "<$0.01" && usage_money(0.0) == "$0" && usage_money(0.485) == "$0.48" && usage_money(99.999) == "$100.00", "usage_money (toFixed(2) on the binary value)")
   b6e3_uv_must(usage_count_in("zh", 9850.0) == "9,850" && usage_count_in("zh", 29443.0) == "2.9 万" && usage_count_in("zh", 17146455.0) == "1715 万" && usage_count_in("zh", 4914110860.0) == "49.1 亿", "usage_count_in zh")
   b6e3_uv_must(usage_count_in("en", 9850.0) == "9,850" && usage_count_in("en", 29443.0) == "29.4K" && usage_count_in("en", 17146455.0) == "17.1M" && usage_count_in("en", 4914110860.0) == "4.9B", "usage_count_in en")
 
@@ -692,4 +692,239 @@ test "b6e3 usage-app: 3-station Willow/Maple/Birch FNV-1a fixture matches usage_
   b6e3_uv_must(cj_arr(v_prices, "prices").length() == 3, "3 station price tables")
   let sum_app = usage_summary(ss, now, offset, "cue")
   b6e3_uv_must(sum_app.is_some() && b6e3_uv_str(sum_app.unwrap_or(base_codec::Json::Null), "title") == "cue", "usage_summary produced")
+}
+
+test "usage_view personal filter: id-only viewer rows and autoToOwner merge into viewer email and exclude others" {
+  let now = 1794650400000L
+  let offset = 480
+  let today = usage_local_day(now, offset)
+  let doc = base_codec::json_obj([
+    ("from", base_codec::json_int64(now - 29L * 86400000L)),
+    ("to", base_codec::json_int64(now)),
+    ("reading", base_codec::json_bool(false)),
+    ("rows", base_codec::json_arr([
+      // Lin's email-bearing row
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("p-lin-email")), ("session", base_codec::json_str("s1")), ("thread", base_codec::json_int(1)), ("model", base_codec::json_str("claude-opus-5-5")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(4)), ("input", base_codec::json_int(1000)), ("cacheRead", base_codec::json_int(500)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(500)), ("cost", base_codec::json_num(10.0))]),
+      // Lin's id/sub-only row (no email in people map)
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("u-lin")), ("session", base_codec::json_str("s2")), ("thread", base_codec::json_int(2)), ("model", base_codec::json_str("claude-opus-5-5")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(2)), ("input", base_codec::json_int(600)), ("cacheRead", base_codec::json_int(200)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(200)), ("cost", base_codec::json_num(5.0))]),
+      // Lin's automated sub-chat attributed via owners + autoToOwner
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("system:auto")), ("session", base_codec::json_str("s-sub")), ("thread", base_codec::json_int(3)), ("model", base_codec::json_str("gpt-6")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(1)), ("input", base_codec::json_int(300)), ("cacheRead", base_codec::json_int(100)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(100)), ("cost", base_codec::json_num(2.0))]),
+      // Alex's row (must be excluded)
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("p-alex")), ("session", base_codec::json_str("s4")), ("thread", base_codec::json_int(4)), ("model", base_codec::json_str("gpt-6")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(9)), ("input", base_codec::json_int(9000)), ("cacheRead", base_codec::json_int(0)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(1000)), ("cost", base_codec::json_num(80.0))]),
+      // CFT managed row (must be excluded)
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("cmft:user")), ("session", base_codec::json_str("cmft:99")), ("thread", base_codec::json_int(5)), ("model", base_codec::json_str("gpt-6")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(5)), ("input", base_codec::json_int(4000)), ("cacheRead", base_codec::json_int(0)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(500)), ("cost", base_codec::json_num(30.0))]),
+      // Unowned system:auto row (must be excluded)
+      base_codec::json_obj([("day", base_codec::json_str(today)), ("person", base_codec::json_str("system:auto")), ("session", base_codec::json_str("s-orphan")), ("thread", base_codec::json_int(6)), ("model", base_codec::json_str("gpt-6")), ("profile", base_codec::json_str("p1")), ("calls", base_codec::json_int(3)), ("input", base_codec::json_int(2000)), ("cacheRead", base_codec::json_int(0)), ("cacheWrite", base_codec::json_int(0)), ("output", base_codec::json_int(200)), ("cost", base_codec::json_num(20.0))]),
+    ])),
+    ("threads", base_codec::json_obj([
+      ("1", base_codec::json_obj([("title", base_codec::json_str("Lin Chat 1"))])),
+      ("2", base_codec::json_obj([("title", base_codec::json_str("Lin Chat 2"))])),
+      ("3", base_codec::json_obj([("title", base_codec::json_str("Lin Subchat"))])),
+      ("4", base_codec::json_obj([("title", base_codec::json_str("Alex Chat"))])),
+    ])),
+    ("people", base_codec::json_obj([
+      ("p-lin-email", base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("name", base_codec::json_str("Lin")), ("email", base_codec::json_str("Lin@Example.com"))])),
+      ("u-lin", base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("name", base_codec::json_str("Lin")), ("email", base_codec::Json::Null)])),
+      ("p-alex", base_codec::json_obj([("id", base_codec::json_str("u-alex")), ("name", base_codec::json_str("Alex")), ("email", base_codec::json_str("alex@example.com"))])),
+    ])),
+    ("owners", base_codec::json_obj([
+      ("s-sub", base_codec::json_str("u-lin")),
+    ])),
+    ("profiles", base_codec::json_obj([
+      ("p1", base_codec::json_obj([("name", base_codec::json_str("Claude")), ("runtime", base_codec::json_str("claude"))])),
+    ])),
+  ])
+  let src = b6e3_uv_src("ws/willow", "Willow", doc)
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let only = base_codec::json_obj([("list", base_codec::json_str("people")), ("key", base_codec::json_str("lin@example.com"))])
+  let v = usage_view([src], 30, now, offset, me, [], pick=UsagePick::{ split: None, only: Some(only), day: None, all: false, prices: false, auto_to_owner: true })
+  let tiles = cj_arr(v, "tiles")
+  // 10 + 5 + 2 = $17.00, 4 + 2 + 1 = 7 calls, 2000 + 1000 + 500 = 3,500 tokens
+  b6e3_uv_must(b6e3_uv_str(tiles[0], "value") == "$17.00", "expected $17.00 personal cost, got " + b6e3_uv_str(tiles[0], "value"))
+  b6e3_uv_must(b6e3_uv_str(tiles[1], "value") == "7 次", "expected 7 calls, got " + b6e3_uv_str(tiles[1], "value"))
+  let people = cj_arr(cj_arr(v, "lists")[0], "items")
+  b6e3_uv_must(people.length() == 1, "expected exactly 1 person item, got " + people.length().to_string())
+  b6e3_uv_must(b6e3_uv_str(people[0], "key") == "lin@example.com", "expected merged key lin@example.com, got " + b6e3_uv_str(people[0], "key"))
+  b6e3_uv_must(b6e3_uv_str(people[0], "tokensText") == "3,500", "expected combined 3,500 tokensText, got " + b6e3_uv_str(people[0], "tokensText"))
+  let chats = cj_arr(cj_arr(v, "lists")[1], "items")
+  b6e3_uv_must(chats.length() == 3, "expected 3 personal chats, got " + chats.length().to_string())
+
+  // Parity check: usage_csv with the same personal filter must match usage_view rows & totals
+  let csv_doc = usage_csv(
+    [src],
+    "ws",
+    30,
+    now,
+    offset,
+    me,
+    [],
+    pick=UsagePick::{ split: None, only: Some(only), day: None, all: false, prices: false, auto_to_owner: true },
+  )
+  let csv_text = b6e3_uv_str(csv_doc, "csv")
+  b6e3_uv_must(csv_text != "", "expected non-empty usage_csv output")
+  b6e3_uv_must(csv_text.contains("Lin Chat 1") && csv_text.contains("Lin Chat 2") && csv_text.contains("Lin Subchat"), "expected all 3 personal chats in usage_csv, got:\n" + csv_text)
+  b6e3_uv_must(!csv_text.contains("Alex Chat") && !csv_text.contains("cmft:99") && !csv_text.contains("s-orphan"), "usage_csv leaked excluded rows:\n" + csv_text)
+  let mut saw_summary = false
+  for line_sv in csv_text.split("\n") {
+    let line = line_sv.to_string().replace("\r", "")
+    if line.starts_with("summary,") {
+      saw_summary = true
+      let cols : Array[String] = []
+      for c in line.split(",") {
+        cols.push(c.to_string())
+      }
+      b6e3_uv_must(cols.length() >= 12, "expected >= 12 CSV summary columns, got " + cols.length().to_string())
+      b6e3_uv_must(cols[4] == "7", "expected summary calls col[4] == 7, got " + cols[4])
+      b6e3_uv_must(cols[10] == "3500", "expected summary tokens col[10] == 3500, got " + cols[10])
+      b6e3_uv_must(cols[11] == "17.000000", "expected summary total_cost col[11] == 17.000000, got " + cols[11])
+    }
+  }
+  b6e3_uv_must(saw_summary, "expected summary, row in usage_csv output:\n" + csv_text)
+}
+
+test "usage_view shaped UsageView emits partial and historyReading across offline, 404, detailSince, since, and reading stations" {
+  let now = 1794650400000L
+  let offset = 480
+  let today = usage_local_day(now, offset)
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let make_doc = fn(reading : Bool, detail_since : Option[Int64], since_ms : Option[Int64]) -> base_codec::Json {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("from", base_codec::json_int64(now - 29L * 86400000L)),
+      ("to", base_codec::json_int64(now)),
+      ("reading", base_codec::json_bool(reading)),
+      ("rows", base_codec::json_arr([
+        base_codec::json_obj([
+          ("day", base_codec::json_str(today)),
+          ("person", base_codec::json_str("p-lin")),
+          ("session", base_codec::json_str("s1")),
+          ("thread", base_codec::json_int(1)),
+          ("model", base_codec::json_str("claude-opus-5-5")),
+          ("profile", base_codec::json_str("p1")),
+          ("calls", base_codec::json_int(2)),
+          ("input", base_codec::json_int(1000)),
+          ("cacheRead", base_codec::json_int(0)),
+          ("cacheWrite", base_codec::json_int(0)),
+          ("output", base_codec::json_int(500)),
+          ("cost", base_codec::json_num(5.0)),
+        ]),
+      ])),
+      ("threads", base_codec::json_obj([("1", base_codec::json_obj([("title", base_codec::json_str("Lin Chat"))]))])),
+      ("people", base_codec::json_obj([("p-lin", base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("name", base_codec::json_str("Lin")), ("email", base_codec::json_str("lin@example.com"))]))])),
+      ("profiles", base_codec::json_obj([("p1", base_codec::json_obj([("name", base_codec::json_str("Claude")), ("runtime", base_codec::json_str("claude"))]))])),
+    ]
+    match detail_since {
+      Some(ds) => fields.push(("detailSince", base_codec::json_int64(ds)))
+      None => ()
+    }
+    match since_ms {
+      Some(sm) => fields.push(("since", base_codec::json_int64(sm)))
+      None => ()
+    }
+    base_codec::json_obj(fields)
+  }
+  let healthy = b6e3_uv_src("ws/willow", "Willow", make_doc(false, None, None))
+  let pick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false }
+
+  // 1. Offline station without cached doc -> partial: true, wait.failing empty
+  let offline_no_cache = UsageSource::{ address: "ws/pine", name: "Pine", online: false, value: UsageRead::Unread }
+  let s_off = as_shaped("UsageView", usage_view([healthy, offline_no_cache], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_off, "partial"), "expected partial: true when a station is offline without cache")
+  b6e3_uv_must(cj_arr(cj_at(s_off, "wait"), "failing").is_empty(), "expected empty wait.failing for offline station")
+
+  // 2. 404 Refused station -> partial: true, wait.failing empty
+  let refused_404 = UsageSource::{ address: "ws/pine", name: "Pine", online: true, value: UsageRead::Refused(404, "not found") }
+  let s_404 = as_shaped("UsageView", usage_view([healthy, refused_404], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_404, "partial"), "expected partial: true when a station returns 404")
+  b6e3_uv_must(cj_arr(cj_at(s_404, "wait"), "failing").is_empty(), "expected empty wait.failing for 404 station")
+
+  // 3. Station with detailSince > first -> partial: true, wait.failing empty
+  let late_detail = b6e3_uv_src("ws/pine", "Pine", make_doc(false, Some(now - 5L * 86400000L), None))
+  let s_det = as_shaped("UsageView", usage_view([healthy, late_detail], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_det, "partial"), "expected partial: true when detailSince > first")
+  b6e3_uv_must(cj_arr(cj_at(s_det, "wait"), "failing").is_empty(), "expected empty wait.failing for late detailSince")
+
+  // 4. Earliest since across stations > first -> partial: true, wait.failing empty
+  let recent_a = b6e3_uv_src("ws/willow", "Willow", make_doc(false, None, Some(now - 10L * 86400000L)))
+  let recent_b = b6e3_uv_src("ws/pine", "Pine", make_doc(false, None, Some(now - 5L * 86400000L)))
+  let s_since = as_shaped("UsageView", usage_view([recent_a, recent_b], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_since, "partial"), "expected partial: true when earliest since > first")
+  b6e3_uv_must(cj_arr(cj_at(s_since, "wait"), "failing").is_empty(), "expected empty wait.failing for recent since")
+
+  // 5. Online station reading history -> historyReading: true, wait.failing empty
+  let reading_src = b6e3_uv_src("ws/pine", "Pine", make_doc(true, None, None))
+  let s_read = as_shaped("UsageView", usage_view([healthy, reading_src], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_read, "historyReading"), "expected historyReading: true when an online station is still reading")
+  b6e3_uv_must(cj_arr(cj_at(s_read, "wait"), "failing").is_empty(), "expected empty wait.failing for reading station")
+
+  // 6. Offline cached station with reading: true -> partial: true, historyReading false, wait.reading false, wait.failing empty
+  let offline_reading_src = UsageSource::{
+    address: "ws/cedar",
+    name: "Cedar",
+    online: false,
+    value: UsageRead::Said(make_doc(true, None, None)),
+  }
+  let s_off_read = as_shaped("UsageView", usage_view([healthy, offline_reading_src], 30, now, offset, me, [], pick=pick))
+  b6e3_uv_must(cj_true(s_off_read, "partial"), "expected partial: true when an offline cached station had reading: true")
+  b6e3_uv_must(!cj_true(s_off_read, "historyReading"), "expected historyReading false when only an offline cached station had reading: true")
+  b6e3_uv_must(!cj_true(cj_at(s_off_read, "wait"), "reading"), "expected wait.reading false for offline cached reading station")
+  b6e3_uv_must(cj_arr(cj_at(s_off_read, "wait"), "failing").is_empty(), "expected empty wait.failing for offline cached reading station")
+}
+
+test "usage_view shaped UsageDay preserves calls and callsText for zero-cost and null-cost unpriced days" {
+  let now = 1794650400000L
+  let offset = 480
+  let today = usage_local_day(now, offset)
+  let doc = base_codec::json_obj([
+    ("from", base_codec::json_int64(now - 6L * 86400000L)),
+    ("to", base_codec::json_int64(now)),
+    ("reading", base_codec::json_bool(false)),
+    ("rows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("day", base_codec::json_str(today)),
+        ("person", base_codec::json_str("p-lin")),
+        ("session", base_codec::json_str("s1")),
+        ("thread", base_codec::json_int(1)),
+        ("model", base_codec::json_str("local-unpriced-model")),
+        ("profile", base_codec::json_str("p1")),
+        ("calls", base_codec::json_int(55)),
+        ("input", base_codec::json_int(5000)),
+        ("cacheRead", base_codec::json_int(0)),
+        ("cacheWrite", base_codec::json_int(0)),
+        ("output", base_codec::json_int(1000)),
+        ("cost", base_codec::Json::Null),
+      ]),
+    ])),
+    ("threads", base_codec::json_obj([
+      ("1", base_codec::json_obj([("title", base_codec::json_str("Unpriced Chat"))])),
+    ])),
+    ("people", base_codec::json_obj([
+      ("p-lin", base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("name", base_codec::json_str("Lin")), ("email", base_codec::json_str("lin@example.com"))])),
+    ])),
+    ("profiles", base_codec::json_obj([
+      ("p1", base_codec::json_obj([("name", base_codec::json_str("Local")), ("runtime", base_codec::json_str("claude"))])),
+    ])),
+  ])
+  let src = b6e3_uv_src("ws/willow", "Willow", doc)
+  let me = base_codec::json_obj([("id", base_codec::json_str("u-lin")), ("sub", base_codec::json_str("u-lin")), ("email", base_codec::json_str("lin@example.com"))])
+  let raw = usage_view([src], 7, now, offset, me, [], pick=UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false })
+  let tiles = cj_arr(raw, "tiles")
+  b6e3_uv_must(b6e3_uv_str(tiles[0], "value") == "未计价", "expected tiles[0] == 未计价 for null-cost unpriced usage, got " + b6e3_uv_str(tiles[0], "value"))
+  b6e3_uv_must(b6e3_uv_str(tiles[1], "value") == "55 次", "expected tiles[1] == 55 次, got " + b6e3_uv_str(tiles[1], "value"))
+  let shaped = as_shaped("UsageView", raw)
+  let daily = cj_arr(shaped, "daily")
+  b6e3_uv_must(daily.length() > 0, "expected shaped daily entries")
+  let mut saw_today = false
+  for d in daily {
+    if b6e3_uv_str(d, "day") == today {
+      saw_today = true
+      let calls = cj_num(d, "calls").unwrap_or(-1.0)
+      b6e3_uv_must(calls == 55.0, "expected shaped UsageDay.calls == 55.0, got " + calls.to_string())
+      let ct = b6e3_uv_str(d, "callsText")
+      b6e3_uv_must(ct == "55 次调用", "expected shaped UsageDay.callsText == 55 次调用, got " + ct)
+    }
+  }
+  b6e3_uv_must(saw_today, "expected today entry in shaped UsageView.daily")
+  let csv_doc = usage_csv([src], "ws", 7, now, offset, me, [], pick=UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false })
+  let csv_text = b6e3_uv_str(csv_doc, "csv")
+  b6e3_uv_must(csv_text.contains("Unpriced Chat") && csv_text.contains("55"), "expected unpriced row in usage_csv, got:\n" + csv_text)
 }

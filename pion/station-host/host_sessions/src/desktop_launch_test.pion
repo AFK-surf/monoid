@@ -1,0 +1,55 @@
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+let DESKTOP_CLAUDE : String = "/Users/lin/Library/Application Support/Claude/claude-code/2.1.12/8f3a/claude.app/Contents/MacOS/claude"
+
+test "desktop launch: a CLI on no PATH runs from its app by path, PATH unchanged; one on PATH wins" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-desktop-launch-" + station_sys::random_hex(4).unwrap_or("0000")
+  let bin = root + "/bin"
+  let data = root + "/data"
+  let empty = root + "/empty"
+  let apps = root + "/an app"
+  debug_assert(station_sys::mkdir_p(bin) && station_sys::mkdir_p(empty) && station_sys::mkdir_p(apps), "mkdir")
+  let words = host_upkeep::words_for("en")
+  let mut asked = 0
+  let app = Some(fn(cli : String) -> Option[String] { asked = asked + 1; Some(apps + "/" + cli) })
+  for pair in [(station_drivers::RuntimeKind::Claude, "claude"), (station_drivers::RuntimeKind::Codex, "codex")] {
+    let (kind, cli) = pair
+    let spec = make_test_launch_spec(kind, cli, [("PATH", empty)])
+    debug_assert(apply_own_node_path_to_launch(spec, cli, empty, data, "linux", "x64", words, desktop=app).is_err(), "gone since it was found: missing")
+    debug_assert(station_sys::write_file_atomic(apps + "/" + cli, "#!/bin/sh\n".to_bytes()) && station_sys::chmod(apps + "/" + cli, 493), "write")
+    match apply_own_node_path_to_launch(spec, cli, empty, data, "linux", "x64", words, desktop=app) {
+      Ok(s) => debug_assert(s.program == apps + "/" + cli && s.env_var("PATH") == Some(empty), s.program)
+      Err(e) => panic(e)
+    }
+    debug_assert(apply_own_node_path_to_launch(spec, cli, empty, data, "linux", "x64", words, desktop=Some(fn(_c : String) -> Option[String] { None })).is_err(), "no app: missing")
+    debug_assert(station_sys::write_file_atomic(bin + "/" + cli, "#!/bin/sh\n".to_bytes()) && station_sys::chmod(bin + "/" + cli, 493), "write")
+    let before = asked
+    match apply_own_node_path_to_launch(make_test_launch_spec(kind, cli, [("PATH", bin)]), cli, bin, data, "linux", "x64", words, desktop=app) {
+      Ok(s) => debug_assert(s.program == cli && s.env_var("PATH") == Some(bin) && asked == before, "PATH wins, no app asked")
+      Err(e) => panic(e)
+    }
+  }
+  let before = asked
+  debug_assert(apply_own_node_path_to_launch(make_test_launch_spec(station_drivers::RuntimeKind::Grok, "grok", [("PATH", empty)]), "grok", empty, data, "linux", "x64", words, desktop=app).is_err(), "another runtime")
+  debug_assert(asked == before, "not asked for another runtime")
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "desktop launch: a TUI's bridge is told the app's path, its own program unchanged" {
+  let base = make_test_launch_spec(station_drivers::RuntimeKind::Claude, "/station/host", [])
+  let tui = station_drivers::DriverLaunchSpec::{ ..base, pty_mode: true, args: ["claude-tui", "/station/host", "/station/runner", "claude", "--settings", "claude"].to_imm() }
+  let got = desktop_launch(tui, "", "linux", fn(_c : String) -> Option[String] { Some(DESKTOP_CLAUDE) })
+  debug_assert(got.program == "/station/host" && got.args[3] == DESKTOP_CLAUDE && got.args[5] == "claude", "only the command")
+  debug_assert(claude_tui_command(tui) == "claude" && claude_tui_command(got) == DESKTOP_CLAUDE, "told")
+  let none = desktop_launch(tui, "", "linux", fn(_c : String) -> Option[String] { None })
+  debug_assert(none.args[3] == "claude", "none found")
+}
+
+test "desktop launch: a command already a path is left" {
+  let app = fn(_c : String) -> Option[String] { Some(DESKTOP_CLAUDE) }
+  debug_assert(desktop_command("/opt/claude", "", "darwin", app).is_none(), "a path")
+  debug_assert(desktop_command("claude", "", "darwin", app) == Some(DESKTOP_CLAUDE), "bare")
+}

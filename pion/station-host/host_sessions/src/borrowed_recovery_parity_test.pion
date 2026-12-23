@@ -64,7 +64,8 @@ fn br_ok_status_json(id : String, checked_at : Int64) -> String {
   ]))
 }
 
-test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for concurrent same-profile asks, QuotaChecked release, and DB writeback" {
+test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for concurrent same-profile asks, QuotaChecked release, and DB writeback" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb98-cap")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -140,7 +141,8 @@ test "parity(fb98-borrowed-recovery): per-host 4-cap, unique request tokens for 
   db.close()
 }
 
-test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-host timestamp guard, explicit recovery, and restricted notice" {
+test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-host timestamp guard, explicit recovery, and restricted notice" (w : World) {
+  station_sys::set_world(w)
   let dir = rl_temp_dir("fb68-hostsaid")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = store.db
@@ -244,4 +246,74 @@ test "parity(fb68 & HostSaid): same-dedup, offline models preservation, older-ho
   let (notices2, _) = plan_profile_login_notices_with_rollback(cloud_j, ProfileLoginNoticeInfo::{ ..ev, at: 2000L }, words, cooldown)
   debug_assert(notices2.length() == 0, "repeat within cooldown suppressed")
   db.close()
+}
+
+test "a copy serves its host's model on the first POST /sessions before or after the mesh wake" (w : World) {
+  station_sys::set_world(w)
+  for request_first in [true, false] {
+    let (dir, engine, db) = bpr_station(if request_first { "post-first" } else { "wake-first" }, [])
+    let owner = wt_test_owner(dir)
+    let (door, pool) = br_make_door(dir)
+    wire_failover_profile_hooks(db, owner, door)
+    let id = "sh-diana"
+    let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([br_lent_profile(id, "host-a")]))])
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "copy")
+    let now = clock_now_ms(w)
+    let pick = fn() -> Bool {
+      select_profile_with_config(Some(w), db, owner, cfg, None, now, "claude", Some("claude-opus-4-1"), None, [id], [], false, serving_first=true).is_ok()
+    }
+    debug_assert(!pick(), "the copy alone has no catalog")
+    debug_assert(door.apply_host_said_core(db, 0L, id, true, br_ok_status_json(id, now - 1L), "", false, "", now - 1L, coalesce=true, now_mono=10L).is_ok(), "queue old host answer")
+    debug_assert(door.tokens.status_writes.rows.contains(id) && status_of(db, id).0.is_none(), "old model list is pending")
+    let snapshot = br_ok_status_json(id, now).replace("claude-sonnet-5", "claude-opus-4-1")
+    debug_assert(owner.borrow.statuses.send(host_upkeep::PlacedStatus::ready(id, br_ok_status_json(id, now))), "old placement")
+    debug_assert(owner.borrow.statuses.send(host_upkeep::PlacedStatus::ready(id, snapshot)), "new placement")
+    debug_assert(owner.borrow.statuses.send(host_upkeep::PlacedStatus::ready(id, "")), "empty refresh")
+    let open = fn() -> Unit {
+      let rep = open_local(w, db, owner, "{\"runtime\":\"claude\",\"profile\":\"sh-diana\",\"model\":\"claude-opus-4-1\"}", "local", None)
+      debug_assert(rep.status == 200, rep.body)
+    }
+    if request_first { open() }
+    let published : Array[Bool] = []
+    scope(w, fn(s : Scope) -> Unit {
+      let _ = drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { published.push(pick()) })
+    })
+    debug_assert(published == [true], "publish once with the model already selectable")
+    debug_assert(ajq_drain_pool_jobs(pool).length() == 0, "complete status needs no second host ask")
+    debug_assert(!door.tokens.status_writes.rows.contains(id) && status_of(db, id).0.is_some(), "placement persisted synchronously")
+    debug_assert(door.flush_status_writes(db, 300L).is_ok() && pick(), "a later flush cannot restore the old model list")
+    if !request_first { open() }
+    unwire_failover_profile_hooks(owner, door)
+    engine.close()
+  }
+}
+
+test "a copy waits for the config rename and ignores a failed write" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("placement-commit")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let (door, pool) = br_make_door(dir)
+  wire_failover_profile_hooks(db, owner, door)
+  let id = "sh-pending"
+  let item = host_upkeep::PlacedStatus::{ id, status: br_ok_status_json(id, 100L), fresh: true, quota_reset: false, written: AtomicInt::new(0) }
+  debug_assert(owner.borrow.statuses.try_send(item), "queued")
+  owner.borrow.drain_placed_statuses(w, db)
+  debug_assert(!owner.borrow.publish_placed && status_of(db, id).0.is_none(), "no row before rename")
+  item.written.store(-1)
+  owner.borrow.drain_placed_statuses(w, db)
+  debug_assert(!owner.borrow.publish_placed && status_of(db, id).0.is_none(), "discard failed write")
+  let next = host_upkeep::PlacedStatus::{ ..item, written: AtomicInt::new(0) }
+  debug_assert(owner.borrow.statuses.try_send(next), "retry")
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([br_lent_profile(id, "host-a")]))])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "rename")
+  owner.borrow.drain_placed_statuses(w, db)
+  debug_assert(status_of(db, id).0.is_some(), "visible new copy proves commit before the wake")
+  next.written.store(1)
+  debug_assert(owner.borrow.statuses.try_send(host_upkeep::PlacedStatus::ready(id, "{\"check\":{\"state\":\"ok\"},\"quota\":null}")), "partial")
+  owner.borrow.drain_placed_statuses(w, db)
+  debug_assert(ajq_drain_pool_jobs(pool).length() == 1, "request missing quota from the host")
+  unwire_failover_profile_hooks(owner, door)
+  store.close()
 }

@@ -1,0 +1,607 @@
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn letters_seed(db : sql::Sql) -> Unit {
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',11,1,1,'{\"id\":11,\"letters\":0,\"lettersLast\":0}')")
+}
+
+fn letters_raw(db : sql::Sql) -> String {
+  guard batch_ok(store::get_thread(db, OR_ST, 11)) is Some(r) else { panic("missing thread") }
+  r.json
+}
+
+test "letters soon: 200 frames publish each summary but write only the last" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "letter-frames")
+  let db = core.db
+  letters_seed(db)
+  guard store::watch_thread_list(db, OR_ST) is Some(watch) else { panic("watch") }
+  let gen = batch_ok(store::read_thread(db, OR_ST, 11)).gen
+  let start = sh.ran.length()
+  for n in 1..=200 { core.letters_told(OR_ST, cws_letters_payload(11, n, n)) }
+  let raw = letters_raw(db)
+  cws_must(raw.contains("\"lettersLast\":200") && raw.contains("\"letters\":200"), raw)
+  guard store::read_chat_open_head(db, OR_ST, 11, []) is Some((head, _, _)) else { panic("open") }
+  guard head.rec is Some(r) else { panic("head") }
+  cws_must(r.json == raw, "open head")
+  guard batch_ok(thread_row_held(sql::Burst::in_step(db), OR_ST, 11)) is Some(row) else { panic("held") }
+  cws_must(row.json == raw, "event row")
+  guard store::thread_since(db, OR_ST, gen) is Some(writes) else { panic("watch lost") }
+  cws_must(writes.rows.contains(11), "watch did not see letters")
+  watch.release()
+  core.letters_told(OR_ST, cws_letters_payload(12, 1, 1))
+  cws_must(batch_ok(store::get_thread(db, OR_ST, 12)).is_none(), "phantom")
+  let q = "UPDATE thread SET json = ?"
+  cws_must(cws_count_prefix(sh, start, q) == 0, "early update")
+  batch_ok(db.flush_soon())
+  cws_must(cws_count_prefix(sh, start, q) == 1 && sbs_count(sh, start, "COMMIT") == 1, "one update and commit")
+  let other = prb_open(sh, "letter-frames")
+  cws_must(letters_raw(other) == raw, "durable")
+  other.close()
+  sh.dispose()
+}
+
+test "letters soon: savepoint undo and later replacements" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "letter-undo")
+  let db = core.db
+  letters_seed(db)
+  core.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  let raw = letters_raw(db)
+  let del = "DELETE FROM thread WHERE station='ws/a' AND id=11"
+  let put = "UPDATE thread SET json='{}' WHERE station='ws/a' AND id=11"
+  for q in [put, del] {
+    let outer = sql::Burst::new(db)
+    batch_ok(outer.begin())
+    let b = sql::Burst::new(db)
+    batch_ok(b.begin())
+    let _ = batch_ok(store::put_thread_json_soon(b, OR_ST, 11, "{\"id\":11}"))
+    cws_must(letters_raw(db) == "{\"id\":11}", "inner")
+    let _ = batch_ok(store::thread_run(b, OR_ST, 11, if q == del { "removed" } else { "row" }, q))
+    if q == put { cws_must(letters_raw(db) == "{}", "direct") }
+    batch_ok(b.commit())
+    outer.rollback()
+    cws_must(letters_raw(db) == raw, "rollback")
+  }
+  let b = sql::Burst::new(db)
+  let _ = batch_ok(store::thread_run(b, OR_ST, 11, "water", "UPDATE thread SET read=2, unread=3 WHERE id=11"))
+  let _ = batch_ok(store::thread_run_batch(b, OR_ST, [11], "row", "UPDATE thread SET listed=0 WHERE id=11"))
+  batch_ok(b.commit())
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db) == raw && prb_count(db, "SELECT count(*) FROM thread WHERE listed=0 AND read=2 AND unread=3") == 1, "marks")
+  for q in [put, del] {
+    batch_ok(core.cache_in_soon_tx(fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+      let _ = batch_ok(store::put_thread_json_soon(tx, OR_ST, 11, "{\"id\":11}"))
+      let _ = batch_ok(store::thread_run_batch(tx, OR_ST, [11], if q == del { "removed" } else { "row" }, q))
+      sql::SqlResult::Ok(())
+    }))
+    batch_ok(db.flush_soon())
+    if q == put { cws_must(letters_raw(db) == "{}", "later write") }
+    else { cws_must(batch_ok(store::get_thread(db, OR_ST, 11)).is_none(), "deleted") }
+  }
+  sh.dispose()
+}
+
+test "letters soon: heavy bursts stay open until deadline and respect step guards" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "letter-limits")
+  let db = core.db
+  prb_exec(db, "CREATE TABLE load_test(v TEXT)")
+  let write = fn(s : String) -> Unit {
+    let _ = batch_ok(db.run_soon("INSERT INTO load_test VALUES (?)", [base_codec::json_str(s)], history_commit_timer(rt)))
+  }
+  for _ in 0..<1005 { write("x") }
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "split at write count before deadline")
+  write(b5a_repeat("x", 1048576))
+  write(b5a_repeat("y", 1048576))
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "split at byte size before deadline")
+  rt.advance(HISTORY_FLUSH_MS)
+  batch_ok(db.in_soon_tx(history_commit_timer(rt), fn(_tx : sql::Burst) -> sql::SqlResult[Unit] {
+    batch_ok(db.flush_due_soon())
+    cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "committed inside in_soon_tx")
+    sql::SqlResult::Ok(())
+  }))
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "still open until owner flush")
+  let b = sql::Burst::new(db)
+  batch_ok(b.begin())
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "committed inside savepoint")
+  b.rollback()
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "still open after savepoint rollback")
+  batch_ok(db.flush_due_soon())
+  cws_must(!db.has_soon_open() && db.soon_commit_count() == 1L, "deadline commit")
+  let other = prb_open(sh, "letter-limits")
+  cws_must(prb_count(other, "SELECT count(*) FROM load_test") == 1007, "all rows persisted in one commit")
+  other.close()
+  sh.dispose()
+}
+
+test "letters soon: first insert rollback, direct write and partial upsert" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "letter-mixed")
+  let db = core.db
+  letters_seed(db)
+  let raw = letters_raw(db)
+  let args = [base_codec::json_str(OR_ST), base_codec::json_int(11), base_codec::json_int(0), base_codec::json_int(1), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_null(), base_codec::json_null(), base_codec::json_str("{}")]
+  batch_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let sp = sql::Burst::new(db)
+    let _ = batch_ok(store::put_thread_json_soon(sp, OR_ST, 11, "{}"))
+    sp.rollback()
+    cws_must(letters_raw(db) == raw, "rolled back first summary")
+    let _ = batch_ok(store::put_thread_json_soon(b, OR_ST, 11, "{\"id\":11}"))
+    let _ = batch_ok(store::thread_run(b, OR_ST, 11, "row", sql_thread_put(["listed"]), params=args))
+    cws_must(letters_raw(db) == "{\"id\":11}", "partial upsert")
+    let _ = batch_ok(store::put_thread_json(db, OR_ST, 11, raw))
+    cws_must(letters_raw(db) == raw, "direct")
+    let _ = batch_ok(store::put_thread_json_soon(b, OR_ST, 11, "{\"id\":11}"))
+    let _ = batch_ok(store::thread_run(b, OR_ST, 11, "row", sql_thread_upsert(), params=args))
+    sql::SqlResult::Ok(())
+  }))
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db) == "{}", "whole upsert")
+  sh.dispose()
+}
+
+test "letters soon: a cold list drops the old digest once and rollback restores it" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "letter-digest")
+  let db = core.db
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread_digest(station,id,digest) VALUES ('ws/a',11,'previous')")
+  let start = sh.ran.length()
+  batch_ok(core.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let sp = sql::Burst::new(db)
+    for i in 1..=3 {
+      let _ = batch_ok(store::put_thread_json_soon(sp, OR_ST, 11, "{\"letters\":" + i.to_string() + "}"))
+      cws_must(!td_has(db, OR_ST, 11), "stale digest")
+    }
+    cws_must(cws_count_prefix(sh, start, "DELETE FROM thread_digest") == 1, "one invalidation")
+    sp.rollback()
+    cws_must(td_has(db, OR_ST, 11), "missing after rollback")
+    sql::SqlResult::Ok(())
+  }))
+  batch_ok(db.flush_soon())
+  cws_must(td_has(db, OR_ST, 11), "rollback survived commit")
+  sh.dispose()
+}
+
+test "letters soon: direct writes cover settlement and the following statement separately" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-direct")
+  let db = c.db
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{}')")
+  guard store::watch_thread_list(db, OR_ST) is Some(watch) else { panic("watch") }
+  let gen = fn() -> Int64 { batch_ok(store::read_thread(db, OR_ST, 11)).gen }
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  let since = gen()
+  store::history_raise_last(db, OR_ST, 11, 5)
+  cws_must(gen() == since + 2L && store::thread_covered(db, OR_ST, since), "settle and raise")
+  guard store::thread_since(db, OR_ST, since) is Some(delta) else { panic("lost watch") }
+  cws_must(delta.rows.length() == 0 && delta.water.length() == 1 && delta.water.contains(11), "only last changed")
+  c.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+  let other = gen()
+  let _ = batch_ok(store::put_thread_json(db, OR_ST, 12, "{\"id\":12}"))
+  cws_must(gen() == other + 2L && store::thread_covered(db, OR_ST, other), "settle before another thread")
+  guard store::thread_since(db, OR_ST, other) is Some(rows) else { panic("other watch") }
+  cws_must(rows.rows.length() == 1 && rows.rows.contains(12), "only the other row")
+  c.letters_told(OR_ST, cws_letters_payload(11, 3, 3))
+  let staged = gen()
+  batch_ok(store::thread_settle_soon(db))
+  let settled = gen()
+  store::history_raise_last(db, OR_ST, 11, 6)
+  cws_must(settled == staged + 1L && gen() == settled + 1L && store::thread_covered(db, OR_ST, staged), "one step each")
+  watch.release()
+  sh.dispose()
+}
+
+test "letters soon: flush carries coverage without publishing a second row" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-watch")
+  let db = c.db
+  letters_seed(db)
+  guard store::watch_thread_list(db, OR_ST) is Some(watch) else { panic("watch") }
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  let since = batch_ok(store::read_thread(db, OR_ST, 11)).gen
+  cws_must(store::thread_json_is_pending(db, OR_ST, 11), "pending")
+  batch_ok(db.flush_soon())
+  cws_must(store::thread_covered(db, OR_ST, since) && !store::thread_json_is_pending(db, OR_ST, 11), "covered")
+  guard store::thread_since(db, OR_ST, since) is Some(delta) else { panic("lost watch") }
+  cws_must(delta.rows.length() == 0 && delta.water.length() == 0, "flush duplicated a staged change")
+  watch.release()
+  sh.dispose()
+}
+
+test "letters soon: thread_digest skips pending rows even for a list started after staging" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let fs = FileStation::new()
+  let c = dk_open(rt, sh, fs)
+  let db = c.db
+  let ans = tl_read_at(c, DL_ST, fs, "af.1", "GET /threads?archived=0&page=")
+  fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(2, false))).to_bytes())
+  let _ = rt.run_ready()
+  batch_ok(db.flush_soon())
+  cws_must(ans == [true] && td_count(db, DL_ST) == 2, "seed digests")
+  guard c.history_link(DL_ST).thread_held is Some(h) else { panic("missing list") }
+  let _ = batch_ok(db.run("DELETE FROM thread_digest WHERE id=2"))
+  c.letters_told(DL_ST, cws_letters_payload(1, 1, 1))
+  h.gen = batch_ok(store::read_thread(db, DL_ST, 1)).gen
+  cws_must(store::thread_json_is_pending(db, DL_ST, 1) && td_count(db, DL_ST) == 0, "digest invalidated")
+  c.persist_thread_digests(DL_ST, h, [(1, "old"), (2, "fresh")], fn() -> Bool { true })
+  cws_must(!td_has(db, DL_ST, 1) && td_has(db, DL_ST, 2), "only the unaffected row")
+  batch_ok(db.flush_soon())
+  sh.dispose()
+}
+
+test "letters soon: failed summary callback restores digest and leaves no pending batch" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-failure")
+  let db = c.db
+  letters_seed(db)
+  prb_exec(db, "INSERT INTO thread_digest(station,id,digest) VALUES ('ws/a',11,'previous')")
+  let old = letters_raw(db)
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 1))
+  cws_must(letters_raw(db) != old && !td_has(db, OR_ST, 11), "staged")
+  let losses = db.soon_rollback_count()
+  sh.refuse.set("sql.run", "summary write refused")
+  let failed = store::thread_settle_soon(db)
+  sh.refuse.remove("sql.run")
+  cws_must(failed is sql::SqlResult::Err(_) && !db.has_soon_open() && !store::thread_json_is_pending(db, OR_ST, 11), "failed settlement rolled back batch")
+  cws_must(db.soon_rollback_count() == losses + 1L, "rollback")
+  batch_ok(db.flush_soon())
+  cws_must(db.soon_rollback_count() == losses + 1L, "flush after rollback is a no-op")
+  cws_must(letters_raw(db) == old && prb_count(db, "SELECT count(*) FROM thread_digest WHERE digest='previous'") == 1, "restored")
+  // The rolled-back first letter is missing. A gap must not advance the summary.
+  c.letters_told(OR_ST, cws_letters_payload(11, 2, 2))
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db) == old, "gap advanced the summary")
+  cws_must(td_has(db, OR_ST, 11), "gap removed the digest")
+  c.letters_told(OR_ST, cws_letters_payload(11, 1, 2))
+  batch_ok(db.flush_soon())
+  cws_must(letters_raw(db).contains("\"lettersLast\":2"), "contiguous replay")
+  cws_must(!td_has(db, OR_ST, 11), "replay left a stale digest")
+  sh.dispose()
+}
+
+test "letters soon: a failed lazy burst rolls back cleanly and the next batch waits for its deadline" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = or_core(rt, sh, "letter-lazy")
+  let db = c.db
+  letters_seed(db)
+  let old = letters_raw(db)
+  let q = "UPDATE thread SET json=? WHERE id=11"
+  let failed = c.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let _ = batch_ok(b.run(q, params=[base_codec::json_str(b5a_repeat("x", 1048576))]))
+    b.run("UPDATE thread SET missing_column=1")
+  })
+  cws_must(failed is sql::SqlResult::Err(_) && !db.has_soon_open() && letters_raw(db) == old, "lazy rollback")
+  for _ in 0..<1005 { let _ = batch_ok(db.run_soon(q, [base_codec::json_str("{}")], history_commit_timer(rt))) }
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "new batch split at write count before deadline")
+  let big = b5a_repeat("x", 1048576)
+  let _ = batch_ok(db.run_soon(q, [base_codec::json_str(big)], history_commit_timer(rt)))
+  batch_ok(db.flush_due_soon())
+  cws_must(db.has_soon_open() && db.soon_commit_count() == 0L, "new batch split at byte size before deadline")
+  rt.advance(HISTORY_FLUSH_MS)
+  batch_ok(db.flush_due_soon())
+  cws_must(!db.has_soon_open() && db.soon_commit_count() == 1L && letters_raw(db) == big, "new batch committed at deadline")
+  sh.dispose()
+}
+
+extern "C" fn ls189_fopen(path : Ptr, mode : Ptr) -> Ptr = "fopen"
+extern "C" fn ls189_fread(buf : Ptr, size : Int64, n : Int64, f : Ptr) -> Int64 = "fread"
+extern "C" fn ls189_fclose(f : Ptr) -> Int = "fclose"
+
+// Single-process test only: POSIX fopen/fclose releases this process's fcntl locks, so do not copy to multi-process tests.
+fn ls189_read_bytes(path : String) -> Bytes {
+  let mode = "rb"
+  let f = ls189_fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length() + mode.length()
+  cws_must(!ptr_is_null(f), "open file for bytes check: " + path)
+  let chunks : Array[Bytes] = []
+  let mut total = 0
+  while true {
+    let buf = Bytes::new(65536)
+    let n = ls189_fread(bytes_data_ptr(buf), 1L, 65536L, f).to_int()
+    if n <= 0 { break }
+    chunks.push(buf.slice(0, n))
+    total += n
+  }
+  let _ = ls189_fclose(f)
+  let out = Bytes::new(total)
+  let mut off = 0
+  for c in chunks {
+    for i in 0..<c.length() {
+      out[off + i] = c[i]
+    }
+    off += c.length()
+  }
+  out
+}
+
+fn ls189_bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+fn ls189_sqlite_full_case(use_put_other : Bool) -> Unit {
+  // Keeping the transaction open after SQLITE_FULL depends on thread_digest_drop_upd; thread_settle_soon now handles both paths.
+  let tag = if use_put_other { "put-other" } else { "raise-last" }
+  let (_, sh, c, _, _, _, _, path) = w193_open_wal("full-" + tag)
+  let db = c.db
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',11,1,1,'{\"id\":11,\"letters\":0,\"lettersLast\":0}')")
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{\"id\":12,\"letters\":0,\"lettersLast\":0}')")
+  prb_exec(db, "INSERT INTO thread_digest(station,id,digest) VALUES ('ws/a',11,'prev11')")
+  prb_exec(db, "INSERT INTO thread_digest(station,id,digest) VALUES ('ws/a',12,'prev12')")
+  let (busy0, frames0, done0) = wci_ckpt_now(db)
+  cws_must(busy0 == 0L && frames0 == done0, "baseline wal checkpoint")
+  let base_bytes = ls189_read_bytes(path)
+  let big = "{\"id\":11,\"pad\":\"" + b5a_repeat("x", 200000) + "\"}"
+  let _ = batch_ok(c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = batch_ok(store::thread_run(b, OR_ST, 12, "water", "UPDATE thread SET last = 2 WHERE station='ws/a' AND id=12"))
+    let _ = batch_ok(store::put_thread_json_soon(b, OR_ST, 11, big))
+    sql::SqlResult::Ok(())
+  }))
+  guard sh.db_of(db.id) is Some(raw) else { panic("missing raw sqlite handle") }
+  let pages = sql::col_int64(mt_rows(db, "PRAGMA page_count")[0], 0)
+  match raw.exec("PRAGMA max_page_count=" + pages.to_string()) {
+    Ok(_) => ()
+    Err(e) => panic("max_page_count failed: " + e.message)
+  }
+  let losses = db.soon_rollback_count()
+  let saw_code = [0]
+  let saw_autocommit = [true]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    if saw_code[0] == 0 {
+      saw_code[0] = sh.last_err_code
+      saw_autocommit[0] = raw.autocommit()
+    }
+  })
+  sh.last_err_code = 0
+  let ran_before = sh.ran.length()
+  if use_put_other {
+    let res = store::put_thread_json(db, OR_ST, 12, "{\"id\":12,\"small\":1}")
+    cws_must(res is sql::SqlResult::Err(_), "put_thread_json must fail and roll back batch")
+  } else {
+    store::history_raise_last(db, OR_ST, 11, 5)
+  }
+  cws_must(saw_code[0] == 13, "expected SQLITE_FULL (13), got " + saw_code[0].to_string())
+  cws_must(db.full_error.is_some(), "full_error recorded")
+  cws_must(!saw_autocommit[0], "SQLite transaction stayed open at SQLITE_FULL with trigger")
+  cws_must(!batch_ok(db.in_transaction()) && !db.has_soon_open() && !store::thread_json_is_pending(db, OR_ST, 11), "failed settle rolled back whole batch")
+  cws_must(db.soon_rollback_count() == losses + 1L, "rollback counter incremented once")
+  let followup = if use_put_other { "UPDATE thread SET json = ?" } else { "UPDATE thread SET last = ?" }
+  let expected_updates = if use_put_other { 1 } else { 0 }
+  cws_must(cws_count_prefix(sh, ran_before, followup) == expected_updates, "follow-up UPDATE must not run after failed settle")
+  let _ = raw.exec("PRAGMA max_page_count=1073741823")
+  let _ = wci_ckpt_now(db)
+  db.close()
+  let after_bytes = ls189_read_bytes(path)
+  cws_must(ls189_bytes_eq(base_bytes, after_bytes), "database file bytes changed after atomic rollback")
+  let db2 = wpk_ok(store::open_account_db(sh.sh, "w193"), "reopen").db
+  let r11 = mt_rows(db2, "SELECT last, json FROM thread WHERE station='ws/a' AND id=11")
+  let r12 = mt_rows(db2, "SELECT last, json FROM thread WHERE station='ws/a' AND id=12")
+  cws_must(sql::col_int64(r11[0], 0) == 1L && sql::col_text(r11[0], 1) == "{\"id\":11,\"letters\":0,\"lettersLast\":0}", "thread 11 restored")
+  cws_must(sql::col_int64(r12[0], 0) == 1L && sql::col_text(r12[0], 1) == "{\"id\":12,\"letters\":0,\"lettersLast\":0}", "thread 12 restored")
+  cws_must(prb_count(db2, "SELECT count(*) FROM thread_digest") == 2, "thread_digest rows restored")
+  db2.close()
+  sh.dispose()
+  w193_cleanup(path)
+}
+
+fn ls189_autorollback_case(mode : Int) -> Unit {
+  let tag = if mode == 0 { "settle" } else if mode == 1 { "raise-last" } else { "put-other" }
+  let (_, sh, c, _, _, _, _, path) = w193_open_wal("auto-" + tag)
+  let db = c.db
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',11,1,1,'{\"id\":11,\"letters\":0,\"lettersLast\":0}')")
+  prb_exec(db, "INSERT INTO thread(station,id,listed,last,json) VALUES ('ws/a',12,1,1,'{\"id\":12,\"letters\":0,\"lettersLast\":0}')")
+  prb_exec(db, "DROP TRIGGER thread_digest_drop_upd")
+  let (busy0, frames0, done0) = wci_ckpt_now(db)
+  cws_must(busy0 == 0L && frames0 == done0, "baseline wal checkpoint")
+  let base_bytes = ls189_read_bytes(path)
+  let big = "{\"id\":11,\"pad\":\"" + b5a_repeat("x", 200000) + "\"}"
+  let _ = batch_ok(c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = batch_ok(store::thread_run(b, OR_ST, 12, "water", "UPDATE thread SET last = 2 WHERE station='ws/a' AND id=12"))
+    let _ = batch_ok(store::put_thread_json_soon(b, OR_ST, 11, big))
+    sql::SqlResult::Ok(())
+  }))
+  guard sh.db_of(db.id) is Some(raw) else { panic("missing raw sqlite handle") }
+  let pages = sql::col_int64(mt_rows(db, "PRAGMA page_count")[0], 0)
+  match raw.exec("PRAGMA max_page_count=" + pages.to_string()) {
+    Ok(_) => ()
+    Err(e) => panic("max_page_count failed: " + e.message)
+  }
+  let losses = db.soon_rollback_count()
+  let saw_code = [0]
+  let saw_autocommit = [false]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    if saw_code[0] == 0 {
+      saw_code[0] = sh.last_err_code
+      saw_autocommit[0] = raw.autocommit()
+    }
+  })
+  sh.last_err_code = 0
+  let ran_before = sh.ran.length()
+  if mode == 0 {
+    let res = store::thread_settle_soon(db)
+    cws_must(res is sql::SqlResult::Err(_), "thread_settle_soon must return Err on auto-rollback")
+  } else if mode == 1 {
+    store::history_raise_last(db, OR_ST, 11, 5)
+  } else {
+    let res = store::put_thread_json(db, OR_ST, 12, "{\"id\":12,\"small\":1}")
+    cws_must(res is sql::SqlResult::Err(_), "put_thread_json must return Err on auto-rollback")
+  }
+  cws_must(saw_code[0] == 13 && saw_autocommit[0], "expected SQLITE_FULL (13) with SQLite auto-rollback, got " + saw_code[0].to_string())
+  cws_must(db.full_error.is_some(), "full_error recorded")
+  cws_must(!batch_ok(db.in_transaction()) && raw.autocommit() && !db.has_soon_open(), "auto-rollback cleared tx and soon_open")
+  cws_must(!store::thread_json_is_pending(db, OR_ST, 11), "pending cleared on auto-rollback")
+  cws_must(db.soon_rollback_count() == losses + 1L, "rollback counter incremented once")
+  if mode == 1 {
+    cws_must(cws_count_prefix(sh, ran_before, "UPDATE thread SET last = ?") == 0, "history_raise_last must not write after auto-rollback")
+  } else if mode == 2 {
+    cws_must(cws_count_prefix(sh, ran_before, "UPDATE thread SET json = ?") == 1, "put_thread_json must only run settle UPDATE, never follow-up")
+  }
+  let _ = raw.exec("PRAGMA max_page_count=1073741823")
+  let _ = wci_ckpt_now(db)
+  db.close()
+  let after_bytes = ls189_read_bytes(path)
+  cws_must(ls189_bytes_eq(base_bytes, after_bytes), "database file bytes changed after auto-rollback")
+  let db2 = wpk_ok(store::open_account_db(sh.sh, "w193"), "reopen").db
+  let r11 = mt_rows(db2, "SELECT last, json FROM thread WHERE station='ws/a' AND id=11")
+  let r12 = mt_rows(db2, "SELECT last, json FROM thread WHERE station='ws/a' AND id=12")
+  cws_must(sql::col_int64(r11[0], 0) == 1L && sql::col_text(r11[0], 1) == "{\"id\":11,\"letters\":0,\"lettersLast\":0}", "thread 11 restored")
+  cws_must(sql::col_int64(r12[0], 0) == 1L && sql::col_text(r12[0], 1) == "{\"id\":12,\"letters\":0,\"lettersLast\":0}", "thread 12 restored")
+  db2.close()
+  sh.dispose()
+  w193_cleanup(path)
+}
+
+test "letters soon: SQLITE_FULL during thread_settle_soon keeps transaction intact until atomic rollback" {
+  ls189_sqlite_full_case(false)
+  ls189_sqlite_full_case(true)
+}
+
+test "letters soon: SQLITE_FULL auto-rollback without trigger aborts settle and prevents partial writes" {
+  ls189_autorollback_case(0)
+  ls189_autorollback_case(1)
+  ls189_autorollback_case(2)
+}
+
+test "letters soon: history_in_tx auto-rollback on history_raise_last_in_burst keeps staged outbox unresolved" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("hist-auto-rb")
+  let fail_raise = [false]
+  let saw_ioerr = [false]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if fail_raise[0] && op == "sql.run" && j_str(args, "sql").starts_with("UPDATE thread SET last = ?") {
+      saw_ioerr[0] = true
+      if let Some(raw) = sh.db_of(j_int(args, "id")) { let _ = raw.exec("ROLLBACK") }
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "hist-auto-rb"), "open").db
+  let core = ClientCore::new(CH_WS, OR_ST, rt, db, HeldStation::new().transport(), fn() -> Unit {})
+  letters_seed(db)
+  core.local_outbox.set_online(false)
+  let _ = batch_ok(core.local_outbox.send_message(rt, 11, "ck-ioerr", "lin@example.com", "sent", 1L))
+  batch_ok(db.flush_soon())
+  let _ = core.outbox.take()
+  // (a) Direct history_in_tx where caller ignores history_raise_last_in_burst Err must still return Err and leave outbox staged.
+  fail_raise[0] = true
+  let direct_res = core.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = batch_ok(core.local_outbox.reconcile_entry_in_burst(b, 11, 5, "ck-ioerr", station=Some(OR_ST)))
+    let _ = core.history_raise_last_in_burst(b, OR_ST, 11, 5)
+    sql::SqlResult::Ok(())
+  })
+  fail_raise[0] = false
+  cws_must(saw_ioerr[0] && direct_res is sql::SqlResult::Err(_), "history_in_tx must fail on auto-rollback")
+  cws_must(!db.has_soon_open() && core.local_outbox.has_staged_pending(), "direct history_in_tx must not flush or commit staged outbox")
+  cws_must(core.local_outbox.outbox_entry(OR_ST, 11, "ck-ioerr").is_some(), "queued outbox kept")
+  core.local_outbox.rollback_staged_pending()
+  // (b) End-to-end history_apply propagates error through cc_history -> cc_history_span -> history_reads and rolls back staged outbox.
+  saw_ioerr[0] = false
+  let body = base_codec::json_obj([
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(11)),
+        ("n", base_codec::json_int(5)),
+        ("kind", base_codec::json_str("message")),
+        ("clientKey", base_codec::json_str("ck-ioerr")),
+        ("authorKind", base_codec::json_str("person")),
+        ("author", base_codec::json_str("lin@example.com")),
+        ("text", base_codec::json_str("sent")),
+        ("at", base_codec::json_int(1)),
+      ]),
+    ])),
+    ("last", base_codec::json_int(5)),
+  ])
+  fail_raise[0] = true
+  let _ = core.history_apply(OR_ST, HistoryRead::Entries(11, TRead::Latest), 200, body)
+  fail_raise[0] = false
+  cws_must(saw_ioerr[0] && !db.has_soon_open() && !core.local_outbox.has_staged_pending(), "history_apply rolled back staged outbox")
+  cws_must(core.local_outbox.outbox_entry(OR_ST, 11, "ck-ioerr").is_some(), "outbox entry preserved after history_apply auto-rollback")
+  let mut resolved = 0
+  for ev in core.outbox.take() {
+    if ev is CoreEvent::OutboxResolved(_, _, _, _) { resolved += 1 }
+  }
+  cws_must(resolved == 0, "no OutboxResolved emitted")
+  cws_must(prb_count(db, "SELECT count(*) FROM thread WHERE station='ws/a' AND id=11 AND last=1") == 1, "thread last stayed at baseline")
+  db.close()
+  sh.dispose()
+}
+
+test "letters soon: apply_sse_batch pre-write hot_sessions read auto-rollback keeps cursor and triggers replay" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("sse-hot-auto-rb")
+  let fail_hot_read = [false]
+  let saw_hot_ioerr = [false]
+  let bridge = shell::Shell::stood_in(rt, fn(_, _, _, _) {}, fn(op, args) {
+    if fail_hot_read[0] && op == "sql.all" && j_str(args, "sql") == HOT_SESSION_MANY {
+      saw_hot_ioerr[0] = true
+      if let Some(raw) = sh.db_of(j_int(args, "id")) { let _ = raw.exec("ROLLBACK") }
+      return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_IOERR: disk I/O error" })
+    }
+    sh.sh.ask(op, args)
+  }, fn(n) { sh.sh.random(n) })
+  let db = wpk_ok(store::open_account_db(bridge, "sse-hot-auto-rb"), "open").db
+  let core = ClientCore::new(CH_WS, OR_ST, rt, db, HeldStation::new().transport(), fn() -> Unit {})
+  let ev = match core.station_events(OR_ST) { Some(e) => e; None => panic("missing station_events") }
+  // Seed baseline committed entry and cursor at cd.1.
+  match ev.apply_sse_batch([
+    wire::Event::{ id: Some("cd.1"), name: "thread", data: "{\"id\":88,\"entries\":[{\"n\":1,\"thread\":88,\"kind\":\"message\",\"text\":\"seed\"}]}" },
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  batch_ok(db.flush_soon())
+  let replayed = [0]
+  ev.woke.on_sql_replay = Some(fn() -> Unit { replayed[0] += 1 })
+  // Burst #1: buffered in open deferred tx.
+  match ev.apply_sse_batch([
+    wire::Event::{ id: Some("cd.2"), name: "thread", data: "{\"id\":88,\"entries\":[{\"n\":2,\"thread\":88,\"kind\":\"message\",\"text\":\"buffered\"}]}" },
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  cws_must(ev.mirror.pending_commit && db.has_soon_open(), "Burst #1 buffered")
+  // Burst #2: two cold session events force hot_sessions_burst_begin's pre-write query_each(HOT_SESSION_MANY) to hit IOERR + auto-rollback.
+  fail_hot_read[0] = true
+  let res2 = ev.apply_sse_batch([
+    wire::Event::{ id: Some("cd.3"), name: "session", data: "{\"key\":\"s-ioerr-1\",\"title\":\"one\"}" },
+    wire::Event::{ id: Some("cd.3"), name: "session", data: "{\"key\":\"s-ioerr-2\",\"title\":\"two\"}" },
+  ])
+  fail_hot_read[0] = false
+  cws_must(saw_hot_ioerr[0], "hit pre-write HOT_SESSION_MANY auto-rollback")
+  cws_must(res2 is sql::SqlResult::Err(_), "Burst #2 must return Err after pre-write auto-rollback")
+  cws_must(!db.has_soon_open() && ev.mirror.pending_commit, "Burst #2 rolled back reopened tx while pending_commit awaits next sync")
+  cws_must(ev.last_event_id == Some("cd.2") && ev.cursor.since() == Some("cd.2"), "Burst #2 cursor did not advance to cd.3")
+  cws_must(store::history_entry_numbers(db, OR_ST, 88) == [1], "Burst #1 entry 2 rolled back")
+  cws_must(prb_count(db, "SELECT count(*) FROM session WHERE station='ws/a' AND key IN ('s-ioerr-1','s-ioerr-2')") == 0, "Burst #2 sessions not persisted")
+  // Entering the next non-empty apply_sse_batch runs mirror_sync_soon_losses and resets cursor back to committed cd.1.
+  let _ = batch_ok(ev.apply_sse_batch([wire::Event::{ id: None, name: "noop", data: "{}" }]))
+  cws_must(!ev.mirror.pending_commit && replayed[0] == 1, "next batch entered mirror_sync_soon_losses and triggered replay")
+  cws_must(ev.last_event_id == Some("cd.1") && ev.cursor.since() == Some("cd.1"), "cursor reset to committed cd.1 after replay reset")
+  db.close()
+  sh.dispose()
+}

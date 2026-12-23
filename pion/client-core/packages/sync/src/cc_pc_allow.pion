@@ -1,0 +1,181 @@
+// Whom the profiles' shares a station keeps allow (`pc_share_allow`), as a making reads and writes them
+// (`cc_pc_accounts.pion` `pc_materialize`, `pc_account_again`): a profile written again whose list is as kept (its
+// quota or its use moved, not whom it allows) writes none of it; what a station keeps of them is read once, as the
+// first profile of it moved that its making does not know the list of; and the lists an account's count reads of
+// profiles this making did not write are read a batch at a time (`pc_allowed_of_pairs`), never one an account.
+
+import "base_codec"
+import "crypto"
+import "present"
+import "sql"
+import "store"
+
+/// A share's lists a profile keeps (`users`, `allow`) at most.
+let PC_SHARE_LIST_MOST : Int = 8
+
+/// Profile `p` as kept: its share's lists cut to `PC_SHARE_LIST_MOST`, each saying how many more it had
+/// (`usersMore`, `allowMore`); whom it allows whole is kept apart (`pc_share_allow`).
+fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
+  let share = present::cj_at(p, "share")
+  if !present::cj_is_obj(share) {
+    return p
+  }
+  let mut out = share
+  for k in ["users", "allow"] {
+    match present::cj_get(share, k) {
+      Some(base_codec::Json::Arr(xs)) => if xs.length() > PC_SHARE_LIST_MOST {
+        let kept : Array[base_codec::Json] = []
+        for i in 0..<PC_SHARE_LIST_MOST {
+          kept.push(xs[i])
+        }
+        out = present::cj_with(present::cj_with(out, k, base_codec::json_arr(kept)), k + "More", base_codec::json_int(xs.length() - PC_SHARE_LIST_MOST))
+      }
+      _ => ()
+    }
+  }
+  present::cj_with(p, "share", out)
+}
+
+/// Project profile `p` to its kept shape (`slim`), serialize it once (`raw`), extract its full `allow` list, and
+/// compute a SHA-256 digest over `(slim, full allow)` so dropped fields never trigger `pc_profile` writes while
+/// changes beyond `PC_SHARE_LIST_MOST` in `share.allow` always change the digest.
+fn pc_profile_kept_digest(p : base_codec::Json, share : base_codec::Json) -> (base_codec::Json, String, String, Array[String]) {
+  let slim = pc_share_cut(pc_profile_fields(p))
+  let raw = base_codec::json_stringify(slim)
+  let allow = pc_allow_list(share)
+  let sum = if present::cj_arr(share, "allow").length() <= PC_SHARE_LIST_MOST {
+    crypto::sha256_hex(("v2\n" + raw).to_bytes())
+  } else {
+    let allow_json_items : Array[base_codec::Json] = []
+    for s in allow {
+      allow_json_items.push(base_codec::json_str(s))
+    }
+    let allow_json = base_codec::json_stringify(base_codec::json_arr(allow_json_items))
+    crypto::sha256_hex(("v2\n" + raw + "\n" + allow_json).to_bytes())
+  }
+  (slim, raw, sum, allow)
+}
+
+/// The stations a share's `allow` names, as its station says them (their order, any said twice).
+fn pc_allow_list(share : base_codec::Json) -> Array[String] {
+  let allow : Array[String] = []
+  for x in present::cj_arr(share, "allow") {
+    match x {
+      base_codec::Json::Str(id) => allow.push(id)
+      _ => ()
+    }
+  }
+  allow
+}
+
+/// Whether `existing` and `next` name the same stations, read as `pc_share_allow` keeps them: a set (its key is
+/// address, profile and station, written `INSERT OR IGNORE`), so their order and any said twice are not read.
+fn pc_allow_same(existing : Array[String], next : Array[String]) -> Bool {
+  let have : Map[String, Bool] = Map::new()
+  for x in existing {
+    have.set(x, false)
+  }
+  let mut matched = 0
+  for x in next {
+    match have.get(x) {
+      Some(false) => {
+        have.set(x, true)
+        matched += 1
+      }
+      Some(true) => ()
+      None => return false
+    }
+  }
+  matched == have.length()
+}
+
+/// Every list station `address` keeps of its profiles' shares, by profile, in one read of the table's key.
+fn pc_allowed_of_station(db : sql::Sql, address : String) -> sql::SqlResult[Map[String, Array[String]]] {
+  match db.all("SELECT pid, station FROM pc_share_allow WHERE address = ? ORDER BY address, pid, station", params=[base_codec::json_str(address)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Map[String, Array[String]] = Map::new()
+      for r in rows {
+        let pid = sql::col_text(r, 0)
+        match out.get(pid) {
+          Some(xs) => xs.push(sql::col_text(r, 1))
+          None => out.set(pid, [sql::col_text(r, 1)])
+        }
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// The lists of profiles `pairs` (station, profile), by `pc_row_key`, read 256 a statement: each asked is in it, one
+/// that allows none as `[]`, so no count reads it again alone.
+fn pc_allowed_of_pairs(db : sql::Sql, pairs : Array[(String, String)]) -> sql::SqlResult[Map[String, Array[String]]] {
+  let out : Map[String, Array[String]] = Map::new()
+  let q = "SELECT a.address, a.pid, a.station FROM pc_share_allow a JOIN (SELECT json_extract(value, '$[0]') AS address, json_extract(value, '$[1]') AS pid FROM json_each(?)) k ON a.address = k.address AND a.pid = k.pid ORDER BY a.address, a.pid, a.station"
+  let mut i = 0
+  while i < pairs.length() {
+    let batch : Array[base_codec::Json] = []
+    while i < pairs.length() && batch.length() < 256 {
+      let (a, p) = pairs[i]
+      i += 1
+      let k = pc_row_key(a, p)
+      if out.contains(k) {
+        continue
+      }
+      out.set(k, [])
+      batch.push(base_codec::json_arr([base_codec::json_str(a), base_codec::json_str(p)]))
+    }
+    if batch.length() == 0 {
+      continue
+    }
+    let rows = match db.all(q, params=[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(batch)))]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rs) => rs
+    }
+    for r in rows {
+      match out.get(pc_row_key(sql::col_text(r, 0), sql::col_text(r, 1))) {
+        Some(xs) => xs.push(sql::col_text(r, 2))
+        None => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(out)
+}
+
+/// An account counted again as `pc_account_again` made it, all but how many stations its share lets use it, which
+/// needs the list of the profile that stands for it (`rep_address`, `rep_pid`).
+struct PcAccountMade {
+  account : store::PcAccount
+  seed : base_codec::Json
+  previous : Option[store::PcAccountKept]
+}
+
+/// Account `made` written, in `b`, its share's stations counted of `names` (its representative's list) where its seed
+/// says them: of the whole list kept apart and every station of the roster, with its host. Not written where it is
+/// kept so already, as most are where a member's quota alone moved.
+fn pc_account_put(b : sql::Burst, ws : String, roster : PcRoster, made : PcAccountMade, names : Array[String], batch : Option[store::PcBatch]) -> sql::SqlResult[Unit] {
+  let mut seed = made.seed
+  if present::cj_get(seed, "shareStationCount").is_some() {
+    let allowed : Map[String, Bool] = Map::new()
+    for n in names {
+      allowed.set(n, true)
+    }
+    let host = present::cj_string(seed, "host").unwrap_or("")
+    let mut n = 0
+    for rs in roster.list {
+      if rs.id == host || allowed.get(rs.id).is_some() {
+        n += 1
+      }
+    }
+    seed = present::cj_with(seed, "shareStationCount", base_codec::json_int(n))
+  }
+  let a = store::PcAccount::{ ..made.account, seed: base_codec::json_stringify(seed) }
+  match made.previous {
+    Some(row) if store::pc_account_matches_row(a, row) => return sql::SqlResult::Ok(())
+    _ => ()
+  }
+  match store::pc_put_account(b, ws, a, batch=batch) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    _ => sql::SqlResult::Ok(())
+  }
+}

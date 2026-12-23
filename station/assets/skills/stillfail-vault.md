@@ -121,8 +121,8 @@ does not have to.
 
 ## Personal secrets from other workspaces
 
-- **Only** pass `other_workspaces: true` (with `reason`, and optional `workspace` hint) on `secret_list` when the user
-  explicitly asks to find or use a personal secret stored in another workspace. Never probe other workspaces on your own.
+- Ask the secret owner for approval before passing `other_workspaces: true` (with `reason`, and optional `workspace`
+  hint) on `secret_list` to browse their personal secrets stored in another workspace.
 - `secret_list { other_workspaces: true, reason }` posts an approval card in the chat. Once approved in the still.fail
   app, this chat receives only the names, about texts, kinds, modes and hosts of the personal secrets the user selected
   (never team/workspace vaults, never values). They stay visible to this chat until it is archived or deleted.

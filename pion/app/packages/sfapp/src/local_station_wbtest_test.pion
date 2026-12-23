@@ -21,7 +21,7 @@ fn local_ask_of(act : String) -> (String, Option[codec::Json]) {
 }
 
 ///|
-test "本机 Station, none here: 添加这台 Mac asks the cloud for this workspace's token and runs the installer with it" {
+test "本机 Station, none here: 添加这台 Mac asks the cloud for a pairing code and runs the installer with it" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   t.set_app_said("local_station", "")
@@ -33,35 +33,35 @@ test "本机 Station, none here: 添加这台 Mac asks the cloud for this worksp
   let (x, y) = collections::opt_unwrap(t.find("添加这台 Mac"))
   t.tap(x, y)
   t.frame()
-  let made = collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
+  let made = collections::arr_iter(calls).filter(fn(m) { m.name == "station.pair" && settings::flag(Some(m.params), "here") }).collect()
   if !(made.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:27") }
   if !(settings::text(Some(made[0].params), "workspace") != "") { panic("assertion failed at local_station_wbtest.mbt:28: expected true") }
-  // named as the cloud wants it (an enrollment without a name is refused: invalid_name), asked as the account the
-  // workspace is reached through (none: the core refuses it, 缺少 account)
+  // named as this machine is, for the person asked in safe mode
   if !(settings::text(Some(made[0].params), "name") != "") { panic("assertion failed at local_station_wbtest.mbt:31: expected true") }
-  if !(settings::text(Some(made[0].params), "account") != "") { panic("assertion failed at local_station_wbtest.mbt:32: expected true") }
-  // (the made-up core answers with its token: settings/fixture.mbt)
+  // (the made-up core answers with its code)
   t.frame()
   let acts = t.app_told("local_station_act")
   if !(acts.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:36") }
   let (verb, ask) = local_ask_of(acts[0])
   if !(verb == "install") { panic("assert_eq failed at local_station_wbtest.mbt:38") }
-  if !(settings::text(ask, "token") == "made-up") { panic("assert_eq failed at local_station_wbtest.mbt:39") }
+  if !(settings::text(ask, "token") == "K7M-4X2") { panic("assert_eq failed at local_station_wbtest.mbt:39") }
   if !(settings::text(ask, "channel") == "stable") { panic("assert_eq failed at local_station_wbtest.mbt:40") }
   if !(settings::text(ask, "origin").starts_with("http")) { panic("assertion failed at local_station_wbtest.mbt:41: expected true") }
-  // (the fixture's workspace not in safe mode: its answer has no lock, so none is pinned)
+  // (the lock to pin is given it as it pairs, never on its command)
   if !(settings::field(ask, "lock") is Option::None) { panic("assertion failed at local_station_wbtest.mbt:43: expected true") }
 }
 
 ///|
-test "添加这台 Mac in a workspace in safe mode: the installer is handed the lock's hash the answer carries, to pin" {
+test "添加这台 Mac from a cloud that takes no code, in safe mode: a one-time token, and the installer is handed the lock's hash the answer carries, to pin" {
   let calls : Array[Made] = []
   new_run()
   let base = sffixture::fixture("home")
   let hash = "3b9f0c2e7d41a8566e0f1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5"
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    if name == "workspace.enroll" {
+    if name == "station.pair" {
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("not_found")), ("message", codec::Json::String("not_found"))]))))
+    } else if name == "workspace.enroll" {
       // (as the core's views/lock.ts `enrolled` answers in a locked workspace)
       done(Ok(codec::Json::Object(collections::ordered_map_from_array([("token", codec::Json::String("made-up")), ("lock", codec::Json::String(hash))]))))
     } else {
@@ -87,14 +87,14 @@ test "添加这台 Mac in a workspace in safe mode: the installer is handed the 
 test "添加这台 Mac names the station after this machine, its .local cut" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
-  t.set_env("MBUI_MACHINE", "Pengs-Mac-Mini-2.local")
+  t.set_env("INVAR_MACHINE", "Pengs-Mac-Mini-2.local")
   t.set_app_said("local_station", "")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
   t.run_for(ui::move_most_ms)
   let (x, y) = collections::opt_unwrap(t.find("添加这台 Mac"))
   t.tap(x, y)
   t.frame()
-  let made = collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
+  let made = collections::arr_iter(calls).filter(fn(m) { m.name == "station.pair" && settings::flag(Some(m.params), "here") }).collect()
   if !(settings::text(Some(made[0].params), "name") == "Pengs-Mac-Mini-2") { panic("assert_eq failed at local_station_wbtest.mbt:91") }
 }
 
@@ -105,7 +105,7 @@ test "添加这台 Mac refused by the cloud: said why, nothing installed" {
   let base = sffixture::fixture("home")
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    if name == "workspace.enroll" {
+    if name == "station.pair" {
       done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("forbidden")), ("message", codec::Json::String("只有 owner 和 admin 可以添加 station"))]))))
     } else {
       (base.call)(name, params, done)
@@ -123,42 +123,6 @@ test "添加这台 Mac refused by the cloud: said why, nothing installed" {
   if !(t.find("无法添加这台 Mac：只有 owner 和 admin 可以添加 station") is Some(_)) { panic("assert_eq failed at local_station_wbtest.mbt:117") }
   if !(t.query(.Button, label="重试") is Some(_)) { panic("a refused token offers 重试") }
   if !(t.app_told("local_station_act") == []) { panic("assert_eq failed at local_station_wbtest.mbt:118") }
-}
-
-///|
-test "添加 station's sheet offers 添加这台 Mac while this machine has none: pressed, added here and 本机 Station shown" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  t.set_app_said("local_station", "")
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:130: expected true") }
-  t.click(.Button, label="添加这台 Mac")
-  t.run_for(ui::move_most_ms)
-  let made = collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-  if !(made.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:134") }
-  if !(settings::text(Some(made[0].params), "name") != "") { panic("assertion failed at local_station_wbtest.mbt:135: expected true") }
-  let acts = t.app_told("local_station_act")
-  if !(acts.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:137") }
-  if !(local_ask_of(acts[0]).0 == "install") { panic("assert_eq failed at local_station_wbtest.mbt:138") }
-  if !(t.find("本机 Station") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:139: expected true") }
-}
-
-///|
-test "添加 station's sheet: no 添加这台 Mac where this machine has a station" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  t.set_app_said("local_station", (
-    #|{"data":"~/.stillfail","runner":"service","version":"0.1.4600","service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","name":"星火工作室","stationName":"Willow","removed":false}}
-  ))
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("生成命令") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:154: expected true") }
-  if !(t.find("添加这台 Mac") is Option::None) { panic("assertion failed at local_station_wbtest.mbt:155: expected true") }
 }
 
 ///|
@@ -213,7 +177,7 @@ fn desktop_apps_station(more : collections::OrderedMap[String, codec::Json]) -> 
 test "built in still.fail's desktop app's place, the station that app ran here is made a service as it is" {
   new_run()
   let src = sffixture::fixture("home")
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("MBUI_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:216:11-216:114@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:216:11-216:114@stillfail")
   t.set_app_said("local_station", desktop_apps_station(collections::ordered_map_new()))
   sfbase::local_station_carry_on()
   let acts = t.app_told("local_station_act")
@@ -232,99 +196,20 @@ test "a station carried on only when still.fail's desktop app alone ran it" {
     let (why, more) = one
     new_run()
     let src = sffixture::fixture("home")
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("MBUI_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:243:13-243:116@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, env=[("INVAR_OWN", "1")], loc="src/sfapp/local_station_wbtest.mbt:243:13-243:116@stillfail")
     t.set_app_said("local_station", desktop_apps_station(more))
     sfbase::local_station_carry_on()
     if t.app_told("local_station_act") != [] {
       panic("abort: fail at local_station_wbtest.mbt:247: carried on, \{why}")
     }
   }
-  // nor by an app of its own (still.fail mbui), whatever is here
+  // nor by an app of its own (still.fail preview), whatever is here
   new_run()
   let src = sffixture::fixture("home")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:253:11-253:89@stillfail")
   t.set_app_said("local_station", desktop_apps_station(collections::ordered_map_new()))
   sfbase::local_station_carry_on()
   if !(t.app_told("local_station_act") == []) { panic("assert_eq failed at local_station_wbtest.mbt:256") }
-}
-
-///|
-test "添加 station's sheet offers 添加这台 Mac when local data exists but is unattached, removed, or in another workspace" {
-  let cases : Array[(String, codec::Json)] = [("unattached", codec::Json::Null), // (taken out of this very workspace: no longer listed in it)
-    ("removed", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("station", codec::Json::String("st5")), ("stationName", codec::Json::String("Willow")), ("removed", codec::Json::True)]))), ("other-ws", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st99")), ("stationName", codec::Json::String("Mini")), ("removed", codec::Json::False)])))]
-  for one in cases {
-    let (label, ws) = one
-    let calls : Array[Made] = []
-    let t = wide_tester(calls)
-    t.set_app_said("local_station", ({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("data", codec::Json::String("/Users/test/.stillfail")), ("runner", codec::Json::String("none")), ("installed", codec::Json::True), ("workspace", ws)])); v }).stringify())
-    sfbase::app.nav.replace(.Place("stations"))
-    t.run_for(ui::move_most_ms)
-    t.click(.Button, label="添加 station")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("把本机已有的 station 加入这个 workspace") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:278: " + label) }
-    t.click(.Button, label="添加这台 Mac")
-    t.run_for(ui::move_most_ms)
-    let made = collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect()
-    if !(made.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:282: " + label) }
-    if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation)) { panic("assertion failed at local_station_wbtest.mbt:283: " + label) }
-  }
-}
-
-///|
-test "添加 station's sheet joins via station.join when this machine is online in joinable" {
-  new_run()
-  let calls : Array[Made] = []
-  let base = sffixture::fixture("home")
-  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    if name == "station.join" {
-      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("joined", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("家里的 mini"))])))]))))
-    } else {
-      (base.call)(name, params, done)
-    }
-  } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, loc="src/sfapp/local_station_wbtest.mbt:303:11-303:89@stillfail")
-  t.set_app_said("local_station", ({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("data", codec::Json::String("/Users/test/.stillfail")), ("runner", codec::Json::String("service")), ("installed", codec::Json::True), ("workspace", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st9")), ("stationName", codec::Json::String("家里的 mini")), ("removed", codec::Json::False)])))])); v }).stringify())
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("把本机已有的 station 加入这个 workspace") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:316: expected true") }
-  t.click(.Button, label="添加这台 Mac")
-  t.run_for(ui::move_most_ms)
-  let joins = collections::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect()
-  if !(joins.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:320") }
-  if !(settings::text(Some(joins[0].params), "station") == "ws2/st9") { panic("assert_eq failed at local_station_wbtest.mbt:321") }
-  if !(settings::text(Some(joins[0].params), "workspace") == "ws1") { panic("assert_eq failed at local_station_wbtest.mbt:322") }
-  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:323") }
-  if sf::presenting() { panic("assertion failed at local_station_wbtest.mbt:324: expected false") }
-}
-
-///|
-test "添加 station's sheet disables 添加这台 Mac with reason when this machine's home needs security mode" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  t.set_app_said("local_station", ({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("data", codec::Json::String("/Users/test/.stillfail")), ("runner", codec::Json::String("service")), ("installed", codec::Json::True), ("workspace", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws3")), ("name", codec::Json::String("实验室")), ("station", codec::Json::String("st7")), ("stationName", codec::Json::String("实验机")), ("removed", codec::Json::False)])))])); v }).stringify())
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  if !(t.find("所属 workspace「实验室」已开启安全模式，请先在当前 workspace 开启安全模式后再添加") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:343: expected true") }
-  let btn = t.query(.Button, label="添加这台 Mac")
-  if !(btn is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:345: expected true") }
-  if !(collections::opt_unwrap(btn).disabled) { panic("assertion failed at local_station_wbtest.mbt:346: expected true") }
-}
-
-///|
-test "添加 station's sheet hides 添加这台 Mac when station id is already in this workspace" {
-  let calls : Array[Made] = []
-  let t = wide_tester(calls)
-  t.set_app_said("local_station", ({ let v : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("data", codec::Json::String("/Users/test/.stillfail")), ("runner", codec::Json::String("service")), ("installed", codec::Json::True), ("workspace", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st1")), ("stationName", codec::Json::String("Willow")), ("removed", codec::Json::False)])))])); v }).stringify())
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  if !(t.query(.Button, label="添加这台 Mac") is Option::None) { panic("assertion failed at local_station_wbtest.mbt:365: expected true") }
 }
 
 ///|
@@ -341,104 +226,13 @@ fn local_with(ws : codec::Json, runner? : String, doing? : String) -> String {
 }
 
 ///|
-/// The 添加 station sheet opened over `src` with the host saying `said` of this machine.
-fn add_sheet_over(src : sfbase::Source, said : String, platform? : Int) -> ui::Tester {
-  let platform = match platform { Some(v) => v, None => 0 }
-
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=platform, loc="src/sfapp/local_station_wbtest.mbt:381:11-381:100@stillfail")
-  t.set_app_said("local_station", said)
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
-  t.run_for(ui::move_most_ms)
-  t
-}
-
-///|
-test "添加 station's sheet: no 添加这台 Mac where it is in this workspace whatever its home says, a rig's, or one being installed" {
-  let cases : Array[(String, String)] = [// its home took it out, but it joined this workspace (st1 is listed here): it is in it all the same
-    ("removed-home-joined-here", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st1")), ("removed", codec::Json::True)])))), // a machine that only runs tasks for another workspace: enrolling it as a station is refused
-    ("rig", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st99")), ("removed", codec::Json::False), ("rig", codec::Json::True)])))), // the installer at work on it already
-    ("installing", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st99")), ("removed", codec::Json::False)])), doing="install"))]
-  for one in cases {
-    let (label, said) = one
-    let calls : Array[Made] = []
-    let t = wide_tester(calls)
-    t.set_app_said("local_station", said)
-    sfbase::app.nav.replace(.Place("stations"))
-    t.run_for(ui::move_most_ms)
-    t.click(.Button, label="添加 station")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("生成命令") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:409: " + label) }
-    if !(t.query(.Button, label="添加这台 Mac") is Option::None) { panic("assertion failed at local_station_wbtest.mbt:410: " + label) }
-  }
-}
-
-///|
-test "添加 station's sheet: a rig taken out of its workspace may be added as a station" {
+test "本机 Station: a rig taken out of its workspace may be added as a station" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st99")), ("removed", codec::Json::True), ("rig", codec::Json::True)]))))
-  sfbase::app.nav.replace(.Place("stations"))
-  t.run_for(ui::move_most_ms)
-  t.click(.Button, label="添加 station")
+  sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::LocalStation))
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, label="添加这台 Mac") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:423: expected true") }
-}
-
-///|
-test "添加 station's sheet: this machine among joinable but its station not running here is added by the installer" {
-  new_run()
-  let calls : Array[Made] = []
-  let base = sffixture::fixture("home")
-  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    (base.call)(name, params, done)
-  } }
-  let t = add_sheet_over(src, local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)]))))
-  t.click(.Button, label="添加这台 Mac")
-  t.run_for(ui::move_most_ms)
-  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:441") }
-  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:442") }
-  if !(local_ask_of(t.app_told("local_station_act")[0]).0 == "install") { panic("assert_eq failed at local_station_wbtest.mbt:443") }
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::LocalStation)) { panic("assertion failed at local_station_wbtest.mbt:444: expected true") }
-}
-
-///|
-test "添加 station's sheet: station.join refused, said under 添加这台 Mac, the sheet kept" {
-  new_run()
-  let calls : Array[Made] = []
-  let base = sffixture::fixture("home")
-  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
-    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
-    if name == "station.join" {
-      done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("forbidden")), ("message", codec::Json::String("这台 station 暂时连不上，等它上线后再试"))]))))
-    } else {
-      (base.call)(name, params, done)
-    }
-  } }
-  let t = add_sheet_over(src, local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service"))
-  t.click(.Button, label="添加这台 Mac")
-  t.run_for(ui::move_most_ms)
-  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect().length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:466") }
-  if !(t.find("这台 station 暂时连不上，等它上线后再试") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:467: expected true") }
-  if !(sf::presenting()) { panic("assertion failed at local_station_wbtest.mbt:468: expected true") }
-  if !(t.app_told("local_station_act") == []) { panic("assert_eq failed at local_station_wbtest.mbt:469") }
-}
-
-///|
-test "添加 station's sheet on Windows and Linux: 添加这台电脑, its words for a station already there" {
-  for platform in [3, 5] {
-    let calls : Array[Made] = []
-    let t = wide_tester(calls, platform=platform)
-    t.set_app_said("local_station", local_with(codec::Json::Null))
-    sfbase::app.nav.replace(.Place("stations"))
-    t.run_for(ui::move_most_ms)
-    t.click(.Button, label="添加 station")
-    t.run_for(ui::move_most_ms)
-    if !(t.find("直接添加这台电脑：把本机已有的 station 加入这个 workspace") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:482: platform \{platform}") }
-    if !(t.query(.Button, label="添加这台电脑") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:483: platform \{platform}") }
-  }
 }
 
 ///|
@@ -461,19 +255,19 @@ test "a workspace's first station: 添加这台 Mac for a station here in anothe
   t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service"))
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
-  if !(t.find("把本机已有的 station 加入这个 workspace") is Some(_)) { panic("assertion failed at local_station_wbtest.mbt:511: expected true") }
+  if t.query(.Button, label="添加这台 Mac") is None { panic("missing the primary action to add this Mac") }
   t.click(.Button, label="添加这台 Mac")
   t.run_for(ui::move_most_ms)
   let joins = collections::arr_iter(calls).filter(fn(m) { m.name == "station.join" }).collect()
   if !(joins.length() == 1) { panic("assert_eq failed at local_station_wbtest.mbt:515") }
   if !(settings::text(Some(joins[0].params), "station") == "ws2/st9") { panic("assert_eq failed at local_station_wbtest.mbt:516") }
-  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).collect().length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:517") }
+  if !(collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" || (m.name == "station.pair" && settings::flag(Some(m.params), "here")) }).collect().length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:517") }
 }
 
 ///|
 test "大屏: 本机 Station taken away from its card's menu, asked first; 正在卸载 while the host does it, 已卸载 after, and never installed again as the app starts" {
   let calls : Array[Made] = []
-  let t = wide_tester(calls, env=[("MBUI_OWN", "1")])
+  let t = wide_tester(calls, env=[("INVAR_OWN", "1")])
   t.host_says_finger(Some(false))
   t.set_app_said("local_station", (
     #|{"data":"~/.stillfail","runner":"service","version":"0.1.4600","installed":true,"service":{"kind":"launchd","name":"fail.still.station"},"workspace":{"id":"ws1","name":"星火工作室","stationName":"Willow","removed":false}}
@@ -519,7 +313,9 @@ test "Station's list: this machine's station first, tagged 本机 after its name
   let calls : Array[Made] = []
   // (the list's ws1 has st1 then st2; this machine st2, its home ws9: the same station id is this machine's in each)
   let t = wide_tester(calls)
-  t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st2")), ("removed", codec::Json::False)])), runner="service"))
+  let here = local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws9")), ("name", codec::Json::String("个人")), ("station", codec::Json::String("st2")), ("removed", codec::Json::False)])), runner="service")
+  t.set_app_said("local_station", here)
+  settings::local_station_heard(here)
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   let tags = collections::arr_filter(t.words(), fn(w) { w.0 == "本机" })
@@ -529,13 +325,16 @@ test "Station's list: this machine's station first, tagged 本机 after its name
   if !(y_of("Maple") >= 0.0 && y_of("Maple") < y_of("Willow")) { panic("assertion failed at local_station_wbtest.mbt:578: expected true") }
   if !((tags[0].2 - y_of("Maple")).abs() < 6.0) { panic("assertion failed at local_station_wbtest.mbt:579: expected true") }
   let t = wide_tester(calls)
-  t.set_app_said("local_station", local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service"))
+  let here = local_with(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("station", codec::Json::String("st9")), ("removed", codec::Json::False)])), runner="service")
+  t.set_app_said("local_station", here)
+  settings::local_station_heard(here)
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:584") }
   // the host says it only once the list shows (a station 添加这台 Mac just added): its card is tagged, put first
   let t = wide_tester(calls)
   t.set_app_said("local_station", "")
+  settings::local_station_heard("")
   sfbase::app.nav.replace(sfbase::Page::Setting(settings::Route::Stations))
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.words(), fn(w) { w.0 == "本机" }).length() == 0) { panic("assert_eq failed at local_station_wbtest.mbt:590") }

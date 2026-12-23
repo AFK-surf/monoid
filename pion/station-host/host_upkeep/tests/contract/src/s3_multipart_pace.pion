@@ -5,11 +5,15 @@ import "station_replica"
 
 fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] {
   let target = station_replica::NormalizedS3Target::{
+    include_attachments: true,
     id: "mp-http",
     name: "mp-http",
+    kind: "s3",
     endpoint: endpoint,
     region: "auto",
     bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
     prefix: "p",
     force_path_style: true,
     access_key_id: "ak",
@@ -65,8 +69,8 @@ fn s3_multipart_pace_case(w : World, endpoint : String) -> Result[Unit, String] 
     abort_send=Some(abort_send),
   )
   match cancel_client.object_request("PUT", "p/cancel.bin", Map::new(), big) {
-    Err(station_replica::S3ErrorKind::Offline) => ()
-    _ => return Err("s3 multipart cancel after part 1 did not return Offline")
+    Err(station_replica::S3ErrorKind::Cancelled) => ()
+    _ => return Err("s3 multipart cancel after part 1 did not return Cancelled")
   }
 
   // 3. Paced PUT over real HTTP: 65536 * 5 + 7 bytes at 8.0 Mbps (1,000,000 B/s).

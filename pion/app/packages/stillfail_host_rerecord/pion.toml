@@ -1,4 +1,4 @@
-# The `STILLFAIL_CORE=ts` UI as `stillfail_host_ts` builds it, with scripted runs (MBUI_DRIVE: invar's ui::enable_drive)
+# The pure-Pion UI and core as `stillfail_host` builds them, with scripted runs (INVAR_DRIVE: invar's ui::enable_drive)
 # opted into: the app `scripts/rerecord.sh` records replay traces with (`scripts/linux.sh` with STILLFAIL_RERECORD=1,
 # into out/pion-ui/linux-rerecord). Never shipped: no release script builds it, so the runner (276 KB of Linux's
 # program) is in no app people install. Linux's alone: the platform traces are recorded on.
@@ -7,6 +7,8 @@ name = "stillfail_host_rerecord"
 version = "0.1.0"
 
 [dependencies]
+core_runtime = { workspace = true }
+sql_native = { workspace = true }
 host = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
@@ -17,11 +19,16 @@ ui = { workspace = true }
 c_sources = [
   "../stillfail_host/native/stillfail_host_glue.c",
   "../stillfail_host/native/stillfail_station_linux.c",
+  "../stillfail_host/native/stillfail_speech_linux.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
 cc_flags = [
   "-O2",
-  "-DSTILLFAIL_CORE_TS",
-  "-I../../../../client/hermes-host",
+  "-DPION_CORE_IN_PION_APP",
+  "-I../../../client-core/packages/core_abi/native",
   "-I../../native",
   "-I../core/native",
   "-I/usr/include/gtk-4.0",

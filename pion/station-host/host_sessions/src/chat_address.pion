@@ -1,0 +1,43 @@
+// Local thread lookup for chat_read and chat_history.
+import "base_codec"
+import "sql_db"
+
+// Either component can be empty or contain slashes. Only one slash gives an unambiguous split.
+fn split_single_slash(s : String) -> Option[(String, String)] {
+  let i = s.index_of("/")
+  if i < 0 { return None }
+  let ts = s.slice(i + 1, s.length())
+  if ts.contains("/") { None } else { Some((s.slice(0, i), ts)) }
+}
+
+fn history_thread(db : sql_db::Db, caller : base_codec::Json, name : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  // SQLite combines threads_at and threads_home with a multi-index OR.
+  let args = [caller, base_codec::json_str(name)]
+  let target = match split_single_slash(name) {
+    Some((channel, ts)) => {
+      args.push(base_codec::json_str(channel))
+      args.push(base_codec::json_str(ts))
+      "((t.channel=?3 AND t.thread_ts=?4) OR t.home=?2)"
+    }
+    None if name.contains("/") => "(t.channel||'/'||t.thread_ts=?2 OR t.home=?2)"
+    None => "t.home=?2"
+  }
+  db.first(
+    "SELECT t.id FROM threads t WHERE " + target +
+    " AND (t.home=?1 OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread=t.id AND ts.session=?1)) ORDER BY CASE WHEN t.home=?1 THEN 1 ELSE 0 END DESC, t.id DESC LIMIT 1",
+    args,
+  )
+}
+
+fn addressed_thread(db : sql_db::Db, caller : base_codec::Json, name : String, ws : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if !name.contains("/") { return Ok(None) }
+  let (target, args) = match split_single_slash(name) {
+    Some((channel, ts)) => ("t.channel=?2 AND t.thread_ts=?4", [caller, base_codec::json_str(channel), ws, base_codec::json_str(ts)])
+    None => ("t.channel||'/'||t.thread_ts=?2", [caller, base_codec::json_str(name), ws])
+  }
+  db.first(
+    "SELECT t.id FROM sessions c JOIN threads t ON " + target +
+    " WHERE c.key=?1 AND (EXISTS (SELECT 1 FROM sessions s WHERE s.key=t.home AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3)) OR ((t.home IS NULL OR t.home='') AND EXISTS (SELECT 1 FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.thread=t.id AND COALESCE(NULLIF(s.ws,''),?3) IS COALESCE(NULLIF(c.ws,''),?3)))) ORDER BY t.id DESC LIMIT 1",
+    args,
+  )
+}

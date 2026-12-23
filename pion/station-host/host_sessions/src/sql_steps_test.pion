@@ -1,0 +1,21 @@
+// SQLite steps the tests share: a statement that must go through, and a count read as `n`.
+
+import "base_codec"
+import "sql_db"
+
+fn ap_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) {
+    Ok(_) => ()
+    Err(e) => panic("exec failed: " + e.message + " :: " + sql)
+  }
+}
+
+fn ap_count(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, args) {
+    Ok(Some(r)) => match r.get("n") {
+      Some(base_codec::Json::Num(v, _)) => v.to_int64()
+      _ => panic("missing count n")
+    }
+    _ => panic("count failed: " + sql)
+  }
+}

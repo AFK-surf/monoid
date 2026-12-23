@@ -177,3 +177,397 @@ test "a chat row taken for another chat, as its list is laid out, sets no way go
   if !(t.moving().length() == 0) { panic("assertion failed at chat_row_ground_wbtest.mbt:167: \{repr_array(collections::arr_map(t.moving(), fn(x) { utf16::debug_quote(x) }))}") }
   if !(!collections::arr_iter(t.drawn_rects()).any(fn(r) { r.2 > 100.0 && r.3 > 30.0 && r.4 == sf::theme().p.selected })) { panic("assertion failed at chat_row_ground_wbtest.mbt:168: no ground of the chat in view on a row not in view") }
 }
+
+test "chat list row shows @ mark when mentioned_seq is set and hides it when cleared" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let mentioned = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=200.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    let item = fn() {
+      let m = mentioned.get()
+      sfbase::ChatItem::{ ..sample_chat(0), title: "Release checklist", unread: m, mentioned_seq: if m { Some(7L) } else { Option::None } }
+    }
+    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  })
+  t.draw()
+  if t.find("Release checklist") is Option::None { panic("chat row title must render") }
+  if t.find("@") is Option::None { panic("chat row with mentioned_seq=Some(7) must show @ mark") }
+  mentioned.set(false)
+  t.frame()
+  if t.find("@") is Some(_) { panic("chat row with mentioned_seq=None must hide @ mark") }
+}
+
+test "compact chat list row shows @ mark including narrow width and hides when cleared" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let mentioned = signals::signal(true)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=200.0, h=200.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    let item = fn() {
+      let m = mentioned.get()
+      sfbase::ChatItem::{ ..sample_chat(0), title: "A very long release checklist title for narrow compact row", unread: m, mentioned_seq: if m { Some(12L) } else { Option::None } }
+    }
+    chat_row_node(root, sfbase::sample_source, tips, item, "agents", fn() { false }, .Whole, fn() { 0 }, compact=fn() { true }, row_width=fn() { 200.0 }) |> ignore
+  })
+  t.draw()
+  if t.find("@") is Option::None { panic("compact narrow chat row with mentioned_seq=Some(12) must show @ mark") }
+  mentioned.set(false)
+  t.frame()
+  if t.find("@") is Some(_) { panic("compact chat row with mentioned_seq=None must hide @ mark") }
+}
+
+///|
+test "recycled phone chat row with same agents and people keeps bindings and layout minimal and zero ways_said" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let shared_agents = [
+    sfbase::RowAgent::{ key: "a1", maker: "anthropic", runtime: "claude", text: "Claude" },
+    sfbase::RowAgent::{ key: "a2", maker: "openai", runtime: "codex", text: "Codex" },
+  ]
+  let shared_people = [
+    sfbase::Person::{ id: "u1", email: "lin@example.com", name: "Lin", display: "Lin", picture: "", mine: false },
+    sfbase::Person::{ id: "u2", email: "chen@example.com", name: "Chen", display: "Chen", picture: "", mine: false },
+  ]
+  let first = sfbase::ChatItem::{
+    ..sample_chat(0),
+    title: "Build pipeline check",
+    last: Some("All checks passed on branch A"),
+    ago: "5 minutes ago",
+    full: "5 minutes ago",
+    agents: shared_agents,
+    people: shared_people,
+    creator: "u1",
+    people_text: "Lin, Chen",
+  }
+  let other = sfbase::ChatItem::{
+    ..sample_chat(1),
+    title: "Release notes draft",
+    last: Some("Changelog updated"),
+    ago: "12 minutes ago",
+    full: "12 minutes ago",
+    agents: shared_agents,
+    people: shared_people,
+    creator: "u1",
+    people_text: "Lin, Chen",
+  }
+  let item = signals::signal(first)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item.get() }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+  })
+  t.draw()
+  t.run_for(sf::dur_ms)
+  let said = motion::ways_said()
+  t.tree_frames_from_now()
+  item.set(other)
+  t.frame()
+  if motion::ways_said() - said != 0 {
+    panic("recycled phone row must not start animations, got ways=\{motion::ways_said() - said}")
+  }
+  let mut made = 0
+  let mut let_go = 0
+  let mut laid = 0
+  let mut bindings = 0
+  for f in t.tree_frames() {
+    made += f.made
+    let_go += f.let_go
+    laid += f.laid
+    bindings += f.bindings
+  }
+  if made != 0 || let_go != 0 {
+    panic("recycled phone row with matching shape must not churn nodes: made=\{made} let_go=\{let_go}")
+  }
+  // Pre-cut baseline for a recycled phone row was laid=14..28, bindings=28..72.
+  if laid > 10 || bindings > 20 {
+    panic("recycled phone row did too much work: laid=\{laid} bindings=\{bindings}")
+  }
+  if t.find(other.title) is Option::None || t.find(first.title) is Some(_) {
+    panic("recycled phone row must render the new title only")
+  }
+  if t.find("Changelog updated") is Option::None || t.find("All checks passed on branch A") is Some(_) {
+    panic("recycled phone row must render the new last line only")
+  }
+  if !t.drawn_text().starts_with("col ") {
+    panic("recycled phone row must emit drawn_text frame output")
+  }
+  if t.query(view::Role::Link, label=other.title) is Option::None {
+    panic("recycled phone row link semantics missing new title")
+  }
+  if collections::arr_iter(t.drawn_shadows()).any(fn(s) { (s.6 & 0xFFL) > 0L }) {
+    panic("resting recycled phone row must not cast lift shadows")
+  }
+  if collections::arr_iter(t.drawn_rects()).any(fn(r) { r.2 > 100.0 && r.3 > 30.0 && r.4 == sf::theme().p.selected }) {
+    panic("unselected recycled phone row must not paint selected ground")
+  }
+}
+
+///|
+test "touch chat row lazily arms lift surface on long press menu and settles when closed" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Long press target", ago: "5 minutes ago", full: "5 minutes ago" }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  let (rx, ry, rw, rh) = t.get(view::Role::Link, label=item.title).rect
+  let has_lift_shadow = fn() {
+    collections::arr_iter(t.drawn_shadows()).any(fn(s) { s.2 > 200.0 && s.1 < ry + 30.0 && s.1 + s.3 > ry - 20.0 && (s.6 & 0xFFL) > 0L })
+  }
+  if has_lift_shadow() {
+    panic("resting touch row must not cast lift shadow before hold")
+  }
+  let cx = rx + rw / 2.0
+  let cy = ry + rh / 2.0
+  t.touch(0, cx, cy)
+  t.run_for(ui::long_press_ms + 80.0)
+  t.touch(2, cx, cy)
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() {
+    panic("long press on touch row must open menu")
+  }
+  if !has_lift_shadow() {
+    panic("touch row with open menu must lazily arm lift surface and cast shadow")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sf::presenting() {
+    panic("menu must close after back")
+  }
+  if has_lift_shadow() {
+    panic("touch row lift shadow must settle after menu closes")
+  }
+}
+
+///|
+test "desktop chat row hover shows time, right click keeps menu_on after pointer leaves, and clears when closed" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item = sfbase::ChatItem::{ ..sample_chat(0), title: "Desktop menu row", ago: "5 minutes ago", full: "5 minutes ago" }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=360.0, h=300.0, platform=0, pointing=.Mouse, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  let (x, y, w, h) = t.get(view::Role::Link, label=item.title).rect
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::dur_ms)
+  if t.find(item.ago) is Option::None {
+    panic("desktop row hover must show time")
+  }
+  t.right_click(x + w / 2.0, y + h / 2.0)
+  t.run_for(sf::dur_ms)
+  if !sf::presenting() {
+    panic("desktop right click must open menu")
+  }
+  t.move_to(359.0, 299.0)
+  t.run_for(sf::dur_ms)
+  if t.find(item.ago) is Option::None {
+    panic("desktop row must keep menu_on and time shown after pointer leaves while menu is open")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sf::presenting() {
+    panic("desktop menu must close after back")
+  }
+  if t.find(item.ago) is Some(_) {
+    panic("desktop row time must hide after menu closes and pointer is away")
+  }
+  t.assert_idle()
+}
+
+///|
+test "row_renaming toggles rename field on target chat row only" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item_a = sfbase::ChatItem::{ ..sample_chat(0), title: "Row Alpha" }
+  let item_b = sfbase::ChatItem::{ ..sample_chat(1), title: "Row Beta" }
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=360.0, h=240.0, platform=0, pointing=.Mouse, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item_a }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item_b }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+  })
+  t.draw()
+  if !t.all(view::Role::TextField).is_empty() {
+    panic("no rename field expected when row_renaming is empty")
+  }
+  row_renaming.set(sfbase::row_name(item_a))
+  t.draw()
+  if t.all(view::Role::TextField).length() != 1 {
+    panic("expected exactly one rename field for target row")
+  }
+  if t.query(view::Role::Link, label="Row Beta") is Option::None {
+    panic("non-target row must remain unaffected during rename")
+  }
+  row_renaming.set("")
+  t.draw()
+  if !t.all(view::Role::TextField).is_empty() {
+    panic("rename field must clear when row_renaming resets to empty")
+  }
+  if t.query(view::Role::Link, label="Row Alpha") is Option::None || t.query(view::Role::Link, label="Row Beta") is Option::None {
+    panic("both rows must show links after exiting rename")
+  }
+}
+
+///|
+test "recycled phone chat row stays cheap after opening and closing a menu" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let shared_agents = [
+    sfbase::RowAgent::{ key: "a1", maker: "anthropic", runtime: "claude", text: "Claude" },
+    sfbase::RowAgent::{ key: "a2", maker: "openai", runtime: "codex", text: "Codex" },
+  ]
+  let shared_people = [
+    sfbase::Person::{ id: "u1", email: "lin@example.com", name: "Lin", display: "Lin", picture: "", mine: false },
+    sfbase::Person::{ id: "u2", email: "chen@example.com", name: "Chen", display: "Chen", picture: "", mine: false },
+  ]
+  let first = sfbase::ChatItem::{
+    ..sample_chat(0),
+    title: "Steady row first",
+    last: Some("Initial line"),
+    ago: "5 minutes ago",
+    full: "5 minutes ago",
+    agents: shared_agents,
+    people: shared_people,
+    creator: "u1",
+    people_text: "Lin, Chen",
+  }
+  let other = sfbase::ChatItem::{
+    ..sample_chat(1),
+    title: "Steady row second",
+    last: Some("Recycled line"),
+    ago: "10 minutes ago",
+    full: "10 minutes ago",
+    agents: shared_agents,
+    people: shared_people,
+    creator: "u1",
+    people_text: "Lin, Chen",
+  }
+  let item = signals::signal(first)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=351.0, h=805.0, platform=2, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { item.get() }, "agents", fn() { false }, .Whole, fn() { 0 }) |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  let (rx, ry, rw, rh) = t.get(view::Role::Link, label=first.title).rect
+  let cx = rx + rw / 2.0
+  let cy = ry + rh / 2.0
+  t.touch(0, cx, cy)
+  t.run_for(ui::long_press_ms + 80.0)
+  t.touch(2, cx, cy)
+  t.run_for(ui::move_most_ms)
+  if !sf::presenting() {
+    panic("menu must open on long press")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sf::presenting() {
+    panic("menu must close after back")
+  }
+  if rows.menu_for.untracked() != "" || rows.menu_serial != -1 {
+    panic("rows.menu_for and rows.menu_serial must reset when menu closes, got menu_for=\{rows.menu_for.untracked()} menu_serial=\{rows.menu_serial}")
+  }
+  let said = motion::ways_said()
+  t.tree_frames_from_now()
+  item.set(other)
+  t.frame()
+  if motion::ways_said() - said != 0 {
+    panic("steady-state recycled phone row must not start animations, got ways=\{motion::ways_said() - said}")
+  }
+  let mut made = 0
+  let mut let_go = 0
+  let mut laid = 0
+  let mut bindings = 0
+  for f in t.tree_frames() {
+    made += f.made
+    let_go += f.let_go
+    laid += f.laid
+    bindings += f.bindings
+  }
+  if made != 0 || let_go != 0 {
+    panic("steady-state recycled phone row must not churn nodes: made=\{made} let_go=\{let_go}")
+  }
+  if laid > 10 || bindings > 20 {
+    panic("steady-state recycled phone row did too much work after menu close: laid=\{laid} bindings=\{bindings}")
+  }
+}
+
+///|
+test "recycled chat row picks up menu_on when taking over the chat with an open menu" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let item_a = sfbase::ChatItem::{ ..sample_chat(0), title: "Menu Chat A", ago: "3 minutes ago", full: "3 minutes ago" }
+  let item_b = sfbase::ChatItem::{ ..sample_chat(1), title: "Menu Chat B", ago: "9 minutes ago", full: "9 minutes ago" }
+  let slot_a = signals::signal(item_a)
+  let slot_b = signals::signal(item_b)
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=360.0, h=300.0, platform=0, pointing=.Mouse, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    chat_row_node(root, sfbase::sample_source, tips, fn() { slot_a.get() }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    chat_row_node(root, sfbase::sample_source, tips, fn() { slot_b.get() }, "agents", fn() { false }, .Side, fn() { 0 }) |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_row_ground_wbtest_test.pion@stillfail")
+  })
+  t.draw()
+  let (ax, ay, aw, ah) = t.get(view::Role::Link, label=item_a.title).rect
+  let (_, by, _, bh) = t.get(view::Role::Link, label=item_b.title).rect
+  t.move_to(ax + aw / 2.0, ay + ah / 2.0)
+  t.run_for(sf::dur_ms)
+  t.right_click(ax + aw / 2.0, ay + ah / 2.0)
+  t.run_for(sf::dur_ms)
+  if !sf::presenting() {
+    panic("desktop right click must open menu")
+  }
+  t.move_to(359.0, 299.0)
+  t.run_for(sf::dur_ms)
+  match t.find(item_a.ago) {
+    Some((_, y0)) if y0 >= ay && y0 <= ay + ah => ()
+    _ => panic("original slot must show time while menu is open")
+  }
+  // Swap chats across slots while the menu is open (simulating list reorder/recycle).
+  slot_a.set(item_b)
+  slot_b.set(item_a)
+  t.frame()
+  match t.find(item_a.ago) {
+    Some((_, y1)) if y1 >= by && y1 <= by + bh => ()
+    _ => panic("recycled slot taking over the menu's chat must wake menu_on and show time at slot B")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  if sf::presenting() {
+    panic("menu must close after back")
+  }
+  if t.find(item_a.ago) is Some(_) || t.find(item_b.ago) is Some(_) {
+    panic("both slots must hide time after menu closes and pointer is away")
+  }
+  if rows.menu_for.untracked() != "" || rows.menu_serial != -1 {
+    panic("rows.menu_for must clear after recycled slot's menu closes")
+  }
+}

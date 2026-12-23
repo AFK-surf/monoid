@@ -1,0 +1,99 @@
+// A session of this station's home workspace is one of it whether its `ws` is the workspace's id (as every session made
+// here says it) or none (as a chat handed in once said it, and the stores keep): session_send (`letter_here`,
+// `letter_thread`, `recipients`), `handed_to` and chat_list take the two alike, and keep another workspace's apart.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+fn whn_store() -> sql_db::Db {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,running) VALUES" +
+      "('nul','ember','nul','claude','p','/rooms/nul','t1',1,1,NULL,0)," +
+      "('exp','ember','exp','claude','p','/rooms/exp','t2',1,2,'ws-1',0)," +
+      "('nul2','ember','nul2','claude','p','/rooms/nul2','t3',1,3,NULL,0)," +
+      "('exp2','ember','exp2','claude','p','/rooms/exp2','t4',1,4,'ws-1',0)," +
+      "('far','ember','far','claude','p','/rooms/far','t5',1,5,'ws-2',0)," +
+      "('gone-null','ember','gone-null','claude','p','/rooms/gn','t6',1,6,'handed:ws-1',0)," +
+      "('gone-exp','ember','gone-exp','claude','p','/rooms/ge','t7',1,7,'handed:ws-1',0)," +
+      "('gone-far','ember','gone-far','claude','p','/rooms/gf','t8',1,8,'handed:ws-2',0);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES" +
+      "(1,'chat','CHAT','1',1,'nul'),(2,'chat','CHAT','2',1,'exp'),(3,'chat','CHAT','3',1,'far');" +
+      // (the chats of exp and nul each with an agent of the other kind in them too)
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
+      "(1,'nul','ember',1),(1,'exp2','ember',2),(2,'exp','ember',1),(2,'nul2','ember',2),(3,'far','ember',1);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES" +
+      "('gone-null','B',NULL,1,2,3),('gone-exp','B','ws-1',1,2,3),('gone-far','B','ws-2',1,2,3);",
+    ).is_ok(),
+    "seed",
+  )
+  db
+}
+
+fn whn_send(db : sql_db::Db, from : String, to : String, ws : String) -> Result[String,sql_db::SqlError] {
+  letter_here(db, from, to, "see the report", 40L, base_codec::json_null(), caller_ws=ws, target_ws=Some(ws), home_ws="ws-1")
+}
+
+test "home ws none: session_send reaches a home chat of no ws from one of the home's id, and back, with mixed agents" {
+  let db = whn_store()
+  // (the chat's agents first, as they stand: one's ws the home's id, the other's none)
+  match recipients(db, sql_db::int64_to_json(2L), Some(base_codec::json_null()), home_ws="ws-1") {
+    Ok(keys) => debug_assert(keys.length() == 2, "both of exp's chat")
+    Err(e) => panic("none against a mixed chat: " + e.message)
+  }
+  match recipients(db, sql_db::int64_to_json(1L), Some(base_codec::json_str("ws-1")), home_ws="ws-1") {
+    Ok(keys) => debug_assert(keys.length() == 2, "both of nul's chat")
+    Err(e) => panic("explicit against a mixed chat: " + e.message)
+  }
+  match whn_send(db, "nul", "exp", "ws-1") { Ok(s) => debug_assert(s == "Sent to exp.", s); Err(e) => panic("none to explicit: " + e.message) }
+  match whn_send(db, "exp", "nul", "ws-1") { Ok(s) => debug_assert(s == "Sent to nul.", s); Err(e) => panic("explicit to none: " + e.message) }
+  // Every agent of the chat is given it, whichever way its ws says the home.
+  let given = match db.first("SELECT COUNT(*) AS c FROM letter_deliveries WHERE session IN ('exp','nul2','nul','exp2')", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => -1L }
+    _ => -1L
+  }
+  debug_assert(given == 4L, "all four agents given the letters: " + given.to_string())
+  db.close()
+}
+
+test "home ws none: session_send keeps another workspace's chat apart from a home chat of no ws" {
+  let db = whn_store()
+  debug_assert(whn_send(db, "nul", "far", "ws-1") is Err(_), "none to ws-2 refused")
+  debug_assert(whn_send(db, "far", "nul", "ws-2") is Err(_), "ws-2 to none refused")
+  debug_assert(whn_send(db, "exp", "far", "ws-1") is Err(_), "ws-1 to ws-2 refused")
+  debug_assert(letter_thread(db, "far", "nul", home_ws="ws-1") is Err(_), "letter_thread ws-2 to none refused")
+  debug_assert(letter_thread(db, "nul", "far", home_ws="ws-1") is Err(_), "letter_thread none to ws-2 refused")
+  debug_assert(recipients(db, sql_db::int64_to_json(3L), Some(base_codec::json_null()), home_ws="ws-1") is Err(_), "none against ws-2's chat")
+  debug_assert(recipients(db, sql_db::int64_to_json(1L), Some(base_codec::json_str("ws-2")), home_ws="ws-1") is Err(_), "ws-2 against the home's chat")
+  db.close()
+}
+
+test "home ws none: handed_to finds a home chat handed away whether either ws says the home or none, never another's" {
+  let db = whn_store()
+  debug_assert(handed_to(db, "exp", "ws-1", "gone-null") == Some(("B", "ws-1")), "handed of none from explicit")
+  debug_assert(handed_to(db, "nul", "ws-1", "gone-exp") == Some(("B", "ws-1")), "handed explicit from none")
+  debug_assert(handed_to(db, "far", "ws-1", "gone-null").is_none(), "ws-2 does not reach the home's of none")
+  debug_assert(handed_to(db, "far", "ws-1", "gone-exp").is_none(), "ws-2 does not reach the home's")
+  debug_assert(handed_to(db, "nul", "ws-1", "gone-far").is_none(), "none does not reach ws-2's")
+  debug_assert(handed_to(db, "far", "ws-1", "gone-far") == Some(("B", "ws-2")), "ws-2 its own")
+  db.close()
+}
+
+test "home ws none: chat_list lists the home's chats of no ws and of its id together, never another workspace's" {
+  let db = whn_store()
+  let list = fn(caller : String) -> String {
+    match chat_query(db, caller, "chat_list", base_codec::json_obj([]), home_ws="ws-1") { Ok(s) => s; Err(e) => panic(e.message) }
+  }
+  let from_null = list("nul")
+  debug_assert(from_null.contains("exp ") && from_null.contains("exp2 ") && from_null.contains("nul2 "), "none lists explicit: " + from_null)
+  debug_assert(!from_null.contains("far "), "none lists no ws-2: " + from_null)
+  let from_exp = list("exp")
+  debug_assert(from_exp.contains("nul ") && from_exp.contains("nul2 "), "explicit lists none: " + from_exp)
+  debug_assert(!from_exp.contains("far "), "explicit lists no ws-2: " + from_exp)
+  let from_far = list("far")
+  debug_assert(!from_far.contains("nul") && !from_far.contains("exp"), "ws-2 lists none of the home's: " + from_far)
+  db.close()
+}

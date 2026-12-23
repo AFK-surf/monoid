@@ -1,5 +1,5 @@
 // Seeded chaos over the joint path a station's `/events` takes behind a Hub: a real `StationEvents` reading
-// `HubWrappedStation::event_stream` over the real `HubClientPool` (`chaos_hub_wire_test.pion`'s scripted Hub), falling
+// `Transport::event_stream` over the real `HubClientPool` (`chaos_hub_wire_test.pion`'s scripted Hub), falling
 // back to a P2P stream while the Hub cannot carry it and back to the Hub as it can again. Checked with panics: the cursor
 // never goes back nor past what was served, a stream the core let go of never moves it, and once the Hub is healthy the
 // stream is carried by the Hub again and caught up, without a loop of opens.

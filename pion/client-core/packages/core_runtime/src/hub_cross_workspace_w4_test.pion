@@ -1,0 +1,100 @@
+// W4 P0-3 runtime cross-workspace wiring tests (real signals only, no synthetic headers):
+// 1) station_workspace(address, fallback_ws=workspace) != workspace -> is_cross_workspace == true, direct P2P, zero Hub frames.
+// 2) is_xshare_held(workspace) && !can_read_workspace(workspace) -> is_cross_workspace flips false -> true -> false, zero Hub frames.
+// Sanity: same-workspace GET /chats hits Hub (+1 binary ws.send frame, zero direct P2P).
+import "effect"
+
+fn xws_must(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("hub_cross_workspace_w4_test failed: " + msg)
+  }
+}
+
+fn xws_hub_open_count(h : Harness) -> Int {
+  let mut n = 0
+  for c in h.held {
+    if c.op == "ws.send" && c.bytes.is_some() {
+      n += 1
+    }
+  }
+  n
+}
+
+test "runtime W4 P0-3: cross-workspace station and xshare hold bypass Hub with zero frames" {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let addr = IT_WS1 + "/" + IT_ST1
+  let ctrl = match sess.mesh_transports.get(addr) {
+    Some(value) => value
+    None => panic("no mounted station")
+  }
+  let get_cred = fn(_ : String, _ : Bool, _ : sync::EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("member-grant"))
+  }
+
+  let direct_http : Array[String] = []
+  let mock_mesh = sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      direct_http.push(m + " " + p)
+      k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "p2p".to_bytes() }))
+    },
+    stream_k: fn(p : String, _h : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      direct_http.push("STREAM " + p)
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+
+  let ep_same = station_transport_for(sess, station_mesh_of(sess), ctrl, IT_WS1, addr, IT_ST1, mock_mesh, get_cred)
+  hr_hub_up(h, url, "grant-xws")
+  let frames_base = xws_hub_open_count(h)
+  xws_must(!ep_same.trust.is_cross_workspace(IT_WS1), "same-workspace station is NOT cross-workspace")
+
+  // Sanity: a normal same-workspace GET /chats really goes over Hub (+1 binary ws.send frame).
+  let _ = h.rt.fork_quiet_named("w4-rt-same-http", fn(k) -> Unit {
+    (ep_same.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  let frames_after_same = xws_hub_open_count(h)
+  xws_must(frames_after_same == frames_base + 1, "same-workspace GET /chats hit Hub (frames=" + (frames_after_same - frames_base).to_string() + ", direct=" + direct_http.length().to_string() + ")")
+  xws_must(direct_http.length() == 0, "same-workspace GET /chats did not hit direct P2P")
+
+  // Case (a): station address belongs to IT_WS1, while transport claims workspace="other-ws" ->
+  // station_workspace(addr, fallback_ws="other-ws") == IT_WS1 != "other-ws" => cross-workspace => P2P, zero Hub frames.
+  let ep_mismatch = station_transport_for(sess, station_mesh_of(sess), ctrl, "other-ws", addr, IT_ST1, mock_mesh, get_cred)
+  xws_must(ep_mismatch.trust.is_cross_workspace("other-ws"), "station_workspace mismatch flags is_cross_workspace")
+  let _ = h.rt.fork_quiet_named("w4-rt-xws-station", fn(k) -> Unit {
+    (ep_mismatch.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+  xws_must(xws_hub_open_count(h) == frames_after_same, "station_workspace mismatch sent ZERO Hub frames")
+  xws_must(direct_http.length() == 1, "station_workspace mismatch hit direct P2P")
+
+  // Case (b): is_xshare_held(ws) && !can_read_workspace(ws) -> flips is_cross_workspace false -> true -> false
+  // even when station_workspace(foreign_addr, fallback_ws=foreign_ws) == foreign_ws.
+  let foreign_ws = "ws-xshare-unreadable"
+  let foreign_addr = foreign_ws + "/st-xshare"
+  sess.core.membership.revoked.set(foreign_ws, true)
+  let ep_xshare = station_transport_for(sess, station_mesh_of(sess), ctrl, foreign_ws, foreign_addr, "st-xshare", mock_mesh, get_cred)
+  xws_must(!sess.core.can_read_workspace(foreign_ws), "foreign_ws is unreadable")
+  xws_must(!ep_xshare.trust.is_cross_workspace(foreign_ws), "before xshare hold, foreign_ws is not cross-workspace")
+  let release_hold = sess.core.hold_workspace_for_xshare(foreign_ws)
+  xws_must(sess.core.is_xshare_held(foreign_ws), "foreign_ws is xshare-held")
+  xws_must(ep_xshare.trust.is_cross_workspace(foreign_ws), "xshare-held unreadable workspace flags is_cross_workspace")
+  let _ = h.rt.fork_quiet_named("w4-rt-xws-xshare", fn(k) -> Unit {
+    (ep_xshare.transport().request_k)("GET", "/chats", [], Bytes::new(0), fn(_ex) { k(effect::Exit::Succeeded(())) })
+  })
+  let _ = h.rt.run_ready()
+  xws_must(xws_hub_open_count(h) == frames_after_same, "xshare-held unreadable workspace sent ZERO Hub frames")
+  xws_must(direct_http.length() == 2, "xshare-held unreadable workspace hit direct P2P")
+  release_hold()
+  xws_must(!ep_xshare.trust.is_cross_workspace(foreign_ws), "releasing xshare hold clears cross-workspace flag")
+
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+}

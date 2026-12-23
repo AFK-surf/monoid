@@ -142,14 +142,14 @@ test "CMFT R2 P2-8: cmft.usage is buffered when worker is missing/closed and flu
   debug_assert(state.pending_usage.get("cm").unwrap_or([]).length() == 2, "two usage reports buffered")
 
   // Register a closed worker channel: still buffered, nothing lost.
-  let dead_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(4)
+  let dead_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(4)
   dead_ch.close()
   bridge.register_worker("cm", dead_ch)
   cmft_send_usage_on(state, bridge, "cm", "{\"id\":\"u3\"}")
   debug_assert(state.pending_usage.get("cm").unwrap_or([]).length() == 3, "three usage reports buffered on closed worker")
 
   // Worker recovers: sending u4 flushes u1, u2, u3 first, then u4 in exact FIFO order.
-  let live_ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let live_ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   bridge.register_worker("cm", live_ch)
   cmft_send_usage_on(state, bridge, "cm", "{\"id\":\"u4\"}")
   debug_assert(!state.pending_usage.contains("cm"), "pending queue drained on recovery")
@@ -200,7 +200,7 @@ test "CMFT R4 P1-1: per-session settling gate holds turn 2 until turn 1 flushes 
   let state = CmftState::new()
   state.counter = Some(counter)
   let bridge = host_connects::CommaBridge::new()
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   bridge.register_worker("cm", ch)
 
   // Turn 1 finishes while UsageCounter flush is still held.
@@ -269,7 +269,7 @@ test "CMFT R4 P1-2: SQL read error in cmft_read_usage after counter flush stays 
   let state = CmftState::new()
   state.counter = Some(counter)
   let bridge = host_connects::CommaBridge::new()
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   bridge.register_worker("cm", ch)
 
   let g1 = counter.changed_seq(key)
@@ -382,7 +382,7 @@ test "CMFT R6: single-read deliver_pending prepare fails closed on cloud_channel
   debug_assert(cmft_ensure_tables(db).is_ok(), "cmft schema")
   debug_assert(
     db.exec(
-      "CREATE TABLE IF NOT EXISTS handed_over (session TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS letters (thread INTEGER, n INTEGER, at INTEGER, text TEXT); CREATE TABLE IF NOT EXISTS letter_deliveries (session TEXT, thread INTEGER, n INTEGER, delivered_at INTEGER);",
+      "CREATE TABLE IF NOT EXISTS handed_over (session TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS letters (thread INTEGER, n INTEGER, at INTEGER, text TEXT); CREATE TABLE IF NOT EXISTS letter_deliveries (session TEXT, thread INTEGER, n INTEGER, delivered_at INTEGER); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;",
     ).is_ok(),
     "pending_batches auxiliary schema",
   )
@@ -410,7 +410,7 @@ test "CMFT R6: single-read deliver_pending prepare fails closed on cloud_channel
   let owner = wt_test_owner("/tmp/cmft-r6-prep")
   let counter = UsageCounter::new()
   owner.cmft.counter = Some(counter)
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   owner.comma_bridge.register_worker("cm", ch)
 
   // 1) Transient cloud_channel_sessions SQL error must NOT fold to None or poison failed_input.
@@ -509,7 +509,7 @@ test "CMFT R3 P1-2: counter read failure or slow wait never emits fake final usa
   let state = CmftState::new()
   state.counter = Some(counter)
   let bridge = host_connects::CommaBridge::new()
-  let ch : Channel[host_connects::CommaOutboundCmd] = Channel::new(8)
+  let ch : host_runtime::BoundedChan[host_connects::CommaOutboundCmd] = host_runtime::BoundedChan::new(8)
   bridge.register_worker("cm", ch)
 
   let g1 = counter.changed_seq(key)
@@ -562,23 +562,19 @@ test "cmft_state_reopens_after_empty_tools_list_recovers" {
   state.mount(key, [spec], 1000L)
   // Simulate fail-open tools/list while server has 0 tools yet (e.g. failed handshake).
   debug_assert(state.tools(key).length() == 0, "0 tools before settle")
-  state.note_empty_list(key)
+  let _ = state.note_listed(key, "")
   debug_assert(state.take_reopen().length() == 0, "no reopen before tools arrive")
 
   // Simulate failed handshake -> has_failed becomes true, no reopen yet.
   let srv = state.servers[key]["cft"]
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Err("handshake timeout")))
-  srv.conn.outcome.unlock()
+  srv.conn.set_outcome(Some(Err("handshake timeout")))
   let (_, errs1) = state.settle_outcomes(1100L)
   debug_assert(errs1.length() == 1, "failed handshake logs one error")
   debug_assert(state.has_failed(key), "has_failed true after handshake error")
   debug_assert(state.take_reopen().length() == 0, "no reopen on error")
 
   // Simulate recovery completing with real tools -> clears has_failed and queues stale actor reopen.
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
-  srv.conn.outcome.unlock()
+  srv.conn.set_outcome(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
   let (_, errs2) = state.settle_outcomes(1200L)
   debug_assert(errs2.length() == 0, "no errors on recovery")
   debug_assert(!state.has_failed(key), "has_failed cleared after recovery")
@@ -588,10 +584,8 @@ test "cmft_state_reopens_after_empty_tools_list_recovers" {
   debug_assert(state.tools(key).length() == 1, "tools populated after settle")
 
   // Subsequent tools/list with tools present clears empty_listed; later relist must not spuriously reopen.
-  state.clear_empty_list(key)
-  let _ = srv.conn.outcome.lock()
-  srv.conn.outcome.set(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
-  srv.conn.outcome.unlock()
+  let _ = state.note_listed(key, "")
+  srv.conn.set_outcome(Some(Ok("[{\"name\":\"cft_tool_call\",\"description\":\"Call CFT\",\"inputSchema\":{\"type\":\"object\"}}]")))
   let _ = state.settle_outcomes(1300L)
   debug_assert(state.take_reopen().length() == 0, "no spurious reopen when tools were already listed")
 }

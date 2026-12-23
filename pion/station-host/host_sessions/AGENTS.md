@@ -14,12 +14,28 @@
   synced or enforced, so what places chats and picks accounts with none in force stays as it was.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
+- Prefer another healthy subscription for the same model when a new chat would take the last free slot on a busy
+  account. For a chat with context, including a local import, wait on its account when only concurrency blocks it.
+  Only an explicit choice may switch it, since this starts a new model session even though chat history stays available.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a
   while opens it, and nothing keeps a second count of the same failures. It changes only as it is asked or told, at the
   actor's clock, never by a timer of its own, and fails open: a probe that is not under way, or is for too long, holds
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
+  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
+  with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
+  (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
+  several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
+  station were moved off it unasked.
+- Capacity never refuses a connect's new chat and never starts a handoff. With no policy in force a placement leaves
+  out only a station with no account for the chat's runtime and model (`station_account_fit.pion`, read of its
+  `accountSummary` alone where it says one); one whose accounts are at their cap or out for a while stays in behind the
+  others, and the station handed the chat refuses it only with no usable account for it (`connect_peer_admit.pion`).
+  There the chat waits in its account's queue, where a person may let it start (`cap_queue.pion`). The summary counts
+  an account's sessions with those about to start and those queued for it, and says the queue as `queuedSessions`.
+  Why: a station turned away as full left chats refused while a person could have let them in.
 - A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
   or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
   allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where
@@ -68,3 +84,35 @@
   stopping, never as read.
 - `sqlite_ffi` looks handles up with no lock: a connection and its statements are used and closed only by the thread
   holding its `sql_db::Db` (head of `station_sqlite.c`). Never hand a raw handle to another thread.
+- A member's keyed message keeps its answer in `kept_sends` in the message's own transaction (delivery.pion
+  `message`, host_mesh `member_once_store.pion`): a keep that fails rolls the message back. The actor reads the table
+  before any member is served (`OnceBook::recover`) and takes no message's key while it cannot; Node's
+  `<data>/run/kept-sends.json` is written once as it hands over, before handover.json, never as a message is kept: a file
+  written later would be taken up again by the next process after it removed the first.
+- A Telegram connect's `users` are written only on the sessions actor (`telegram_redeem`, `telegram_unbind`), never by the worker, which asks a pairing through `telegram-pair` and sends the reply itself: the actor never calls the Bot API. Codes are compared in constant time and live in `telegram-state.json` (Node's bytes), and a plain edit never changes a connect's bot, token or users (`telegram_entry`).
+- The station's own words in a chat (a turn that failed or was cut off, an account changed or spent, a stop) are written
+  through `station_says_in_tx` alone, which keeps them and says them in the platform thread they are in, marked as the
+  station's (`station_says.pion`); `station_says_test.pion` refuses a station entry written any other way but those it
+  lists with why. An entry kept for the app alone (a card's, an agent's word) is never posted by default. Why: notices
+  written straight to the store never reached the Slack or Feishu thread people were in.
+- A connect message is told taken to its platform's reader (`ack`) only once it is kept: written here, or answered by
+  the station its thread went to (any answer, whatever its `delivered` says); one whose route is not settled is left
+  untold, so the platform gives it again and the store keeps it once by its ts. A thread's first station is pinned and
+  marked (`connect_route_intents`) by the actor before any job hands it the message; the mark goes only as that
+  station takes it, refuses it outright, or the tidy finds its pin changed, its station gone or it too old, never
+  because a station went quiet.
+- A Telegram message the actor fails to take is acked false and comes again, and its thread is told nothing, except a
+  refusal for good. It is passed (acked true, its thread told once it was skipped) only when the station is not stopping,
+  it failed 5 times of its own, the first 10 minutes ago, no error is the station's own (a store busy, full or unreadable,
+  a handover, a full or open-circuit station, a refused route or account, a stop: `tg_failure_transient`), fewer than 5
+  of the connect's messages were passed in the hour, and a real write to the store goes through (a table made and dropped
+  with no wait: an empty transaction proves nothing). The 64 KiB probe backs `tg_failure_transient` as a second line:
+  free-list or WAL pages can let one write succeed under `ENOSPC`. The notice is best effort, and the counts are memory alone
+  (`telegram_passed.pion`). A button's press passed is marked for its reader, which leaves its card unanswered.
+- A local setup failure, agent disconnect, or stopped station or runner ends the turn on its account
+  (`local_failure.pion`). Only explicit `model_unsupported` (`TurnFailKind::ModelUnsupported` or
+  `model_unsupported:` prefix) switches accounts and caches negative model support; generic/unknown
+  model errors (such as silence stalls or `Empty prompt`) stay on the current account.
+- Failover of an adopted or self-started turn whose `run.prompt` is empty (`failover_prompt` in
+  `borrowed_failover.pion`) falls back to a valid `UserInput` continuation line so `noted_prompt`
+  preserves read-back notes and ACP runtimes never receive an empty `session/prompt`.

@@ -4,9 +4,9 @@
 //   - Icon table & palette registration
 //   - `math.json` & `math-mac.textrec` pre-build fixture consistency
 
+import "crypto"
 import "pixels"
 import "sf"
-import "zip"
 
 fn check_native_assets(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -26,13 +26,13 @@ test "code_face_ttf decoded length, TrueType header, and exact SHA-256" {
   sf::reset_assets()
   install_native_assets()
   let b = sf::code_face()
-  check_native_assets(b.length() == 300144, "code_face_ttf must be 300144 bytes")
+  check_native_assets(b.length() == 304208, "code_face_ttf must be 304208 bytes")
   check_native_assets(b[0].to_int() == 0, "ttf header byte 0")
   check_native_assets(b[1].to_int() == 1, "ttf header byte 1")
   check_native_assets(b[2].to_int() == 0, "ttf header byte 2")
   check_native_assets(b[3].to_int() == 0, "ttf header byte 3")
   check_native_assets(
-    zip::sha256(b) == "3cfafa86e28b87184d592fef82846e8c10cb48653c62efcda34f082da225ec34",
+    crypto::sha256_hex(b) == "9a4444c811d0f6a513e2390a4490a1da6acf9a63e7cce7eb763850856a4038fa",
     "code_face_ttf exact SHA-256",
   )
 }
@@ -45,7 +45,7 @@ test "math_glyphs_gz decoded length, gzip header, exact SHA-256, and glyph outli
   check_native_assets((gz[0].to_int() & 0xFF) == 0x1F, "gzip magic byte 0")
   check_native_assets((gz[1].to_int() & 0xFF) == 0x8B, "gzip magic byte 1")
   check_native_assets(
-    zip::sha256(gz) == "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4",
+    crypto::sha256_hex(gz) == "7fdd1b483df973987efc5d9731fc09d348e71346905604ed2f48ffdc295814f4",
     "math_glyphs_gz exact SHA-256",
   )
   let table = match sf::math_glyph_table() {
@@ -87,6 +87,9 @@ test "icon_data and palette_data register into sf" {
   check_native_assets(sf::icon_count() >= 50, "icon_count >= 50")
   check_native_assets(sf::icon_path("agent").length() > 0, "agent icon present")
   check_native_assets(sf::icon_path("arrow-right").length() > 0, "arrow-right icon present")
+  check_native_assets(sf::icon_path("pin").length() > 0, "pin icon present")
+  check_native_assets(sf::icon_path("pin-off").length() > 0, "pin-off icon present")
+  check_native_assets(sf::icon_path("pin-off") != sf::icon_path("pin"), "pin-off icon differs from pin")
   check_native_assets(sf::icon_path("no-such-icon") == "", "missing icon returns empty")
   check_native_assets(sf::palette_light().bg == 0xFFFFFFFFL, "light bg")
   check_native_assets(sf::palette_dark().bg == 0x1F2023FFL, "dark bg")
@@ -98,7 +101,7 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
   let mj = math_json_fixture_bytes()
   check_native_assets(mj.length() == 15052, "math.json length")
   check_native_assets(
-    zip::sha256(mj) == "7398fa93cdd39be955d010c31728cb64979db94a89ad3f8fc8fe6ab97b11d13f",
+    crypto::sha256_hex(mj) == "7398fa93cdd39be955d010c31728cb64979db94a89ad3f8fc8fe6ab97b11d13f",
     "math.json exact SHA-256",
   )
   let mj_str = bytes_to_str(mj)
@@ -108,7 +111,7 @@ test "pre-build math.json and math-mac.textrec fixtures match exact SHA-256 and 
   let mt = math_textrec_fixture_bytes()
   check_native_assets(mt.length() == 5363, "math-mac.textrec length")
   check_native_assets(
-    zip::sha256(mt) == "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1",
+    crypto::sha256_hex(mt) == "eb3197183f1252d7382e30e4e1b20022f7111664f023421a3e844ae88faa2cc1",
     "math-mac.textrec exact SHA-256",
   )
 }

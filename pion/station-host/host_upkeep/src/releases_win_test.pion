@@ -1,0 +1,88 @@
+import "host_runtime"
+import "nodepath"
+import "station_sys"
+
+test "rollback installer and archive follow the target platform" {
+  for platform in ["win32-x64", "win32-arm64", "linux-x64", "darwin-arm64"] {
+    let win = platform == "win32-x64" || platform == "win32-arm64"
+    let suffix = if win { ".zip" } else { ".tar.gz" }
+    let source = ReleaseSource::{ origin: "https://example.com", channel: "stable", platform: platform, trusted: Map::new(), entry: Ok(None) }
+    if win {
+      debug_assert(bundled_installer_path("C:\\app", "zh", platform, sep="\\") == "C:\\app\\bin\\install.zh.ps1", platform)
+    } else {
+      debug_assert(bundled_installer_path("/app", "en", platform, sep="/") == "/app/bin/install.en.sh", platform)
+    }
+    debug_assert(back_archive_filename(platform) == "stillfail" + suffix, platform)
+    debug_assert(back_archive_url(source, 7L, "hash") == "https://example.com/releases/station/archive/stable/7-hash-" + platform + suffix, platform)
+  }
+}
+
+fn back_write(path : String, text : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), path)
+}
+
+fn back_read(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic(path) }
+}
+
+test "Windows rollback checks the installed build and passes the verified zip to the scheduled task" (w : World) {
+  station_sys::set_world(w)
+  let data = match staging_dir(w) { Ok(d) => d; Err(e) => panic(e) }
+  let app = data + "/app"
+  let run = data + "/run"
+  let mesh = app + "/mesh/target/release"
+  debug_assert(station_sys::mkdir_p(app + "/bin") && station_sys::mkdir_p(mesh) && station_sys::mkdir_p(run), "directories")
+  let (feed, trusted) = back_fixture(platform="win32-x64")
+  let source = ReleaseSource::{ origin: "https://example.com", channel: "beta", platform: "win32-x64", trusted: trusted, entry: Ok(None) }
+  let updatable = fn() -> Bool {
+    match station_version(w, data, app, source, "beta", feed) { Ok(v) => v.updatable; Err(e) => panic(e) }
+  }
+  back_write(app + "/BUILD", "8\n")
+  back_write(app + "/bin/install.en.sh", "shell")
+  debug_assert(!updatable(), "a shell script alone cannot update Windows")
+  back_refusal(plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed),
+    "This release has no installer; reinstall with the install command")
+  debug_assert(station_sys::unlink(app + "/bin/install.en.sh"), "remove shell script")
+  let script = nodepath::join(staging_sep(), [app, "bin", "install.en.ps1"])
+  back_write(script, "installer")
+  debug_assert(updatable(), "PowerShell installer enables updates")
+  let plan = match plan_back_from_feed(w, source, app, "0.1.7", "en", 8L, feed) { Ok(p) => p; Err((e, _)) => panic(e) }
+  debug_assert(plan.script == script && plan.url.ends_with("-win32-x64.zip"), "Windows plan")
+  let config = data + "/config.json"
+  let original = "{\"autoUpdate\":true}"
+  back_write(config, original)
+  back_write(data + "/windows.json", "{\"task\":\"Lin's station\",\"admin\":true}")
+  back_write(mesh + "/stillfail-station-w.exe", "launcher")
+  let archive = data + "/stillfail.zip"
+  let token = host_runtime::CancelToken::new()
+  let calls : Array[String] = []
+  let launch = fn(ok : Bool) -> Result[Unit,String] {
+    launch_back_windows_with(w, data, plan, archive, token, boot_id=Some("boot-1"), runner=Some(fn(command : String) -> Bool {
+      calls.push(command)
+      ok
+    }))
+  }
+  back_write(app + "/OVERRIDE", "local")
+  debug_assert(!updatable() && launch(true).is_err() && back_read(config) == original, "local override")
+  debug_assert(station_sys::unlink(app + "/OVERRIDE"), "remove override")
+  back_write(app + "/BUILD", "9")
+  debug_assert(launch(true).is_err() && back_read(config) == original && calls.length() == 0, "build changed")
+  back_write(app + "/BUILD", "8\n")
+  let marker = run + "/update.started"
+  debug_assert(launch(false).is_err() && calls.length() == 1 && !fs_exists(w, marker), "failed task clears marker")
+  debug_assert(back_read(config).trim() == original, "failed task restores automatic updates")
+  for name in ["update.exit", "update.step", "update.err"] { back_write(run + "/" + name, "stale") }
+  debug_assert(launch(true).is_ok() && calls.length() == 2, "scheduled rollback")
+  for name in ["update.exit", "update.step", "update.err"] { debug_assert(!fs_exists(w, run + "/" + name), name) }
+  debug_assert(calls[1].contains("-RunLevel Highest") && calls[1].contains("Start-ScheduledTask -TaskName 'Lin''s station update'"), "configured task")
+  debug_assert(back_read(marker).contains("\"bootId\":\"boot-1\"") && back_read(marker).contains("\"from\":\"0.1.8\""), "started")
+  debug_assert(back_read(config).contains("\"autoUpdate\":false") && back_read(config).contains("\"autoUpdateAfter\":\"0.1.8\""), "hold")
+  debug_assert(back_read(run + "/stillfail-run-w.exe") == "launcher" && back_read(run + "/install.ps1") == "installer", "copies")
+  let ps = back_read(run + "/update.ps1")
+  debug_assert(ps.starts_with(ps_bom()) && ps.contains("Unregister-ScheduledTask -TaskName 'Lin''s station update'"), "wrapper")
+  for kv in [("ARCHIVE", archive), ("ORIGIN", source.origin), ("CHANNEL", "beta"), ("RELEASE_SHA256", plan.build.sha256),
+    ("NODE_SHA256", plan.build.node_sha256), ("INSTALL_LANG", "en"), ("DATA", data)] {
+    debug_assert(ps.contains("$env:STILLFAIL_" + kv.0 + " = " + ps_quote(kv.1) + "\r\n"), kv.0)
+  }
+  debug_assert(remove_tree_under_root(nodepath::dirname(staging_sep(), data), data).is_ok(), "clean fixture")
+}

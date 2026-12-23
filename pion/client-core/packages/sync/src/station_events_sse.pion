@@ -14,6 +14,10 @@ fn StationEvents::apply_sse_thread(
   payload : base_codec::Json,
   pending_events : Array[CoreEvent],
   newly_dirty : Array[Int],
+  replaced : Array[(Int, Int)],
+  entry_writes : Array[Int],
+  sub_ends : Array[Int] = [],
+  eligible_md_threads : Option[Map[Int, Bool]] = None,
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") {
     Some(v) => v.to_int()
@@ -34,62 +38,19 @@ fn StationEvents::apply_sse_thread(
     }
     None => -1
   }
-  let mut newest : Int = -1
-  for ei in 0..<entries.length() {
-    let item = entries[ei]
-    let n = match j_opt_u64(item, "n") {
-      Some(v) => v.to_int()
-      None => continue
-    }
-    if n > newest {
-      newest = n
-    }
-    let raw = base_codec::json_stringify(item)
-    let mut same_on_disk = false
-    if existing_last < 0 || n <= existing_last {
-      match b.all("SELECT n, json FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? ORDER BY n", params=[
-        base_codec::json_str(self.station),
-        base_codec::json_int(id),
-        base_codec::json_int(n),
-        base_codec::json_int(n),
-      ]) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(rows) => if rows.length() > 0 && sql::col_text(rows[0], 1) == raw {
-          same_on_disk = true
-        }
-      }
-    }
-    if same_on_disk {
-      continue
-    }
-    match b.run(sql_entry_put(), params=[
-      base_codec::json_str(self.station),
-      base_codec::json_int(id),
-      base_codec::json_int(n),
-      base_codec::json_str(raw),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        let ck = match j_opt_str(item, "clientKey") {
-          Some(k) => Some(k)
-          None => j_opt_str(item, "idem")
-        }
-        match ck {
-          Some(key) => {
-            let cb = self.on_entry_client_key
-            match cb(b, id, n, key) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
-        }
-        pending_events.push(CoreEvent::EntryAdded(self.station, id, store::Entry::of_json(n, item), ck))
-      }
-    }
+  let first = replaced.length()
+  let newest = match self.apply_sse_entries(b, id, entries, existing_last, pending_events, replaced, entry_writes, merged=sub_ends.length() > 1) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => n
   }
   match existing_thread {
-    Some((listed, before_view)) => {
+    Some((listed, prior)) => {
+      if let Some(m) = eligible_md_threads { m.set(id, listed != 0 && !j_bool(prior, "archived")) }
+      let before_view = if replaced.length() > first { revised_burst_message(prior, entries, existing_last.to_int64(), sub_ends, replaced, first) } else { prior }
+      if replaced.length() > first {
+        if update_last_attachments(b, self.station, id, prior, before_view) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+        if replaced.length() - first == entries.length() { return sql::SqlResult::Ok(1) }
+      }
       let mut updated_via_after = false
       if self.viewer_email.length() > 0 {
         match thread_after(before_view, entries, self.viewer_email) {
@@ -151,58 +112,6 @@ fn said_changes_marks(payload : base_codec::Json) -> Bool {
   }
 }
 
-/// The chats of a station whose ID or session is `?2`, listed or archived: each half a step down its own index, never
-/// one `id = ? OR session = ?`, which the planner takes by `station` alone and so reads every chat of the station. The
-/// ID's half names the key's index (every database has it); the session's names none: the planner takes
-/// `chat_session` of itself, and where an open dropped it to make it again later it walks the station's chats, slower
-/// but right (an `INDEXED BY` of an index not there fails to prepare).
-let CHAT_OF_ID_OR_SESSION : String = "SELECT archived, id, json FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id, json FROM chat WHERE station = ?1 AND session = ?2"
-
-/// `CHAT_OF_ID_OR_SESSION`'s keys alone.
-let CHAT_KEYS_OF_ID_OR_SESSION : String = "SELECT archived, id FROM chat INDEXED BY sqlite_autoindex_chat_1 WHERE station = ?1 AND archived IN (0, 1) AND id = ?2 UNION SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
-
-fn StationEvents::apply_sse_pin(
-  self : StationEvents,
-  b : sql::Burst,
-  payload : base_codec::Json,
-  changed_chats : Array[String],
-) -> sql::SqlResult[Int] {
-  let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  let at_val = j_opt_u64(payload, "at")
-  match b.all(CHAT_OF_ID_OR_SESSION, params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(sess),
-  ]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for ri in 0..<rows.length() {
-        let arch = sql::col_int(rows[ri], 0)
-        let cid = sql::col_text(rows[ri], 1)
-        match base_codec::json_parse(sql::col_text(rows[ri], 2)) {
-          base_codec::JsonParseResult::Ok(cj) => {
-            let updated = j_set_field(cj, "pinned", opt_i64_json(at_val))
-            match b.run(store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), params=[
-              base_codec::json_str(base_codec::json_stringify(updated)),
-              opt_i64_json(at_val),
-              base_codec::json_str(self.station),
-              base_codec::json_int(arch),
-              base_codec::json_str(cid),
-            ]) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                self.rows_told_untracked = true
-                changed_chats.push(cid)
-              }
-            }
-          }
-          base_codec::JsonParseResult::Err(_) => ()
-        }
-      }
-    }
-  }
-  sql::SqlResult::Ok(1)
-}
-
 fn StationEvents::apply_sse_session_pending(
   self : StationEvents,
   b : sql::Burst,
@@ -211,14 +120,11 @@ fn StationEvents::apply_sse_session_pending(
 ) -> sql::SqlResult[Int] {
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
-  match b.all("SELECT summary FROM session WHERE station = ? AND key = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      if rows.length() > 0 {
-        match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+    sql::SqlResult::Ok(found) => {
+      if found is Some(row) {
+        match base_codec::json_parse(row.summary) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             let same_pending = match prev_pending {
@@ -233,12 +139,12 @@ fn StationEvents::apply_sse_session_pending(
                 now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
               }
               now_j = j_set_field(now_j, "startFailed", base_codec::json_bool(false))
-              match self.put_summary_in_burst(b, now_j) {
+              // (its row as just read, where the summary names it)
+              let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
+              match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                sql::SqlResult::Ok(Some((skey, running))) => {
-                  pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
-                }
-                sql::SqlResult::Ok(None) => ()
+                sql::SqlResult::Ok(SummaryPut::Written(skey, _)) => pending_events.push(CoreEvent::SessionPendingChanged(self.station, skey))
+                sql::SqlResult::Ok(_) => ()
               }
             }
           }
@@ -260,21 +166,16 @@ fn StationEvents::apply_sse_session_removed(
   if key.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
-  match b.run("DELETE FROM session WHERE station = ? AND key = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
+  match self.remove_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.all("SELECT thread FROM thread_member WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match store::rows_typed(b.db, "SELECT thread FROM thread_member WHERE station = ? AND session = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(trows) => {
       for ti in 0..<trows.length() {
-        let tid = sql::col_int(trows[ti], 0)
+        let tid = trows[ti]
         match read_thread_view_in_burst(b, self.station, tid) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some((listed, tview))) => {
@@ -294,16 +195,17 @@ fn StationEvents::apply_sse_session_removed(
               _ => ()
             }
             if kept_sessions.length() == 0 {
-              match b.run("DELETE FROM thread WHERE station = ? AND id = ?", params=[
+              if forget_revision(b, self.station, tid, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+              match store::thread_run(b, self.station, tid, "removed", "DELETE FROM thread WHERE station = ? AND id = ?", params=[
                 base_codec::json_str(self.station),
                 base_codec::json_int(tid),
               ]) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
               }
-              match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
-                base_codec::json_str(self.station),
-                base_codec::json_int(tid),
+              match b.run_typed("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
+                sql::SqlParam::Text(self.station),
+                sql::SqlParam::Int(tid),
               ]) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
@@ -321,16 +223,16 @@ fn StationEvents::apply_sse_session_removed(
       }
     }
   }
-  match b.run("DELETE FROM thread_member WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
+  match b.run_typed("DELETE FROM thread_member WHERE station = ? AND session = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM transcript WHERE station = ? AND session = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
+  match b.run_typed("DELETE FROM transcript WHERE station = ? AND session = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Text(key),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
@@ -339,15 +241,12 @@ fn StationEvents::apply_sse_session_removed(
   let sidecar_seen : Map[String, Bool] = Map::new()
   // (its chats' keys, read once: what is told gone and deleted is these, each by the key)
   let gone : Array[(Int, String)] = []
-  match b.all(CHAT_KEYS_OF_ID_OR_SESSION, params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(key),
-  ]) {
+  match store::rows_typed(b.db, CHAT_KEYS_OF_ID_OR_SESSION, [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> (Int, String) { (r.col_int(0), r.col_text(1)) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        let cid = sql::col_text(crows[ci], 1)
-        gone.push((sql::col_int(crows[ci], 0), cid))
+        let cid = crows[ci].1
+        gone.push(crows[ci])
         if cid.length() > 0 && sidecar_seen.get(cid).is_none() {
           sidecar_seen.set(cid, true)
           sidecar_ids.push(cid)
@@ -359,9 +258,10 @@ fn StationEvents::apply_sse_session_removed(
     sidecar_ids.push(key)
   }
   for ci in 0..<sidecar_ids.length() {
-    match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(sidecar_ids[ci]),
+    self.touch_shared_slice(sidecar_ids[ci])
+    match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(sidecar_ids[ci]),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -373,13 +273,25 @@ fn StationEvents::apply_sse_session_removed(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+    } else if g.0 == 1 {
+      // Removal by id may also retire a different session alias.
+      match store::row_typed(b.db, "SELECT session FROM chat WHERE station = ? AND archived = 1 AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(g.1)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(Some(Some(sess))) => self.note_archived_key(sess)
+        sql::SqlResult::Ok(Some(None)) => ()
+        sql::SqlResult::Ok(None) => self.rows_told_archived.all = true
+      }
     }
   }
+  // (a chat deleted: nothing of it kept for its links, `chat_linked_meta`)
+  let deleted = [key]
+  for g in gone { deleted.push(g.1) }
+  if self.drop_linked_deleted(b, deleted) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   for g in gone {
-    match b.run("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_int(g.0),
-      base_codec::json_str(g.1),
+    match b.run_typed("DELETE FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Int(g.0),
+      sql::SqlParam::Text(g.1),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       // (each statement written to `chat` counted, as `take_rows_told` holds them to the table's own count)
@@ -387,7 +299,12 @@ fn StationEvents::apply_sse_session_removed(
     }
   }
   if gone.length() > 0 {
-    self.rows_told_archived_touched = true
+    self.rows_told_archived.touched = true
+    // (the archived rows gone, each by its id and the session they were of)
+    self.note_archived_key(key)
+    for g in gone {
+      self.note_archived_key(g.1)
+    }
     self.rows_told_archived_projects = true
     self.rows_told_archived_tags = true
   }
@@ -415,40 +332,39 @@ fn StationEvents::apply_sse_thread_removed(
   changed_chats : Array[String],
 ) -> sql::SqlResult[Int] {
   let id = match j_opt_u64(payload, "id") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-  match b.run("DELETE FROM thread WHERE station = ? AND id = ?", params=[
+  if forget_revision(b, self.station, id, removed=true) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  match store::thread_run(b, self.station, id, "removed", "DELETE FROM thread WHERE station = ? AND id = ?", params=[
     base_codec::json_str(self.station),
     base_codec::json_int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  match b.run_typed("DELETE FROM thread_member WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM entry WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  match b.run_typed("DELETE FROM entry WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.all("SELECT id FROM chat WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
-  ]) {
+  match store::rows_typed(b.db, "SELECT id FROM chat WHERE station = ? AND thread = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Int(id)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(crows) => {
       for ci in 0..<crows.length() {
-        let cid = sql::col_text(crows[ci], 0)
+        let cid = crows[ci]
+        self.touch_shared_slice(cid)
         changed_chats.push(cid)
         if cid.length() > 0 {
-          match b.run("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
-            base_codec::json_str(self.station),
-            base_codec::json_str(cid),
+          match b.run_typed("DELETE FROM shared_sidecar WHERE station = ? AND id = ?", params=[
+            sql::SqlParam::Text(self.station),
+            sql::SqlParam::Text(cid),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
@@ -461,14 +377,17 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  match b.run("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_int(id),
+  if self.drop_linked_deleted(b, [], thread=Some(id)) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  match b.run_typed("DELETE FROM chat WHERE station = ? AND thread = ?", params=[
+    sql::SqlParam::Text(self.station),
+    sql::SqlParam::Int(id),
   ]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {
       self.rows_told_chat_writes += 1L
-      self.rows_told_archived_touched = true
+      self.rows_told_archived.touched = true
+      // (the archived rows of the thread were not read: none held of this station stands)
+      self.rows_told_archived.all = true
       self.rows_told_archived_projects = true
       self.rows_told_archived_tags = true
     }
@@ -485,20 +404,20 @@ fn StationEvents::apply_sse_job(
 ) -> sql::SqlResult[Int] {
   let jid = match j_id_text(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let sess = match j_opt_str(payload, "session") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-  // (in place in its session's detail first, as `onJob` puts it, held over or not)
-  match store::session_detail_job_in_burst(b, self.station, sess, payload) {
+  // (in place in its session's detail first, as `onJob` puts it, held over or not: as a list carries it, `job_listed`)
+  let listed = job_listed(payload)
+  match store::session_detail_job_in_burst(b, self.station, sess, listed) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(true) => (self.on_job_detail)(sess)
     sql::SqlResult::Ok(false) => ()
   }
   let st = j_str(payload, "state")
-  let open = st == "running" || (st == "exited" && !j_is_null_or_absent(payload, "port"))
-  let existing = match b.all("SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", params=[
-    base_codec::json_str(self.station),
-    base_codec::json_str(jid),
-  ]) {
+  let open = st == "running" || (st == "paused" && j_str(payload, "kind") == "schedule") || (st == "exited" && !j_is_null_or_absent(payload, "port"))
+  let existing = match store::row_typed(b.db, "SELECT ord, json, chat, open FROM job WHERE station = ? AND id = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(jid)], fn(r : sql::SqlRow) -> (Double, String, Option[String], Int) {
+    (r.col_double(0), r.col_text(1), r.col_opt_text(2), r.col_int(3))
+  }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(rows[0]) } else { None }
+    sql::SqlResult::Ok(found) => found
   }
   // One over that was never held here is written only while its card is shown (`putJob`'s `keepClosed`, `jobShown`):
   // of hundreds of stations' short jobs in the background, none of which any page shows, each was a row and a write.
@@ -507,25 +426,25 @@ fn StationEvents::apply_sse_job(
     return sql::SqlResult::Ok(0)
   }
   let now_open = if open { 1 } else { 0 }
-  let ord = match existing { Some(r) => sql::col_double(r, 0); None => 0.0 }
-  let chat = match existing { Some(r) => sql::col_opt_text(r, 2); None => None }
+  let ord = match existing { Some(r) => r.0; None => 0.0 }
+  let chat = match existing { Some(r) => r.2; None => None }
   let raw = base_codec::json_stringify(payload)
   let unchanged = match existing {
-    Some(r) => sql::col_text(r, 1) == raw && sql::col_int(r, 3) == now_open
+    Some(r) => r.1 == raw && r.3 == now_open
     None => false
   }
   if !unchanged {
     if !open {
       self.closed_jobs.wrote(1)
     }
-    match b.run(sql_job_upsert(), params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(jid),
-      base_codec::json_str(sess),
-      base_codec::json_int(now_open),
-      base_codec::json_num(ord),
-      opt_str_json(chat),
-      base_codec::json_str(raw),
+    match b.run_typed(sql_job_upsert(), params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(jid),
+      sql::SqlParam::Text(sess),
+      sql::SqlParam::Int(now_open),
+      sql::SqlParam::Double(ord),
+      match chat { Some(c) => sql::SqlParam::Text(c); None => sql::SqlParam::Null },
+      sql::SqlParam::Text(raw),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
@@ -552,7 +471,7 @@ fn StationEvents::apply_sse_job(
   sql::SqlResult::Ok(1)
 }
 
-fn StationEvents::apply_one_sse_event(
+fn StationEvents::apply_one_sse_event_untimed(
   self : StationEvents,
   b : sql::Burst,
   ev_name : String,
@@ -564,14 +483,21 @@ fn StationEvents::apply_one_sse_event(
   newly_dirty : Array[Int],
   lock_payloads : Array[base_codec::Json],
   staged_job_ops : Array[StagedJobOp],
+  live_moves : Option[Array[Bool]] = None,
+  replaced : Array[(Int, Int)] = [],
+  entry_writes : Array[Int] = [0],
+  sub_ends : Array[Int] = [],
+  held_marks : Option[HeldMarksCache] = None,
+  raw : String = "",
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
-    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty)
+    let start = replaced.length()
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty, replaced, entry_writes, sub_ends~, eligible_md_threads=self.burst_eligible_md)
     // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
     // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
     match (applied, j_opt_u64(payload, "id")) {
       // (`link.own`: only where the viewer's marks are held here)
-      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(payload) {
+      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(unreplaced(payload, replaced, start)) {
         self.woke.marks_dirty_gen += 1
         marks_dirty.push(("said", base_codec::json_obj([("thread", base_codec::json_int(id.to_int()))])))
       }
@@ -582,7 +508,7 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "read" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
-    match set_read_in_burst(b, self.station, th, n) {
+    match self.set_read_in_burst(b, self.station, th, n, record_absent=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(pos_opt) => {
         match pos_opt {
@@ -600,6 +526,32 @@ fn StationEvents::apply_one_sse_event(
           }
           None => ()
         }
+        // If this thread has a mention watermark, keep `readSeq` on its `chat` rows monotonically up to date
+        // so `mentionedSeq <= readSeq` clears `@` even on partial reads (where `chat.unread` stays 1) or
+        // cross-device reads, without adding extra `chat` writes to unmentioned threads.
+        if let Some(ms) = read_shared_mark_in_burst(b, self.station, "mentioned", th.to_string()) {
+          if base_codec::parse_int64_str(ms).unwrap_or(0L) > 0L {
+            match self.patch_chats_for_thread_mention_in_burst(b, th, 0L, n.to_int64(), false) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(ids) => {
+                for ci in 0..<ids.length() { changed_chats.push(ids[ci]) }
+              }
+            }
+          }
+        }
+        return sql::SqlResult::Ok(1)
+      }
+    }
+  }
+  if ev_name == "mentioned" {
+    let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
+    let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int64(); None => return sql::SqlResult::Ok(0) }
+    if n <= 0L { return sql::SqlResult::Ok(1) }
+    let read_mark = base_codec::parse_int64_str(read_shared_mark_in_burst(b, self.station, "read", th.to_string()).unwrap_or("")).unwrap_or(0L)
+    match self.patch_chats_for_thread_mention_in_burst(b, th, n, read_mark, true) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(ids) => {
+        for ci in 0..<ids.length() { changed_chats.push(ids[ci]) }
         return sql::SqlResult::Ok(1)
       }
     }
@@ -634,16 +586,18 @@ fn StationEvents::apply_one_sse_event(
     let n = match j_opt_u64(payload, "n") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
     // Synchronously mark matching `card`/`decision`/`need` (`seq == n`) dismissed in `chat.json`
     // and recompute `chat.asks` in the same transaction (1:1 `decisions.ts:339-345` `withLetGo`).
-    let chat_rows = match b.all(
+    let chat_rows = match store::rows_typed(
+      b.db,
       "SELECT id, json FROM chat WHERE station = ? AND archived = 0 AND thread = ?",
-      params=[base_codec::json_str(self.station), base_codec::json_int(th)],
+      [sql::SqlParam::Text(self.station), sql::SqlParam::Int(th)],
+      fn(r : sql::SqlRow) -> (String, String) { (r.col_text(0), r.col_text(1)) },
     ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(rs) => rs
     }
     for ci in 0..<chat_rows.length() {
-      let cid = sql::col_text(chat_rows[ci], 0)
-      match base_codec::json_parse(sql::col_text(chat_rows[ci], 1)) {
+      let (cid, chat_json) = chat_rows[ci]
+      match base_codec::json_parse(chat_json) {
         base_codec::JsonParseResult::Ok(cj) => {
           let mut updated = cj
           let ask_keys = ["card", "decision", "need"]
@@ -664,18 +618,15 @@ fn StationEvents::apply_one_sse_event(
             }
           }
           let new_asks = if views::is_led_subchat(updated) { 0 } else if views::undecided_of_row(updated).length() > 0 { 1 } else { 0 }
-          match b.run(
-            store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
-            params=[
-              base_codec::json_str(base_codec::json_stringify(updated)),
-              base_codec::json_int(new_asks),
-              base_codec::json_str(self.station),
-              base_codec::json_str(cid),
-            ],
-          ) {
+          match put_chat_edit(b, self.station, cid, 0, updated, store::sql_chat_json_put(", asks = ?2", "station = ?3 AND archived = 0 AND id = ?4"),
+            [
+              sql::SqlParam::Int(new_asks),
+              sql::SqlParam::Text(self.station),
+              sql::SqlParam::Text(cid),
+          ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => {
-              self.rows_told_untracked = true
+              self.note_untracked_chat_row(1L, cid, session=j_str(cj, "session"), thread=Some(th))
               changed_chats.push(cid)
             }
           }
@@ -687,13 +638,9 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(1)
   }
   if ev_name == "session" {
-    match self.put_summary_in_burst(b, payload) {
+    match self.put_summary_in_burst(b, payload, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some((skey, running))) => {
-        pending_events.push(CoreEvent::SessionChanged(self.station, skey, running))
-        return sql::SqlResult::Ok(1)
-      }
-      sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(0)
+      sql::SqlResult::Ok(outcome) => return sql::SqlResult::Ok(outcome.tell(self.station, pending_events))
     }
   }
   if ev_name == "session-pending" {
@@ -705,70 +652,13 @@ fn StationEvents::apply_one_sse_event(
   if ev_name == "thread-removed" {
     return self.apply_sse_thread_removed(b, payload, changed_chats)
   }
-  if ev_name == "chat-moved" {
-    let sess = match j_opt_str(payload, "session") {
-      Some(s) => if s.length() > 0 { s } else { return sql::SqlResult::Ok(0) }
-      None => return sql::SqlResult::Ok(0)
-    }
-    let to_opt : Option[store::MovedTo] = match base_codec::json_get(payload, "station") {
-      Some(base_codec::Json::Null) => None
-      None => return sql::SqlResult::Ok(0)
-      Some(base_codec::Json::Str(dest_id)) =>
-      if dest_id.length() == 0 || dest_id.contains("/") {
-        return sql::SqlResult::Ok(0)
-      } else {
-        let ws_prefix = match self.station.index_of("/") {
-          -1 => ""
-          at => self.station.slice(0, at)
-        }
-        let dest_addr = if ws_prefix.length() > 0 { ws_prefix + "/" + dest_id } else { dest_id }
-        if dest_addr == self.station {
-          None
-        } else {
-          let th = match j_opt_u64(payload, "thread") { Some(n) => Some(n.to_int()); None => None }
-          let there = match j_opt_u64(payload, "there") { Some(n) => Some(n.to_int()); None => None }
-          let at_ms = match j_opt_u64(payload, "at") { Some(n) => Some(n); None => None }
-          Some(store::MovedTo::{ station: dest_addr, thread: th, there: there, at: at_ms, came: false })
-        }
-      }
-      _ => return sql::SqlResult::Ok(0)
-    }
-    match store::put_moved_in_burst(b, self.station, sess, to_opt) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        self.rows_told_untracked = true
-        changed_chats.push(sess)
-        return sql::SqlResult::Ok(1)
-      }
-    }
-  }
   if ev_name == "chat-shared" {
-    let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
-    match self.upsert_chat_shared_in_burst(b, payload) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(put) => {
-        self.note_chat_put(put)
-        if !put.changed {
-          return sql::SqlResult::Ok(0)
-        }
-        self.woke.shared_dirty_gen += 1
-        match write_sync_tag_in_burst(b, self.station, "shared", None) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        changed_chats.push(cid)
-        let cb = self.on_chat_client_key
-        match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-        return sql::SqlResult::Ok(1)
-      }
-    }
+    return self.apply_shared_row(b, payload, changed_chats, held_marks, true)
   }
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
     self.woke.shared_dirty_gen += 1
+    self.note_shared_dirty(cid)
     return match self.drop_shared_row_in_burst(b, cid, changed_chats) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
@@ -778,17 +668,29 @@ fn StationEvents::apply_one_sse_event(
     missed_flag[0] = true
     return sql::SqlResult::Ok(1)
   }
+  if ev_name == "made" && j_opt_str(payload, "session").is_none() && j_opt_u64(payload, "thread").is_none() && j_opt_u64(payload, "id").is_none() {
+    return sql::SqlResult::Ok(1)
+  }
   if ev_name == "chat-changed" || ev_name == "chat-mark" || ev_name == "said" || ev_name == "made" {
     self.woke.marks_dirty_gen += 1
     if ev_name == "chat-changed" {
       match j_opt_u64(payload, "thread") {
         Some(th) => {
           let tid = th.to_int()
-          self.dirty_threads.set(tid, true)
-          newly_dirty.push(tid)
+          if tid > 0 && th == tid.to_int64() {
+            let key = th.to_string()
+            match store::upsert_station_doc_in_burst(b, self.station, "memory\nattachmentPending/" + key, "[0,0]") {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              _ => ()
+            }
+          }
         }
         None => ()
       }
+      // It writes no row: as `sync.ts` has it, the rows change only as its summary and marks are read again
+      // (`on_marks_dirty`, the attachment check above), each telling what it wrote.
+      marks_dirty.push((ev_name, payload))
+      return sql::SqlResult::Ok(1)
     }
     marks_dirty.push((ev_name, payload))
     let tag = match j_opt_str(payload, "session") {
@@ -821,9 +723,9 @@ fn StationEvents::apply_one_sse_event(
       }
       _ => ()
     }
-    match b.run("DELETE FROM job WHERE station = ? AND id = ?", params=[
-      base_codec::json_str(self.station),
-      base_codec::json_str(jid),
+    match b.run_typed("DELETE FROM job WHERE station = ? AND id = ?", params=[
+      sql::SqlParam::Text(self.station),
+      sql::SqlParam::Text(jid),
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
@@ -841,11 +743,16 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(0)
   }
   if ev_name == "overview-patch" {
-    return self.apply_overview_patch(b, payload, pending_events)
+    return self.apply_overview_patch(b, payload, pending_events, live_moves)
   }
   if ev_name == "overview" {
+    match live_moves {
+      Some(seen) if payload is base_codec::Json::Obj(_) => seen[0] = true
+      _ => ()
+    }
     self.woke.overview_dirty_gen += 1
-    return self.write_overview(b, payload, pending_events)
+    // (the text it was told in beside it: `overview_text_slices.pion`)
+    return self.write_overview(b, payload, pending_events, raw=if raw.length() > 0 { Some(raw) } else { None })
   }
   sql::SqlResult::Ok(0)
 }
@@ -881,11 +788,12 @@ fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
 }
 
 fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
-  "v1\u{0}" + viewer_email
+  // A v1 cache can have the current ETag but no pinFolders. Fetch all marks once.
+  "v2\u{0}" + viewer_email
 }
 
 fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
-  "v1\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+  "v2\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
 }
 
 fn StationEvents::write_overview(
@@ -896,72 +804,144 @@ fn StationEvents::write_overview(
   edited : Option[Map[String, Option[base_codec::Json]]] = None,
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
   overview_tag : Option[(String, String)] = None,
+  raw : Option[String] = None,
+  hold_readings : Bool = false,
 ) -> sql::SqlResult[Int] {
-  // (written whole, it says its readings as they are now: none held over it after)
-  self.readings_let_go()
-  let (before, chats_before) = store::station_part_revisions(b, self.station)
-  let db_fit_prior = if b.db.verified_tables.contains("station_fit") {
-    read_overview_fit_db(b.db, self.station)
-  } else {
-    None
-  }
-  let fit_prior = match self.last_fit_readable {
-    Some(v) => Some(v)
-    None => db_fit_prior
-  }
-  let prior = if b.db.verified_tables.contains("profile_row") {
-    match b.all("SELECT key FROM profile_row WHERE address=?",params=[base_codec::json_str(self.station)]) {
-      sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_text(rs[0],0)
-      _ => ""
+  // (told whole as kept, or moving its readings alone: nothing written, `overview_write_fast.pion`; else written with
+  // what it says as kept taken as the very values kept, so what is made of them is found where it is)
+  let (shortcut, whole_diff, whole_ordered, value) = if edited.is_none() && prev_fields.is_none() { self.overview_whole_shortcut(b, value, overview_tag, raw, events) } else { (None, None, false, value) }
+  match shortcut { Some(r) => return r; None => () }
+  // (what it moved of what is kept: its text, its columns, its account fields, its fit and the pages' baselines)
+  let (text_edits, moved_edits, page_edits, baselines_held) = self.whole_edits(b, edited, whole_diff, whole_ordered)
+  // (written whole, it says its readings as they are now: none held over it after; else held over it, `profiles_patch_held`)
+  if !hold_readings { self.readings_let_go(flushed=true) }
+  let (before, chats_before) = self.read_part_revisions(b)
+  let has_fit = b.db.verified_tables.contains("station_fit")
+  let fit_kept = if has_fit { self.fit_row_kept(b.db) } else { None }
+  let db_fit_prior = if has_fit && fit_kept.is_none() { read_overview_fit_db(b.db, self.station) } else { fit_kept }
+  let fit_prior = match self.last_fit_readable { Some((_, _, _, v)) => Some(v); None => db_fit_prior }
+  let spp_gen_before = store::station_part_row_gen_sync(b.db, self.station, true)
+  let (was_proven, profiles_checked) : (Bool, Array[Bool]) = (self.profiles_part_proven(b.db, spp_gen_before), [])
+  let delta_trusted = self.borrow_delta_trusted(b.db, baselines_held, was_proven, fit_kept)
+  let cold_proven = was_proven && self.rd.cold_pair && store::row_cache_trusted(b.db) && before.contains("profiles") && before.contains("profiled")
+  // The trigger also protects other writers. Only undo a mark created by this patch.
+  let pc_edit = match moved_edits { Some(ed) => edits_touch_any(ed, store::PC_OVERVIEW_FIELDS); None => true }
+  let clear_mark = if b.db.verified_tables.contains("pc_dirty") && !pc_edit {
+    match b.begin() {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
     }
-  } else { "" }
+    match store::row_typed(b.db, "SELECT 1 FROM pc_dirty WHERE address = ? LIMIT 1", [sql::SqlParam::Text(self.station)], fn(_r : sql::SqlRow) -> Bool { true }) {
+      sql::SqlResult::Ok(found) => found.is_none()
+      _ => false
+    }
+  } else { false }
   let st_gen_before = b.db.table_generation("station")
   let rows_before = rows_tables_of(b.db)
-  match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  // A full event has no patch base. Reuse a warm one only while this station's generation still matches.
+  let prior_fields = match (prev_fields, self.rd.kept) {
+    (None, Some((id, gen, fs))) if id == b.db.id && gen == store::station_overview_row_gen_sync(b.db, self.station) => Some(fs)
+    _ => prev_fields
+  }
+  // (written directly, the projections' triggers stand aside: where neither projection was written, they are as before)
+  let direct = b.db.verified_tables.contains("station_part_made") && value is base_codec::Json::Obj(_)
+  let sp_gen_before = store::station_part_row_gen_sync(b.db, self.station, false)
+  let split = overview_split_count(b.db, value)
+  let previous = self.overview_json_kept(b.db)
+  let profiles_gen = b.db.table_generation("station_profile")
+  let fields_gen = store::overview_fields_gen(b.db)
+  let skip_primary = hold_readings && self.station_row_holds(b.db, split)
+  let (json_text, json_fields, json_index, json_profiles) = match value {
+    base_codec::Json::Obj(fs) => serialize_overview_fields(fs, previous, text_edits, split~, raw=if edited.is_none() { raw } else { None }, join=!skip_primary)
+    _ => (base_codec::json_stringify(value), [], Map::new(), None)
+  }
+  let profile_writes : Array[Int] = []
+  let prev_profiles = match previous { Some(p) if self.rd.profiles_split_proven => p.profiles; _ => None }
+  match store::upsert_overview_with_parts(b, self.station, value, json_text, before, text_edits, prior_fields, sql_station_overview_upsert(),
+    split=split >= 0, prev_profiles~, pc_edit~, skip_primary~, fit_shapes_clean=fit_kept.is_some(), profile_writes=Some(profile_writes), profiles_checked=Some(profiles_checked), cold_proven~, reordered=whole_diff.is_some() && !whole_ordered, pre=match value {
+      base_codec::Json::Obj(_) => Some(store::OverviewTexts::{ fields: json_fields, profiles: json_profiles })
+      _ => None
+  }) {
+    sql::SqlResult::Err(e) => { self.rd.kept_json = None; self.rd.kept_profiles_part = None; sql::SqlResult::Err(e) }
     sql::SqlResult::Ok(n) => {
-      match write_sync_tag_in_burst(b, self.station, "overview", overview_tag) {
+      match (match overview_tag { Some(_) => write_sync_tag_in_burst(b, self.station, "overview", overview_tag); None => self.overview_tag_let_go(b) }) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      let mode = if edited.is_some() { "P" } else if overview_tag.is_some() { "T" } else if self.last_page_fields.is_none() { "W0" } else { "W" }
+      if !(skip_primary && split >= 0) {
+        self.rd.held.note_write(b.db.id, mode + (if !self.rd.profiles_split_proven { "!S" } else { "" }) + (if n == 0 { "=" } else { "" }), moved_edits)
+      } else if n > 0 {
+        self.rd.held.note_write(b.db.id, "S" + mode, moved_edits)
+      }
+      if n > 0 {
+        let prof_n = if profile_writes.length() > 0 { profile_writes[0] } else { 0 }
+        self.rd.held.note_write_build(b.db.id, self.woke.station_build, prof_n, prev_profiles.is_none())
+        if prof_n > 0 { self.rd.held.note_profile_diff(b.db.id, prior_fields, value, prof_n) }
+      }
+      self.rd.profiles_split_proven = split >= 0
       if n == 0 {
+        // (nothing written: the readings it let go of are said apart)
+        if self.rd.told == 1 { self.rd.told = 2 }
         store::station_brief_cache_preserved(b.db, st_gen_before)
         store::station_usage_cache_preserved(b.db, st_gen_before)
         store::station_last_seen_cache_preserved(b.db, st_gen_before)
-        store::station_overview_row_preserved(b.db, st_gen_before)
+        store::station_overview_row_preserved(b.db, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen))
+        store::station_doc_val_preserved(b.db, st_gen_before)
+        self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
+        if edited.is_none() && store::row_cache_trusted(b.db) {
+          self.rd.kept = match value {
+            base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
+            _ => None
+          }
+        }
         return sql::SqlResult::Ok(0)
       }
+      if clear_mark && !skip_primary {
+        match store::pc_clear_dirty(b, self.station) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
-      store::station_overview_row_written(b.db, self.station, st_gen_before)
-      let (after, chats_after) = store::station_part_revisions(b, self.station)
+      store::station_overview_row_written(b.db, self.station, st_gen_before, profiles_before=Some(profiles_gen), fields_before=Some(fields_gen), has_valid=if value is base_codec::Json::Obj(_) { Some(true) } else { None })
+      self.keep_overview_json(b.db, value, json_fields, json_index, json_profiles)
+      if edited.is_none() {
+        self.rd.kept = match value {
+          base_codec::Json::Obj(fs) => Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), fs))
+          _ => None
+        }
+      }
+      let (after, chats_after) = if direct && store::station_part_row_gen_sync(b.db, self.station, false) == sp_gen_before && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before {
+        (before, chats_before)
+      } else {
+        store::station_part_revisions(b, self.station)
+      }
+      self.keep_part_revisions(b, after, chats_after)
+      self.keep_profiles_part(b, after, value, profiles_checked.length() > 0, direct && was_proven && store::station_part_row_gen_sync(b.db, self.station, true) == spp_gen_before)
       let mut fit_known = false
       let mut fit_changed = false
       if b.db.verified_tables.contains("station_fit") {
         let profiled_unchanged = before.get("profiled").is_some() && before.get("profiled") == after.get("profiled")
-        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prev_fields, edited)
-        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior) {
+        let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, moved_edits)
+        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior, kept_readable=if skip_primary { fit_kept } else { None }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((readable, fchg)) => {
             fit_known = true
             fit_changed = fchg
-            self.last_fit_readable = Some(readable)
+            self.last_fit_readable = if store::row_cache_trusted(b.db) {
+              Some((b.db.id, store::station_overview_row_gen_sync(b.db, self.station), store::station_fit_row_gen_sync(b.db, self.station), readable))
+            } else { None }
           }
         }
       }
       self.burst_rows_writes.push((rows_before, rows_tables_of(b.db)))
-      if prior != "" && before.get("profiled") != after.get("profiled") {
-        let parts = prior.split("/")
-        if parts.length() == 4 {
-          let lang = parts[2]
-          match views::rewrite_kept_profiles(b.db,self.station,prior,lang,present::fm_served,
-            fn(p : base_codec::Json) -> base_codec::Json { present::profile_kept(p,lang) }) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-        }
-      }
-      let check_model = match edited {
+      if pc_edit || clear_mark { self.rd.pc_reloaded = false }
+      let check_model = match page_edits {
         Some(ed) => self.last_model_overview.is_none() || edits_touch_any(ed, MODEL_OVERVIEW_FIELDS)
         None => true
       }
-      let check_agent = match edited {
+      let check_agent = match page_edits {
         Some(ed) => self.last_agent_overview.is_none() || edits_touch_any(ed, AGENT_OVERVIEW_FIELDS)
         None => true
       }
@@ -988,21 +968,21 @@ fn StationEvents::write_overview(
         false
       }
       let profiled_changed = if after.length() > 0 {
-        let chg = before.get("profiled").is_none() || before.get("profiled") != after.get("profiled")
-        if chg || self.last_profiled_overview.is_none() {
-          self.last_profiled_overview = Some(project_overview_profiled(value))
-        }
-        chg
+        // (told by its part's revision: no projection made, none held for a write without one to be read against)
+        self.last_profiled_overview = None
+        before.get("profiled").is_none() || before.get("profiled") != after.get("profiled")
       } else {
         let next_profiled = project_overview_profiled(value)
         let chg = match self.last_profiled_overview { Some(p) => !present::cj_eq(p, next_profiled); None => true }
         self.last_profiled_overview = Some(next_profiled)
         chg
       }
-      let borrow_changed = if !profiled_changed && self.last_borrow_overview.is_some() {
+      let borrow_changed = if delta_trusted && !profiled_changed && self.last_borrow_overview.is_some() {
         false
       } else {
-        let next_borrow = project_borrow_overview(value)
+        let held = match self.last_borrow_overview { Some(_) => self.rd.borrow_memo; None => None }
+        let (next_borrow, memo) = project_borrow_overview_memo(value, held)
+        self.rd.borrow_memo = memo
         let chg = match self.last_borrow_overview {
           Some(prev) => !present::cj_eq(prev, next_borrow)
           None => true
@@ -1011,11 +991,8 @@ fn StationEvents::write_overview(
         chg
       }
       let settings_changed = if after.length() > 0 {
-        let chg = before.get("settings").is_none() || before.get("settings") != after.get("settings")
-        if chg || self.last_settings_overview.is_none() {
-          self.last_settings_overview = Some(project_settings_overview(value))
-        }
-        chg
+        self.last_settings_overview = None
+        before.get("settings").is_none() || before.get("settings") != after.get("settings")
       } else {
         let next_settings = project_settings_overview(value)
         let chg = match self.last_settings_overview { Some(p) => !present::cj_eq(p, next_settings); None => true }
@@ -1023,11 +1000,8 @@ fn StationEvents::write_overview(
         chg
       }
       let row_changed = if after.length() > 0 {
-        let chg = before.get("row").is_none() || before.get("row") != after.get("row")
-        if chg || self.last_row_overview.is_none() {
-          self.last_row_overview = Some(project_row_overview(value))
-        }
-        chg
+        self.last_row_overview = None
+        before.get("row").is_none() || before.get("row") != after.get("row")
       } else {
         let next_row = project_row_overview(value)
         let chg = match self.last_row_overview { Some(p) => !present::cj_eq(p, next_row); None => true }
@@ -1035,18 +1009,21 @@ fn StationEvents::write_overview(
         chg
       }
       let connects_changed = if after.length() > 0 {
-        let chg = before.get("connects").is_none() || before.get("connects") != after.get("connects")
-        if chg || self.last_connects_overview.is_none() {
-          self.last_connects_overview = Some(project_connects_overview(value))
-        }
-        chg
+        self.last_connects_overview = None
+        before.get("connects").is_none() || before.get("connects") != after.get("connects")
       } else {
         let next_connects = project_connects_overview(value)
         let chg = match self.last_connects_overview { Some(p) => !present::cj_eq(p, next_connects); None => true }
         self.last_connects_overview = Some(next_connects)
         chg
       }
+      let (updates_changed, settings_page_changed, scheduling_enforced_changed) = self.page_changes(value, page_edits)
+      self.rd.baselines_of = baselines_after(b.db, self.station, page_edits.is_none() || baselines_held)
       let delta = OverviewDelta::{
+        pc_changed: !clear_mark,
+        updates_changed,
+        settings_page_changed,
+        scheduling_enforced_changed,
         model_changed,
         agent_changed,
         fit_changed: if fit_known { fit_changed } else { true },
@@ -1055,6 +1032,7 @@ fn StationEvents::write_overview(
         settings_changed,
         row_changed,
         connects_changed,
+        trusted: delta_trusted,
       }
       self.burst_overview_delta = match self.burst_overview_delta {
         Some(prev_d) => Some(prev_d.merge(delta))
@@ -1075,12 +1053,16 @@ fn StationEvents::write_overview(
 /// `overview-patch` (`client/core-ts/src/station/sync.ts` `#held`, `data.ts` `patchOverview`): its `set` fields put on
 /// the overview held, its `del` ones taken off it, and its `profilesPatch.set` entries replaced in place by `id`; none
 /// held or unapplicable `profilesPatch` falls back to reading the overview whole once the batch is in.
-fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent]) -> sql::SqlResult[Int] {
-  let prev = match self.overview_kept_fields(b) {
+fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, payload : base_codec::Json, events : Array[CoreEvent], live_moves : Option[Array[Bool]]) -> sql::SqlResult[Int] {
+  let edits : Map[String, Option[base_codec::Json]] = Map::new()
+  overview_patch_edits(edits, payload)
+  let patch = extract_profiles_patch_items(payload)
+  let defer_profiles = match patch { Some(xs) => xs.length() == 0 && !edits.contains("profiles"); None => false }
+  let prev = match self.overview_kept_fields(b, defer_profiles~) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(p) => p
   }
-  let kept = match prev {
+  let mut kept = match prev {
     Some(fs) => fs
     None => {
       match self.overview_fetch {
@@ -1092,10 +1074,16 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
   }
   // (what is shown: the overview kept, its readings held over it)
   let readings = self.rd.held.of(self.db.id, self.station)
-  let fields = overview_with_readings(kept, readings)
-  let edits : Map[String, Option[base_codec::Json]] = Map::new()
-  overview_patch_edits(edits, payload)
-  let pp_items = match extract_profiles_patch_items(payload) {
+  let mut fields = overview_with_readings(kept, readings)
+  // A replacement array arrives freshly parsed. Share its unchanged items before the no-op check and any item edits.
+  match edits.get("profiles") {
+    Some(Some(ps)) => match base_codec::json_obj_get(fields, "profiles") {
+      Some(old) => edits.set("profiles", Some(reuse_unchanged_profiles(old, ps)))
+      None => ()
+    }
+    _ => ()
+  }
+  let pp_items = match patch {
     Some(xs) => xs
     None => {
       self.overview_unread = true
@@ -1127,8 +1115,12 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
     }
   }
-  // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
-  // are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  // (a station tells its machine's, disk's, processes' and copies' raw values in a patch where what it compares of them
+  // moved: where they and the rest are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  match live_moves {
+    Some(seen) if edits.contains("move") => seen[0] = true
+    _ => ()
+  }
   if overview_edits_same(fields, edits) {
     return sql::SqlResult::Ok(0)
   }
@@ -1141,57 +1133,58 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       }
       for m in moved { next.push(m) }
       self.rd.held.put(self.db.id, self.station, next)
-      self.rd.told = true
+      self.rd.told = 2
       return sql::SqlResult::Ok(0)
     }
     None => ()
   }
-  if self.last_model_overview.is_none() {
-    let prev_obj = base_codec::json_obj(fields)
-    self.last_model_overview = Some(project_model_overview(prev_obj))
-    self.last_agent_overview = Some(project_agent_overview(prev_obj))
-    self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
-    self.last_borrow_overview = Some(project_borrow_overview(prev_obj))
-    self.last_settings_overview = Some(project_settings_overview(prev_obj))
-    self.last_row_overview = Some(project_row_overview(prev_obj))
-    self.last_connects_overview = Some(project_connects_overview(prev_obj))
+  // A durable edit needs the whole document. Promote the same primary before projecting or writing it.
+  if defer_profiles && self.rd.kept.is_none() {
+    kept = match self.overview_kept_fields(b) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(fs)) => fs
+      sql::SqlResult::Ok(None) => { self.overview_unread = true; return sql::SqlResult::Ok(0) }
+    }
+    fields = overview_with_readings(kept, readings)
   }
+  self.page_baselines_of(kept, readings)
   self.woke.overview_dirty_gen += 1
+  match self.profiles_patch_held(b, kept, readings, edits, events) { Some(r) => return r; None => () }
   // (written whole with the readings it says now: none held over it after)
   let next = overview_with_edits(fields, edits)
+  // The disk and copies held over the saved document are also being written now.
+  for r in readings {
+    if !edits.contains(r.0) { edits.set(r.0, Some(r.1)) }
+  }
   let wrote = self.write_overview(b, base_codec::json_obj(next), events, edited=Some(edits), prev_fields=Some(fields))
   match wrote {
     sql::SqlResult::Ok(_) => self.rd.kept = Some((self.db.id, store::station_overview_row_gen_sync(self.db, self.station), next))
-    sql::SqlResult::Err(_) => self.rd.kept = None
+    sql::SqlResult::Err(_) => self.rd.let_go_kept()
   }
   wrote
 }
 
-/// The overview kept, as last written or read here while this station's `overview` row is as it was then (nothing
-/// wrote it since, nothing rolled back): no row read, nothing parsed; else read and parsed once. None: none kept, or
-/// not an object.
-fn StationEvents::overview_kept_fields(self : StationEvents, b : sql::Burst) -> sql::SqlResult[Option[Array[(String, base_codec::Json)]]] {
-  let gen = store::station_overview_row_gen_sync(self.db, self.station)
-  match self.rd.kept {
-    Some((db_id, at, fs)) if db_id == self.db.id && at == gen => return sql::SqlResult::Ok(Some(fs))
-    _ => ()
+/// The pages' baselines (`last_page_fields`, `last_model_overview` and the rest) made of the overview `kept` with its
+/// `readings` held over it, where none are held: what an overview written over it tells as moved is read against them.
+fn StationEvents::page_baselines_of(self : StationEvents, kept : Array[(String, base_codec::Json)], readings : Array[(String, base_codec::Json)]) -> Unit {
+  if self.last_model_overview.is_some() {
+    return
   }
-  self.rd.kept = None
-  match b.all(store::sql_station_doc_one(), params=[base_codec::json_str(self.station), base_codec::json_str("overview")]) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) =>
-    if rows.length() > 0 {
-      match base_codec::json_parse(sql::col_text(rows[0], 2)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
-          self.rd.kept = Some((self.db.id, gen, fs))
-          sql::SqlResult::Ok(Some(fs))
-        }
-        _ => sql::SqlResult::Ok(None)
-      }
-    } else {
-      sql::SqlResult::Ok(None)
-    }
+  let prev_obj = base_codec::json_obj(overview_with_readings(kept, readings))
+  self.last_page_fields = Some(page_fields(prev_obj))
+  self.last_model_overview = Some(project_model_overview(prev_obj))
+  self.last_agent_overview = Some(project_agent_overview(prev_obj))
+  let (prev_borrow, memo) = project_borrow_overview_memo(prev_obj, None)
+  self.rd.borrow_memo = memo
+  self.last_borrow_overview = Some(prev_borrow)
+  // (where its parts are kept, what moved is told by their revisions: `write_overview`)
+  if !self.db.verified_tables.contains("station_part") {
+    self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+    self.last_settings_overview = Some(project_settings_overview(prev_obj))
+    self.last_row_overview = Some(project_row_overview(prev_obj))
+    self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
+  self.rd.baselines_of = baselines_after(self.db, self.station, readings.length() == 0)
 }
 
 fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[String, Option[base_codec::Json]]) -> Bool {
@@ -1212,41 +1205,7 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
   true
 }
 
-/// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
-/// none to patch.
-pub fn StationEvents::read_overview_again(self : StationEvents) -> Unit {
-  self.overview_unread = true
-  self.read_overview_unread()
-}
-
-/// The overview read whole (`GET /overview`) where a patch found none to patch, written as `overview` writes it; an
-/// answer that comes after the stream, its workspace's access or its account moved on is dropped.
-fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
-  if !self.overview_unread || self.stopped {
-    return
-  }
-  match self.overview_fetch {
-    Some(read) if read.stands(self) => return
-    _ => ()
-  }
-  self.overview_unread = false
-  self.overview_reads_begun += 1
-  let read = OverviewRead::{
-    seq: self.overview_reads_begun,
-    epoch: self.stream_epoch,
-    auth: self.overview_auth(),
-    account: self.current_account_epoch(),
-    whole: None,
-    edits: Map::new(),
-    profile_edits: [],
-    profile_patch_failed: false,
-  }
-  self.overview_fetch = Some(read)
-  self.fetch_overview_k(read, 0)
-}
-
 fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
-  let req_fn = self.transport.request_k
   let want_scope = self.overview_sync_scope()
   let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && read.profile_edits.length() == 0 && !read.profile_patch_failed && self.has_overview_doc() {
     match self.read_sync_tag("overview") {
@@ -1257,12 +1216,13 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
     None
   }
   let start_dirty = self.woke.overview_dirty_gen
+  let start_inline = self.woke.overview_kept_inline
   let hdrs : Array[(String, String)] = [("accept", "application/json")]
   match held_tag {
     Some(tag) => hdrs.push(("if-none-match", tag))
     None => ()
   }
-  req_fn("GET", "/overview", hdrs, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+  self.overview_get_k(read, hdrs, fn(ex : effect::Exit[HttpReply]) -> Unit {
     if !read.stands(self) { return }
     match ex {
       effect::Exit::Succeeded(reply) if reply.status == 304 && held_tag.is_some() => {
@@ -1284,14 +1244,17 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
           None => true
         }
         if concurrent {
-          if read.whole.is_some() {
+          let needs = self.needs_overview_confirmation
+          if read.whole.is_some() && needs(self.station, read.seq) {
+            self.retry_overview_confirmation(read, attempt)
+          } else if read.whole.is_some() {
             self.overview_fetch = None
             let base = read.whole.unwrap_or([])
             if read.profile_patch_failed {
               self.finish_overview_read(overview_with_edits(base, read.edits))
               self.overview_unread = true
             } else {
-              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
+              match overview_with_profile_edits(base, read.edits, read.profile_edits.items) {
                 Some(merged) => self.finish_overview_read(merged)
                 None => {
                   self.finish_overview_read(overview_with_edits(base, read.edits))
@@ -1310,6 +1273,13 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         self.overview_answered(read.seq)
         self.read_overview_unread()
       }
+      // (a write's answer carried its overview while this was out: what this read says is older, never written over it;
+      // read again in its place, answered as that one is)
+      effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 && self.woke.overview_kept_inline != start_inline => {
+        self.overview_fetch = None
+        self.overview_unread = true
+        self.read_overview_unread()
+      }
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
@@ -1323,28 +1293,18 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               None
             }
             self.overview_fetch = None
-            // (its answer is the station's word alone only where nothing came over it while it was out)
-            if clean {
-              self.overview_read_done = if read.seq > self.overview_read_done { read.seq } else { self.overview_read_done }
-            }
             let base = read.whole.unwrap_or(fields)
             if read.profile_patch_failed {
               self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
               self.overview_unread = true
             } else {
-              match overview_with_profile_edits(base, read.edits, read.profile_edits) {
-                Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag)
+              match overview_with_profile_edits(base, read.edits, read.profile_edits.items) {
+                Some(merged) => self.finish_overview_read(merged, overview_tag=next_tag, applied=Some(read.seq), clean=clean)
                 None => {
                   self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
                   self.overview_unread = true
                 }
               }
-            }
-            if clean {
-              self.overview_answered(read.seq)
-            } else {
-              let cb = self.on_overview_read
-              cb(self.station, read.seq)
             }
             self.read_overview_unread()
           }
@@ -1360,17 +1320,9 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
   })
 }
 
-/// Whole read `seq` of the overview answered (what it said written, where it said anything new): told.
-fn StationEvents::overview_answered(self : StationEvents, seq : Int) -> Unit {
-  if seq > self.overview_read_done {
-    self.overview_read_done = seq
-  }
-  let cb = self.on_overview_read
-  cb(self.station, seq)
-}
-
 fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {
-  if read.whole.is_some() {
+  let needs = self.needs_overview_confirmation
+  if read.whole.is_some() && !needs(self.station, read.seq) {
     // A complete overview told while the read was out has already been committed.
     self.overview_fetch = None
     self.read_overview_unread()
@@ -1379,7 +1331,9 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
       // timer: retry a failed overview read with the station read backoff (sync.ts READ_RETRIES).
       effect::sleep_k(retry_after_ms(attempt), fn(ex : effect::Exit[Unit]) -> Unit {
         if ex is effect::Exit::Succeeded(_) && read.stands(self) {
-          if read.whole.is_some() {
+          if read.whole.is_some() && needs(self.station, read.seq) {
+            self.retry_overview_confirmation(read, attempt + 1)
+          } else if read.whole.is_some() {
             self.overview_fetch = None
             self.read_overview_unread()
           } else {
@@ -1391,22 +1345,37 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
     })
   } else {
     self.overview_fetch = None
+    // A move accepted during this older request already queued one separate read.
+    if self.overview_unread && needs(self.station, read.seq + 1) {
+      self.read_overview_unread()
+      return
+    }
+    // (the read queued after this one is given up with it)
+    let failed_up_to = if self.overview_unread { read.seq + 1 } else { read.seq }
     self.overview_unread = false
     self.overview_refused = Some((status, body))
     self.outbox.tell(overview_changed(self.station))
+    let cb = self.on_overview_failed
+    cb(self.station, failed_up_to)
   }
 }
 
-fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None) -> Unit {
-  let burst = sql::Burst::new(self.db)
+/// Only a committed overview confirms a read. A merged answer confirms a move, but an optimistic write
+/// still needs the station's own answer without concurrent edits (cc_puts.pion).
+fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None, applied : Option[Int] = None, clean : Bool = false) -> Unit {
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
   self.burst_rows_writes.clear()
   self.readings_batch_begun()
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+  match self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
+      self.woke.overview_commit_gen += 1
+      match applied {
+        Some(seq) if clean && seq > self.overview_read_done => self.overview_read_done = seq
+        _ => ()
+      }
       let was_refused = self.overview_refused.is_some()
       self.readings_batch_ended(true)
       self.tell_readings(n > 0 || was_refused)
@@ -1444,11 +1413,75 @@ fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String,
         cb(self.station, changed, batch_updates)
       }
       self.burst_overview_delta = None
+      match applied {
+        Some(seq) => {
+          let cb = self.on_overview_read
+          cb(self.station, seq)
+        }
+        None => ()
+      }
     }
     sql::SqlResult::Err(_) => {
       self.readings_batch_ended(false)
       self.tell_readings(false)
       self.clear_overview_baselines()
     }
+  }
+}
+
+/// One shared row from the stream or a scoped read. Neither source advances the cursor here.
+fn StationEvents::apply_shared_row(
+  self : StationEvents,
+  b : sql::Burst,
+  payload : base_codec::Json,
+  changed_chats : Array[String],
+  held_marks : Option[HeldMarksCache],
+  hot : Bool,
+) -> sql::SqlResult[Int] {
+  let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+  let marks = if is_shared_chat_row(payload) {
+    match held_marks {
+      Some(cache) => match cache.get(b, self.station, payload) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(m) => m
+      }
+      None => None
+    }
+  } else { None }
+  match self.upsert_chat_shared_in_burst(b, payload, held_marks=marks, hot~) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(put) => {
+      self.note_chat_put(put)
+      if !put.changed {
+        return sql::SqlResult::Ok(0)
+      }
+      self.woke.shared_dirty_gen += 1
+      self.note_shared_dirty(cid)
+      match self.drop_shared_tag_in_burst(b) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      changed_chats.push(cid)
+      let cb = self.on_chat_client_key
+      match cb(b, cid, j_opt_str(payload, "clientKey").unwrap_or("")) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      return sql::SqlResult::Ok(1)
+    }
+  }
+}
+
+fn SummaryPut::tell(self : SummaryPut, station : String, events : Array[CoreEvent]) -> Int {
+  match self {
+    SummaryPut::Written(key, running) => {
+      events.push(CoreEvent::SessionChanged(station, key, running))
+      1
+    }
+    SummaryPut::VolatileOnly(key, len, usage) => {
+      events.push(CoreEvent::SessionVolatile(station, key, len, usage))
+      0
+    }
+    SummaryPut::Skipped => 0
   }
 }

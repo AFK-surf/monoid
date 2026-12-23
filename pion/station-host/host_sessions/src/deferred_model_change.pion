@@ -1,0 +1,103 @@
+import "base_codec"
+import "sql_db"
+
+struct PendingModelHandoff {
+  turn : String
+  change_json : String
+  by : String
+}
+
+// The worker replies with the original turn id even after a nudge takes over.
+fn carry_model_switch(owner : TurnOwner,key : String,from_turn : String,to_turn : String) -> Unit {
+  if let Some((started,cur)) = owner.failover.model_probe.get(key) {
+    if cur == from_turn { owner.failover.model_probe.set(key,(started,to_turn)) }
+  }
+  if let Some(p) = owner.failover.pending_model_handoff.get(key) {
+    if p.turn == from_turn { owner.failover.pending_model_handoff.set(key,PendingModelHandoff::{..p,turn:to_turn}) }
+  }
+}
+
+// A stopped or failed turn can end while its probe still owns the flight token.
+fn cancel_model_switch(owner : TurnOwner,key : String,turn~ : String = "") -> Unit {
+  if let Some((started,cur)) = owner.failover.model_probe.get(key) {
+    if turn == "" || started == turn || cur == turn { let _ = owner.failover.model_probe.remove(key) }
+  }
+  if let Some(p) = owner.failover.pending_model_handoff.get(key) {
+    if turn == "" || p.turn == turn { let _ = owner.failover.pending_model_handoff.remove(key) }
+  }
+}
+
+fn model_switch_failed(db : sql_db::Db,key : String,why : String,now : Int64) -> Unit {
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let thread = match session_notice_thread(t,key)? {
+      Some(id) => Some(id)
+      None => match t.first("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY rowid DESC LIMIT 1",[base_codec::json_str(key)])? {
+        Some(r) => Some(int_column(r,"thread"))
+        None => None
+      }
+    }
+    if let Some(tid) = thread {
+      let _ = station_says_in_tx(t,key,tid,"Scheduled model switch failed: " + why,now)?
+    }
+    Ok(())
+  })
+}
+
+fn submit_resolved_change(w : World,db : sql_db::Db,owner : TurnOwner,key : String,text : String,done : HandoffReply) -> Result[Int64,String] {
+  let c = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err("invalid settings") }
+  try_submit_cross_station_handoff(Some(w),db,owner,key,"model_change","",owner.wall_ms(w),"","",TurnFailKind::Other,Some(done),change=Some(c))
+}
+
+// The caller has already released the probe token. A real transfer must recheck
+// eligibility and snapshot messages again after the running turn has finished.
+fn complete_unmoved(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,owner : TurnOwner,key : String,done : HandoffReply,choice : Option[HandoffChoice],err : String,turn : String,deferred : Bool,to : String,name : String,rt : String) -> Unit {
+  let refuse = fn(why : String) -> Unit { finish_unmoved(w,s,engine,db,owner,key,done,said(409,why)) }
+  if let ModelChange(dest,text,by) = done {
+    let mut cur = turn
+    if dest.agent() && turn != "" {
+      cur = match owner.failover.model_probe.get(key) {
+        Some((started,current)) if started == turn => current
+        _ => return refuse("model switch cancelled")
+      }
+      let _ = owner.failover.model_probe.remove(key)
+      if owner.stopping.get(key) == Some(cur) { return refuse("model switch cancelled") }
+      match db.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)",[base_codec::json_str(key)]) {
+        Ok(Some(_)) => ()
+        _ => return refuse("session is no longer live")
+      }
+      if let Some(run) = owner.active.get(key) {
+        if run.turn != cur { return refuse("session started a new turn during model switch") }
+      }
+    }
+    if dest.agent() && rt != "" {
+      let args = match base_codec::json_parse(text) { Ok(v) => with_key(v,"runtime",base_codec::json_str(rt)); Err(_) => return refuse("invalid settings") }
+      let change_json = base_codec::json_stringify(args)
+      let resolved = HandoffReply::ModelChange(dest,change_json,by)
+      if deferred {
+        if !owner.active.contains(key) {
+          cancel_model_switch(owner,key)
+          match submit_resolved_change(w,db,owner,key,change_json,resolved) { Ok(_) => return; Err(e) => return refuse(e) }
+        }
+        owner.failover.pending_model_handoff.set(key,PendingModelHandoff::{turn:cur,change_json,by})
+        let _ = done.send(sched_reply(200,[
+          ("updated",base_codec::json_bool(true)),("handoffPending",base_codec::json_bool(true)),
+          ("to",base_codec::json_str(to)),("toName",base_codec::json_str(name)),
+          ("runtime",base_codec::json_str(rt)),("model",prop(args,"model")),
+        ]))
+        let _ = deliver_pending(w,s,engine,db,owner,only_keys=Some([key]))
+        return
+      }
+      return finish_unmoved(w,s,engine,db,owner,key,resolved,handoff_unmoved(w,s,engine,db,owner,key,resolved,choice,err))
+    }
+  }
+  finish_unmoved(w,s,engine,db,owner,key,done,handoff_unmoved(w,s,engine,db,owner,key,done,choice,err))
+}
+
+fn finish_model_turn(w : World,db : sql_db::Db,owner : TurnOwner,key : String,turn : String) -> Bool {
+  let p = match owner.failover.pending_model_handoff.get(key) { Some(p) if p.turn == turn => p; _ => return false }
+  let _ = owner.failover.pending_model_handoff.remove(key)
+  match submit_resolved_change(w,db,owner,key,p.change_json,DeferredModelChange(p.change_json,p.by)) {
+    Ok(_) => true
+    Err(e) => { model_switch_failed(db,key,e,owner.wall_ms(w)); false }
+  }
+}

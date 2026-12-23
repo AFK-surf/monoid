@@ -79,7 +79,8 @@ fn w6lk_seed_closed_old_store(path : String) -> Unit {
   db.close()
 }
 
-test "parity(legacy-closed-index-store): empty scope 0-query, WAL snapshot, chatMarks retry, short/sparse bypass, text time, 64-bit keys" {
+test "parity(legacy-closed-index-store): empty scope 0-query, WAL snapshot, chatMarks retry, short/sparse bypass, text time, 64-bit keys" (w : World) {
+  host_shim::set_world(w)
   // 1. Empty answer scope does not query the database
   let mem = match station_store::Store::open("") { Ok(s) => s; Err(e) => panic("open: " + e.message) }
   let mut empty_queries = 0
@@ -274,7 +275,8 @@ fn w6lk_seed_people_old_store(path : String, short_first : Bool) -> Unit {
   db.close()
 }
 
-test "parity(legacy-people-since-store): 64 vs 65 card threshold, short-card bounded vm_steps (200 vs 2000), WAL snapshot, chatMarks retry" {
+test "parity(legacy-people-since-store): 64 vs 65 card threshold, short-card bounded vm_steps (200 vs 2000), WAL snapshot, chatMarks retry" (w : World) {
+  host_shim::set_world(w)
   // 1. Exact 64 vs 65 card bypass threshold + text time 'later' + out-of-window 64-bit key
   let dir = w6lk_temp_dir("w6-people-limit")
   let path = dir + "/stillfail.db"

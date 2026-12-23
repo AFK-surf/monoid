@@ -1,5 +1,5 @@
-// Keyed delta engine & value digest tokens matching `client/core-ts/src/collections.ts`,
-// `client/core-ts/src/delta.ts`, `client/core-ts/src/digest.ts`, and `client/core-ts/src/store.ts`.
+// Keyed delta engine matching `client/core-ts/src/collections.ts`, `client/core-ts/src/delta.ts` and
+// `client/core-ts/src/store.ts` (value digest tokens, `digest.ts`, are `digest.pion`'s).
 // Produces minimal item-level ops (`put`, `patch`, `drop`, `move`, `set`, `remove`, `append`)
 // so incremental updates to `chats` and `chat` never resend unchanged rows or messages.
 
@@ -19,10 +19,28 @@ fn spec_fields(fs : Array[(String, KeyedSpec)]) -> KeyedSpec {
   KeyedSpec::{ key: [], item: None, fields: fs }
 }
 
+fn spec_rows() -> KeyedSpec {
+  KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
+}
+
+let MARKS_ITEM_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }
+
+let MARKS_DISMISS_KEY_SPEC : KeyedSpec = KeyedSpec::{ key: ["station", "thread", "session", "dismissKey"], item: None, fields: [] }
+
+let MARKS_DISMISS_FIELDS : String = fields_text(MARKS_DISMISS_KEY_SPEC.key)
+
+fn marks_spec() -> KeyedSpec {
+  let ws_item = spec_fields([("items", MARKS_ITEM_SPEC), ("snoozedItems", MARKS_ITEM_SPEC)])
+  let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
+  spec_fields([("workspaces", ws_map)])
+}
+
+let MARKS_SPEC : Option[KeyedSpec] = Some(marks_spec())
+
 /// Keyed collection spec by topic name (matches `client/core-ts/src/collections.ts SPECS` 1:1).
 pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
-  let rows = KeyedSpec::{ key: ["station", "id"], item: None, fields: [] }
   if topic_name == "chats" {
+    let rows = spec_rows()
     let day_spec = KeyedSpec::{
       key: ["daysAgo"],
       item: Some(spec_fields([("items", rows)])),
@@ -30,10 +48,18 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     }
     let group_spec = KeyedSpec::{
       key: ["key"],
-      item: Some(spec_fields([("items", rows), ("dayBreaks", spec_items("label"))])),
+      item: Some(spec_fields([("items", rows), ("dayBreaks", KeyedSpec::{ key: ["at", "label"], item: None, fields: [] })])),
       fields: [],
     }
     return Some(spec_fields([("days", day_spec), ("groups", group_spec)]))
+  }
+  if topic_name == "longJobs" {
+    let group = KeyedSpec::{
+      key: ["key"],
+      item: Some(spec_fields([("jobs", spec_rows())])),
+      fields: [],
+    }
+    return Some(spec_fields([("groups", group), ("otherGroups", group)]))
   }
   if topic_name == "profileModels" {
     return Some(spec_fields([("items", spec_items("id"))]))
@@ -46,7 +72,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   }
   if topic_name == "chatSearch" {
     let msg_hit = KeyedSpec::{ key: ["station", "thread", "seq"], item: None, fields: [] }
-    return Some(spec_fields([("items", rows), ("messages", msg_hit)]))
+    return Some(spec_fields([("items", spec_rows()), ("messages", msg_hit)]))
   }
   if topic_name == "search" {
     let msg_hit = KeyedSpec::{ key: ["station", "thread", "seq"], item: None, fields: [] }
@@ -56,7 +82,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
       fields: [],
     }
     return Some(spec_fields([
-      ("items", rows),
+      ("items", spec_rows()),
       ("messages", msg_hit),
       ("groups", group_spec),
     ]))
@@ -73,7 +99,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
   if topic_name == "archive" {
     let day_spec = KeyedSpec::{
       key: ["label"],
-      item: Some(spec_fields([("items", rows)])),
+      item: Some(spec_fields([("items", spec_rows())])),
       fields: [],
     }
     return Some(spec_fields([("days", day_spec)]))
@@ -113,7 +139,7 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     return Some(spec_fields([("plugins", spec_items("id"))]))
   }
   if topic_name == "driveTransfers" {
-    return Some(spec_fields([("transfers", rows)]))
+    return Some(spec_fields([("transfers", spec_rows())]))
   }
   if topic_name == "downloads" {
     return Some(spec_fields([("downloads", spec_items("id"))]))
@@ -154,274 +180,18 @@ pub fn spec_for_topic(topic_name : String) -> Option[KeyedSpec] {
     ]))
   }
   if topic_name == "workspaceMarks" {
-    let ws_item = spec_fields([
-      ("items", KeyedSpec::{ key: ["station", "thread", "session"], item: None, fields: [] }),
-    ])
-    let ws_map = KeyedSpec::{ key: [], item: Some(ws_item), fields: [] }
-    return Some(spec_fields([("workspaces", ws_map)]))
+    return MARKS_SPEC
   }
   None
-}
-
-// ── Key comparison & JSON sorting (`util.ts` `compareKeys`, `sorted`, `toJson`) ──
-
-/// Rust / UTF-8 byte order (equivalent to Unicode code point order on valid UTF-8, matches `util.ts compareKeys`).
-pub fn compare_keys(a : String, b : String) -> Int {
-  let la = a.length()
-  let lb = b.length()
-  let lim = if la < lb { la } else { lb }
-  for i in 0..<lim {
-    let ca = a.code_unit_at(i)
-    let cb = b.code_unit_at(i)
-    if ca != cb {
-      return if ca < cb { -1 } else { 1 }
-    }
-  }
-  if la < lb { -1 } else if la > lb { 1 } else { 0 }
-}
-
-fn sort_strings_utf8(xs : Array[String]) -> Unit {
-  for i in 1..<xs.length() {
-    let cur = xs[i]
-    let mut j = i - 1
-    while j >= 0 && compare_keys(xs[j], cur) > 0 {
-      xs[j + 1] = xs[j]
-      j -= 1
-    }
-    xs[j + 1] = cur
-  }
-}
-
-/// Sort all object keys recursively by `compare_keys` (matches `util.ts sorted`).
-pub fn sorted_json(v : base_codec::Json) -> base_codec::Json {
-  match v {
-    base_codec::Json::Arr(xs) => {
-      let out : Array[base_codec::Json] = []
-      for i in 0..<xs.length() {
-        out.push(sorted_json(xs[i]))
-      }
-      base_codec::json_arr(out)
-    }
-    base_codec::Json::Obj(fs) => {
-      let keys : Array[String] = []
-      for i in 0..<fs.length() {
-        keys.push(fs[i].0)
-      }
-      sort_strings_utf8(keys)
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<keys.length() {
-        let k = keys[i]
-        match base_codec::json_obj_get(fs, k) {
-          Some(fv) => out.push((k, sorted_json(fv)))
-          None => ()
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => v
-  }
-}
-
-/// JSON string with all object keys sorted by `compare_keys` (matches `util.ts toJson`).
-pub fn to_sorted_json_str(v : base_codec::Json) -> String {
-  base_codec::json_stringify(sorted_json(v))
-}
-
-// ── UTF-16 string decoding & `digest.ts` (`cyrb53`, `digest`, `version`, `textHash`) ──
-
-fn decode_utf8_to_utf16(s : String) -> Array[Int] {
-  let bytes = s.to_bytes()
-  let n = bytes.length()
-  let out : Array[Int] = []
-  let mut i = 0
-  while i < n {
-    let b0 = bytes[i].to_int()
-    if b0 < 0x80 {
-      out.push(b0)
-      i += 1
-    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
-      let b1 = bytes[i + 1].to_int()
-      let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
-      out.push(cp)
-      i += 2
-    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
-      let b1 = bytes[i + 1].to_int()
-      let b2 = bytes[i + 2].to_int()
-      let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-      out.push(cp)
-      i += 3
-    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
-      let b1 = bytes[i + 1].to_int()
-      let b2 = bytes[i + 2].to_int()
-      let b3 = bytes[i + 3].to_int()
-      let cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
-      let adj = cp - 0x10000
-      out.push(0xD800 + (adj >> 10))
-      out.push(0xDC00 + (adj & 0x3FF))
-      i += 4
-    } else {
-      out.push(0xFFFD)
-      i += 1
-    }
-  }
-  out
-}
-
-/// Compare two strings by UTF-16 code units (matches JS `Array.prototype.sort()` / `<`).
-pub fn compare_utf16(a : String, b : String) -> Int {
-  let ua = decode_utf8_to_utf16(a)
-  let ub = decode_utf8_to_utf16(b)
-  let la = ua.length()
-  let lb = ub.length()
-  let lim = if la < lb { la } else { lb }
-  for i in 0..<lim {
-    if ua[i] != ub[i] {
-      return if ua[i] < ub[i] { -1 } else { 1 }
-    }
-  }
-  if la < lb { -1 } else if la > lb { 1 } else { 0 }
-}
-
-fn sort_strings_utf16(xs : Array[String]) -> Unit {
-  for i in 1..<xs.length() {
-    let cur = xs[i]
-    let mut j = i - 1
-    while j >= 0 && compare_utf16(xs[j], cur) > 0 {
-      xs[j + 1] = xs[j]
-      j -= 1
-    }
-    xs[j + 1] = cur
-  }
-}
-
-fn sort_json_utf16(v : base_codec::Json) -> base_codec::Json {
-  match v {
-    base_codec::Json::Arr(xs) => {
-      let out : Array[base_codec::Json] = []
-      for i in 0..<xs.length() {
-        out.push(sort_json_utf16(xs[i]))
-      }
-      base_codec::json_arr(out)
-    }
-    base_codec::Json::Obj(fs) => {
-      let keys : Array[String] = []
-      for i in 0..<fs.length() {
-        keys.push(fs[i].0)
-      }
-      sort_strings_utf16(keys)
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<keys.length() {
-        let k = keys[i]
-        match base_codec::json_obj_get(fs, k) {
-          Some(fv) => out.push((k, sort_json_utf16(fv)))
-          None => ()
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => v
-  }
-}
-
-/// Canonical JSON with UTF-16 sorted keys (matches `digest.ts canonical` and `preset-records.ts canonical`).
-pub fn digest_canonical(v : base_codec::Json) -> String {
-  base_codec::json_stringify(sort_json_utf16(v))
-}
-
-fn u32_const(hi16 : Int, lo16 : Int) -> Int64 {
-  (hi16.to_int64() << 16) | lo16.to_int64()
-}
-
-fn imul32(a : Int64, b : Int64) -> Int64 {
-  let mask16 = 65535.to_int64()
-  let mask32 = u32_const(65535, 65535)
-  let a_lo = a & mask16
-  let a_hi = (a >> 16) & mask16
-  let b_lo = b & mask16
-  let b_hi = (b >> 16) & mask16
-  let lo = a_lo * b_lo
-  let mid = ((a_lo * b_hi + a_hi * b_lo) & mask16) << 16
-  (lo + mid) & mask32
-}
-
-fn cyrb53_utf16(s : String) -> (Int64, Int) {
-  let units = decode_utf8_to_utf16(s)
-  let mask32 = u32_const(65535, 65535)
-  let mut h1 : Int64 = u32_const(0xDEAD, 0xBEEF)
-  let mut h2 : Int64 = u32_const(0x41C6, 0xCE57)
-  let m1 = u32_const(0x9E37, 0x79B1) // 2654435761
-  let m2 = u32_const(0x5F35, 0x6495) // 1597334677
-  let m3 = u32_const(0x85EB, 0xCA6B) // 2246822507
-  let m4 = u32_const(0xC2B2, 0xAE35) // 3266489909
-  for i in 0..<units.length() {
-    let c = units[i].to_int64()
-    h1 = imul32(h1 ^ c, m1)
-    h2 = imul32(h2 ^ c, m2)
-  }
-  h1 = imul32(h1 ^ ((h1 & mask32) >> 16), m3)
-  h1 = (h1 ^ imul32(h2 ^ ((h2 & mask32) >> 13), m4)) & mask32
-  h2 = imul32(h2 ^ ((h2 & mask32) >> 16), m3)
-  h2 = (h2 ^ imul32(h1 ^ ((h1 & mask32) >> 13), m4)) & mask32
-  let hi = h2 & 2097151.to_int64()
-  let res = (hi << 32) + (h1 & mask32)
-  (res, units.length())
-}
-
-fn int64_to_base36(n : Int64) -> String {
-  let zero = 0.to_int64()
-  if n <= zero {
-    return "0"
-  }
-  let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-  let rev : Array[Byte] = []
-  let mut x = n
-  let base = 36.to_int64()
-  while x > zero {
-    let rem = (x % base).to_int()
-    rev.push(digits.code_unit_at(rem) as Byte)
-    x = x / base
-  }
-  let sb = StringBuilder::new()
-  let mut i = rev.length() - 1
-  while i >= 0 {
-    sb.write_byte(rev[i])
-    i -= 1
-  }
-  sb.to_string()
-}
-
-/// Row digest matching `client/core-ts/src/digest.ts digest(v)`.
-pub fn digest(v : base_codec::Json) -> String {
-  let c = digest_canonical(v)
-  let (h, _) = cyrb53_utf16(c)
-  int64_to_base36(h)
-}
-
-/// Content version `<utf16LenBase36>:<cyrb53Base36>` matching `client/core-ts/src/digest.ts version(v)`.
-pub fn value_version(v : base_codec::Json) -> String {
-  let c = digest_canonical(v)
-  let (h, u16_len) = cyrb53_utf16(c)
-  int64_to_base36(u16_len.to_int64()) + ":" + int64_to_base36(h)
-}
-
-/// Deterministic value token matching `digest.ts version(v)` (and `digest.ts token(v)` for all primitives).
-pub fn value_token(v : base_codec::Json) -> String {
-  value_version(v)
-}
-
-/// Short hash for text matching `client/core-ts/src/digest.ts textHash(s)`.
-pub fn text_hash(s : String) -> String {
-  let (h, u16_len) = cyrb53_utf16(s)
-  int64_to_base36(h) + "-" + int64_to_base36(u16_len.to_int64())
 }
 
 // ── UTF-8 JSON byte counting (`delta.ts` `jsonLength` / `largerThan` / `heavier`) ──
 
 fn json_str_utf8_len(s : String) -> Int {
-  let raw = s.to_bytes()
+  // (read in place: a copy of its bytes for every string counted was most of what a size test made)
   let mut n = 2
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int()
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
     if b == 34 || b == 92 || b == 8 || b == 12 || b == 10 || b == 13 || b == 9 {
       n += 2
     } else if b < 0x20 {
@@ -433,6 +203,30 @@ fn json_str_utf8_len(s : String) -> Int {
   n
 }
 
+/// How many bytes `json_stringify` writes a number in (`base_codec::json_num_repr`), counted with no string made where
+/// it is its `repr` or a safe integer: the size tests run on every change, over values made mostly of such numbers.
+fn json_num_len(v : base_codec::Json, d : Double, repr : String) -> Int {
+  if repr.length() > 0 {
+    return repr.length()
+  }
+  if d == 0.0 {
+    return 1
+  }
+  if d >= -9007199254740991.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d {
+    let mut x = d.to_int64()
+    let mut n = if x < 0L { 1 } else { 0 }
+    if x < 0L {
+      x = -x
+    }
+    while x > 0L {
+      n += 1
+      x = x / 10L
+    }
+    return n
+  }
+  base_codec::json_stringify(v).to_bytes().length()
+}
+
 fn json_len_go(v : base_codec::Json, limit : Int, acc : Int) -> Int {
   if limit >= 0 && acc > limit {
     return acc
@@ -441,7 +235,7 @@ fn json_len_go(v : base_codec::Json, limit : Int, acc : Int) -> Int {
     base_codec::Json::Null => acc + 4
     base_codec::Json::Bool(b) => acc + (if b { 4 } else { 5 })
     base_codec::Json::Str(s) => acc + json_str_utf8_len(s)
-    base_codec::Json::Num(_, _) => acc + base_codec::json_stringify(v).to_bytes().length()
+    base_codec::Json::Num(d, repr) => acc + json_num_len(v, d, repr)
     base_codec::Json::Arr(xs) => {
       let sep = if xs.length() > 1 { xs.length() - 1 } else { 0 }
       let mut n = acc + 2 + sep
@@ -525,74 +319,104 @@ pub fn heavier(ops : Array[base_codec::Json], value : base_codec::Json) -> Bool 
 
 // ── Deep JSON equality & keyed helpers ──
 
+// (each kind matched in turn, `a`'s then `b`'s: no pair of them made to match on)
 pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
   if physical_equal(a, b) { return true }
-  match (a, b) {
-    (base_codec::Json::Null, base_codec::Json::Null) => true
-    (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
-    (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x == y
-    (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
-    (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if !json_equal(xs[i], ys[i]) {
-          return false
-        }
-      }
-      true
+  match a {
+    base_codec::Json::Null => b is base_codec::Json::Null
+    base_codec::Json::Bool(x) => match b {
+      base_codec::Json::Bool(y) => x == y
+      _ => false
     }
-    (base_codec::Json::Obj(xf), base_codec::Json::Obj(yf)) => {
-      let n = xf.length()
-      if n != yf.length() {
-        return false
+    base_codec::Json::Num(x, _) => match b {
+      base_codec::Json::Num(y, _) => x == y
+      _ => false
+    }
+    base_codec::Json::Str(x) => match b {
+      base_codec::Json::Str(y) => x == y
+      _ => false
+    }
+    base_codec::Json::Arr(xs) => match b {
+      base_codec::Json::Arr(ys) => json_arrays_equal(xs, ys)
+      _ => false
+    }
+    base_codec::Json::Obj(xf) => match b {
+      base_codec::Json::Obj(yf) => json_objects_equal(xf, yf)
+      _ => false
+    }
+  }
+}
+
+fn json_arrays_equal(xs : Array[base_codec::Json], ys : Array[base_codec::Json]) -> Bool {
+  if xs.length() != ys.length() {
+    return false
+  }
+  for i in 0..<xs.length() {
+    if !json_equal(xs[i], ys[i]) {
+      return false
+    }
+  }
+  true
+}
+
+fn json_objects_equal(xf : Array[(String, base_codec::Json)], yf : Array[(String, base_codec::Json)]) -> Bool {
+  let n = xf.length()
+  if n != yf.length() {
+    return false
+  }
+  let mut mismatch = n
+  for i in 0..<n {
+    if xf[i].0 != yf[i].0 {
+      mismatch = i
+      break
+    }
+    if !json_equal(xf[i].1, yf[i].1) {
+      return false
+    }
+  }
+  if mismatch == n {
+    return true
+  }
+  // Common prefix [0, mismatch) has identical keys and equal values, so its per-key counts are identical on both
+  // sides. Match the remaining suffix [mismatch, n) 1-to-1 by per-key occurrence index without revisiting the prefix.
+  for i in mismatch..<n {
+    let k = xf[i].0
+    let mut occ = 0
+    for p in mismatch..<i {
+      if xf[p].0 == k {
+        occ += 1
       }
-      let mut mismatch = n
-      for i in 0..<n {
-        if xf[i].0 != yf[i].0 {
-          mismatch = i
+    }
+    let mut seen = 0
+    let mut matched = false
+    for j in mismatch..<n {
+      if yf[j].0 == k {
+        if seen == occ {
+          if !json_equal(xf[i].1, yf[j].1) {
+            return false
+          }
+          matched = true
           break
         }
-        if !json_equal(xf[i].1, yf[i].1) {
-          return false
-        }
+        seen += 1
       }
-      if mismatch == n {
-        return true
-      }
-      // Common prefix [0, mismatch) has identical keys and equal values, so its per-key counts are identical on both
-      // sides. Match the remaining suffix [mismatch, n) 1-to-1 by per-key occurrence index without revisiting the prefix.
-      for i in mismatch..<n {
-        let k = xf[i].0
-        let mut occ = 0
-        for p in mismatch..<i {
-          if xf[p].0 == k {
-            occ += 1
-          }
-        }
-        let mut seen = 0
-        let mut matched = false
-        for j in mismatch..<n {
-          if yf[j].0 == k {
-            if seen == occ {
-              if !json_equal(xf[i].1, yf[j].1) {
-                return false
-              }
-              matched = true
-              break
-            }
-            seen += 1
-          }
-        }
-        if !matched {
-          return false
-        }
-      }
-      true
     }
-    _ => false
+    if !matched {
+      return false
+    }
   }
+  true
+}
+
+/// Where `fields`' first field of `key` is (`base_codec::json_obj_get`'s), or -1 where none is: an index, so nothing
+/// is made of what is found.
+fn obj_find_key(fields : Array[(String, base_codec::Json)], key : String) -> Int {
+  for i in 0..<fields.length() {
+    if fields[i].0 == key {
+      return i
+    }
+  }
+  -1
 }
 
 fn spec_field_get(spec : KeyedSpec, name : String) -> Option[KeyedSpec] {
@@ -605,11 +429,8 @@ fn spec_field_get(spec : KeyedSpec, name : String) -> Option[KeyedSpec] {
 }
 
 fn copy_path(path : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<path.length() {
-    out.push(path[i])
-  }
-  out
+  // (one buffer of its length, not grown a segment at a time: every op made copies its path)
+  path.copy()
 }
 
 /// Extract an item's key for `fields` (single field -> value or null; multiple -> array; matches `collections.ts keyOf`).
@@ -631,8 +452,135 @@ pub fn key_of(item : base_codec::Json, fields : Array[String]) -> base_codec::Js
   }
 }
 
+// ── Key texts: an item's key as the text a map of keys is keyed by ──
+//
+// Two keys have one text exactly where `json_stringify` writes them the same, and the texts never leave this package
+// (a map's key, compared with another made here): what goes on the wire is the key itself (`key_of`). A string is its
+// own text, with a `\u{2}` before it where it begins with a byte of 0 to 3; an array is `\u{3}` and each item's text
+// after its length in bytes and a `:`; anything else is `\u{1}` and its JSON. So a key of a string, the commonest,
+// is read with nothing made, and one of two fields with no array and no JSON made of them.
+
+let KEY_NULL : String = "\u{1}null"
+
+let KEY_TRUE : String = "\u{1}true"
+
+let KEY_FALSE : String = "\u{1}false"
+
+/// Whether a string key's text is the string after a `\u{2}` (it begins with a byte that begins another kind's).
+fn key_str_marked(s : String) -> Bool {
+  s.length() > 0 && s.code_unit_at(0) <= 3
+}
+
+/// Whether `json_stringify` writes `Num(d, repr)` as the decimal integer `d.to_int64()`.
+fn key_num_plain(d : Double, repr : String) -> Bool {
+  repr.length() == 0 && d >= -9007199254740991.0 && d <= 9007199254740991.0 && d.to_int64().to_double() == d
+}
+
+/// How many bytes the decimal text of `x` takes.
+fn key_dec_len(x : Int64) -> Int {
+  if x == 0L {
+    return 1
+  }
+  let mut n = if x < 0L { 1 } else { 0 }
+  let mut v = if x < 0L { -x } else { x }
+  while v > 0L {
+    n += 1
+    v = v / 10L
+  }
+  n
+}
+
+/// The decimal text of `x` written to `sb` (no string made).
+fn key_write_dec(sb : StringBuilder, x : Int64) -> Unit {
+  if x < 0L {
+    sb.write_byte(45 as Byte)
+  }
+  let v = if x < 0L { -x } else { x }
+  let mut p = 1L
+  while v / p >= 10L {
+    p = p * 10L
+  }
+  while p > 0L {
+    sb.write_byte((48 + ((v / p) % 10L).to_int()) as Byte)
+    p = p / 10L
+  }
+}
+
+/// The text of key `k` (a field's value, or the array of several fields' values `key_of` makes).
 fn key_text(k : base_codec::Json) -> String {
-  base_codec::json_stringify(k)
+  match k {
+    base_codec::Json::Str(s) => if key_str_marked(s) { "\u{2}" + s } else { s }
+    base_codec::Json::Null => KEY_NULL
+    base_codec::Json::Bool(b) => if b { KEY_TRUE } else { KEY_FALSE }
+    base_codec::Json::Num(d, repr) => "\u{1}" + base_codec::json_num_repr(d, repr)
+    base_codec::Json::Arr(xs) => {
+      let sb = StringBuilder::with_capacity(32)
+      sb.write_byte(3 as Byte)
+      for x in xs {
+        key_write_item(sb, x)
+      }
+      sb.to_string()
+    }
+    base_codec::Json::Obj(_) => "\u{1}" + base_codec::json_stringify(k)
+  }
+}
+
+/// An array key's item `x`: the length of its text, `:`, and its text (`key_text`), a string's and an integer's
+/// written with none made.
+fn key_write_item(sb : StringBuilder, x : base_codec::Json) -> Unit {
+  match x {
+    base_codec::Json::Str(s) => {
+      let marked = key_str_marked(s)
+      key_write_dec(sb, (s.length() + (if marked { 1 } else { 0 })).to_int64())
+      sb.write_byte(58 as Byte)
+      if marked {
+        sb.write_byte(2 as Byte)
+      }
+      sb.write_string(s)
+    }
+    base_codec::Json::Num(d, repr) if key_num_plain(d, repr) => {
+      let v = d.to_int64()
+      key_write_dec(sb, (1 + key_dec_len(v)).to_int64())
+      sb.write_byte(58 as Byte)
+      sb.write_byte(1 as Byte)
+      key_write_dec(sb, v)
+    }
+    _ => {
+      let t = key_text(x)
+      key_write_dec(sb, t.length().to_int64())
+      sb.write_byte(58 as Byte)
+      sb.write_string(t)
+    }
+  }
+}
+
+/// `key_text(key_of(item, fields))`, made with no key made first.
+fn key_text_of(item : base_codec::Json, fields : Array[String]) -> String {
+  if fields.length() == 1 {
+    return match base_codec::json_get(item, fields[0]) {
+      Some(v) => key_text(v)
+      None => KEY_NULL
+    }
+  }
+  let sb = StringBuilder::with_capacity(32)
+  sb.write_byte(3 as Byte)
+  for f in fields {
+    match base_codec::json_get(item, f) {
+      Some(v) => key_write_item(sb, v)
+      None => key_write_item(sb, base_codec::json_null())
+    }
+  }
+  sb.to_string()
+}
+
+/// `key_text(fields_json(fields))`: which fields a list is keyed by, with no array made of them.
+fn fields_text(fields : Array[String]) -> String {
+  let sb = StringBuilder::with_capacity(32)
+  sb.write_byte(3 as Byte)
+  for f in fields {
+    key_write_item(sb, base_codec::json_str(f))
+  }
+  sb.to_string()
 }
 
 fn fields_json(fields : Array[String]) -> base_codec::Json {
@@ -693,6 +641,14 @@ fn diff_keyed_list(
   work : DiffWork,
   node : DiffIndex,
 ) -> Bool {
+  // Keep a notice list's longer key while its index still describes the input, even if one notice remains.
+  if physical_equal(spec, MARKS_ITEM_SPEC) {
+    if let Some(cached) = node.list {
+      if physical_equal(cached.rows, old_arr) && cached.fields == MARKS_DISMISS_FIELDS {
+        return diff_keyed_list(path, old_arr, next_arr, MARKS_DISMISS_KEY_SPEC, ops, work, node)
+      }
+    }
+  }
   let fields = spec.key
   let mut start = 0
   while start < old_arr.length() && start < next_arr.length() && json_equal(old_arr[start], next_arr[start]) {
@@ -711,7 +667,7 @@ fn diff_keyed_list(
   let old_keys : Array[String] = []
   let was : Map[String, Int] = Map::new()
   for i in start..<old_end {
-    let key = key_text(key_of(old_arr[i], fields))
+    let key = key_text_of(old_arr[i], fields)
     old_keys.push(key)
     was.set(key, i)
     keys.add(key, -1)
@@ -720,7 +676,7 @@ fn diff_keyed_list(
   let next_keys : Array[String] = []
   let now_set : Map[String, Bool] = Map::new()
   for i in start..<next_end {
-    let key = key_text(key_of(next_arr[i], fields))
+    let key = key_text_of(next_arr[i], fields)
     next_keys.push(key)
     now_set.set(key, true)
     keys.add(key, 1)
@@ -728,14 +684,20 @@ fn diff_keyed_list(
   }
   keys.rows = next_arr
   if had_duplicates || keys.duplicates > 0 {
-    node.children.clear()
+    node.clear_children()
+    // System notices share an empty station and no thread or session. Only those lists need the longer key.
+    // The next diff checks the cached field names as well as the rows (DiffWork::list).
+    if physical_equal(spec, MARKS_ITEM_SPEC) {
+      node.list = None
+      return diff_keyed_list(path, old_arr, next_arr, MARKS_DISMISS_KEY_SPEC, ops, work, node)
+    }
     return false
   }
   let kj = fields_json(fields)
   let out : Array[base_codec::Json] = []
   for i in start..<old_end {
     if now_set.get(old_keys[i - start]).is_none() {
-      node.children.remove(old_keys[i - start])
+      node.remove_child(old_keys[i - start])
       out.push(base_codec::json_obj([
         ("path", base_codec::json_arr(copy_path(path))),
         ("key", kj),
@@ -755,7 +717,7 @@ fn diff_keyed_list(
     }
   }
   if fresh > 256 && fresh * 2 > next_arr.length() {
-    node.children.clear()
+    node.clear_children()
     ops.push(base_codec::json_obj([
       ("path", base_codec::json_arr(copy_path(path))),
       ("set", base_codec::json_arr(next_arr)),
@@ -825,6 +787,124 @@ fn diff_keyed_list(
   true
 }
 
+/// An array that grew (`delta.ts grown`): an `append` of what is new where what it had is the same, else where only its
+/// last item changed (a streamed reply's last block finished as one more came), that item's ops at its place and then
+/// the `append`, unless they weigh as much as the array (`larger_than`). False otherwise: it is set whole.
+fn diff_grown(
+  path : Array[base_codec::Json],
+  oa : Array[base_codec::Json],
+  na : Array[base_codec::Json],
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Bool {
+  let last = oa.length() - 1
+  for i in 0..<last {
+    if !json_equal(oa[i], na[i]) {
+      return false
+    }
+  }
+  if last < 0 || json_equal(oa[last], na[last]) {
+    ops.push(grown_append(path, oa, na))
+    return true
+  }
+  if last == 0 {
+    return false
+  }
+  // As the same-length arm: a keyed list here had a key twice, so its items go by place for this diff alone.
+  let positions = match spec {
+    Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
+    None => node
+  }
+  let item_spec = match spec {
+    Some(sp) => sp.item
+    None => None
+  }
+  // (the ops go straight into `ops` and are taken back off it if the array goes whole: weighed as `larger_than` weighs
+  // them, as a list of their own)
+  let mark = ops.length()
+  path.push(base_codec::json_int(last))
+  let at = if item_spec.is_some() { positions.child(last.to_string(), item_spec) } else { positions }
+  diff_unequal(path, oa[last], na[last], item_spec, ops, work, at)
+  let _ = path.pop()
+  ops.push(grown_append(path, oa, na))
+  let mut size = 2 + ops.length() - mark - 1
+  for i in mark..<ops.length() {
+    size += json_length(ops[i])
+  }
+  if json_length(base_codec::json_arr(na), limit=size) <= size {
+    while ops.length() > mark {
+      let _ = ops.pop()
+    }
+    return false
+  }
+  true
+}
+
+fn grown_append(path : Array[base_codec::Json], oa : Array[base_codec::Json], na : Array[base_codec::Json]) -> base_codec::Json {
+  let tail : Array[base_codec::Json] = Array::with_capacity(na.length() - oa.length())
+  for i in oa.length()..<na.length() {
+    tail.push(na[i])
+  }
+  base_codec::json_obj([
+    ("path", base_codec::json_arr(copy_path(path))),
+    ("append", base_codec::json_arr(tail)),
+  ])
+}
+
+/// A field of an object that changed (`diff_objects`): where it is in `next`'s fields (`ni`), where `old`'s first of
+/// its key is (`oi`, -1 where `old` has none), and whether the field is `next`'s first of its key (`plain`). As
+/// `json_obj_get` reads an object, a key said twice is diffed as its first value, each time it differs.
+struct FieldChange {
+  ni : Int
+  oi : Int
+  plain : Bool
+}
+
+/// The ops of the changed field `ni` of `next`'s fields `nf` (`old`'s first of its key at `oi` of `of`, -1 where none),
+/// at `path`.
+fn diff_field(
+  path : Array[base_codec::Json],
+  nf : Array[(String, base_codec::Json)],
+  ni : Int,
+  of : Array[(String, base_codec::Json)],
+  oi : Int,
+  plain : Bool,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  let k = nf[ni].0
+  // (a field after the first of its key is diffed as that first, which may be the same as before)
+  let nv = if plain {
+    nf[ni].1
+  } else {
+    let first = obj_find_key(nf, k)
+    if first >= 0 { nf[first].1 } else { base_codec::json_null() }
+  }
+  path.push(base_codec::json_str(k))
+  if oi >= 0 {
+    let child_spec = match spec {
+      Some(sp) => spec_field_get(sp, k)
+      None => None
+    }
+    let at = if child_spec.is_some() { node.child(k, child_spec) } else { node }
+    if plain {
+      diff_unequal(path, of[oi].1, nv, child_spec, ops, work, at)
+    } else {
+      diff_at(path, of[oi].1, nv, child_spec, ops, work, at)
+    }
+  } else {
+    ops.push(base_codec::json_obj([
+      ("path", base_codec::json_arr(copy_path(path))),
+      ("set", nv),
+    ]))
+  }
+  let _ = path.pop()
+}
+
 fn diff_at(
   path : Array[base_codec::Json],
   old : base_codec::Json,
@@ -837,127 +917,223 @@ fn diff_at(
   if json_equal(old, next) {
     return
   }
-  match (old, next) {
-    (base_codec::Json::Arr(oa), base_codec::Json::Arr(na)) => {
-      match spec {
-        Some(sp) => {
-          if sp.key.length() > 0 && diff_keyed_list(path, oa, na, sp, ops, work, node) {
-            return
-          }
-        }
-        None => ()
-      }
-      if oa.length() == na.length() {
-        // Duplicate keys fall back to positions for this diff only. A positional
-        // index cannot identify the same item when the keys become unique again.
-        let positions = match spec {
-          Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
-          None => node
-        }
-        let item_spec = match spec {
-          Some(sp) => sp.item
-          None => None
-        }
-        for i in 0..<oa.length() {
-          path.push(base_codec::json_int(i))
-          if !physical_equal(oa[i], na[i]) {
-            diff_at(path, oa[i], na[i], item_spec, ops, work, positions.child(i.to_string(), item_spec))
-          }
-          let _ = path.pop()
-        }
-        return
-      }
-      if oa.length() < na.length() {
-        let mut prefix_same = true
-        for i in 0..<oa.length() {
-          if !json_equal(oa[i], na[i]) {
-            prefix_same = false
-            break
-          }
-        }
-        if prefix_same {
-          let tail : Array[base_codec::Json] = []
-          for i in oa.length()..<na.length() {
-            tail.push(na[i])
-          }
+  diff_unequal(path, old, next, spec, ops, work, node)
+}
+
+/// `next` set whole at `path`, what was kept of the list there let go of.
+fn diff_set(
+  path : Array[base_codec::Json],
+  next : base_codec::Json,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  node : DiffIndex,
+) -> Unit {
+  if spec.is_some() { node.clear_children(); node.list = None }
+  ops.push(base_codec::json_obj([
+    ("path", base_codec::json_arr(copy_path(path))),
+    ("set", next),
+  ]))
+}
+
+/// `diff_at` of two values already known to differ (`!json_equal(old, next)`): not compared whole again. (Each kind
+/// matched in turn, `old`'s then `next`'s: no pair of them made to match on.)
+fn diff_unequal(
+  path : Array[base_codec::Json],
+  old : base_codec::Json,
+  next : base_codec::Json,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  match old {
+    base_codec::Json::Arr(oa) => match next {
+      base_codec::Json::Arr(na) => diff_arrays(path, oa, na, next, spec, ops, work, node)
+      _ => diff_set(path, next, spec, ops, node)
+    }
+    base_codec::Json::Obj(of) => match next {
+      base_codec::Json::Obj(nf) => diff_objects(path, of, nf, spec, ops, work, node)
+      _ => diff_set(path, next, spec, ops, node)
+    }
+    base_codec::Json::Str(os) => match next {
+      base_codec::Json::Str(ns) => {
+        // A long string that grew at its end (`delta.ts grownString`): an append of its new end, not all of it again.
+        if ns.length() > os.length() && str_appendable(os) && ns.starts_with(os) {
           ops.push(base_codec::json_obj([
             ("path", base_codec::json_arr(copy_path(path))),
-            ("append", base_codec::json_arr(tail)),
+            ("append", base_codec::json_str(ns.slice(os.length(), ns.length()))),
           ]))
           return
         }
+        diff_set(path, next, spec, ops, node)
       }
-      if spec.is_some() { node.children.clear(); node.list = None }
-      ops.push(base_codec::json_obj([
-        ("path", base_codec::json_arr(copy_path(path))),
-        ("set", next),
-      ]))
+      _ => diff_set(path, next, spec, ops, node)
     }
-    (base_codec::Json::Obj(of), base_codec::Json::Obj(nf)) => {
-      let changed : Array[String] = []
-      for i in 0..<nf.length() {
-        let (k, nv) = nf[i]
-        match base_codec::json_obj_get(of, k) {
-          Some(ov) => if !json_equal(ov, nv) { changed.push(k) }
-          None => changed.push(k)
-        }
+    _ => diff_set(path, next, spec, ops, node)
+  }
+}
+
+/// `diff_unequal` of two arrays (`next` the value `na` is of).
+fn diff_arrays(
+  path : Array[base_codec::Json],
+  oa : Array[base_codec::Json],
+  na : Array[base_codec::Json],
+  next : base_codec::Json,
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  match spec {
+    Some(sp) => {
+      if sp.key.length() > 0 && diff_keyed_list(path, oa, na, sp, ops, work, node) {
+        return
       }
-      if changed.length() > 1 {
-        sort_strings_utf8(changed)
-      }
-      for i in 0..<changed.length() {
-        let k = changed[i]
-        let nv = match base_codec::json_obj_get(nf, k) {
-          Some(v) => v
-          None => base_codec::json_null()
-        }
-        path.push(base_codec::json_str(k))
-        match base_codec::json_obj_get(of, k) {
-          Some(ov) => {
-            let child_spec = match spec {
-              Some(sp) => spec_field_get(sp, k)
-              None => None
-            }
-            diff_at(path, ov, nv, child_spec, ops, work, node.child(k, child_spec))
-          }
-          None => {
-            ops.push(base_codec::json_obj([
-              ("path", base_codec::json_arr(copy_path(path))),
-              ("set", nv),
-            ]))
-          }
-        }
-        let _ = path.pop()
-      }
-      let gone : Array[String] = []
-      for i in 0..<of.length() {
-        let (k, _) = of[i]
-        if base_codec::json_obj_get(nf, k).is_none() {
-          gone.push(k)
-        }
-      }
-      if gone.length() > 1 {
-        sort_strings_utf8(gone)
-      }
-      for i in 0..<gone.length() {
-        let k = gone[i]
-        if spec.is_some() { node.children.remove(k) }
-        path.push(base_codec::json_str(k))
-        ops.push(base_codec::json_obj([
-          ("path", base_codec::json_arr(copy_path(path))),
-          ("remove", base_codec::json_bool(true)),
-        ]))
+    }
+    None => ()
+  }
+  if oa.length() == na.length() {
+    // Duplicate keys fall back to positions for this diff only. A positional
+    // index cannot identify the same item when the keys become unique again.
+    let positions = match spec {
+      Some(sp) => if sp.key.length() > 0 { DiffIndex::new() } else { node }
+      None => node
+    }
+    let item_spec = match spec {
+      Some(sp) => sp.item
+      None => None
+    }
+    // (an item the same as before, by identity or whole, puts nothing on the path and makes no name of its place)
+    for i in 0..<oa.length() {
+      if !physical_equal(oa[i], na[i]) && !json_equal(oa[i], na[i]) {
+        path.push(base_codec::json_int(i))
+        let at = if item_spec.is_some() { positions.child(i.to_string(), item_spec) } else { positions }
+        diff_unequal(path, oa[i], na[i], item_spec, ops, work, at)
         let _ = path.pop()
       }
     }
-    _ => {
-      if spec.is_some() { node.children.clear(); node.list = None }
-      ops.push(base_codec::json_obj([
-        ("path", base_codec::json_arr(copy_path(path))),
-        ("set", next),
-      ]))
+    return
+  }
+  if oa.length() < na.length() && diff_grown(path, oa, na, spec, ops, work, node) {
+    return
+  }
+  diff_set(path, next, spec, ops, node)
+}
+
+/// `diff_unequal` of two objects: each field of `next` compared with `old`'s first of its key, found at the field's own
+/// place while both have the fields' keys in the fields' order and the key was not one before (a 64-bit mask of the
+/// keys before, as `share_node` tells them), else looked for; the fields that differ kept as where they are, so each is
+/// compared whole once. Where one differs alone, nothing is made of the list of them.
+fn diff_objects(
+  path : Array[base_codec::Json],
+  of : Array[(String, base_codec::Json)],
+  nf : Array[(String, base_codec::Json)],
+  spec : Option[KeyedSpec],
+  ops : Array[base_codec::Json],
+  work : DiffWork,
+  node : DiffIndex,
+) -> Unit {
+  let mut lined = true
+  let mut seen = 0L
+  let mut first = -1
+  let mut first_oi = -1
+  let mut first_plain = false
+  let mut more : Option[Array[FieldChange]] = None
+  for i in 0..<nf.length() {
+    let k = nf[i].0
+    let bit = 1L << share_key_bit(k)
+    let fresh = (seen & bit) == 0L
+    seen = seen | bit
+    if lined && !(i < of.length() && of[i].0 == k) {
+      lined = false
+    }
+    let oi = if lined && fresh { i } else { obj_find_key(of, k) }
+    if oi >= 0 && json_equal(of[oi].1, nf[i].1) {
+      continue
+    }
+    // (`plain`: this field is the first of its key, the one `json_obj_get(nf, k)` finds)
+    let plain = fresh || !share_key_before(nf, i, k)
+    if first < 0 {
+      first = i
+      first_oi = oi
+      first_plain = plain
+    } else {
+      let xs = match more {
+        Some(xs) => xs
+        None => {
+          let xs : Array[FieldChange] = []
+          xs.push(FieldChange::{ ni: first, oi: first_oi, plain: first_plain })
+          more = Some(xs)
+          xs
+        }
+      }
+      xs.push(FieldChange::{ ni: i, oi, plain })
     }
   }
+  match more {
+    None => if first >= 0 {
+      diff_field(path, nf, first, of, first_oi, first_plain, spec, ops, work, node)
+    }
+    Some(changed) => {
+      // (by key, as `sort_strings_utf8` orders them: a stable insertion sort)
+      for i in 1..<changed.length() {
+        let cur = changed[i]
+        let mut j = i - 1
+        while j >= 0 && compare_keys(nf[changed[j].ni].0, nf[cur.ni].0) > 0 {
+          changed[j + 1] = changed[j]
+          j -= 1
+        }
+        changed[j + 1] = cur
+      }
+      for c in changed {
+        diff_field(path, nf, c.ni, of, c.oi, c.plain, spec, ops, work, node)
+      }
+    }
+  }
+  // (every key `old` has is one of `next`'s where both have the same keys in the same order; else the list of keys
+  // gone is made only where one is: most objects that changed lost none)
+  if lined && of.length() == nf.length() {
+    return
+  }
+  let mut first_gone = 0
+  while first_gone < of.length() && obj_find_key(nf, of[first_gone].0) >= 0 {
+    first_gone += 1
+  }
+  if first_gone == of.length() {
+    return
+  }
+  let gone : Array[String] = []
+  for i in first_gone..<of.length() {
+    if obj_find_key(nf, of[i].0) < 0 {
+      gone.push(of[i].0)
+    }
+  }
+  if gone.length() > 1 {
+    sort_strings_utf8(gone)
+  }
+  for i in 0..<gone.length() {
+    let k = gone[i]
+    if spec.is_some() { node.remove_child(k) }
+    path.push(base_codec::json_str(k))
+    ops.push(base_codec::json_obj([
+      ("path", base_codec::json_arr(copy_path(path))),
+      ("remove", base_codec::json_bool(true)),
+    ]))
+    let _ = path.pop()
+  }
+}
+
+/// Whether `s` takes at least 32 bytes as JSON (`delta.ts appendable`): the same in both cores although lengths count
+/// in UTF-8 bytes here and UTF-16 units there, as a byte or unit is at least one byte and at most 6 as JSON (`\u00xx`):
+/// under 5 it is under 32, from 30 at least 32, so a long streamed string is counted with no walk.
+fn str_appendable(s : String) -> Bool {
+  if s.length() >= 30 {
+    return true
+  }
+  if s.length() < 5 {
+    return false
+  }
+  json_str_utf8_len(s) >= 32
 }
 
 /// Unkeyed diff matching `client/core-ts/src/delta.ts diff(old, next)`.
@@ -971,7 +1147,14 @@ pub fn diff_keyed(
   next : base_codec::Json,
   spec : Option[KeyedSpec],
 ) -> Array[base_codec::Json] {
-  DiffWork::new().changes(old, next, spec)
+  // (nothing made where nothing changed; else compared whole once, as `diff_at` would)
+  if physical_equal(old, next) || json_equal(old, next) {
+    return []
+  }
+  let work = DiffWork::new()
+  let ops : Array[base_codec::Json] = []
+  diff_unequal([], old, next, spec, ops, work, work.root)
+  ops
 }
 
 fn parse_key_fields(j : base_codec::Json) -> Array[String] {
@@ -993,7 +1176,7 @@ fn parse_key_fields(j : base_codec::Json) -> Array[String] {
 fn find_key_index(list : Array[base_codec::Json], fields : Array[String], want : base_codec::Json) -> Int {
   let wt = key_text(want)
   for i in 0..<list.length() {
-    if key_text(key_of(list[i], fields)) == wt {
+    if key_text_of(list[i], fields) == wt {
       return i
     }
   }
@@ -1141,6 +1324,11 @@ fn apply_one(node : base_codec::Json, path : Array[base_codec::Json], depth : In
           }
           return base_codec::json_arr(out)
         }
+        _ => return node
+      }
+      Some(base_codec::Json::Str(extra)) =>
+      match node {
+        base_codec::Json::Str(s) => return base_codec::json_str(s + extra)
         _ => return node
       }
       _ => ()

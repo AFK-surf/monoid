@@ -90,19 +90,19 @@ let max_safe : Double = 9007199254740991.0
 /// The most origins a `settings` entry says.
 let max_settings_origins : Int = 16
 
-let copied_box : Array[Int] = [0]
-let stepped_box : Array[Int] = [0]
+let copied_box : AtomicInt = AtomicInt::new(0)
+let stepped_box : AtomicInt = AtomicInt::new(0)
 
 pub fn copied_count() -> Int {
-  copied_box[0]
+  copied_box.load()
 }
 
 pub fn stepped_count() -> Int {
-  stepped_box[0]
+  stepped_box.load()
 }
 
 fn copy_map[V](m : form::OrderedMap[V]) -> form::OrderedMap[V] {
-  copied_box[0] = copied_box[0] + m.length()
+  let _ = copied_box.fetch_add(m.length())
   m.copy()
 }
 
@@ -724,7 +724,7 @@ fn step_hashed(
   in_place : Bool,
   known_hash : Option[String],
 ) -> Result[LockState, LockError] {
-  stepped_box[0] = stepped_box[0] + 1
+  let _ = stepped_box.fetch_add(1)
   let v = Some(e)
   match prev.moved {
     Some(_) => return Err(LockError::Refused("the lock moved to a person's own log: nothing follows it here"))

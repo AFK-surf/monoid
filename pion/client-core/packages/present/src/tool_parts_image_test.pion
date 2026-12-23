@@ -1,0 +1,60 @@
+import "base_codec"
+
+// A read of a picture gives back the picture's type alone (Antigravity's `Showing binary file of type image/png`): the
+// part says the picture by the path the call named, for the client to peek at it, never those words.
+
+fn tpi_parts(name : String, call : String, result : String, failed : Bool) -> Array[base_codec::Json] {
+  match tool_result_parts(name, call, result, failed, "zh") {
+    Ok(xs) => xs
+    Err(e) => panic("tool_result_parts refused: " + e)
+  }
+}
+
+fn tpi_s(j : base_codec::Json) -> String {
+  base_codec::json_stringify(base_codec::json_arr([j]))
+}
+
+test "a read picture with Antigravity's times before it is an image part naming its path and type" {
+  let path = "/Users/lin/.stillfail/sessions/chat/c-0a1b2c/workspace/win_screen.png"
+  let call = "{\"Path\":\"" + path + "\"}"
+  let result = "Created At: 2026-12-19T02:50:01Z\nCompleted At: 2026-12-19T02:50:01Z\n\nShowing binary file of type image/png"
+  let parts = tpi_parts("read_file", call, result, false)
+  if parts.length() != 1 { panic("one part: " + base_codec::json_stringify(base_codec::json_arr(parts))) }
+  let p = parts[0]
+  if hw_s(p, "kind") != "image" || hw_s(p, "path") != path || hw_s(p, "mime") != "image/png" {
+    panic("the picture by its path: " + tpi_s(p))
+  }
+  if hw_s(p, "shown") != "win_screen.png" { panic("said without the session's workspace: " + tpi_s(p)) }
+  if base_codec::json_stringify(base_codec::json_arr(parts)).contains("Showing binary") { panic("the runtime's words shown") }
+}
+
+test "a read picture without times, by any of the reads' path keys, is an image part" {
+  for c in [("read_file", "{\"file_path\":\"shots/a.jpeg\"}"), ("Read", "{\"file_path\":\"shots/a.jpeg\"}"), ("read", "{\"path\":\"shots/a.jpeg\"}")] {
+    let parts = tpi_parts(c.0, c.1, "Showing binary file of type image/jpeg\n", false)
+    if parts.length() != 1 || hw_s(parts[0], "kind") != "image" || hw_s(parts[0], "path") != "shots/a.jpeg" || hw_s(parts[0], "mime") != "image/jpeg" {
+      panic(c.0 + ": " + base_codec::json_stringify(base_codec::json_arr(parts)))
+    }
+  }
+}
+
+test "a binary file not a picture, a failed read and a read naming no path stay as they were" {
+  let pdf = tpi_parts("read_file", "{\"Path\":\"/tmp/a.pdf\"}", "Showing binary file of type application/pdf", false)
+  if hw_s(pdf[0], "kind") != "output" || hw_s(pdf[0], "text") != "Showing binary file of type application/pdf" {
+    panic("a pdf's words as they were: " + base_codec::json_stringify(base_codec::json_arr(pdf)))
+  }
+  let failed = tpi_parts("read_file", "{\"Path\":\"/tmp/a.png\"}", "Showing binary file of type image/png", true)
+  if hw_s(failed[0], "kind") != "output" { panic("a failed read's words: " + base_codec::json_stringify(base_codec::json_arr(failed))) }
+  let nameless = tpi_parts("read_file", "{}", "Showing binary file of type image/png", false)
+  if hw_s(nameless[0], "kind") != "output" { panic("no path, no picture: " + base_codec::json_stringify(base_codec::json_arr(nameless))) }
+}
+
+test "view_image is an image part even with nothing given back, its words after it" {
+  let empty = tpi_parts("view_image", "{\"path\":\"/home/lin/shot.png\"}", "", false)
+  if empty.length() != 1 || hw_s(empty[0], "kind") != "image" || hw_s(empty[0], "path") != "/home/lin/shot.png" || hw_s(empty[0], "mime") != "" {
+    panic("an empty answer: " + base_codec::json_stringify(base_codec::json_arr(empty)))
+  }
+  let said = tpi_parts("view_image", "{\"path\":\"/home/lin/shot.png\"}", "attached", false)
+  if said.length() != 2 || hw_s(said[0], "kind") != "image" || hw_s(said[1], "kind") != "output" || hw_s(said[1], "text") != "attached" {
+    panic("words beside it: " + base_codec::json_stringify(base_codec::json_arr(said)))
+  }
+}

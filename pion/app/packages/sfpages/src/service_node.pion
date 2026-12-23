@@ -19,6 +19,32 @@ import "view"
 // way back (service_page_node, preview_file_page_node), a chat's side panel its tab (service_tab_node, file_tab_node).
 
 ///|
+/// The side panel and the window's reload handler must agree on which tabs show a site.
+pub fn tab_service(tab : String) -> Option[String] {
+  guard tab.starts_with("service:") else { return Option::None }
+  Some(utf16::exact_view(tab, start=utf16::len("service:")))
+}
+
+///|
+pub fn tab_file(tab : String) -> Option[(String, String, String)] {
+  guard tab.starts_with("file:") else { return Option::None }
+  guard codec::parse_json(utf16::exact_view(tab, start=utf16::len("file:"))) is Ok(.Array(xs)) && xs.length() == 3 else { return Option::None }
+  match (xs[0], xs[1], xs[2]) {
+    (.String(session), .String(path), .String(name)) if !sfbase::is_widget_viz(name) && !sfbase::is_widget_viz(path) => Some((session, path, name))
+    _ => Option::None
+  }
+}
+
+///|
+pub fn tab_job(tab : String) -> Option[String] {
+  match (tab_service(tab), tab_file(tab)) {
+    (Some(job), _) => Some(job)
+    (_, Some((session, path, _))) => Some("file:" + session + "\n" + path)
+    _ => Option::None
+  }
+}
+
+///|
 /// The job a service's view shows as the core says it: the port its page is on, its name, whether it is being started
 /// again and how often it was, its chat's agent (marks go into that chat: none, nothing to mark for).
 
@@ -50,7 +76,15 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
   sfbase::src_now.v = src.now
   let first = signals::untracked(now)
   let p = signals::untracked(fn() { sfbase::service_page_held(parent, src, station, job, prefs=src.topic("prefs", collections::ordered_map_new()).get().value) })
+  // (one kept since it was closed (sfbase's service_keep.pion), its service on another port, started again or said to be
+  // down since: what it shows, and the files kept for it, are of a run that ended)
+  let stale = p.restarts >= 0 && (!p.up || p.port != first.port || p.restarts != first.restarts)
+  if stale {
+    sfbase::service_run_over(p)
+  }
   p.port = first.port
+  p.up = true
+  p.restarts = first.restarts
   p.name = first.name
   p.session = first.session
   let site = sfbase::service_site(src, p, file, fn(url) {
@@ -61,15 +95,35 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
       }
     })
   })
+  if stale && !first.restarting {
+    site.reload()
+  }
   let fixed = file is Some(_)
-  parent.box(made_for=loc, fn(v) {
+  // (whose it was gone, sfbase's service_pages_revoke: nothing of it left here, its bars' fields and what it was at too;
+  // the way out its place has kept, the panel's × among them)
+  parent.show(at_once=true, fn() { p.closed.get() }, fn(k) {
+    k.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    let (title, note) = (fn() { sf::t("web-pages.webPage.closed") }, fn() { sf::t("web-pages.webPage.closedNote") })
+    match close {
+      Some(f) => sf::empty_state_node(k, "web", title, note=note, action=fn(a) { sf::button_node(a, fn() { sf::t("common.close") }, f) |> ignore }) |> ignore
+      Option::None => sf::empty_state_node(k, "web", title, note=note) |> ignore
+    }
+  })
+  parent.show(at_once=true, fn() { !p.closed.get() }, fn(v) {
+    service_shown_by(v, p, site, fixed=fixed)
     v.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     // the job as it changes: up again after a restart, the page loads anew
     v.reacts(now, fn(n) {
+      // (told only once it is up again, its restart never seen here: loaded anew as well)
+      let another = n.port != p.port || n.restarts != p.restarts
+      if another {
+        sfbase::service_run_over(p)
+      }
       p.port = n.port
+      p.restarts = n.restarts
       p.name = n.name
       p.session = n.session
-      if p.restarting && !n.restarting {
+      if (p.restarting || another) && !n.restarting {
         site.reload()
       }
       p.restarting = n.restarting
@@ -122,7 +176,7 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
     // (in a panel of its own: the page a card in it, in from the panel's sides and the side its bar is not on)
     let in_panel = close is Some(_)
     let corners = match round {
-      Some(k) if in_panel => Some(sf::corner_radii(k))
+      Some(k) if in_panel => Some(signals::untracked(fn() { sf::corner_radii(k) }))
       _ => Option::None
     }
     // (its stage made once, never again as the width moves its bar over or under it: the page's native view stays
@@ -150,10 +204,14 @@ pub fn service_view_node(parent : view::View, src : sfbase::Source, station : St
         if in_panel {
           let room = stage_in_panel_room
           st.padding(.By(fn() { if at_foot() { (room, room, room, 0.0) } else { (room, 0.0, room, room) } }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
-          service_stage_node(st, p, site, Some(fn() { stage_in_panel(bar_at_foot=at_foot(), round=round).1 }), now)
+          service_stage_node(st, src, p, site, Some(fn() { stage_in_panel(bar_at_foot=at_foot(), round=round).1 }), now)
         } else {
-          service_stage_node(st, p, site, Option::None, now)
+          service_stage_node(st, src, p, site, Option::None, now)
         }
+        st.show(at_once=true, fn() { p.find_open.get() }, fn(f) {
+          f.over(.Is(true)).lies_along(.Is(.Start)).lines_up(.Is(Some(.End))).padding(.Is((8.0, 8.0, 8.0, 0.0))) |> ignore
+          native_find_bar_node(f, site, p.find_open, p.find_field, tips)
+        })
       }, loc="src/sfpages/service_node.pion@stillfail")
       |> ignore
       bar(col, true, fn(foot) { service_foot_bar_node(foot, src, p, site, station, fixed, close, full, tips) })
@@ -208,7 +266,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       w
       .row(view::Live::Is(true), loc="src/sfpages/service_node.pion@stillfail")
       .lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/sfpages/service_node.pion@stillfail")
-      .height(view::Live::By(fn() { Some(sf::wide_bar_h + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
+      .height(view::Live::By(fn() { Some(sf::wide_bar_h() + sf::window_keys_bar_over_now()) }), loc="src/sfpages/service_node.pion@stillfail")
       .shrink(view::Live::Is(0.0), loc="src/sfpages/service_node.pion@stillfail")
       .moves_window(view::Live::By(ui::window_inset_now))
       .padding(view::Live::By(fn() {
@@ -319,7 +377,7 @@ fn service_page_bar_node(parent : view::View, src : sfbase::Source, p : sfbase::
       // (round, as big as the bar's other keys, lit round where the pointer is on it: in from the window's corner as far
       // as it is from the bar's top, a circle stands clear of the corner's arc as the rule holds it)
       Some(b) =>
-      sf::icon_button_node(row, "panel-open", fn() { sf::t("web-main.preview.moveBeside") }, b, tips=tips, size=sf::theme().bars.key, icon_size=sf::theme().bars.icon, loc="src/sfpages/service_node.pion@stillfail")
+      sf::icon_button_node(row, "panel-open", fn() { sf::t("web-main.preview.moveBeside") }, b, tips=tips, size=signals::untracked(fn() { sf::theme().bars.key }), icon_size=signals::untracked(fn() { sf::theme().bars.icon }), loc="src/sfpages/service_node.pion@stillfail")
       |> ignore
       Option::None => ()
     }
@@ -512,7 +570,7 @@ fn address_or_marking_node(parent : view::View, src : sfbase::Source, p : sfbase
 fn address_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeView, fixed : Bool, end : Option[(view::View) -> Unit], part : () -> Option[(Double, ui::Color)], least : Double) -> Unit {
   if fixed {
     sf::bar_field_node(parent, fn() { false }, fn(b) {
-      sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+      sf::icon_node(b, "web", signals::untracked(fn() { sf::theme().bars.icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
       b.box(fn(n) {
         sf::style_node(n, fn() { file_name_box() }, in_row=true, loc="src/sfpages/service_node.pion@stillfail")
         sf::words_node(n, fn() {
@@ -527,7 +585,7 @@ fn address_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeV
     return
   }
   sf::address_field_node(parent, p.address, fn() { site.page_at().0 }, fn(path) { site.load(if path.starts_with("/") { path } else { "/" + path }) }, fn() { sf::t("web-main.preview.path") }, selects=false, lead=fn(b) {
-    sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+    sf::icon_node(b, "web", signals::untracked(fn() { sf::theme().bars.icon }), .By(fn() { sf::theme().p.muted }), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     sf::words_node(b, fn() {
       p.said()
       p.name
@@ -611,7 +669,7 @@ fn mark_key_node(parent : view::View, p : sfbase::ServicePage, site : ui::Native
 /// the ground dragged (or, moving it, the page) moves it, two fingers anywhere zoom and move it, a double tap on the
 /// ground fits it again; its marks over it; a restart said over it. Its own corners `corners` where it is alone in a
 /// panel.
-fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::NativeView, corners : Option[() -> FixedArray[paint::CornerOf]], now : () -> ServiceNow) -> Unit {
+fn service_stage_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, site : ui::NativeView, corners : Option[() -> FixedArray[paint::CornerOf]], now : () -> ServiceNow) -> Unit {
   let radii = fn() {
     match corners {
       Some(k) => {
@@ -654,13 +712,17 @@ fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::N
         if sized {
           sized_page_node(k, p, site, size)
         } else {
-          k.reacts(fn() { () }, fn(_) { site.set_scale(1.0) })
+          k.reacts(fn() { () }, fn(_) { site.set_scale(p.zoom.untracked()) })
           p.placed = Option::None
           ui::native(k, site, corners=radii, kept=true, loc="src/sfpages/service_node.pion@stillfail").over(.Is(true), loc="src/sfpages/service_node.pion@stillfail") |> ignore
         }
       }, loc="src/sfpages/service_node.pion@stillfail")
       // the marks over the page, where it is drawn
       service_marks_over_node(st, p, site, size)
+      // in the page's place till it is first drawn, and where it got no answer
+      if !p.job.starts_with("file:") {
+        service_cover_node(st, src, p, site)
+      }
       // over the page while its service starts again (Restart)
       st.show(at_once=true, fn() {
         p.said()
@@ -702,6 +764,84 @@ fn service_stage_node(parent : view::View, p : sfbase::ServicePage, site : ui::N
   .grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail")
   .basis(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// How long a page is waited for before its wait offers to ask again.
+let service_slow_ms : Double = 10000.0
+
+///|
+/// What stands in the place of page `p` in `parent` while there is nothing of it to see: which station it is read from,
+/// then how many of its files came (no page is blank without saying what it waits for), and past service_slow_ms a way
+/// to ask again; or that it got no answer, why, and 重试.
+fn service_cover_node(parent : view::View, src : sfbase::Source, p : sfbase::ServicePage, site : ui::NativeView) -> Unit {
+  let failed = fn() { sfbase::service_unanswered_now(p, site) }
+  let why = fn() {
+    match failed() {
+      Some("") => sf::t("web-pages.service.nothingThere", args=[("station", station_label(src, p.station)), ("port", p.port.to_string())])
+      Some(words) => words
+      None => ""
+    }
+  }
+  parent.pick(at_once=true, fn() { if failed() is Some(_) { 2 } else if !site.shown() || sfbase::service_undrawn.v { 1 } else { 0 } }, fn(k, what) {
+    if what == 0 {
+      return
+    }
+    k.over(.Is(true)).ground(.By(fn() { sf::theme().p.bg })) |> ignore
+    if what == 2 {
+      sf::empty_state_node(k.lies_along(.Is(.Middle)), "web", fn() { sf::t("web-pages.service.unanswered", args=[("name", p.name)]) }, note=why, action=fn(a) {
+        sf::button_node(a, fn() { sf::t("common.retry") }, fn() {
+          p.unanswered.set(Option::None)
+          site.reload()
+        }, tone=.Primary, icon="refresh") |> ignore
+      }) |> ignore
+      return
+    }
+    k.lies_along(.Is(.Middle)).lines_up(.Is(Some(.Middle))).gap(.Is(ui::Space::S4.px())).padding(.Is((24.0, 24.0, 24.0, 24.0))) |> ignore
+    sf::wait_line_node(k, fn() {
+      let load = load_now(src, p, p.station, false)
+      let total = settings::number(load, "total").to_int()
+      let finished = settings::number(load, "finished").to_int()
+      if total > 1 {
+        sf::t("web-pages.service.loading", args=[("finished", finished.to_string()), ("total", total.to_string())])
+      } else {
+        match station_label(src, p.station) {
+          "" => sf::t("common.connecting")
+          name => sf::t("web-pages.service.connecting", args=[("station", name)])
+        }
+      }
+    }) |> ignore
+    let slow = signals::signal(false)
+    ui::after(k, service_slow_ms, fn() { slow.set(true) }, later=true) |> ignore
+    k.show(at_once=true, fn() { slow.get() }, fn(b) {
+      sf::button_node(b, fn() { sf::t("web-pages.service.again") }, fn() {
+        slow.set(false)
+        ui::after(k, service_slow_ms, fn() { slow.set(true) }, later=true) |> ignore
+        site.reload()
+      }, tone=.Ghost, icon="refresh") |> ignore
+    })
+  })
+}
+
+///|
+/// What is said in the place of a service's page that is not up, in `parent`: `title` (it stopped, it could not start,
+/// it is not found), `note` why; and, where its chat is known (`chat`), a way on: words asking its agent to start it
+/// again put in that chat's draft, never sent, `went` what goes to it.
+pub fn service_down_node(parent : view::View, title : () -> String, note : () -> String, name : () -> String, chat : Option[sfbase::ChatRef], went : () -> Unit) -> Unit {
+  parent.box(fn(b) {
+    b.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    match chat {
+      Some(r) =>
+      sf::empty_state_node(b, "web", title, note=note, action=fn(a) {
+        sf::button_node(a, fn() { sf::t("web-pages.service.askStart") }, fn() {
+          sfbase::draft_give(r.station + ":" + r.session, .Followed(sf::t("web-pages.service.askStartWords", args=[("name", signals::untracked(name))])))
+          went()
+        }, tone=.Primary) |> ignore
+      }) |> ignore
+      Option::None => sf::empty_state_node(b, "web", title, note=note) |> ignore
+    }
+  })
   |> ignore
 }
 
@@ -800,7 +940,6 @@ fn sized_page_node(parent : view::View, p : sfbase::ServicePage, site : ui::Nati
   |> ignore
   parent.box(fn(k) {
     place(k)
-    k.presses(.Is(false)) |> ignore
     ui::native(k, site, corners=fn() {
       let r = corner(k)
       (r, r, r, r)
@@ -933,9 +1072,29 @@ fn station_label(src : sfbase::Source, station : String) -> String {
 /// A page's compact bar in `parent` (the phone's service_bar): 对话 back in the accent (`on_back`), the page's name and
 /// its station on one line, from `top` above it down (the status bar's height as it is).
 fn service_page_top_node(parent : view::View, src : sfbase::Source, station : String, name : () -> String, on_back : () -> Unit, top : () -> Double, back_label : Option[() -> String], window : Option[() -> Option[() -> Unit]], back_to_main : Option[() -> Unit]) -> Unit {
-  // (in a window of its own beside the app's: no way back at its start, 移回主窗口 at its end; none where the window's own
-  // buttons are the app's: it is among them, sf's window_keys_node's `dock`)
-  let back_label = if back_to_main is Some(_) { Some(fn() { "" }) } else { back_label }
+  // (in a window of its own beside the app's: use the desktop viewer bar with 移回主窗口 at its end; none where the
+  // window's own buttons are the app's: it is among them, sf's window_keys_node's `dock`)
+  match back_to_main {
+    Some(dock) => {
+      parent.box(fn(p) {
+        p.height(.By(fn() { Some(top() + sf::viewer_bar_h_now()) }), loc="src/sfpages/service_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+        let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+        let tips = sf::TipLayer::new(fn() { tips_at.v })
+        let ink = fn() { sf::ViewerInk::{ ..sf::page_viewer_ink(), ground: sf::theme().p.bg } }
+        sf::viewer_bar_node(p, fn() { "" }, name, fn() { station_label(src, station) }, fn() { "" }, fn() { false }, fn(_) { 1.0 }, top, fn() { p.window_w() }, ink, fn(row, corner) {
+          row.show(at_once=true, fn() { !ui::window_keys_own_now() }, fn(k) {
+            sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "window-dock", label: sf::t("web-pages.window.backToMain"), on: false, disabled: false } }, ink, corner, dock, tip=tips, loc="src/sfpages/service_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/service_node.pion@stillfail")
+        }, on_back, tips, loc="src/sfpages/service_node.pion@stillfail")
+        |> ignore
+        tips_at.v = Some(p.box(fn(l) { l.over(.Is(true), loc="src/sfpages/service_node.pion@stillfail") |> ignore }, loc="src/sfpages/service_node.pion@stillfail"))
+      }, loc="src/sfpages/service_node.pion@stillfail")
+      |> ignore
+      return
+    }
+    Option::None => ()
+  }
   let back_label = match back_label { Some(l) => l, None => fn() { sfbase::svc("android-chat.preview.back") } }
   let window = match window { Some(w) => w, None => fn() { Option::None } }
   sf::nav_bar_node(parent, back_label, fn() {
@@ -945,22 +1104,25 @@ fn service_page_top_node(parent : view::View, src : sfbase::Source, station : St
     } else {
       name() + " · " + s
     }
-  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) || (back_to_main is Some(_) && !ui::window_keys_own_now()) }, trailing=fn(e) {
-    match back_to_main {
-      Some(f) => {
-        sf::round_key_node(e, "window-dock", fn() { sf::t("web-pages.window.backToMain") }, f, icon_size=18.0)
-        return
-      }
-      Option::None => ()
-    }
+  }, on_back, top=top, trailing_shown=fn() { window() is Some(_) }, trailing=fn(e) {
     // 在新窗口打开, where a window of its own takes it (its page and its site view handed over as they are)
     sf::round_key_node(e, "external", fn() { sf::t("web-pages.screen.window") }, fn() {
       match signals::untracked(window) {
         Some(f) => f()
         Option::None => ()
       }
-    }, icon_size=18.0)
+    }, icon_size=sf::nav_icon_size(touch_size=18.0))
   }, loc="src/sfpages/service_node.pion@stillfail")
+}
+
+///|
+/// The chat of `station` a page of it was opened from: the one under it on the stack.
+fn service_chat_under(station : String) -> Option[sfbase::ChatRef] {
+  let pages = sfbase::app.nav.pages()
+  match (if pages.length() >= 2 { Some(pages[pages.length() - 2]) } else { Option::None }) {
+    Some(.Chat(r)) if r.station == station => Some(r)
+    _ => Option::None
+  }
 }
 
 ///|
@@ -999,8 +1161,14 @@ pub fn service_page_node(v : view::View, src : sfbase::Source, station : String,
     b.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
     match what {
       0 => service_wait_node(b, fn() { sfbase::svc("common.reading") })
-      1 => service_note_node(b, fn() { sfbase::svc("android-chat.preview.notFound", args=[("error", settings::text(found().error, "message"))]) })
-      2 => service_note_node(b, fn() { sfbase::svc("android-chat.preview.stopped", args=[("name", name())]) })
+      1 => service_down_node(b, fn() { sf::t("web-pages.service.notOpened") }, fn() { settings::text(found().error, "message") }, name, Option::None, fn() { })
+      2 => {
+        sfbase::service_stopped(station, job)
+        let chat = signals::untracked(fn() { service_chat_under(station) })
+        service_down_node(b, fn() {
+          sf::t(if settings::text(found().value, "state") == "failed" { "web-pages.chat.serviceFailed" } else { "web-pages.chat.serviceStopped" }, args=[("name", name())])
+        }, fn() { sf::t("web-pages.service.startsAgain") }, name, chat, on_back)
+      }
       _ =>
       service_view_node(b, src, station, job, fn() {
         let j = found().value
@@ -1037,6 +1205,19 @@ pub fn preview_file_page_node(v : view::View, src : sfbase::Source, station : St
 /// file's page served from here as its service's view (kept by its station and job while its page is in the stack),
 /// what it waits on or that it could not be read said in its place; `close` and `full` as service_view_node has them.
 pub fn file_view_node(parent : view::View, src : sfbase::Source, station : String, key : String, path : String, name : String, close : Option[() -> Unit], full? : Option[() -> Unit], tips? : sf::TipLayer, beside? : Option[() -> Unit], bar? : Option[(view::View) -> Unit]) -> Unit {
+  let side = sfbase::viz_side(station, key, path)
+  parent.pick(at_once=true, fn() { side.target.get() }, fn(q, target) {
+    guard target is Some((owner, file)) else { return }
+    q.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+    if key != owner || path != file {
+      q.owns(fn() { sfbase::service_left(src, station, "file:" + owner + "\n" + file) }) |> ignore
+    }
+    file_content_node(q, src, station, owner, file, name, close, full?=full, tips?=tips, beside?=beside, bar?=bar)
+  }, loc="src/sfpages/service_node.pion@stillfail")
+}
+
+///|
+fn file_content_node(parent : view::View, src : sfbase::Source, station : String, key : String, path : String, name : String, close : Option[() -> Unit], full? : Option[() -> Unit], tips? : sf::TipLayer, beside? : Option[() -> Unit], bar? : Option[(view::View) -> Unit]) -> Unit {
   let full = match full { Some(v) => v, None => Option::None }
   let beside = match beside { Some(v) => v, None => Option::None }
   let bar = match bar { Some(v) => v, None => Option::None }
@@ -1051,13 +1232,13 @@ pub fn file_view_node(parent : view::View, src : sfbase::Source, station : Strin
   }
   parent.pick(at_once=true, fn() {
     match loaded() {
-      Some(Err(_)) => 1
-      Option::None => 0
-      Some(Ok(_)) => 2
+      Some(Err(_)) => (1, "")
+      Option::None => (0, "")
+      Some(Ok((html, _))) => (2, html)
     }
   }, fn(b, what) {
     b.grow(.Is(1.0), loc="src/sfpages/service_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
-    match what {
+    match what.0 {
       0 => {
         service_wait_node(b, fn() { sfbase::viz_tr("common.opening") })
         barred(b)
@@ -1131,7 +1312,7 @@ pub fn service_window_back(p : sfbase::Page) -> Unit {
 /// to where it was, the window closed: sfbase's window_take_back).
 pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
   let back = fn() { service_window_back(p) }
-  let wid = ui::current_window_id()
+  let wid = ui::reactive_window_id()
   match p {
     .Service(station, job) => {
       // (its title the job's name, as the core says it)
@@ -1142,4 +1323,68 @@ pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Pag
     .PreviewFile(station, key, path, name) => preview_file_page_node(v, src, station, key, path, name, back, top, fn() { 0.0 }, back_to_main=back)
     _ => ()
   }
+}
+
+///|
+fn service_layer(wid : Int, key : String) -> Option[sfbase::SurfaceLayer] {
+  if detached_page(wid) { return Some(.FullPage) }
+  if page_covered() { return None }
+  if sfbase::tab_full.untracked() is Some(full) {
+    guard tab_job(full.tab) is Some(job) && key == sfbase::service_key(full.chat.station, job) else { return None }
+    return Some(.FullTab)
+  }
+  if wid != sfbase::window_shell_of(wid) { return Some(.SidePanel) }
+  match sfbase::app.nav.top() {
+    .Service(station, job) => if key == sfbase::service_key(station, job) { Some(.FullPage) } else { None }
+    .PreviewFile(station, session, path, _) => if key == sfbase::service_key(station, "file:" + session + "\n" + path) { Some(.FullPage) } else { None }
+    top if sfbase::page_over_all(top) => None
+    _ => Some(.SidePanel)
+  }
+}
+
+///|
+fn service_visible(wid : Int, key : String) -> Bool {
+  service_layer(wid, key) is Some(_)
+}
+
+///|
+fn service_shown_by(n : view::View, p : sfbase::ServicePage, site : ui::NativeView, fixed~ : Bool = false) -> Unit {
+  guard ui::platform() == 0 || ui::platform() == 3 || ui::platform() == 5 else { return }
+  let wid = ui::reactive_window_id()
+  let key = sfbase::service_key(p.station, p.job)
+  let layer = fn() -> Option[sfbase::SurfaceLayer] {
+    guard sfbase::service_pages.get(key) is Some(current) && current.site is Some(v) && physical_equal(v, site) else { return None }
+    service_layer(wid, key)
+  }
+  native_surface(n, layer, fn(action) {
+    match action {
+      "web.reload" => site.reload()
+      "web.address" if !fixed => {
+        p.address.focus()
+        p.address.set(signals::untracked(fn() { site.page_at().0 }))
+        p.address.pick(0, utf16::len(p.address.text()))
+      }
+      "nav.back" if signals::untracked(fn() { site.page_at().1 }) => site.go_back()
+      "nav.forward" if signals::untracked(fn() { site.page_at().2 }) => site.go_forward()
+      "web.find" | "chat.find" => {
+        p.find_open.set(true)
+        p.find_field.focus()
+        p.find_field.pick(0, utf16::len(p.find_field.text()))
+      }
+      "web.zoom_in" | "web.zoom_out" | "web.zoom_reset" => {
+        guard p.viewport.untracked() is None else { return false }
+        let way = if action == "web.zoom_in" { 1 } else if action == "web.zoom_out" { -1 } else { 0 }
+        let next = sfbase::web_zoom_next(p.zoom.untracked(), way)
+        p.zoom.set(next)
+        site.set_scale(next)
+      }
+      "web.close" => match layer() {
+        Some(.FullTab) => sfbase::tab_full_close()
+        Some(.FullPage) if !detached_page(wid) => return sfbase::close_page(sfbase::app.nav.top())
+        _ => return false
+      }
+      _ => return false
+    }
+    true
+  }, 0)
 }

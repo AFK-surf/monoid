@@ -1,0 +1,95 @@
+import "base_codec"
+import "station_common"
+
+// Collapse whitespace before counting Unicode scalars. Never slice through a UTF-8 continuation byte.
+fn clean_effort_error(raw : String) -> String {
+  let mut out = ""
+  let mut i = 0
+  let mut count = 0
+  let mut space = false
+  while i < raw.length() && count < 240 {
+    let start = i
+    let lead = raw.code_unit_at(i)
+    i += 1
+    let mut cp = lead
+    if lead >= 0xC0 {
+      cp = if lead < 0xE0 { lead & 0x1F } else if lead < 0xF0 { lead & 0x0F } else { lead & 0x07 }
+      while i < raw.length() && (raw.code_unit_at(i) & 0xC0) == 0x80 {
+        cp = (cp << 6) | (raw.code_unit_at(i) & 0x3F)
+        i += 1
+      }
+    }
+    if cp <= 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200A) ||
+    cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF {
+      space = count > 0
+      continue
+    }
+    if space {
+      if count >= 239 { break }
+      out += " "
+      count += 1
+      space = false
+    }
+    out += raw.slice(start, i)
+    count += 1
+  }
+  out
+}
+
+// ACP refusals, launch exceptions and server messages may echo arbitrary process data.
+// Only known diagnostics may cross the account sharing boundary.
+fn public_effort_error(err : String) -> String {
+  let msg = clean_effort_error(err)
+  if [
+    "agy acp said nothing",
+    "agy acp answered past its frame bound",
+    "agy acp did not answer in time",
+    "Antigravity CLI could not load its model catalog: connection failed",
+    "model/list omitted data",
+    "oversized Codex reply",
+    "model/list exceeded page limit",
+    "model/list repeated its cursor",
+    "codex app-server disconnected",
+    "codex app-server timed out",
+    "codex app-server refused model/list",
+    "probe_exited",
+    "probe_timed_out",
+    "empty_catalog",
+    "too_old",
+    "oversized_reply",
+    "launch_failed",
+    "connection refused",
+    "connection failed",
+    "rate limit exceeded",
+    "service unavailable",
+    "permission denied",
+    "authentication required",
+    "unauthorized",
+    "timeout",
+  ].contains(msg) { return msg }
+  let lower = station_common::ascii_lower(msg)
+  if lower.contains("timed out") || lower.contains("timeout") { return "probe_timed_out" }
+  if lower.contains("enoent") || lower.contains("no such file") || lower.contains("spawn") { return "launch_failed" }
+  if lower.contains("unauthorized") || lower.contains("authentication") { return "authentication required" }
+  if lower.contains("connection refused") { return "connection refused" }
+  if lower.contains("refused") { return "probe_refused" }
+  "catalog_probe_failed"
+}
+
+fn clear_model_effort_error(check : base_codec::Json, runtime : String) -> base_codec::Json {
+  let errors = match prop(check, "modelEffortErrors") { Obj(xs) => xs; _ => return check }
+  let out : Array[(String, base_codec::Json)] = []
+  let kept : Array[(String, base_codec::Json)] = []
+  for kv in errors { if kv.0 != runtime { kept.push(kv) } }
+  if check is base_codec::Json::Obj(fs) { for kv in fs { if kv.0 != "modelEffortErrors" { out.push(kv) } } }
+  if !kept.is_empty() { out.push(("modelEffortErrors", base_codec::json_obj(kept))) }
+  base_codec::json_obj(out)
+}
+
+fn set_model_effort_error(check : base_codec::Json, runtime : String, err : String) -> base_codec::Json {
+  let fs = match check { Obj(xs) => xs.copy(); _ => return check }
+  let errors = match prop(check, "modelEffortErrors") { Obj(xs) => xs.copy(); _ => [] }
+  base_codec::json_obj_set(errors, runtime, base_codec::json_str(public_effort_error(err)))
+  base_codec::json_obj_set(fs, "modelEffortErrors", base_codec::json_obj(errors))
+  base_codec::json_obj(fs)
+}

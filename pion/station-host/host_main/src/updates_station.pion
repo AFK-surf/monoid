@@ -1,13 +1,11 @@
-import "base64"
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
-import "js_json"
+import "nodepath"
 import "proc"
 import "station_cli"
-import "station_common"
 import "station_ops"
 import "station_sys"
 
@@ -19,12 +17,12 @@ import "station_sys"
 /// `readStation`: what runs, and the feed of `channel` as it came (verified by the actor); the included manifest of
 /// its latest where wait conditions need it.
 fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, wants_included : Bool) -> Work {
-  let mut feed_text : Option[String] = None
+  let mut result = StationFeed::Unjoined
   let mut included : Option[Included] = None
   match host_upkeep::release_source(w, data, app, channel) {
     Some(src) => match src.feed(w, stop) {
       Ok(feed) => {
-        feed_text = Some(base_codec::json_stringify(feed))
+        result = StationFeed::Text(base_codec::json_stringify(feed))
         if wants_included {
           match station_cli::verify_feed(feed, src.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
             Ok(r) => match r.included { Some(inc) => included = read_included(w, stop, src, inc); None => () }
@@ -32,11 +30,14 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
           }
         }
       }
-      Err(why) => io_eprintln(w, "updates: the station's latest release not read (" + why + ")")
+      Err(why) => {
+        host_upkeep::station_log_warn(w, "updates", "the station's latest release not read", [("channel", base_codec::json_str(channel)), ("error", base_codec::json_str(why))])
+        result = StationFeed::Failed
+      }
     }
     None => ()
   }
-  Work::StationRead(StationSeen::{ version: station_version_in(w, app), note: station_note(w, data, app), channel: channel, feed: feed_text, included: included })
+  Work::StationRead(StationSeen::{ version: station_version_in(w, app), note: station_note(w, data, app), channel: channel, feed: result, included: included })
 }
 
 let INCLUDED_CACHE : Mutex[Map[String, Included]] = Mutex::new(Map::new())
@@ -45,9 +46,10 @@ let INCLUDED_CACHE : Mutex[Map[String, Included]] = Mutex::new(Map::new())
 /// or wait-condition changes fetch it at most once (`station/src/updates/updates.ts`).
 fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> Result[String, String]) -> Option[Included] {
   if inc.sha256 != "" {
-    let cache = INCLUDED_CACHE.lock()
-    let hit = cache.get(inc.sha256)
-    INCLUDED_CACHE.unlock()
+    let hit = INCLUDED_CACHE.with_lock(fn(cache) {
+      let hit = cache.get(inc.sha256)
+      hit
+    })
     match hit {
       Some(v) => return Some(v)
       None => ()
@@ -67,35 +69,36 @@ fn read_included_with(inc : station_cli::ReleaseIncludedRef, fetch_text : () -> 
   match base_codec::json_get(j, "commits") { Some(Arr(xs)) => { for x in xs { match x { Str(c) => commits.push(c); _ => () } } }; _ => () }
   let parsed = Included::{ prs: nums("prs"), fixes: nums("fixes"), commits: commits.to_imm() }
   if inc.sha256 != "" {
-    let cache = INCLUDED_CACHE.lock()
-    cache.set(inc.sha256, parsed)
-    INCLUDED_CACHE.unlock()
+    INCLUDED_CACHE.with_lock(fn(cache) {
+      cache.set(inc.sha256, parsed)
+    })
   }
   Some(parsed)
 }
 
 fn read_included(w : World, stop : host_runtime::CancelToken, src : host_upkeep::ReleaseSource, inc : station_cli::ReleaseIncludedRef) -> Option[Included] {
   let out = read_included_with(inc, fn() -> Result[String, String] {
-    let dir = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/stillfail-included-" + random_hex8()
+    let sep = os_path_sep(station_sys::os_name())
+    let dir = nodepath::join(sep, [host_upkeep::staging_temp_root(w), "stillfail-included-" + random_hex8()])
     if !fs_mkdir_p(w, dir) { return Err("mkdir failed") }
-    let path = dir + "/included.json"
+    let path = nodepath::join(sep, [dir, "included.json"])
     let got = host_upkeep::fetch_file(w, stop, src.origin + "/releases/" + inc.file, "", path, inc.size, inc.sha256, 15000)
     let text = if got.is_ok() { fs_read(w, path).unwrap_or("") } else { "" }
     let _ = fs_remove(w, path)
-    let _ = fs_remove(w, dir)
+    let _ = station_sys::rmdir(dir)
     match got { Ok(_) => Ok(text); Err(e) => Err(e) }
   })
-  if out is None { io_eprintln(w, "updates: the station's included manifest not read") }
+  if out is None { host_upkeep::station_log_warn(w, "updates", "the station's included manifest not read", [("file", base_codec::json_str(inc.file))]) }
   out
 }
 
 /// `updateStation` (`to`: None) or `backStation`: the station taken as updating now; the plan made, the installer
 /// started and followed on a worker; `Started` says how it went.
-fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[String], words : host_upkeep::Words) -> Result[Unit, (Int, String)] {
-  let base = match origin_of(w, self.data) { Some(b) => b; None => return Err((400, words.tr("station.updates.notJoined", []))) }
+fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[String], words : host_upkeep::Words) -> Result[Unit, (Int, String, Option[String])] {
+  let base = match origin_of(w, self.data) { Some(b) => b; None => return Err((400, words.tr("station.updates.notJoined", []), None)) }
   let at = clock_now_ms(w)
   let run_dir = self.data + "/run"
-  if !fs_mkdir_p(w, run_dir) { return Err((500, "cannot create the station's run directory")) }
+  if !fs_mkdir_p(w, run_dir) { return Err((500, "cannot create the station's run directory", None)) }
   let _ = fs_remove(w, run_dir + "/update.exit")
   let _ = fs_remove(w, run_dir + "/update.step")
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(at); i.failed = None; i.done = None })
@@ -113,7 +116,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   spawn(s, fn() -> Unit {
     let outcome = match to {
       None => start_update(w, stop, data, app, base, channel, installed, override_meta, lang, product, at, works, door)
-      Some(v) => start_back(w, stop, data, app, channel, v, lang, at, was_auto)
+      Some(v) => start_back(w, stop, data, app, channel, v, lang, product, at, was_auto, works, door)
     }
     works.put(door, Work::Started(at, outcome))
   })
@@ -124,12 +127,13 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
 // release this one runs (`takeDelta`), and started apart from the station.
 fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app : String, base : String, channel : String, installed : String, override_meta : Option[station_cli::OverrideMeta], lang : station_ops::Lang, product : station_ops::Product, at : Int64, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let ports = build_host_cli_ports(w, data, app, stop=Some(stop))
+  let local_err : Array[Bool] = [false]
+  let ports = build_host_cli_ports(w, data, app, stop=Some(stop), local_err=local_err)
   let env : Map[String, String] = Map::new()
   match env_get(w, "STILLFAIL_RELEASE_KEYS") { Some(v) if v != "" => env.set("STILLFAIL_RELEASE_KEYS", v); _ => () }
-  let plan = match station_cli::plan_update(base, channel, app, installed, override_meta, station_cli::trusted_release_keys(env), station_ops::I18nState::{ lang: lang, product: product }, ports) {
+  let plan = match station_cli::plan_update_coded(base, channel, app, installed, override_meta, station_cli::trusted_release_keys(env), station_ops::I18nState::{ lang: lang, product: product }, ports, http_local_error=fn() -> Bool { local_err[0] }) {
     Ok(p) => p
-    Err(e) => return Err(host_upkeep::Said::Text(e))
+    Err((e, code)) => return Err(host_upkeep::Said::coded(e, code))
   }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
   works.put(door, Work::Planned(at))
@@ -142,115 +146,65 @@ fn start_update(w : World, stop : host_runtime::CancelToken, data : String, app 
 }
 
 // `backStation`: the release to go back to planned and its archive downloaded and checked (host_upkeep `install_back`,
-// which holds updating by itself as it goes back and starts its installer).
-fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, at : Int64, _was_auto : Bool) -> Result[StartedUpdate, host_upkeep::Said] {
+// which holds updating by itself as it goes back and starts its installer). The asker is answered once the plan is made
+// (`Planned`, as `start_update` does and updates.ts `backStation` returns): a download slower than its wait, or one that
+// fails, is the station's state to show, never the asker's refusal.
+fn start_back(w : World, stop : host_runtime::CancelToken, data : String, app : String, channel : String, version : String, lang : station_ops::Lang, product : station_ops::Product, at : Int64, _was_auto : Bool, works : Works, door : host_upkeep::UpdatesDoor) -> Result[StartedUpdate, host_upkeep::Said] {
+  let planned : Array[host_upkeep::BackPlan] = []
+  back_in_order(
+    stop,
+    version,
+    at,
+    fn() -> Option[host_upkeep::Said] {
+      let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Some(said("station.updates.notJoined", [])) }
+      match host_upkeep::plan_back_coded(w, src, stop, app, version, station_ops::installer_lang_code(lang), display_lang=Some(lang), product=Some(product)) {
+        Ok(p) => { planned.push(p); None }
+        Err((e, code)) => Some(host_upkeep::Said::coded(e, code))
+      }
+    },
+    fn() -> Unit { works.put(door, Work::Planned(at)) },
+    fn() -> Result[Option[String], String] {
+      let from = station_version_in(w, app)
+      match host_upkeep::install_back(w, data, planned[0], stop) { Ok(_) => Ok(from); Err(e) => Err(e) }
+    },
+  )
+}
+
+/// `start_back`'s order: planned, the asker told, then downloaded and started (`install` says the release it went from).
+fn back_in_order(
+  stop : host_runtime::CancelToken,
+  version : String,
+  at : Int64,
+  plan : () -> Option[host_upkeep::Said],
+  told : () -> Unit,
+  install : () -> Result[Option[String], String],
+) -> Result[StartedUpdate, host_upkeep::Said] {
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let src = match host_upkeep::release_source(w, data, app, channel) { Some(x) => x; None => return Err(said("station.updates.notJoined", [])) }
-  let plan = match host_upkeep::plan_back(w, src, stop, app, version, station_ops::installer_lang_code(lang)) { Ok(p) => p; Err(e) => return Err(host_upkeep::Said::Text(e)) }
+  match plan() { Some(e) => return Err(e); None => () }
   if host_runtime::cancelled(stop) { return Err(said("station.updates.couldNotStart", [])) }
-  let from = station_version_in(w, app)
-  match host_upkeep::install_back(w, data, plan, stop) {
-    Ok(_) => Ok(StartedUpdate::{ version: version, from: from, at: at })
+  told()
+  match install() {
+    Ok(from) => Ok(StartedUpdate::{ version: version, from: from, at: at })
     Err(e) => Err(said("station.updates.backNotDownloaded", [("version", version), ("why", e)]))
   }
 }
 
-fn ps_q(s : String) -> String { "'" + s.replace("'", "''") + "'" }
+fn default_win_task(data : String) -> String { host_upkeep::default_win_task(data) }
 
-fn default_win_task(data : String) -> String {
-  let mut end = data.length()
-  while end > 0 && (data.code_unit_at(end - 1) == 47 || data.code_unit_at(end - 1) == 92) { end -= 1 }
-  let trimmed = data.slice(0, end)
-  let mut last_sep = -1
-  for i in 0..<trimmed.length() { let c = trimmed.code_unit_at(i); if c == 47 || c == 92 { last_sep = i } }
-  let leaf = station_common::ascii_lower(trimmed.slice(last_sep + 1, trimmed.length()))
-  if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
-}
-
-fn ps_utf8_bom() -> String {
-  let b = Bytes::new(3)
-  b[0] = (0xEF).to_byte()
-  b[1] = (0xBB).to_byte()
-  b[2] = (0xBF).to_byte()
-  b.to_string()
-}
-
-/// PowerShell wrapper run by `<task> update` (station/src/platform/windows.ts `windowsUpdateScript`), prefixed with UTF-8 BOM.
 fn windows_update_script(run_dir : String, given : Array[(String, String)], task : String) -> String {
-  let sb = StringBuilder()
-  sb.write_string(ps_utf8_bom())
-  for kv in given {
-    if kv.0.starts_with("STILLFAIL_") {
-      sb.write_string("$env:" + kv.0 + " = " + ps_q(kv.1) + "\r\n")
-    }
-  }
-  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
-  sb.write_string("$run = " + ps_q(run_dir) + "\r\n")
-  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
-  sb.write_string("$err = Join-Path $run 'update.err'\r\n")
-  sb.write_string("$code = 1\r\n")
-  sb.write_string("try {\r\n")
-  sb.write_string("  $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + (Join-Path $run 'install.ps1') + '\"') -RedirectStandardOutput $log -RedirectStandardError $err -NoNewWindow -PassThru\r\n")
-  sb.write_string("  $null = $p.Handle\r\n")
-  sb.write_string("  $p.WaitForExit()\r\n")
-  sb.write_string("  $code = $p.ExitCode\r\n")
-  sb.write_string("  $said = Get-Content -LiteralPath $err -Raw -Encoding UTF8\r\n")
-  sb.write_string("  if ($said) { Add-Content -LiteralPath $log -Value $said -Encoding UTF8 }\r\n")
-  sb.write_string("} catch { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 }\r\n")
-  sb.write_string("Set-Content -LiteralPath (Join-Path $run 'update.exit') -Value $code -Encoding ASCII\r\n")
-  sb.write_string("try { Unregister-ScheduledTask -TaskName " + ps_q(task) + " -Confirm:$false -ErrorAction Stop } catch {}\r\n")
-  sb.to_string()
+  host_upkeep::windows_update_script(run_dir, given, task)
 }
 
-/// Windows scheduled-task station installer (`station/src/platform/windows.ts:547` `startInstaller`).
+fn update_started_json(at : Int64, from : Option[String], boot_id : Option[String]) -> base_codec::Json {
+  host_upkeep::update_started_json(at, from, boot_id)
+}
+
 fn start_installer_windows(w : World, data : String, app : String, script : String, given : Array[(String, String)], version : String, at : Int64) -> Result[StartedUpdate, host_upkeep::Said] {
-  let run_dir = data + "\\run"
   let from = station_version_in(w, app)
-  let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
-  let _ = station_sys::write_file_atomic(run_dir + "\\update.started", base_codec::json_stringify(started).to_bytes())
-  let mut task = default_win_task(data)
-  let mut admin = false
-  match fs_read(w, data + "\\windows.json") {
-    Ok(text) => match base_codec::json_parse(text.trim()) {
-      Ok(j) => {
-        match base_codec::json_get(j, "task") { Some(Str(t)) if t != "" => task = t; _ => () }
-        if base_codec::json_get(j, "admin") is Some(Bool(true)) { admin = true }
-      }
-      Err(_) => ()
-    }
-    Err(_) => ()
-  }
-  task = task + " update"
-  let hidden = run_dir + "\\stillfail-run-w.exe"
-  let ps1 = run_dir + "\\update.ps1"
-  let install_ps1 = run_dir + "\\install.ps1"
-  let _ = fs_remove(w, run_dir + "\\update.err")
-  let exe_bytes = match station_sys::read_file_strict(app + "\\mesh\\target\\release\\stillfail-station-w.exe") { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "\\update.started"); return Err(said("station.updates.couldNotStart", [])) } }
-  let script_bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "\\update.started"); return Err(said("station.updates.couldNotStart", [])) } }
-  if !station_sys::write_file_atomic(hidden, exe_bytes) || !station_sys::write_file_atomic(install_ps1, script_bytes) || !station_sys::write_file_atomic(ps1, windows_update_script(run_dir, given, task).to_bytes()) {
-    let _ = fs_remove(w, run_dir + "\\update.started")
+  if !host_upkeep::start_windows_installer(w, data, app, script, given, from, at) {
     return Err(said("station.updates.couldNotStart", []))
   }
-  let level = if admin { "Highest" } else { "Limited" }
-  let register = "$ErrorActionPreference = 'Stop'\r\n" +
-  "$ps = (Get-Process -Id $PID).Path\r\n" +
-  "$action = New-ScheduledTaskAction -Execute " + ps_q(hidden) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_q(ps1) + " + '\"') -WorkingDirectory " + ps_q(run_dir) + "\r\n" +
-  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew\r\n" +
-  "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
-  "Register-ScheduledTask -TaskName " + ps_q(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
-  "Start-ScheduledTask -TaskName " + ps_q(task)
-  let encoded = base64::encode(js_json::utf16le_bytes(js_json::utf16_units(register)))
-  let opts = proc::spawn_options()
-  for kv in given { opts.env_set.set(kv.0, kv.1) }
-  let ok = match proc::child_spawn(w, ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], opts) {
-    Ok(child) => { let st = proc::child_wait(w, child); proc::child_close(w, child); st is Ok(Exited(0)) }
-    Err(_) => false
-  }
-  if !ok {
-    let _ = fs_remove(w, run_dir + "\\update.started")
-    return Err(said("station.updates.couldNotStart", []))
-  }
-  io_eprintln(w, "updates: updating the station to " + version)
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version))])
   Ok(StartedUpdate::{ version: version, from: from, at: at })
 }
 
@@ -260,17 +214,19 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   if station_sys::os_name() == "win32" { return start_installer_windows(w, data, app, script, given, version, at) }
   let run_dir = data + "/run"
   let from = station_version_in(w, app)
-  let started = base_codec::json_obj([("at", base_codec::json_int64(at)), ("from", match from { Some(f) => base_codec::json_str(f); None => base_codec::json_null() })])
+  let started = update_started_json(at, from, station_sys::boot_id())
   if !station_sys::write_file_atomic(run_dir + "/update.started", base_codec::json_stringify(started).to_bytes()) {
-    io_eprintln(w, "updates: update.started not written; a handover or restart will not say how the update went")
+    host_upkeep::station_log_warn(w, "updates", "update.started not written; a handover or restart will not say how the update went", [])
   }
   let copy = run_dir + "/install.sh"
   let bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => { let _ = fs_remove(w, run_dir + "/update.started"); return Err(said("station.updates.couldNotStart", [])) } }
   if !station_sys::write_file_atomic(copy, bytes) { let _ = fs_remove(w, run_dir + "/update.started"); return Err(said("station.updates.couldNotStart", [])) }
   let opts = proc::spawn_options()
-  // (never what an installer gave the station it started: an archive long taken, a handing that is not this one's)
+  // (never what an installer gave the station it started: an archive long taken, a handing that is not this one's,
+  // the build it installed, not the one a plan names)
   opts.env_unset.push("STILLFAIL_ARCHIVE")
   opts.env_unset.push("STILLFAIL_INSTALLER_HANDED")
+  opts.env_unset.push("STILLFAIL_RELEASE_BUILD")
   for kv in given { opts.env_set.set(kv.0, kv.1) }
   let shell = "( sh \"$1\"; s=$?; printf '%s\\n' \"$s\" > \"$2/update.exit.writing.$$\" && mv -f -- \"$2/update.exit.writing.$$\" \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
   let ok = match proc::child_spawn(w, ["/bin/sh", "-c", shell, "sh", copy, run_dir], opts) {
@@ -282,7 +238,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
     for kv in given { if kv.0 == "STILLFAIL_ARCHIVE" { let _ = host_upkeep::run_output(w, stop, ["rm", "-rf", nodepath_dirname(kv.1)], 30000) } }
     return Err(said("station.updates.couldNotStart", []))
   }
-  io_eprintln(w, "updates: updating the station to " + version)
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version))])
   Ok(StartedUpdate::{ version: version, from: from, at: at })
 }
 
@@ -304,9 +260,9 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
       let words = config_lang(w, self.data)
       match waiting {
         // (a plan refused is the asker's to see, the station not left updating)
-        Some(r) => { let _ = r.send(Err((400, why.say(words)))); self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.percent = None }) }
+        Some(r) => { let _ = r.send(Err((400, why.say(words), why.code()))); self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.percent = None }) }
         None => {
-          io_eprintln(w, "updates: the station's installer not started: " + why.say(words))
+          host_upkeep::station_log_warn(w, "updates", "the station's installer not started", [("error", base_codec::json_str(why.say(words)))])
           self.set(w, "station", fn(i : Item) -> Unit { if i.updating == Some(at) { i.updating = None; i.step = None; i.percent = None; i.done = None; i.failed = Some(why) } })
         }
       }
@@ -314,20 +270,26 @@ fn Updates::started(self : Updates, w : World, at : Int64, outcome : Result[Star
   }
 }
 
-/// `followStarted`: an update started before this process followed as if started here (one older than its limit let
-/// go).
-fn Updates::follow_started(self : Updates, w : World) -> Unit {
+/// A reboot ends the installer. Keep a recorded exit so look_follow can report its result.
+fn Updates::follow_started(self : Updates, w : World, current_boot_id~ : Option[String] = station_sys::boot_id()) -> Unit {
   let dir = self.data + "/run"
   let said_text = match fs_read(w, dir + "/update.started") { Ok(t) => t; Err(_) => return }
   let j = match base_codec::json_parse(said_text) { Ok(j) => j; Err(_) => return }
   let at = match base_codec::json_get(j, "at") { Some(Num(n, _)) => n.to_int64(); _ => return }
   let from = match base_codec::json_get(j, "from") { Some(Str(f)) => Some(f); _ => None }
-  if clock_now_ms(w) - at > STATION_LIMIT_MS {
+  let saved_boot_id = match base_codec::json_get(j, "bootId") { Some(Str(b)) if b != "" => Some(b); _ => None }
+  let has_exit = match fs_read(w, dir + "/update.exit") { Ok(c) if c.trim() != "" => true; _ => false }
+  let stale_boot = match (saved_boot_id, current_boot_id) {
+    (Some(prev), Some(cur)) => cur != "" && prev != cur && !has_exit
+    _ => false
+  }
+  if clock_now_ms(w) - at > STATION_LIMIT_MS || stale_boot {
+    if stale_boot { host_upkeep::station_log_info(w, "updates", "dropping stale update.started from a previous boot", []) }
     let _ = fs_remove(w, dir + "/update.started")
     let _ = fs_remove(w, dir + "/update.step")
     return
   }
-  io_eprintln(w, "updates: following the station's update started before this process")
+  host_upkeep::station_log_info(w, "updates", "following the station's update started before this process", [])
   self.follow(w, StartedUpdate::{ version: "", from: from, at: at })
 }
 
@@ -372,7 +334,11 @@ fn Updates::look_follow(self : Updates, w : World) -> Unit {
   self.follow_at = -1L
   let _ = fs_remove(w, dir + "/update.started")
   let _ = fs_remove(w, dir + "/update.step")
-  io_eprintln(w, "updates: the station's update ended" + (if failed is Some(_) { " (failed)" } else { "" }))
+  let end_fields = match failed {
+    Some(why) => [("failed", base_codec::json_bool(true)), ("why", base_codec::json_str(why.say(config_lang(w, self.data))))]
+    None => [("failed", base_codec::json_bool(false))]
+  }
+  host_upkeep::station_log_info(w, "updates", "the station's update ended", end_fields)
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.progress = None; i.percent = None; i.failed = failed; i.done = done })
   self.on_follow_finished(now, code, failed, done)
 }
@@ -391,8 +357,10 @@ fn Updates::on_follow_finished(self : Updates, now : Int64, code : Option[String
     self.retry_wait = 120000L
     self.retry_at = now + STATION_RETRY_MS
   }
+  // The station's feed read again as soon as no check goes on (its runtimes did not change with it): when they were
+  // last read is kept, or the next reading would read them all again.
+  self.station_check_due = true
   self.next_look = now
-  self.last_check = None
   if done is Some(_) { self.done_until = now + DONE_SHOWN_MS }
 }
 

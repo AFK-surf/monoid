@@ -1,0 +1,92 @@
+// The epoch gate every native call of a run goes through (zstd, an echo): closed, nothing passes it; open, the call
+// runs and is counted only while it does.
+
+test "a closed epoch's gate lets no native call through" {
+  let ep = new_epoch(7)
+  let ran = AtomicInt::new(0)
+  if native(ep, fn() -> Int { ran.fetch_add(1) }).is_none() {
+    panic("an open gate refused a call")
+  }
+  ep.gate.with_lock(fn(g : Gate) -> Unit { g.closed = true })
+  if native(ep, fn() -> Int { ran.fetch_add(1) }).is_some() {
+    panic("a closed gate let a call through")
+  }
+  if ran.load() != 1 {
+    panic("a refused call ran")
+  }
+  if ep.gate.with_lock(fn(g : Gate) -> Int { g.native_active }) != 0 {
+    panic("a call still counted as under way")
+  }
+}
+
+test "closing a gate waits for the native call under way, then lets none through" (w : World) {
+  let ep = new_epoch(3)
+  let inside : Channel[Int] = Channel::new(1)
+  let release : Channel[Int] = Channel::new(1)
+  let closed = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = native(ep, fn() -> Int {
+        inside.send(1)
+        let _ = release.recv()
+        0
+      })
+    })
+    let _ = inside.recv()
+    spawn(s, fn() -> Unit {
+      close_gate(ep)
+      closed.store(1)
+    })
+    // (the closing thread has closed the gate, and waits on the call inside: it cannot end before that is let go)
+    while !ep.gate.with_lock(fn(g : Gate) -> Bool { g.closed }) {
+      let _ = release.recv_timeout(1L)
+    }
+    if closed.load() != 0 {
+      panic("the gate's close ended under a native call")
+    }
+    release.send(1)
+  })
+  if closed.load() != 1 || ep.gate.with_lock(fn(g : Gate) -> Int { g.native_active }) != 0 {
+    panic("the close did not end once the call was back")
+  }
+  if native(ep, fn() -> Int { 1 }).is_some() {
+    panic("a closed gate let a call through")
+  }
+}
+
+test "the next run begins only as the stop resumes" {
+  let _ = LIFE.lock()
+  let before = current_run()
+  TAKING.with_lock(fn(t : Taking) -> Unit { t.draining = true })
+  if take_local().is_some() {
+    panic("an op taken while the shell stops")
+  }
+  if current_run() != before {
+    panic("a run begun before the shell was stopped or started")
+  }
+  resume_local()
+  match take_local() {
+    Some(ep) => {
+      if ep.run != before + 1 || current_run() != before + 1 {
+        panic("the next run did not begin on resume")
+      }
+      settle_local(ep)
+      if ep.work.with_lock(fn(k : Work) -> Int { k.busy }) != 0 {
+        panic("a settled op still counted")
+      }
+    }
+    None => panic("no op taken after resume")
+  }
+}
+
+test "echoes name their run; other completions are no echo" {
+  if echo_run("no operation __local_fs__:12") != Some(12) {
+    panic("run 12")
+  }
+  if echo_run("no shell") != None {
+    panic("no shell is no echo")
+  }
+  if echo_run("no operation zstd.x") != None {
+    panic("another op")
+  }
+}

@@ -3,6 +3,7 @@ import "builders_core"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
+import "host_shim"
 
 // Wave 3 Part 1 exact parity tests closing all remaining gaps for:
 // - station/test/mb-reader-background.test.ts
@@ -16,10 +17,8 @@ fn mb_p1_count_sub(hay : String, needle : String) -> Int {
   if parts.length() <= 1 { 0 } else { parts.length() - 1 }
 }
 
-test "mb-reader-background exact: 70-session policyChecks, exact sessionsAtWork keys, and exact recentConnectPeople ordering" {
+test "mb-reader-background exact: 70 sessions, exact sessionsAtWork keys, and exact recentConnectPeople ordering" {
   let db = mb_core_db()
-  let now = 1796000000000L
-  let since = now - 7L * 86400000L
   mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
     let add_s = fn(key : String, at : Int, ws : Option[String]) -> Unit {
       let wsv = match ws { Some(w) => base_codec::json_str(w); None => base_codec::json_null() }
@@ -38,21 +37,7 @@ test "mb-reader-background exact: 70-session policyChecks, exact sessionsAtWork 
       let k = "c" + i.to_string()
       let ws : Option[String] = if i % 7 == 0 { Some("elsewhere") } else if i % 11 == 0 { None } else { Some("mine") }
       add_s(k, 100 + i, ws)
-      mb2_run(tx, "INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,'{\"result\":{\"selected\":\"agent_work\"}}')", [base_codec::json_str(k), base_codec::json_int64(now - 3L * 86400000L)])
-      let res = if i % 5 == 0 {
-        "not json"
-      } else if i % 6 == 0 {
-        "{\"error\":\"x\"}"
-      } else if i % 2 == 0 {
-        "{\"result\":{\"selected\":\"complete\"},\"accepted\":" + (if i % 4 == 0 { "true" } else { "false" }) + "}"
-      } else if i % 3 == 0 {
-        "{\"result\":{\"selected\":7},\"accepted\":false}"
-      } else {
-        "{\"result\":{\"selected\":\"human_needed\"},\"accepted\":false}"
-      }
-      mb2_run(tx, "INSERT INTO decision_checks(session,created_at,result) VALUES(?1,?2,?3)", [base_codec::json_str(k), base_codec::json_int64(now - 86400000L + i.to_int64()), base_codec::json_str(res)])
     }
-    mb2_run(tx, "INSERT INTO decision_checks(session,created_at,result) VALUES('gone',?1,'{\"result\":{\"selected\":\"complete\"}}')", [base_codec::json_int64(now - 1000L)])
     for n in 0..<12 {
       let id = n + 1
       let surf = if n % 4 == 0 { "ember" } else { "slack:T" }
@@ -72,29 +57,7 @@ test "mb-reader-background exact: 70-session policyChecks, exact sessionsAtWork 
   let work_arr = match base_codec::json_parse(work_str) { Ok(Arr(a)) => a; _ => panic("expected array") }
   debug_assert(work_arr.length() == 5, "sessionsAtWork returns exactly 5 sessions (turn/process/service/watcher/waiting), got " + work_arr.length().to_string())
 
-  // 2) policyChecks exact counts, 20-chat per-option cap & workspace isolation
-  let pc_home = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-    ("since", base_codec::json_int64(since)),
-    ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(true))])),
-  ]))
-  let pc_j = match base_codec::json_parse(pc_home) { Ok(j) => j; Err(e) => panic(e) }
-  let checked_n = match base_codec::json_get(pc_j, "checked") { Some(Num(v, _)) => v.to_int(); _ => -1 }
-  let failed_n = match base_codec::json_get(pc_j, "failed") { Some(Num(v, _)) => v.to_int(); _ => -1 }
-  debug_assert(checked_n == 61 && failed_n == 28, "policyChecks checked=61 failed=28, got " + checked_n.to_string() + "/" + failed_n.to_string())
-  match base_codec::json_get(pc_j, "options") {
-    Some(Obj(opts)) => {
-      debug_assert(opts.length() == 2, "policyChecks options has complete and human_needed")
-      for kv in opts {
-        match base_codec::json_get(kv.1, "chats") {
-          Some(Arr(cs)) => debug_assert(cs.length() <= 20, "each option capped at 20 chats, got " + cs.length().to_string())
-          _ => panic("missing chats in option " + kv.0)
-        }
-      }
-    }
-    _ => panic("expected options object in policyChecks: " + pc_home)
-  }
-
-  // 3) recentConnectPeople exact thread ordering (descending by latest entry `at`) and exact people lists
+  // 2) recentConnectPeople exact thread ordering (descending by latest entry `at`) and exact people lists
   let team_all = mb_core_ok(db, "recentConnectPeople", base_codec::json_obj([("connect", base_codec::json_str("team")), ("limit", base_codec::json_int(200))]))
   let team_arr = match base_codec::json_parse(team_all) { Ok(Arr(a)) => a; _ => panic("expected array") }
   // team owns n in {1,2,4,5(empty),7,8,10,11} -> 8 threads in desc order of at (empty thread 6 last): [12, 11, 9, 8, 5, 3, 2, 6]
@@ -116,15 +79,10 @@ test "mb-reader-background exact: 70-session policyChecks, exact sessionsAtWork 
     debug_assert(tid == want5[i], "team5[" + i.to_string() + "] expected " + want5[i].to_string() + ", got " + tid.to_string())
   }
 
-  // 4) Drop lookup tables: sessionsAtWork matches identically, policyChecks returns null
-  mb2_exec(db, "DROP TABLE active_watch_jobs; DROP TABLE active_other_jobs; DROP INDEX decision_checks_lately")
+  // 3) Drop lookup tables: sessionsAtWork matches identically
+  mb2_exec(db, "DROP TABLE active_watch_jobs; DROP TABLE active_other_jobs")
   let work_after = mb_core_ok(db, "sessionsAtWork", base_codec::json_obj([("processes", base_codec::json_arr([base_codec::json_str("process"), base_codec::json_str("nobody")]))]))
   debug_assert(work_after == work_str, "sessionsAtWork identical without lookup tables")
-  let pc_after = mb_core_ok(db, "policyChecks", base_codec::json_obj([
-    ("since", base_codec::json_int64(since)),
-    ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("mine")), ("home", base_codec::json_bool(true))])),
-  ]))
-  debug_assert(pc_after == "null", "policyChecks returns null without decision_checks_lately")
   db.close()
 }
 
@@ -176,7 +134,8 @@ test "mb-reader-messages exact: parsed JSON parity for pendingDeliveries, review
   db.close()
 }
 
-test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matrix in zh/en, and noticeCode count invariant" {
+test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matrix in zh/en, and noticeCode count invariant" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-entries-exact")
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"team\",\"slack\":{\"botName\":\"Helper\",\"team\":{\"id\":\"T1\",\"name\":\"Team\"}}}]}".to_bytes()), "config.json")
@@ -290,7 +249,8 @@ test "mb-reader-entries exact: 60-entry pagination, letters/slack 26-query matri
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "mb-reader-jobs exact: full 7-id x 9-lines matrix, exact BOM keep/strip, >64KB truncation boundary, and 20-notice cap" {
+test "mb-reader-jobs exact: full 7-id x 9-lines matrix, exact BOM keep/strip, >64KB truncation boundary, and 20-notice cap" (w : World) {
+  host_shim::set_world(w)
   let db = mb_views_db()
   let dir = scratch("mb-reader-jobs-exact")
   debug_assert(station_sys::write_file_atomic(dir + "/empty.log", "".to_bytes()), "empty")

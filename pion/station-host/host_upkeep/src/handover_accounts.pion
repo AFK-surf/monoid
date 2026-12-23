@@ -1,0 +1,243 @@
+import "base_codec"
+import "sql_db"
+import "station_common"
+
+// Handover account gathering (sender `handover.begin`) and resolution/rebinding (receiver `handover.begin`,
+// including `console_only` active-account and session-runtime fail-closed validation).
+
+struct HandoverOutAccounts {
+  accounts : base_codec::Json
+  nowhere : Array[String]
+  machines : base_codec::Json
+  account_runtimes : base_codec::Json
+  active_accounts : Array[String]
+  session_runtimes : Array[String]
+}
+
+struct HandoverBeginAccounts {
+  mapped : Array[(String, base_codec::Json)]
+  missing : Array[String]
+  console_rebound : Array[String]
+  console_rt_fields : Array[(String, base_codec::Json)]
+}
+
+// Each account the chat runs on or ran on (its sessions' accounts, those they keep to and those their runtime sessions
+// ran on: handover.ts `accountsOf`), plus `active_accounts` (non-left accounts, including deleted active `row.profile`)
+// and `session_runtimes` (deduped non-empty `sessions.runtime` across `keys`).
+fn accounts_of_full(data : String, here : String, db : sql_db::Db, keys : Array[String]) -> Result[HandoverOutAccounts, String] {
+  let rows = fetch_missing_session_rows(db, keys)?
+  let profiles = config_profiles_disk(data)
+  let known = load_accounts_known(data)
+  let known_updates : Map[String, base_codec::Json] = Map::new()
+  let (used, _, left) = chat_group_accounts(profiles, known, known_updates, here, rows)
+  let rts_by_pid : Map[String, Array[String]] = Map::new()
+  let session_runtimes : Array[String] = []
+  for r in rows {
+    let rt = match sql_db::row_val(r, "runtime") { Str(s) => s; _ => "" }
+    if rt == "" { continue }
+    if !session_runtimes.contains(rt) { session_runtimes.push(rt) }
+    let rp = match sql_db::row_val(r, "profile") { Str(s) => s; _ => "" }
+    if rp != "" {
+      let list = rts_by_pid.get(rp).unwrap_or([])
+      if !list.contains(rt) { list.push(rt); rts_by_pid.set(rp, list) }
+    }
+    for sp in parse_json_str_list(sql_db::row_val(r, "profiles")) {
+      if sp != "" {
+        let list = rts_by_pid.get(sp).unwrap_or([])
+        if !list.contains(rt) { list.push(rt); rts_by_pid.set(sp, list) }
+      }
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  let nowhere : Array[String] = []
+  let active_accounts : Array[String] = []
+  let machines : Array[(String, base_codec::Json)] = []
+  let account_runtimes : Array[(String, base_codec::Json)] = []
+  for pid in used {
+    if !left.contains(pid) && !active_accounts.contains(pid) { active_accounts.push(pid) }
+    let p = profile_in(profiles, pid)
+    let rts = match rts_by_pid.get(pid) {
+      Some(xs) if xs.length() > 0 => xs
+      _ => match p { Some(prof) => profile_runtimes_of(prof); None => [] }
+    }
+    if rts.length() > 0 { account_runtimes.push((pid, station_common::json_str_arr(rts))) }
+    match resolve_account_of(profiles, known, here, pid) {
+      Some(a) => { out.push((pid, a)); if p is None || left.contains(pid) { nowhere.push(pid) } }
+      None => match p {
+        Some(p) => {
+          out.push((pid, base_codec::json_null()))
+          if left.contains(pid) { nowhere.push(pid) } else if jstr(p, "runtime") != "" { machines.push((pid, base_codec::json_str(jstr(p, "runtime")))) }
+        }
+        None => { out.push((pid, base_codec::json_obj([("name", base_codec::json_str(pid))]))); nowhere.push(pid) }
+      }
+    }
+  }
+  persist_accounts_known(data, known_updates)
+  Ok(HandoverOutAccounts::{
+    accounts: base_codec::json_obj(out),
+    nowhere,
+    machines: base_codec::json_obj(machines),
+    account_runtimes: base_codec::json_obj(account_runtimes),
+    active_accounts,
+    session_runtimes,
+  })
+}
+
+fn accounts_of(data : String, here : String, db : sql_db::Db, keys : Array[String]) -> Result[(base_codec::Json, Array[String], base_codec::Json, base_codec::Json), String] {
+  let full = accounts_of_full(data, here, db, keys)?
+  Ok((full.accounts, full.nowhere, full.machines, full.account_runtimes))
+}
+
+// Resolve `handover.begin` accounts against local profiles (standard or `console_only` pool mode).
+fn resolve_handover_begin_accounts(
+  lang : Words,
+  here : String,
+  home : String,
+  ws : String,
+  profiles : Array[base_codec::Json],
+  request : base_codec::Json,
+  console_only : Bool,
+  machines_fn : () -> Map[String, Bool],
+) -> Result[HandoverBeginAccounts, String] {
+  let nowhere = strs(jget(request, "nowhere"))
+  let machines = jget(request, "machines")
+  let mapped : Array[(String, base_codec::Json)] = []
+  let missing : Array[String] = []
+  let console_rebound : Array[String] = []
+  let console_rt_map : Map[String, String] = Map::new()
+  let console_rt_fields : Array[(String, base_codec::Json)] = []
+  let missing_console : Array[String] = []
+  if console_only {
+    let eff_profiles = console_pool_profiles(profiles, ws, home)
+    let account_runtimes = jget(request, "accountRuntimes")
+    let active_json = base_codec::json_get(request, "activeAccounts")
+    let has_active_field = match active_json { Some(Arr(_)) => true; _ => false }
+    let active_accounts = match active_json { Some(v) => strs(v); None => [] }
+    let session_runtimes = strs(jget(request, "sessionRuntimes"))
+    match jget(request, "accounts") {
+      Obj(fields) => {
+        for f in fields {
+          let (pid, a) = f
+          let rts = parse_runtimes_json(jget(account_runtimes, pid))
+          if rts.length() == 0 && a is Null {
+            match jget(machines, pid) { Str(rt) if rt != "" => rts.push(rt); _ => () }
+          }
+          let is_active = if has_active_field { active_accounts.contains(pid) } else { rts.length() > 0 }
+          let exact = match a { Obj(_) => console_pool_exact_match(eff_profiles, here, a, rts); _ => None }
+          match exact {
+            Some(h) => mapped.push((pid, base_codec::json_str(h)))
+            None => {
+              if nowhere.contains(pid) && !is_active { continue }
+              if rts.length() > 0 {
+                let mut first_pid = ""
+                let mut all_ok = true
+                let matched_pairs : Array[(String, String)] = []
+                for rt in rts {
+                  match console_pool_profile_for_runtime(eff_profiles, ws, home, rt) {
+                    Some(pool_pid) => {
+                      if first_pid == "" { first_pid = pool_pid }
+                      matched_pairs.push((rt, pool_pid))
+                    }
+                    None => {
+                      all_ok = false
+                      let label = format_runtime_label(rt)
+                      if !missing_console.contains(label) { missing_console.push(label) }
+                    }
+                  }
+                }
+                if all_ok && first_pid != "" {
+                  mapped.push((pid, base_codec::json_str(first_pid)))
+                  if !console_rebound.contains(pid) { console_rebound.push(pid) }
+                  for pair in matched_pairs {
+                    let (rt, pool_pid) = pair
+                    if !console_rt_map.contains(rt) {
+                      console_rt_map.set(rt, pool_pid)
+                      console_rt_fields.push((rt, base_codec::json_str(pool_pid)))
+                    }
+                  }
+                }
+              } else {
+                let label = if jstr(a, "name") != "" { jstr(a, "name") } else { pid }
+                if !missing_console.contains(label) { missing_console.push(label) }
+              }
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    for rt in session_runtimes {
+      if rt == "" { continue }
+      match console_pool_profile_for_runtime(eff_profiles, ws, home, rt) {
+        Some(pool_pid) => if !console_rt_map.contains(rt) {
+          console_rt_map.set(rt, pool_pid)
+          console_rt_fields.push((rt, base_codec::json_str(pool_pid)))
+        }
+        None => {
+          let label = format_runtime_label(rt)
+          if !missing_console.contains(label) { missing_console.push(label) }
+        }
+      }
+    }
+    if missing_console.length() > 0 {
+      return Err(why_in(lang, "consolePoolMissing", [("runtimes", missing_console.join(", "))]))
+    }
+  } else {
+    let known : Map[String, Bool] = match machines { Obj(f) if f.length() > 0 => machines_fn(); _ => Map::new() }
+    match jget(request, "accounts") {
+      Obj(fields) => {
+        for f in fields {
+          let (pid, a) = f
+          let matched_here = match a { Obj(_) => account_here(profiles, a); _ => None }
+          let matched_here = match (matched_here, a, jget(machines, pid)) { (None, Null, Str(runtime)) => machine_here(profiles, runtime, known); _ => matched_here }
+          match matched_here {
+            Some(h) => mapped.push((pid, base_codec::json_str(h)))
+            None => if !nowhere.contains(pid) { missing.push(if jstr(a, "name") != "" { jstr(a, "name") } else { pid }) }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(HandoverBeginAccounts::{ mapped, missing, console_rebound, console_rt_fields })
+}
+
+pub fn console_pool_runtimes_cannot(
+  lang : Words,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  runtimes : Array[String],
+  covered_fallback~ : Bool = false,
+) -> (Option[String], Bool) {
+  if peer_accounts_err != "" {
+    if runtimes.length() > 0 {
+      return (Some(lang.tr("station.move.sched.unanswered", [])), true)
+    }
+    return (None, false)
+  }
+  let ans = match peer_accounts {
+    Some(v) => v
+    None => return (None, false)
+  }
+  if !(jget(ans, "consoleOnly") is Bool(true)) { return (None, false) }
+  let pool_runtimes : Option[Array[String]] = match jget(ans, "consolePoolRuntimes") {
+    Arr(xs) => Some(parse_runtimes_json(base_codec::json_arr(xs)))
+    _ => None
+  }
+  let missing : Array[String] = []
+  for rt in runtimes {
+    if rt == "" { continue }
+    let ok = match pool_runtimes {
+      Some(prs) => rt != "acp" && prs.contains(rt)
+      None => rt != "acp" && covered_fallback
+    }
+    if !ok {
+      let label = format_runtime_label(rt)
+      if !missing.contains(label) { missing.push(label) }
+    }
+  }
+  if missing.length() > 0 {
+    return (Some(lang.tr("station.move.why.consolePoolMissing", [("runtimes", missing.join(", "))])), false)
+  }
+  (None, false)
+}

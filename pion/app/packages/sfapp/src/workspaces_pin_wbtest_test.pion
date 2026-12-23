@@ -190,3 +190,174 @@ test "the workspaces' list beside the rail: rows with a ground each stand 2 apar
   let apart = next.1 - (first.1 + first.3)
   if !((apart - 2.0).abs() < 0.5) { panic("the rows stand \{dmath::format_double_shortest(apart)} apart") }
 }
+
+///|
+fn wp_rail_prefix(t : ui::Tester, prefix : String) -> (Double, Double, Double, Double) {
+  let dialogs = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.role == view::Role::Dialog })
+  let hits = collections::arr_filter(t.semantics(), fn(s) {
+    !s.hidden && s.role == view::Role::Button && s.label.starts_with(prefix) && !collections::arr_iter(dialogs).any(fn(d) {
+      s.rect.0 >= d.rect.0 && s.rect.0 < d.rect.0 + d.rect.2 && s.rect.1 >= d.rect.1 && s.rect.1 < d.rect.1 + d.rect.3
+    })
+  })
+  if hits.length() != 1 { panic("expected one rail key starting with \{prefix}, got \{hits.length()}: " + t.semantics_dump()) }
+  hits[0].rect
+}
+
+///|
+fn wp_mid(r : (Double, Double, Double, Double)) -> (Double, Double) {
+  (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+}
+
+///|
+fn wp_drag_move(t : ui::Tester, from : (Double, Double), to : (Double, Double), steps : Int) -> Unit {
+  for i in 1..=steps {
+    let f = i.to_double() / steps.to_double()
+    t.touch_at(1, from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f, t.time())
+    t.frame()
+  }
+}
+
+///|
+fn wp_order(calls : Array[Made]) -> Option[Array[String]] {
+  let said = collections::arr_filter(named(calls, "prefs.set"), fn(c) { settings::field(Some(c.params), "workspaceOrder") is Some(_) })
+  match collections::arr_last(said) {
+    Some(c) =>
+    Some(collections::arr_map(settings::items(Some(c.params), "workspaceOrder"), fn(j) {
+      match j {
+        codec::Json::String(p) => p
+        _ => ""
+      }
+    }))
+    Option::None => Option::None
+  }
+}
+
+///|
+fn wp_pin_many(t : ui::Tester, names : Array[String]) -> Unit {
+  let switcher = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  wp_tap(t, wp_mid(switcher))
+  presented_rested(t)
+  for name in names {
+    wp_tap(t, wp_pin_of(t, name))
+  }
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "workspaces kept on the rail: dragging by mouse reorders prefs.workspaceOrder, syncs with the switcher list, keeps clicking working, and leaves workspace unchanged" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-workspaces")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  // Pin ws1 (星火工作室) and ws3 (AFFiNE), leaving ws2 (个人) unpinned between them.
+  wp_pin_many(t, ["星火工作室", "AFFiNE"])
+  let ws1 = wp_mid(wp_rail_prefix(t, "星火工作室"))
+  let ws3 = wp_mid(wp_rail_prefix(t, "AFFiNE"))
+  if !(ws1.1 < ws3.1) { panic("expected 星火工作室 above AFFiNE before drag") }
+  // Drag AFFiNE up onto 星火工作室 with mouse.
+  t.move_to(ws3.0, ws3.1)
+  t.frame()
+  t.touch_at(0, ws3.0, ws3.1, t.time())
+  t.frame()
+  wp_drag_move(t, ws3, ws1, 8)
+  if sfdesk::rail_lifted.get() != "ws3" { panic("expected rail_lifted ws3 while dragged, got \{sfdesk::rail_lifted.get()}") }
+  t.touch_at(2, ws1.0, ws1.1, t.time())
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::rail_lifted.get() != "" { panic("expected rail_lifted cleared after drop, got \{sfdesk::rail_lifted.get()}") }
+  match wp_order(calls) {
+    Some(o) => if collections::array_slice_clamp(o, 0, 3) != ["ws3", "ws1", "ws2"] { panic("unexpected workspaceOrder after rail drag: " + o.join(",")) }
+    Option::None => panic("dragging pinned workspace on rail did not save workspaceOrder")
+  }
+  if collections::arr_iter(named(calls, "prefs.set")).any(fn(c) { settings::field(Some(c.params), "workspace") is Some(_) }) {
+    panic("dragging pinned workspace on rail switched workspace")
+  }
+  let ws1_after = wp_mid(wp_rail_prefix(t, "星火工作室"))
+  let ws3_after = wp_mid(wp_rail_prefix(t, "AFFiNE"))
+  if !(ws3_after.1 < ws1_after.1) { panic("expected AFFiNE above 星火工作室 after drag") }
+  // The switcher popover shows the exact same order.
+  let sw = wp_rail_keys(t, sf::t("web-main.rail.allWorkspaces"))[0].rect
+  wp_tap(t, wp_mid(sw))
+  presented_rested(t)
+  let list = t.query(.Dialog, label="切换 workspace")
+  let list_ws3 = collections::opt_unwrap(t.query(.Button, label="AFFiNE", within?=list)).rect
+  let list_ws1 = collections::opt_unwrap(t.query(.Button, label="星火工作室", within?=list)).rect
+  if !(list_ws3.1 < list_ws1.1) { panic("switcher list did not match rail drag order") }
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  // Clicking the moved key still switches to it.
+  let affine = wp_mid(wp_rail_prefix(t, "AFFiNE"))
+  wp_tap(t, affine)
+  if sfbase::app.picked.get() != "ws3" { panic("clicking moved pinned key did not switch to ws3: \{sfbase::app.picked.get()}") }
+}
+
+///|
+test "workspaces kept on the rail: finger long-press drags to reorder, quick tap switches, hold-and-release opens menu, and switcher reorder updates rail" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-workspaces", platform=1)
+  t.host_says_finger(Some(true))
+  t.run_for(ui::move_most_ms)
+  wp_pin_many(t, ["星火工作室", "AFFiNE"])
+  let ws1 = wp_mid(wp_rail_prefix(t, "星火工作室"))
+  let ws3 = wp_mid(wp_rail_prefix(t, "AFFiNE"))
+  // Quick tap switches workspace without reordering.
+  wp_tap(t, ws3)
+  if sfbase::app.picked.get() != "ws3" { panic("finger tap did not switch to ws3") }
+  if !(wp_order(calls) is Option::None) { panic("finger tap saved workspaceOrder") }
+  // Hold still and release opens context menu without reordering.
+  let ws1_hold = wp_mid(wp_rail_prefix(t, "星火工作室"))
+  t.touch_at(0, ws1_hold.0, ws1_hold.1, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  if sfdesk::rail_lifted.get() != "ws1" { panic("expected rail_lifted ws1 on long press, got \{sfdesk::rail_lifted.get()}") }
+  t.touch_at(2, ws1_hold.0, ws1_hold.1, t.time())
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::wide.rail_menu.get() is Option::Some(("\u{5}ws1", _))) { panic("expected context menu after hold-and-release") }
+  sfdesk::wide.rail_menu.set(Option::None)
+  t.run_for(ui::move_most_ms)
+  // Long-press drag moves ws1 down onto ws3.
+  t.touch_at(0, ws1.0, ws1.1, t.time())
+  t.run_for(ui::long_press_ms + 50.0)
+  wp_drag_move(t, ws1, ws3, 8)
+  t.touch_at(2, ws3.0, ws3.1, t.time())
+  t.run_for(ui::move_most_ms * 2.0)
+  if sfdesk::rail_lifted.get() != "" { panic("expected rail_lifted cleared after finger drop") }
+  match wp_order(calls) {
+    Some(o) => if collections::array_slice_clamp(o, 0, 3) != ["ws2", "ws3", "ws1"] { panic("unexpected workspaceOrder after finger rail drag: " + o.join(",")) }
+    Option::None => panic("finger drag on rail did not save workspaceOrder")
+  }
+  if !(wp_mid(wp_rail_prefix(t, "AFFiNE")).1 < wp_mid(wp_rail_prefix(t, "星火工作室")).1) { panic("expected AFFiNE above 星火工作室 after finger drag") }
+}
+
+///|
+test "workspaces kept on the rail: reordering in the switcher list updates pinned rail order, and unpinning the last workspace clears cleanly" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="home-workspaces")
+  t.host_says_finger(Some(false))
+  t.run_for(ui::move_most_ms)
+  wp_pin_many(t, ["星火工作室", "AFFiNE"])
+  let sw = wp_rail_keys(t, sf::t("web-main.rail.allWorkspaces"))[0].rect
+  wp_tap(t, wp_mid(sw))
+  presented_rested(t)
+  let list = t.query(.Dialog, label="切换 workspace")
+  let list_ws3 = wp_mid(collections::opt_unwrap(t.query(.Button, label="AFFiNE", within?=list)).rect)
+  let list_ws1 = wp_mid(collections::opt_unwrap(t.query(.Button, label="星火工作室", within?=list)).rect)
+  t.move_to(list_ws3.0, list_ws3.1)
+  t.frame()
+  t.touch_at(0, list_ws3.0, list_ws3.1, t.time())
+  t.frame()
+  wp_drag_move(t, list_ws3, list_ws1, 8)
+  t.touch_at(2, list_ws1.0, list_ws1.1, t.time())
+  t.run_for(ui::move_most_ms * 2.0)
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  if !(wp_mid(wp_rail_prefix(t, "AFFiNE")).1 < wp_mid(wp_rail_prefix(t, "星火工作室")).1) { panic("rail pinned keys did not follow switcher reorder") }
+  // Unpin both pinned workspaces: list unmounts cleanly and switcher reverts to active workspace.
+  let sw2 = wp_rail_keys(t, sf::t("web-main.rail.allWorkspaces"))[0].rect
+  wp_tap(t, wp_mid(sw2))
+  presented_rested(t)
+  wp_tap(t, wp_pin_of(t, "星火工作室"))
+  wp_tap(t, wp_pin_of(t, "AFFiNE"))
+  sf::close_presented()
+  t.run_for(ui::move_most_ms)
+  if wp_rail_keys(t, sf::t("web-main.rail.allWorkspaces")).length() != 0 { panic("switcher did not revert after unpinning all") }
+}

@@ -1,6 +1,6 @@
 // A chat that joins a thread for each thing it posts (a release posted to a Slack channel each time: slack_api starts
-// a thread and the chat takes part in it) comes to take part in thousands. What a turn, its tools, the auto-archive,
-// the archive review's choice of threads and what its agent is told read of them stays the same however many it joined:
+// a thread and the chat takes part in it) comes to take part in thousands. What a turn, its tools, the auto-archive
+// and what its agent is told read of them stays the same however many it joined:
 // they look at its recent threads (store `recentSessionThreads`), never every one.
 import assert from "node:assert/strict";
 import { StatementSync } from "node:sqlite";
@@ -8,7 +8,6 @@ import { test } from "node:test";
 import { OLDER_THREADS, toldCleared, toldLongChat, toldResumeLost } from "../src/sessions/afresh.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
 import { autoArchive } from "../src/sessions/lifecycle.ts";
-import { undecided } from "../src/sessions/review.ts";
 import { prepareLatestThreadStep } from "./reference/backfill/latest-thread-index.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { archiveFactsOf, RECENT_THREADS, Store } from "../src/store/store.ts";
@@ -77,7 +76,6 @@ async function scenario(n: number): Promise<Record<string, Measure>> {
     out.cleared = await measure(() => toldCleared(r.hub, key));
     out.resumeLost = await measure(() => toldResumeLost(r.hub, key));
     out.longChat = await measure(() => toldLongChat(r.hub, key) ?? "");
-    out.undecided = await measure(() => undecided(r.hub));
     out.facts = await measure(() => { assert.ok(archiveFactsOf(r.store.db, [key])[key]!.threads.length <= RECENT_THREADS); });
     // Kept by someone: the auto-archive looks at its threads and leaves it (archiving tells each of them it changed).
     r.store.keepChat("someone@example.com", r.thread("C2", "9100.1").id);

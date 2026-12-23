@@ -1,0 +1,58 @@
+import "base_codec"
+import "views"
+
+fn collect_ask_settlement(events : Array[(String, base_codec::Json, Bool)], entry : base_codec::Json) -> Unit {
+  if let Some(card) = base_codec::json_get(entry, "card") {
+    if let Some(outcome) = views::settled_edit_outcome(card) {
+      let (key, answered) = outcome
+      events.push(("ask-settled", base_codec::json_obj([
+        ("answered", base_codec::json_bool(answered)),
+        ("key", base_codec::json_str(key)),
+      ]), false))
+    }
+  }
+}
+
+fn ClientCore::ask_mark_settled(self : ClientCore, key : String) -> Unit {
+  if self.workspace_marks.note_ask_settled(key) {
+    self.device_touch("workspaceMarks")
+    self.push_topic_changes("workspaceMarks")
+  }
+}
+
+// Some replies carry only the request id. Use the indexed row before publishing a new marks projection.
+fn ClientCore::ask_answered(self : ClientCore, station : String, key : String, session : String = "", thread : Option[Int] = None) -> Unit {
+  if self.workspace_marks.is_ask_settled(key) { return }
+  if let Some(th) = thread {
+    self.inbox_auto_keep_chat(station, th)
+  } else if session != "" {
+    self.inbox_auto_keep_chat_by_session(station, session)
+  } else if self.inbox_feature_enabled() {
+    if let Some(th) = self.workspace_marks.ask_wait_thread(station, key) { self.inbox_auto_keep_chat(station, th) }
+  }
+  self.ask_mark_settled(key)
+}
+
+// The local answer may be visible before the station sends the edit and the shared row.
+fn resolved_ask_message(m : base_codec::Json, updated : base_codec::Json, settled : Array[Int64]) -> base_codec::Json {
+  if vj_has_num(m, "seq") { settled.push(vj_num(m, "seq")) }
+  let decision = base_codec::json_get(m, "decision").unwrap_or(base_codec::json_null())
+  let resolved = vault_merge(decision, [("resolved", base_codec::json_bool(true))])
+  let message = base_codec::json_obj(vh_without(vj_fields(Some(m)), "asked"))
+  vault_merge(message, [("card", updated), ("decision", resolved)])
+}
+
+fn without_settled_asks(view : base_codec::Json, out : Array[base_codec::Json], settled : Array[Int64]) -> base_codec::Json {
+  let result = vault_merge(view, [("messages", base_codec::json_arr(out))])
+  if settled.length() == 0 { return result }
+  let fields = vj_fields(Some(result)).copy()
+  let asks : Array[base_codec::Json] = []
+  for ask in vj_arr(base_codec::json_get(view, "asks")) {
+    if !settled.contains(vj_num(ask, "seq")) { asks.push(ask) }
+  }
+  base_codec::json_obj_set(fields, "asks", base_codec::json_arr(asks))
+  if let Some(d) = base_codec::json_get(view, "decision") {
+    if settled.contains(vj_num(d, "seq")) { return base_codec::json_obj(vh_without(fields, "decision")) }
+  }
+  base_codec::json_obj(fields)
+}

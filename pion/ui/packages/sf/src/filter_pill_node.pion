@@ -1,3 +1,4 @@
+import "comma_ui"
 import "collections"
 import "headless"
 import "motion"
@@ -10,7 +11,7 @@ import "view"
 // it (concentric with the capsule's end) where something is picked; count_chip_node, one of several to choose between
 // or a band's chip, its words, a state's dot and a count in figures of one width; radio_rows_node, a column of rows
 // one of which is picked, one radio group (one stop of Tab's, ↑ ↓ choosing along it). What each is to the hand, the
-// keyboard and a screen reader is mbui's headless parts' (button, choice, radio_group); here only their look.
+// keyboard and a screen reader is Invar's headless parts' (button, choice, radio_group); here only their look.
 
 ///|
 /// A filter's pill in `parent`: what is picked said in it (`words()`), `lead` making its mark before the words, a ▾
@@ -19,17 +20,93 @@ import "view"
 /// concentric with the capsule's end; else edged alone, its words muted. Its words cut short before it runs past what
 /// holds it. The pill.
 
-pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, picked? : () -> Bool, lead? : (view::View) -> Unit, chevron? : Bool, clear? : () -> Unit, clear_label? : () -> String, loc~ : String = "") -> view::View {
+pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view::View) -> Unit, picked? : () -> Bool, lead? : (view::View) -> Unit, label? : () -> String, chevron? : Bool, clear? : () -> Unit, clear_label? : () -> String, loc~ : String = "") -> view::View {
   let picked = match picked { Some(x) => x, None => fn() { true } }
   let chevron = match chevron { Some(x) => x, None => true }
   let clear_label = match clear_label { Some(x) => x, None => fn() { "" } }
 
   let clears = fn() { clear is Some(_) && picked() }
-  parent.box(made_for=loc, fn(pill) {
-    let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
+  let picked_w = motion::NodeWay::new(if signals::untracked(picked) { 1.0 } else { 0.0 })
+  let hot_w = motion::NodeWay::new(0.0)
+  let edge = fn() {
+    let p = hot_w.shown(parent)
+    if p <= 0.0 {
+      control_edge(hot=false)
+    } else if p >= 1.0 {
+      control_edge(hot=true)
+    } else {
+      (control_edge_now(), mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
+    }
+  }
+  let body = fn(btn : view::View, b : headless::Button) {
+    let pill = collections::opt_unwrap(btn.parent())
+    let lit = fn() { pill.opener_active() || b.hovered() || b.pressed() || b.focus_shown() }
+    style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+    btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    match lead {
+      Some(f) => f(btn)
+      Option::None => ()
+    }
+    words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.pion@ui")
+    .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
+    .ink(.By(fn() {
+      let p = theme().p
+      let k = picked_w.shown(pill)
+      if k <= 0.0 {
+        p.muted
+      } else if k >= 1.0 {
+        p.text
+      } else {
+        mix(p.text, k, p.muted)
+      }
+    }), loc="src/controls/filter_pill_node.pion@ui")
+    .shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui")
+    .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
+    .cuts(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
+    .allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
+    |> ignore
+    if chevron {
+      icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    }
+    if signals::untracked(lit) { hot_w.put(1.0) }
+    pill.reacts(lit, at_start=false, fn(h) { hot_w.go_ms(pill, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
+    // Highlight and edge-sharpen the whole outer capsule while the primary trigger is hovered/pressed/focused,
+    // leaving the concentric × button with its own quiet circle hover so no nested pill-in-pill appears.
+    hover_ground_node(pill, lit=Some(lit))
+    pill.ring(.By(fn() { if b.focus_shown() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+  }
+  let clear_slot = fn(pill : view::View) {
+    match clear {
+      Some(f) =>
+      pill.show(along_row=true, clears, fn(c) {
+        style_node(c, fn() { filter_pill_clear_room() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+        c.shrink(.Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+        let key = icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.pion@ui")
+        // The 20pt key sits 4pt inside the 28pt control.
+        if comma_look() { key.radius(.Is(comma_tab_corner), loc="src/controls/filter_pill_node.pion@ui") |> ignore }
+      }, loc="src/controls/filter_pill_node.pion@ui")
+      Option::None => ()
+    }
+  }
+  let size_pill = fn(pill : view::View) {
     pill.reacts(picked, at_start=false, fn(on) { picked_w.go_ms(pill, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
     style_node(pill, fn() { filter_pill() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
     pill.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+  }
+  if comma_look_set.untracked() {
+    // The host draws the hover wash over the whole pill, including the clear slot.
+    let line = fn() { edge().1 }
+    let pill = comma_ui::filter_chip_node(parent, label.unwrap_or(words), fn() { picked_w.shown(parent) },
+      fn(btn) { open(collections::opt_unwrap(btn.parent())) }, hot=fn() { 0.0 },
+      ground=fn() { 0L }, selected_ground=fn() { ui::tree_theme().color(.Neutral) },
+      edge_color=line, selected_edge=line, edge_w=comma_control_edge_w, radius=comma_control_corner,
+      gap=6.0, focus_ring=false, loc=loc, body, clear=clear_slot)
+    size_pill(pill)
+    return pill
+  }
+  parent.box(made_for=loc, fn(pill) {
+    size_pill(pill)
     pill.ground(.By(fn() {
       let p = picked_w.shown(pill)
       let on_bg = ui::tree_theme().color(.Neutral)
@@ -41,76 +118,16 @@ pub fn filter_pill_node(parent : view::View, words : () -> String, open : (view:
         mix_seen(on_bg, p, 0L)
       }
     }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-    let btn_lit : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
-    let btn_focused : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
-    headless::button(pill, words, fn(_) { open(pill) }, fn(btn, b) {
-      btn_lit.v = fn() { b.hovered() || b.pressed() || b.focus_shown() }
-      btn_focused.v = fn() { b.focus_shown() }
-      style_node(btn, fn() { if clears() { filter_pill_button_cleared() } else { filter_pill_button() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
-      btn.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      motion::press_feel(btn, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      match lead {
-        Some(f) => f(btn)
-        Option::None => ()
-      }
-      words_node(btn, words, fn() { filter_pill_words }, loc="src/controls/filter_pill_node.pion@ui")
-      .ink(.By(fn() {
-        let p = theme().p
-        let k = picked_w.shown(pill)
-        if k <= 0.0 {
-          p.muted
-        } else if k >= 1.0 {
-          p.text
-        } else {
-          mix(p.text, k, p.muted)
-        }
-      }), loc="src/controls/filter_pill_node.pion@ui")
-      .shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui")
-      .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .cuts(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
-      .allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
-      |> ignore
-      if chevron {
-        icon_node(btn, "chevron-down", filter_pill_chevron, .By(fn() { theme().p.muted }), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      }
-    }, loc="src/controls/filter_pill_node.pion@ui")
-    |> ignore
-    let lit = btn_lit.v
-    let focused = btn_focused.v
-    let hot_w = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-    pill.reacts(lit, at_start=false, fn(h) { hot_w.go_ms(pill, if h { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/filter_pill_node.pion@ui") })
-    // Highlight and edge-sharpen the whole outer capsule while the primary trigger is hovered/pressed/focused,
-    // leaving the concentric × button with its own quiet circle hover so no nested pill-in-pill appears.
-    hover_ground_node(pill, lit=Some(lit))
-    pill
-    .edge(.By(fn() {
-      let p = hot_w.shown(pill)
-      if p <= 0.0 {
-        control_edge(hot=false)
-      } else if p >= 1.0 {
-        control_edge(hot=true)
-      } else {
-        (control_edge_w, mix(control_edge(hot=true).1, p, control_edge(hot=false).1))
-      }
-    }), loc="src/controls/filter_pill_node.pion@ui")
-    .ring(.By(fn() { if focused() { (-1.0, 0.0, 0L) } else { (0.0, 0.0, 0L) } }), loc="src/controls/filter_pill_node.pion@ui")
-    |> ignore
-    match clear {
-      Some(f) =>
-      pill.show(along_row=true, clears, fn(c) {
-        style_node(c, fn() { filter_pill_clear_room() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
-        c.shrink(.Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-        icon_button_node(c, "close", clear_label, f, size=filter_pill_clear, icon_size=filter_pill_clear_icon, loc="src/controls/filter_pill_node.pion@ui") |> ignore
-      }, loc="src/controls/filter_pill_node.pion@ui")
-      Option::None => ()
-    }
+    headless::button(pill, label.unwrap_or(words), fn(_) { open(pill) }, body, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    pill.edge(.By(edge), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+    clear_slot(pill)
   }, loc="src/controls/filter_pill_node.pion@ui")
 }
 
 ///|
 /// How a count's chip looks: `Fill` (one of a card's pools to choose between: across its share of the row, on the
 /// tint, the accent's under the one chosen, its words then its dot and count at its end); `Small` (a band's chip: as
-/// wide as what it holds, 24 high, on the hover's ground); `Row` (a band's row: across it, its mark and words, on the
+/// wide as what it holds, 32 high matching `Row`, on the hover's ground); `Row` (a band's row: across it, its mark and words, on the
 /// hover's ground under the hand).
 
 #derive(Eq)
@@ -129,10 +146,18 @@ pub enum ChipLook {
 /// `named()`: what a screen reader calls it where that is not its words and count (what it opens, not what it shows).
 /// The chip.
 
-pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view::View) -> Unit, count? : () -> String, chosen? : () -> Bool, dot? : () -> String, lead? : (view::View) -> Unit, alarm? : () -> Bool, look? : ChipLook, corner? : () -> Double, named? : () -> String, loc~ : String = "") -> view::View {
+pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view::View) -> Unit, count? : () -> String, chosen? : () -> Bool, dot? : () -> String, lead? : (view::View) -> Unit, alarm? : () -> Bool, look? : ChipLook, hugs? : () -> Bool, corner? : () -> Double, named? : () -> String, loc~ : String = "") -> view::View {
   let alarm = match alarm { Some(v) => v, None => fn() { false } }
   let look = match look { Some(v) => v, None => ChipLook::Fill }
-  let corner = match corner { Some(v) => v, None => fn() { 1.0e6 } }
+  let row_hugs = match hugs { Some(v) => v, None => fn() { false } }
+  // (a capsule; in Comma's look a control's, as it is made)
+  let corner = match corner {
+    Some(v) => v
+    None => {
+      let c = capsule_control_corner()
+      fn() { c }
+    }
+  }
 
   let said = fn() {
     match named {
@@ -184,7 +209,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
       }
       ChipLook::Small => style_node(chip, fn() { count_chip_small() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
       ChipLook::Row => {
-        style_node(chip, fn() { count_chip_row() }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
+        style_node(chip, fn() { if row_hugs() { count_chip_row_hug() } else { count_chip_row() } }, in_row=true, loc="src/controls/filter_pill_node.pion@ui")
         chip.shrink(view::Live::Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
       }
     }
@@ -209,12 +234,13 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
         count_chip_words_chosen
       } else if look is ChipLook::Fill {
         count_chip_words_fill
-      } else if look is ChipLook::Row {
+      } else if look is ChipLook::Row || look is ChipLook::Small {
         count_chip_words_row
       } else {
         count_chip_words
       }
     }, loc="src/controls/filter_pill_node.pion@ui")
+    w.words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     if look is ChipLook::Fill {
       w.ink(.By(fn() {
         let p = theme().p
@@ -234,7 +260,13 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
     }
     w.shrink(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/filter_pill_node.pion@ui") |> ignore
     if (match look { ChipLook::Fill | ChipLook::Row => true, _ => false }) {
-      w.grow(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+      if look is ChipLook::Row {
+        w.grow(.By(fn() { if row_hugs() { 0.0 } else { 1.0 } }), loc="src/controls/filter_pill_node.pion@ui")
+        .basis(.By(fn() { if row_hugs() { Option::None } else { Some(0.0) } }), loc="src/controls/filter_pill_node.pion@ui")
+        |> ignore
+      } else {
+        w.grow(.Is(1.0), loc="src/controls/filter_pill_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui") |> ignore
+      }
       match dot {
         Some(d) => state_dot_node(chip, d, loc="src/controls/filter_pill_node.pion@ui")
         Option::None => ()
@@ -245,7 +277,7 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
       Some(f) =>
       chip.show(at_once=true, fn() { f() != "" }, fn(n) {
         n.shrink(view::Live::Is(0.0), loc="src/controls/filter_pill_node.pion@ui") |> ignore
-        words_node(n, f, fn() { count_chip_count }, loc="src/controls/filter_pill_node.pion@ui") |> ignore
+        words_node(n, f, fn() { count_chip_count }, loc="src/controls/filter_pill_node.pion@ui").words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui") |> ignore
       }, loc="src/controls/filter_pill_node.pion@ui")
       Option::None => ()
     }
@@ -253,11 +285,11 @@ pub fn count_chip_node(parent : view::View, label : () -> String, choose : (view
   match chosen {
     Some(now) =>
     headless::choice(made_for=loc, parent, .Button, said, now, choose, fn(chip, c) {
-      body(chip, fn() { c.hovered() || c.pressed() || c.focus_shown() })
+      body(chip, fn() { c.open() || c.hovered() || c.pressed() || c.focus_shown() })
     }, loc="src/controls/filter_pill_node.pion@ui")
     Option::None =>
     headless::button(made_for=loc, parent, said, choose, fn(chip, b) {
-      body(chip, fn() { b.hovered() || b.pressed() || b.focus_shown() })
+      body(chip, fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() })
     }, loc="src/controls/filter_pill_node.pion@ui")
   }
 }
@@ -290,35 +322,55 @@ pub fn filter_toggle_chip_node(parent : view::View, label : () -> String, on : (
       .min_width(.Is(Some(0.0)), loc="src/controls/filter_pill_node.pion@ui")
       .min_height(.Is(Some(30.0)), loc="src/controls/filter_pill_node.pion@ui")
       .padding(.Is((10.0, 4.0, 10.0, 4.0)), loc="src/controls/filter_pill_node.pion@ui")
-      .radius(.By(fn() { if comma_look() { comma_menu_row_corner } else { ui::tree_theme().corner(.Full) } }), loc="src/controls/filter_pill_node.pion@ui")
-      .edge(.By(fn() {
-        let t = theme()
-        let on_e = if comma_look() { t.p.line_strong } else { alpha(t.p.accent, 0.35) }
-        let p = on_w.shown(pill)
-        let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
-        (control_edge_w, c)
-      }), loc="src/controls/filter_pill_node.pion@ui")
-      .ground(.By(fn() {
-        let t = theme()
-        let on_bg = if comma_look() { t.p.selected } else { alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 }) }
-        let off_bg = if comma_look() { t.p.raised } else { ui::tree_theme().color(.Tint) }
-        let p = on_w.shown(pill)
-        if p <= 0.0 {
-          off_bg
-        } else if p >= 1.0 {
-          on_bg
-        } else {
-          mix_seen(on_bg, p, off_bg)
-        }
-      }), loc="src/controls/filter_pill_node.pion@ui")
       |> ignore
-      hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.hovered() || b.pressed() || b.focus_shown() }))
+      let decorate = fn(comma : Bool) {
+        if comma {
+          comma_ui::filter_chip_decorate(
+            pill,
+            fn() { on_w.shown(pill) },
+            ground=fn() { theme().p.raised },
+            selected_ground=fn() { theme().p.selected },
+            edge_color=fn() { theme().p.line },
+            selected_edge=fn() { theme().p.line_strong },
+            edge_w=comma_control_edge_w,
+            radius=comma_menu_row_corner,
+          ) |> ignore
+        } else {
+          pill
+          .radius(.By(fn() { ui::tree_theme().corner(.Full) }), loc="src/controls/filter_pill_node.pion@ui")
+          .edge(.By(fn() {
+            let t = theme()
+            let on_e = alpha(t.p.accent, 0.35)
+            let p = on_w.shown(pill)
+            let c = if p <= 0.0 { t.p.line } else if p >= 1.0 { on_e } else { mix_seen(on_e, p, t.p.line) }
+            (control_edge_now(), c)
+          }), loc="src/controls/filter_pill_node.pion@ui")
+          .ground(.By(fn() {
+            let t = theme()
+            let on_bg = alpha(t.p.accent, if t.dark { 0.18 } else { 0.11 })
+            let off_bg = ui::tree_theme().color(.Tint)
+            let p = on_w.shown(pill)
+            if p <= 0.0 {
+              off_bg
+            } else if p >= 1.0 {
+              on_bg
+            } else {
+              mix_seen(on_bg, p, off_bg)
+            }
+          }), loc="src/controls/filter_pill_node.pion@ui")
+          |> ignore
+        }
+      }
+      // (each look's paint made again as the look changes, either way: neither reads the look as it draws)
+      pill.reacts(comma_look, decorate)
+      hover_ground_node(pill, on=fn() { !on() }, lit=Some(fn() { b.open() || b.hovered() || b.pressed() || b.focus_shown() }))
       motion::press_feel(chip, hovers=false, loc="src/controls/filter_pill_node.pion@ui") |> ignore
       words_node(pill, label, fn() { if on() { toggle_chip_words_on } else { count_chip_words } }, loc="src/controls/filter_pill_node.pion@ui")
+      .words_optical_ink(.Is(true), loc="src/controls/filter_pill_node.pion@ui")
       .ink(.By(fn() {
         let p = theme().p
         if comma_look() {
-          if on() || b.hovered() { p.text } else { p.muted }
+          if on() || b.open() || b.hovered() { p.text } else { p.muted }
         } else {
           let k = on_w.shown(pill)
           if k <= 0.0 {

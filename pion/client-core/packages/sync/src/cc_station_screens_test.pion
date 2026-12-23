@@ -174,15 +174,17 @@ test "screens: the chat a screen names is the session's own, else the first list
   sc_put_chat(core, station, "c-lead", 1.0, "s-lead", "{\"id\":\"c-lead\",\"session\":\"s-lead\",\"title\":\"Lead chat\",\"agents\":[{\"key\":\"s-lead\"},{\"key\":\"s-second\"},{\"key\":\"s-own\"}]}")
   sc_put_chat(core, station, "c-own", 2.0, "s-own", "{\"id\":\"c-own\",\"session\":\"s-own\",\"title\":\"Own chat\",\"agents\":[{\"key\":\"s-own\"}]}")
   sc_put_chat(core, station, "c-bare", 3.0, "s-bare", "{\"id\":\"c-bare\",\"session\":\"s-bare\",\"agents\":[{\"key\":\"s-third\"}]}")
+  // (a station's shared row no one named, kept titled "" as `views::normalize_station_chat_row` words it)
+  sc_put_chat(core, station, "c-unnamed", 4.0, "s-unnamed", "{\"id\":\"c-unnamed\",\"session\":\"s-unnamed\",\"title\":\"\",\"agents\":[{\"key\":\"s-unnamed\"}]}")
   let _ = sc_sub(core, 1, "screens")
   let _ = rt.run_ready()
   st.answer(
     200,
-    "{\"screens\":[{\"id\":\"browser:1\",\"kind\":\"browser\",\"title\":\"A\",\"openedBy\":\"s-second\"},{\"id\":\"browser:2\",\"kind\":\"browser\",\"title\":\"B\",\"openedBy\":\"s-own\"},{\"id\":\"browser:3\",\"kind\":\"browser\",\"title\":\"C\",\"openedBy\":\"s-third\"},{\"id\":\"browser:4\",\"kind\":\"browser\",\"title\":\"D\",\"openedBy\":\"s-nobody\"}],\"browser\":true}",
+    "{\"screens\":[{\"id\":\"browser:1\",\"kind\":\"browser\",\"title\":\"A\",\"openedBy\":\"s-second\"},{\"id\":\"browser:2\",\"kind\":\"browser\",\"title\":\"B\",\"openedBy\":\"s-own\"},{\"id\":\"browser:3\",\"kind\":\"browser\",\"title\":\"C\",\"openedBy\":\"s-third\"},{\"id\":\"browser:4\",\"kind\":\"browser\",\"title\":\"D\",\"openedBy\":\"s-nobody\"},{\"id\":\"browser:5\",\"kind\":\"browser\",\"title\":\"E\",\"openedBy\":\"s-unnamed\"}],\"browser\":true}",
   )
   let _ = rt.run_ready()
   let xs = sc_list(sc_value(sc_sub(core, 2, "screens")), "screens")
-  sc_must(xs.length() == 4, "four tabs")
+  sc_must(xs.length() == 5, "five tabs")
   let chat_of = fn(id : String) -> String {
     for i in 0..<xs.length() {
       if sc_field(xs[i], "id") == "\"" + id + "\"" {
@@ -195,4 +197,5 @@ test "screens: the chat a screen names is the session's own, else the first list
   sc_must(chat_of("browser:2").contains("Own chat") && chat_of("browser:2").contains("/chats/c-own"), "its own chat over one listed before it: " + chat_of("browser:2"))
   sc_must(chat_of("browser:3").contains("/chats/c-bare") && chat_of("browser:3").contains("\"title\":\"一个对话\""), "one with no title: " + chat_of("browser:3"))
   sc_must(chat_of("browser:4") == "absent", "none: " + chat_of("browser:4"))
+  sc_must(chat_of("browser:5").contains("/chats/c-unnamed") && chat_of("browser:5").contains("\"title\":\"一个对话\"") && !chat_of("browser:5").contains("新对话"), "a shared chat no one named: " + chat_of("browser:5"))
 }

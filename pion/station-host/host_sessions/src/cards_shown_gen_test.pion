@@ -1,0 +1,319 @@
+import "base_codec"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn csg_open_raw(path : String) -> sqlite_ffi::Db {
+  let flags = sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_URI | sqlite_ffi::OPEN_NO_MUTEX
+  match sqlite_ffi::Db::open(path, flags, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("raw open failed: " + e.code.to_string())
+  }
+}
+
+test "cards-shown-gen(A): high-frequency unrelated writes on db1 and db2 execute 0 SQL with no idle timer" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_unrelated")
+  scl_unlink_db(path)
+  let db1 = scl_open(path)
+  debug_assert(db1.exec("PRAGMA journal_mode=WAL").is_ok(), "WAL")
+  idle_seed(db1)
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 1000L)
+  debug_assert(slack.looked && tg.looked, "initial look succeeded")
+  debug_assert(slack.delay(1000L) == -1L && tg.delay(1000L) == -1L, "no idle timer when 0 open cards")
+
+  let mut sql_calls = 0
+  let mut dv_calls = 0
+  let mut tip_calls = 0
+  let mut pending_calls = 0
+  let obs = Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    sql_calls += 1
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+    if sql.contains("MAX(rowid)") { tip_calls += 1 }
+    if sql.contains("pending_cards") { pending_calls += 1 }
+  })
+
+  let mut now = 1010L
+  for i in 1..=10 {
+    let si = i.to_string()
+    debug_assert(db1.run("UPDATE sessions SET last_active_at=?1 WHERE key='s1'", [base_codec::json_int(i)]).is_ok(), "db1 sessions")
+    debug_assert(db1.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES(?1,'s1','user',?2)", [base_codec::json_str("t" + si), base_codec::json_int(100 + i)]).is_ok(), "db1 turns")
+    debug_assert(db1.run("INSERT OR REPLACE INTO reads(viewer,thread,n,at) VALUES('alice',1,?1,?1)", [base_codec::json_int(i)]).is_ok(), "db1 reads")
+    debug_assert(db1.run("UPDATE threads SET title=?1 WHERE id=1", [base_codec::json_str("t" + si)]).is_ok(), "db1 threads.title")
+    debug_assert(db2.run("INSERT OR REPLACE INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log,watch) VALUES(?1,'s1','j','true','/','tok','running',1,'/dev/null',0)", [base_codec::json_str("j" + si)]).is_ok(), "db2 jobs")
+    debug_assert(db2.run("INSERT OR REPLACE INTO profile_status(profile,checked_at) VALUES('p',?1)", [base_codec::json_int(i)]).is_ok(), "db2 profile_status")
+    debug_assert(db2.run("INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES(?1,?2,'s1','claude',1,0,0,0,1)", [base_codec::json_str("u" + si), base_codec::json_int(i)]).is_ok(), "db2 usage")
+    db1.set_query_observer(obs)
+    look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, now)
+    db1.set_query_observer(None)
+    now += 100L
+  }
+
+  debug_assert(sql_calls == 0, "expected 0 SQL on unrelated writes, got " + sql_calls.to_string())
+  debug_assert(dv_calls == 0 && tip_calls == 0 && pending_calls == 0, "0 dv/tip/pending calls")
+  debug_assert(slack.delay(now) == -1L && tg.delay(now) == -1L, "no idle timer with 0 open cards")
+
+  db2.close()
+  db1.close()
+  scl_unlink_db(path)
+}
+
+test "cards-shown-gen(B): same-process cross-conn entries/closed_cards/deliveries/pending_cards captured at 0ms with 0 data_version" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_inproc")
+  scl_unlink_db(path)
+  let db1 = scl_open(path)
+  debug_assert(db1.exec("PRAGMA journal_mode=WAL").is_ok(), "WAL")
+  idle_seed(db1)
+  debug_assert(db1.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(3,'slack:T1','C1','3.0',1); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s1','conn1',1);").is_ok(), "seed thread 3")
+  let db2 = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
+
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1000L)
+
+  let mut dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+  }))
+
+  // 1) db2 writes entries (Slack thread 1, Telegram thread 2, Slack thread 3) -> 0ms capture, 0 data_version.
+  debug_assert(db2.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,1,'1.1','message','agent','s1','q1',?1,1),(2,1,'201','message','agent','s1','q2',?1,1),(3,1,'3.1','message','agent','s1','q3',?1,1)", [base_codec::json_str(card)]).is_ok(), "db2 entries")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1010L)
+  debug_assert(dv_calls == 0, "entries capture uses 0 data_version, got " + dv_calls.to_string())
+  debug_assert(slack.open.length() == 2 && tg.open.length() == 1, "all 3 cards tracked immediately")
+
+  // 2) db2 writes closed_cards ONLY -> 0ms capture, 0 data_version (kills M1 if closed_cards missing).
+  debug_assert(db2.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'alice',2)", []).is_ok(), "db2 closed_cards")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1020L)
+  debug_assert(dv_calls == 0, "closed_cards capture uses 0 data_version, got " + dv_calls.to_string())
+  debug_assert(slack.open.length() == 1 && answered.has("1.1"), "closed_cards closed thread 1 at 0ms")
+
+  // 3) db2 inserts undelivered person message on Telegram thread 2 first (card stays open), then writes deliveries ONLY -> 0ms capture, 0 data_version (kills M1 if deliveries missing).
+  debug_assert(db2.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2,2,'202','message','person','777','ok',3)", []).is_ok(), "db2 undelivered person msg")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1030L)
+  debug_assert(tg.open.length() == 1, "undelivered message keeps telegram card open")
+  debug_assert(db2.run("INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(2,2,'s1',4)", []).is_ok(), "db2 deliveries only")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1040L)
+  debug_assert(dv_calls == 0, "deliveries capture uses 0 data_version, got " + dv_calls.to_string())
+  debug_assert(tg.open.length() == 0, "deliveries closed telegram card at 0ms")
+
+  // 4) db2 deletes pending_cards ONLY on Slack thread 3 -> 0ms capture, 0 data_version.
+  debug_assert(db2.run("DELETE FROM pending_cards WHERE thread=3", []).is_ok(), "db2 pending_cards delete")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 5L, 1050L)
+  debug_assert(dv_calls == 0, "pending_cards delete uses 0 data_version, got " + dv_calls.to_string())
+  debug_assert(slack.open.length() == 0 && answered.has("3.1"), "pending_cards delete closed thread 3 at 0ms")
+
+  db1.set_query_observer(None)
+  db2.close()
+  db1.close()
+  scl_unlink_db(path)
+}
+
+test "cards-shown-gen(C): true external-process write bypassing sql_db is caught at 15s even with interleaved in-process writes" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_ext_raw")
+  scl_unlink_db(path)
+  let db1 = scl_open(path)
+  debug_assert(db1.exec("PRAGMA journal_mode=WAL").is_ok(), "WAL")
+  idle_seed(db1)
+  debug_assert(db1.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(3,'chat','CHAT','3.0',1)").is_ok(), "seed chat thread")
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"yes\"}]}"
+  debug_assert(db1.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,1,'1.1','message','agent','s1','q1',?1,1)", [base_codec::json_str(card)]).is_ok(), "seed open slack card")
+
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 1000L)
+  debug_assert(slack.open.length() == 1, "slack card 1.1 tracked")
+
+  // Raw sqlite_ffi connection simulates another OS process writing directly to the WAL file (does NOT bump SHARED_PENDING_CARDS_GEN).
+  let ext_raw = csg_open_raw(path)
+  let gen_before = sql_db::pending_cards_write_gen()
+  debug_assert(ext_raw.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'alice',2)").is_ok(), "raw external close")
+  debug_assert(sql_db::pending_cards_write_gen() == gen_before, "raw external write bypasses process-wide gen")
+
+  // Interleave an in-process unrelated write AND an in-process card-table write on another thread at now=6000L.
+  // The in-process scan skips PRAGMA data_version and MUST NOT advance last_dv_check_ms or seen_data_version!
+  debug_assert(db1.run("UPDATE sessions SET title='busy' WHERE key='s1'", []).is_ok(), "unrelated write")
+  debug_assert(db1.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(3,1,'3.1','message','person','bob','hi',3)", []).is_ok(), "in-process entries write on thread 3")
+  let mut dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+  }))
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 6000L)
+  db1.set_query_observer(None)
+  debug_assert(dv_calls == 0, "interleaved in-process scan skips data_version, got " + dv_calls.to_string())
+  // Note: the in-process entries write triggered a full scan of open cards too, so let's ALSO test an external write AFTER 6000L with NO subsequent card scan before 15s.
+  // First reopen a new card on thread 1 at 6000L, then let ext_raw close it at 7000L, then do unrelated writes at 8000L.
+  debug_assert(db1.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(1,2,'1.2','message','agent','s1','q2',?1,4)", [base_codec::json_str(card)]).is_ok(), "seed slack card 1.2")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 6500L)
+  debug_assert(slack.open.length() == 1 && !answered.has("1.2"), "card 1.2 tracked open")
+  // Verify last_dv_check_ms stayed at 1000L (NOT pushed to 6500L by in-process scan -> kills M2!).
+  debug_assert(slack.last_dv_check_ms == 1000L, "in-process scan must not advance last_dv_check_ms, got " + slack.last_dv_check_ms.to_string())
+  debug_assert(slack.delay(6500L) == CARDS_EXT_DV_POLL_MS - 5500L, "delay points to 15s from original dv check, got " + slack.delay(6500L).to_string())
+
+  // Now external process closes card 1.2 at 7000L (bypassing sql_db).
+  debug_assert(ext_raw.exec("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,2,'alice',5)").is_ok(), "raw external close 1.2")
+  // Unrelated write at 8000L: still 0 SQL, delay still anchored to 1000L + 15000L = 16000L.
+  debug_assert(db1.run("UPDATE sessions SET last_active_at=99 WHERE key='s1'", []).is_ok(), "unrelated write at 8000")
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 8000L)
+  debug_assert(slack.open.length() == 1, "still waiting for 15s external window")
+  debug_assert(slack.delay(8000L) == 1000L + CARDS_EXT_DV_POLL_MS - 8000L, "delay remains anchored at 16000L, got " + slack.delay(8000L).to_string())
+
+  // At 16000L (1000L + 15000L): 1 PRAGMA main.data_version catches the external close!
+  dv_calls = 0
+  db1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql == "PRAGMA main.data_version" { dv_calls += 1 }
+  }))
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 1000L + CARDS_EXT_DV_POLL_MS)
+  db1.set_query_observer(None)
+  debug_assert(dv_calls == 1, "external window runs 1 PRAGMA data_version, got " + dv_calls.to_string())
+  debug_assert(slack.open.length() == 0 && answered.has("1.2"), "external close of 1.2 caught at 15s")
+  debug_assert(slack.delay(1000L + CARDS_EXT_DV_POLL_MS) == -1L, "delay back to -1L after catchup")
+
+  let _ = ext_raw.close()
+  db1.close()
+  scl_unlink_db(path)
+}
+
+test "cards-shown-gen(D): initial pending_cards CROSS JOIN plans drive from SCAN p on 2500+ threads" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_eqp")
+  scl_unlink_db(path)
+  let db = scl_open(path)
+  let tx = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','c1','s','claude','p','/tmp','t1',1,1,'ws1')", [])?
+    let _ = t.run("WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<2000) INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT i, 'slack:T1', 'C1', '1.'||i, i FROM c", [])?
+    let _ = t.run("WITH RECURSIVE c(i) AS (SELECT 2001 UNION ALL SELECT i+1 FROM c WHERE i<2500) INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT i, 'telegram:tgc', 'tg_'||i, 'tg_'||i, i FROM c", [])?
+    for tid in [1, 500, 1000, 2001, 2250] {
+      let _ = t.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES(?1,1,'ts'||?1,'message','agent','s1','q?','{\"type\":\"text\"}',1)", [base_codec::json_int(tid)])?
+    }
+    Ok(())
+  })
+  debug_assert(tx.is_ok(), "seed 2500 threads and 5 pending_cards")
+
+  let slack_init_sqls : Array[String] = []
+  let tg_init_sqls : Array[String] = []
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 16)
+  let answered = SlackAnswered::new()
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM pending_cards") && sql.contains("slack:%") { slack_init_sqls.push(sql) }
+    if sql.contains("FROM pending_cards") && sql.contains("telegram:%") { tg_init_sqls.push(sql) }
+  }))
+  look_cards_shown(None, db, "", pool, answered, pool, slack, tg, 0L, 1000L)
+  db.set_query_observer(None)
+  debug_assert(slack_init_sqls.length() == 1 && tg_init_sqls.length() == 1, "captured both initial pending_cards queries")
+  debug_assert(slack.open.length() == 3 && tg.open.length() == 2, "initial look found 3 slack and 2 telegram pending cards")
+
+  // Verify plans BEFORE ANALYZE (production default: without CROSS JOIN, SQLite inverts to SCAN t because of `t.surface LIKE ...`).
+  let slack_plan = aaa_explain(db, slack_init_sqls[0], [])
+  debug_assert(slack_plan.contains("SCAN p") && slack_plan.contains("SEARCH t USING INTEGER PRIMARY KEY") && slack_plan.contains("SEARCH e") && !slack_plan.contains("SCAN t"), "slack initial plan must drive from pending_cards (no ANALYZE): " + slack_plan)
+
+  let tg_plan = aaa_explain(db, tg_init_sqls[0], [])
+  debug_assert(tg_plan.contains("SCAN p") && tg_plan.contains("SEARCH t USING INTEGER PRIMARY KEY") && tg_plan.contains("SEARCH e") && !tg_plan.contains("SCAN t"), "telegram initial plan must drive from pending_cards (no ANALYZE): " + tg_plan)
+
+  // Verify plans AFTER ANALYZE as well.
+  debug_assert(db.exec("ANALYZE").is_ok(), "ANALYZE")
+  let slack_plan_a = aaa_explain(db, slack_init_sqls[0], [])
+  debug_assert(slack_plan_a.contains("SCAN p") && slack_plan_a.contains("SEARCH t USING INTEGER PRIMARY KEY") && slack_plan_a.contains("SEARCH e") && !slack_plan_a.contains("SCAN t"), "slack initial plan after ANALYZE: " + slack_plan_a)
+  let tg_plan_a = aaa_explain(db, tg_init_sqls[0], [])
+  debug_assert(tg_plan_a.contains("SCAN p") && tg_plan_a.contains("SEARCH t USING INTEGER PRIMARY KEY") && tg_plan_a.contains("SEARCH e") && !tg_plan_a.contains("SCAN t"), "telegram initial plan after ANALYZE: " + tg_plan_a)
+
+  db.close()
+  scl_unlink_db(path)
+}
+
+test "cards-shown-gen(E): SQLITE_BUSY keeps 200ms retry backoff instead of 15s external window" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_busy_backoff")
+  scl_unlink_db(path)
+  let db1 = scl_open(path, wait_ms=1)
+  debug_assert(db1.exec("PRAGMA journal_mode=DELETE").is_ok(), "DELETE journal")
+  idle_seed(db1)
+  let db2 = match sql_db::Db::attach(path, wait_ms=1000) {
+    Ok(d) => d
+    Err(e) => panic("attach db2: " + e.message)
+  }
+  let slack = SlackCardsShown::new()
+  let tg = TelegramCardsShown::new()
+  let pool = WaitPool::new(1, 8)
+  let answered = SlackAnswered::new()
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, 1000L)
+
+  debug_assert(db2.exec("BEGIN EXCLUSIVE").is_ok(), "hold exclusive lock")
+  let due = 1000L + CARDS_EXT_DV_POLL_MS
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, due)
+  debug_assert(slack.retry_pending && slack.delay(due) == SLACK_DV_POLL_MS, "slack busy uses 200ms backoff, got " + slack.delay(due).to_string())
+  debug_assert(tg.retry_pending && tg.delay(due) == SLACK_DV_POLL_MS, "telegram busy uses 200ms backoff, got " + tg.delay(due).to_string())
+  debug_assert(slack.delay(due + 50L) == 150L && tg.delay(due + 50L) == 150L, "200ms backoff counts down accurately")
+  debug_assert(db2.exec("ROLLBACK").is_ok(), "release lock")
+
+  look_cards_shown(None, db1, "", pool, answered, pool, slack, tg, 1L, due + SLACK_DV_POLL_MS)
+  debug_assert(!slack.retry_pending && !tg.retry_pending, "retry_pending cleared after recovery")
+  debug_assert(slack.delay(due + SLACK_DV_POLL_MS) == -1L && tg.delay(due + SLACK_DV_POLL_MS) == -1L, "idle delay back to -1L")
+
+  db2.close()
+  db1.close()
+  scl_unlink_db(path)
+}
+
+test "cards-shown-gen(F): real store trigger audit and real SQLite transaction commit barrier" (w : World) {
+  station_sys::set_world(w)
+  let path = scl_tmp_db("csg_audit_tx")
+  scl_unlink_db(path)
+  let db = scl_open(path)
+  idle_seed(db)
+
+  // 1) Audit every trigger in real station_store schema that touches pending_cards.
+  let rows = match db.all("SELECT name, tbl_name FROM sqlite_master WHERE type='trigger' AND lower(sql) LIKE '%pending_cards%'", []) {
+    Ok(rs) => rs
+    Err(e) => panic("trigger audit query: " + e.message)
+  }
+  debug_assert(rows.length() > 0, "expected pending_cards triggers in station_store schema")
+  let covered : ImmArray[String] = ["entries", "deliveries", "closed_cards", "pending_cards", "threads"]
+  for r in rows {
+    let tname = text_column(r, "name")
+    let host_tbl = text_column(r, "tbl_name")
+    debug_assert(covered.contains(host_tbl), "trigger " + tname + " on uncovered host table: " + host_tbl)
+  }
+
+  // 2) Real SQLite transaction commit barrier: uncommitted write does not leak, COMMIT advances, ROLLBACK does not leak committing flag.
+  let g0 = sql_db::pending_cards_write_gen()
+  debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "BEGIN IMMEDIATE")
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,1,'1.1','message','person','alice','hi',1)", []).is_ok(), "insert in tx")
+  debug_assert(sql_db::pending_cards_write_gen() == g0, "uncommitted write must not advance pending_cards_write_gen")
+  debug_assert(!sql_db::pending_cards_committing(), "not committing yet before COMMIT")
+  debug_assert(db.exec("COMMIT").is_ok(), "COMMIT")
+  debug_assert(sql_db::pending_cards_write_gen() > g0, "COMMIT advances pending_cards_write_gen")
+  debug_assert(!sql_db::pending_cards_committing(), "committing flag cleared after COMMIT")
+
+  let g1 = sql_db::pending_cards_write_gen()
+  debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "BEGIN IMMEDIATE 2")
+  debug_assert(db.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,1,'alice',2)", []).is_ok(), "insert in rolled-back tx")
+  debug_assert(sql_db::pending_cards_write_gen() == g1, "uncommitted write does not advance before ROLLBACK")
+  debug_assert(db.exec("ROLLBACK").is_ok(), "ROLLBACK")
+  debug_assert(!sql_db::pending_cards_committing(), "committing flag never leaks after ROLLBACK")
+
+  db.close()
+  scl_unlink_db(path)
+}

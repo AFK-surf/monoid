@@ -76,23 +76,18 @@ fn handle_open_rig_device_tunnel(
     command: dev.kind + " " + dev.target,
     kind: station_rig::CommandKind::Device,
   })
-  let tunnel_id : Option[Int64] = match target {
-    RigDeviceTarget::Airplay(_) | RigDeviceTarget::AndroidTv(_, _, _, _) => {
-      let tid = seq
-      rig_tunnels.set(tid, ActiveRigTunnel::{
-        tunnel_id: tid,
-        workspace: workspace,
-        rig_id: rig_id,
-        device_id: device_id,
-        station: station,
-        session: session,
-        token: cancel,
-        alive: AtomicInt::new(1),
-      })
-      Some(tid)
-    }
-    _ => None
-  }
+  let tid = seq
+  rig_tunnels.set(tid, ActiveRigTunnel::{
+    tunnel_id: tid,
+    workspace: workspace,
+    rig_id: rig_id,
+    device_id: device_id,
+    station: station,
+    session: session,
+    token: cancel,
+    alive: AtomicInt::new(1),
+  })
+  let tunnel_id : Option[Int64] = Some(tid)
   let _ = reply.send(Ok(PreparedRigDevice::{ target: target, spec_version: dver, tunnel_id: tunnel_id }))
 }
 
@@ -114,4 +109,10 @@ pub fn DevicesService::open_rig_device_tunnel(
 
 pub fn DevicesService::release_rig_tunnel(self : DevicesService, tunnel_id : Int64) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::ReleaseRigTunnel(tunnel_id))
+}
+
+pub fn DevicesService::active_rig_tunnel_count(self : DevicesService) -> Int {
+  let reply : Channel[Int] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ActiveRigTunnelCount(reply)) { return 0 }
+  reply.recv().unwrap_or(0)
 }

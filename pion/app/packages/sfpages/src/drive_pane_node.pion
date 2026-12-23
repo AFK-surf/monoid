@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -38,7 +39,7 @@ pub fn set_preview_shown(src : sfbase::Source, place : String, on : Bool) -> Uni
 
 #derive(Eq)
 pub enum Previewed {
-  One(sfbase::DriveAt, sfbase::DvEntry)
+  One(sfbase::DriveAt, core_bus::TypedDriveEntry)
   Many(Int)
   Nothing
 }
@@ -78,7 +79,7 @@ pub fn pane_reset() -> Unit {
 
 ///|
 /// What the file is shown as here: a picture, a text, or neither (its kind's mark and how to open it).
-fn fpane_way(e : sfbase::DvEntry) -> String {
+fn fpane_way(e : core_bus::TypedDriveEntry) -> String {
   let lower = utf16::to_lower(e.name)
   if e.dir {
     ""
@@ -94,7 +95,7 @@ fn fpane_way(e : sfbase::DvEntry) -> String {
 ///|
 /// The file read as the preview shows it, once a file (and its time): a picture whole, a part at a time; a text's start.
 /// Asked as what it shows changes, outside what reads it.
-fn fpane_read(src : sfbase::Source, station : String, root : String, path : String, e : sfbase::DvEntry, way : String, retry? : Bool) -> Unit {
+fn fpane_read(src : sfbase::Source, station : String, root : String, path : String, e : core_bus::TypedDriveEntry, way : String, retry? : Bool) -> Unit {
   let retry = match retry { Some(v) => v, None => false }
 
   let key : String = station + "\u{1}" + root + "\u{1}" + path + "\u{1}" + dmath::format_double_shortest(e.mtime)
@@ -228,7 +229,7 @@ pub fn drive_pane_node(parent : view::View, src : sfbase::Source, shown : () -> 
 /// What the file is, shown as it can be here, in `parent`: its picture, its text's start, else its kind's mark and how
 /// to open it (pressed, it opens). A picture or a text no taller than 60% of the window; under a list (`fixed`), a
 /// quarter of it.
-fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open : () -> Unit, on_retry : () -> Unit, fixed : Bool) -> Unit {
+fn fpane_body_node(parent : view::View, e : core_bus::TypedDriveEntry, way : String, open : () -> Unit, on_retry : () -> Unit, fixed : Bool) -> Unit {
   let room = fn() { parent.window_h() * (if fixed { fpane_below_tall } else { fpane_most_tall }) }
   parent.pick(fn() { if fpane.failed.get() != "" { "failed" } else { way } }, at_once=true, fn(b, w) {
     match w {
@@ -285,7 +286,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
             sf::capped_node(x, room, fn(m) {
               m.box(fn(prose) {
                 sf::style_node(prose, fn() { fpane_prose() }, loc="src/sfpages/drive_pane_node.pion@stillfail")
-                sf::markdown_node(prose, fn() { words }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
+                sf::markdown_node(prose, fn() { words }, chat_agents=fn(h) { sfbase::refs_known_agents(h) }, size=fn() { 12.0 }, ink=fn() { sf::theme().p.text }, document=true, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 if cut {
                   sf::words_node(prose, fn() { sf::t("web-pages.files.previewMore") }, fn() { fpane_more }, loc="src/sfpages/drive_pane_node.pion@stillfail") |> ignore
                 }
@@ -481,7 +482,7 @@ fn fpane_body_node(parent : view::View, e : sfbase::DvEntry, way : String, open 
 /// The start of a text a preview shows (TEXT_PART).
 // moved to 00_init_order.pion: preview_text_part
 
-fn fpane_read_next(e : sfbase::DvEntry, key_ : String, parts : Array[Bytes], path : String, root : String, src : sfbase::Source, station : String, way : String, got : Int) -> Unit {
+fn fpane_read_next(e : core_bus::TypedDriveEntry, key_ : String, parts : Array[Bytes], path : String, root : String, src : sfbase::Source, station : String, way : String, got : Int) -> Unit {
   let want = if way == "text" {
     sf::dmin(fpane_text_part.to_double(), e.size).to_int()
   } else {

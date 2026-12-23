@@ -1,0 +1,37 @@
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_sys"
+
+test "rescue cloud change rewrites trust with workspace relays" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rescue-relays-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_mode(dir, mode=448)
+  let p = wr_plane(wr_cloud(""), key=Some(station_cloud::StationKey::{ seed: Bytes::new(32), id: RESCUE_TEST_ID }), data_dir=dir)
+  let path = dir + "/rescue/trust.json"
+  let _ = p.write_rescue_trust(WR_SECS)
+  debug_assert(!rescue_file_capped(path).unwrap_or("").contains(WR_OWN), "old relays")
+  match p.ways.set_relays("w1", [WR_OWN], None, 1000L) { Ok(_) => (); Err(e) => panic(e) }
+  p.ways_cloud_changed(1000L, WR_SECS)
+  debug_assert(p.rescue.trust_dirty, "cloud schedules trust write")
+  p.rescue_tick(1000L + RESCUE_TRUST_DEBOUNCE_MS, WR_SECS)
+  let trust = rescue_file_capped(path).unwrap_or("")
+  debug_assert(trust.contains(WR_OWN), "updated trust " + trust)
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + ".bak")
+}
+
+test "rescue connects with a scope only for a station in the ready workspace" {
+  let (p, front) = pr_make_plane()
+  let sid = "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+  leaf_set_scope(p, "w1", sid, [], [WR_OWN], ["st-b"], true, WR_SECS)
+  for station in ["st-b", "st-c"] {
+    let addr = p.rescue_addr("w1", station, RESCUE_TEST_ID, [WR_OWN], [], [])
+    p.rescue_dial(addr, "req".to_bytes(), 5000L, Reply::{ queue: ReplyQueue::new(1), token: 1L, wake: 0L }, 1000L)
+    let writes = pr_writes(front)
+    let line = writes[writes.length() - 1]
+    debug_assert(line.contains("\"op\":\"connect\""), line)
+    if station == "st-b" { debug_assert(line.contains("\"meshScope\":\"" + sid + "\""), line) }
+    else { debug_assert(!line.contains("meshScope"), line) }
+  }
+}

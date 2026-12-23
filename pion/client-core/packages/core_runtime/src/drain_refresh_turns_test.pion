@@ -26,7 +26,7 @@ test "runtime: a frame's topics said again one a step while the app's messages w
     }
   }
   for tag in ["a", "b", "c", "d"] {
-    refresh_later(sess, "status", only=said(tag))
+    refresh_later(sess, "status", only=Some(said(tag)))
   }
   // the app's messages wait: the first made, the rest left for the turns after them, which come at once
   pion_rt_test_set_queued(1L, 0L)
@@ -45,7 +45,7 @@ test "runtime: a frame's topics said again one a step while the app's messages w
   seen.clear()
   pion_rt_test_set_queued(1L, 0L)
   for _ in 0..<(FRAME_REFRESHES_MOST + 5) {
-    refresh_later(sess, "status", only=said("x"))
+    refresh_later(sess, "status", only=Some(said("x")))
   }
   let _ = drain_and_emit(sess)
   frt_must(sess.refreshes.left() <= FRAME_REFRESHES_MOST, "bounded: " + sess.refreshes.left().to_string())
@@ -99,4 +99,41 @@ test "runtime: cache.usage counts nothing while the app's messages wait, and a s
   pion_rt_test_set_queued(0L, 0L)
   let _ = pion_core_runtime_on_wake()
   frt_must(steps[0] > 0, "a step once nothing waits")
+}
+
+test "runtime: prefs calls can reuse only full refreshes completed in the same drain" {
+  for own in [false, true] {
+    let h = Harness::new()
+    let sess = signed_in_session(h)
+    let whole : Array[String] = []
+    if own {
+      refresh_later(sess, "status")
+      sess.refreshes.own_from = sess.refreshes.waiting.length()
+    }
+    refresh_later(sess, "prefs", only=Some(fn(_) { true }))
+    refresh_later(sess, "filesTabs")
+    pion_rt_test_set_queued(1L, 0L)
+    let left = run_frame_refreshes(sess, whole=Some(whole))
+    pion_rt_test_set_queued(0L, 0L)
+    frt_must(left && whole.length() == 0, "a filtered refresh and a postponed one do not count")
+    refresh_later(sess, "chats", changed_keys=Some([]))
+    refresh_later(sess, "chats", header_only=true)
+    refresh_later(sess, "chat", touched_threads=Some(Map::new()))
+    refresh_later(sess, "chat", unresolved_chat_ids=Some(Map::new()))
+    refresh_later(sess, "chat", focus_targets=Some([]))
+    refresh_later(sess, "prefs", deferred_only=true)
+    refresh_later(sess, "prefs", dirty_pages=true)
+    refresh_later(sess, "chats")
+    let _ = run_frame_refreshes(sess, whole=Some(whole))
+    frt_must(whole == ["filesTabs", "chats"], "only the full refreshes of this turn: " + whole.join(","))
+    whole.clear()
+    refresh_later(sess, "prefs")
+    sess.core.account_epoch += 1L
+    let _ = run_frame_refreshes(sess, whole=Some(whole))
+    frt_must(whole.length() == 0, "an earlier account's refresh does not count")
+    refresh_later(sess, "prefs")
+    sess.core.membership.mark_session_invalidated()
+    let _ = run_frame_refreshes(sess, whole=Some(whole))
+    frt_must(whole.length() == 0, "a discarded refresh does not count")
+  }
 }

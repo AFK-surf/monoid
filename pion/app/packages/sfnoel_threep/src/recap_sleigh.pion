@@ -1,0 +1,278 @@
+// Santa's sleigh (`S2`, `D2`), the two running reindeer (`ou`), the reins (`E2`), the
+// stardust trail (`_2`) and the fly-past across the sky (`du`).
+
+import "threep"
+
+let ai_ : Int = 1250602
+
+let qi_ : Int = 3612980
+
+let lu_ : Int = 9506085
+
+let sr_ : Int = 12610855
+
+///| `cu`: seconds the sleigh takes to cross.
+let cu : Double = 6.72
+
+///| `S2(batch, outline, depth, color)`: the sleigh's bevelled body.
+fn sleigh_body(i : Batch, e : Array[(Double, Double)], t : Double, n : Int) -> Unit {
+  let pts : Array[threep::Vector2] = []
+  for p in e {
+    pts.push(threep::Vector2::new(p.0, p.1))
+  }
+  let s = threep::Shape::new(points=pts)
+  let opts = threep::ExtrudeOptions::{
+    ..threep::ExtrudeOptions::new(),
+    steps: 1,
+    depth: t,
+    bevel_enabled: true,
+    bevel_thickness: 0.018,
+    bevel_size: 0.016,
+    bevel_segments: 1,
+  }
+  let r = threep::ExtrudeGeometry::new([s], options=opts)
+  r.translate(0.0, 0.0, -t / 2.0)
+  i.add(r, n)
+}
+
+///| `D2(parent, uniforms)`: the sleigh with Santa; returns its sway.
+fn sleigh(i : threep::Object3D, e : Map[String, threep::Uniform], prims : Prims) -> (Double) -> Unit {
+  let t = dn_group(i, x=-3.18, y=-0.37)
+  let n = Batch::new(t, e, prims, frag=RIG_FS)
+  let s = [
+    (-1.91, 1.23),
+    (-1.58, 1.29),
+    (-1.243, 1.16),
+    (-0.953, 0.805),
+    (-0.778, 0.638),
+    (-0.489, 0.564),
+    (0.425, 0.54),
+    (0.772, 0.594),
+    (1.083, 0.759),
+    (1.313, 0.966),
+    (1.516, 1.032),
+  ]
+  let outline = s.copy()
+  for p in [(1.312, 0.428), (1.004, 0.084), (0.671, -0.03), (-1.167, -0.03), (-1.405, 0.245), (-1.524, 0.736)] {
+    outline.push(p)
+  }
+  sleigh_body(n, outline, 1.04, lu_)
+  for h in [-1.0, 1.0] {
+    let u = 0.518 * h
+    let rail : Array[Array[Double]] = []
+    for p in s {
+      rail.push([p.0, p.1, u])
+    }
+    n.rope(rail, 0.048, sr_, s=props_ud, r=32)
+    n.rope(
+      [[-1.98, -0.37, u], [-1.62, -0.462, u], [0.91, -0.462, u], [1.55, -0.38, u], [1.93, -0.116, u], [2.011, 0.109, u], [1.826, 0.233, u], [1.728, 0.072, u]],
+      0.05,
+      sr_,
+      s=props_ud,
+      r=36,
+    )
+    for d in [-1.07, 0.73] {
+      n.stick([d - 0.26, -0.445, u], [d, 0.184, u], 0.062, ai_)
+    }
+    n.star([-0.227, 0.289, u * 1.04], 0.24, 16756540, Eul(0.0, 0.0, 0.0), ha(1.39))
+  }
+  n.ball([-0.976, 1.114, 0.0], [0.705, 0.749, 0.401], 4660275)
+  n.stick([-1.17, 1.693, 0.0], [-1.443, 2.056, 0.0], 0.132, 4396592, a=0.3)
+  n.box([-1.212, 1.775, 0.021], [0.371, 0.103, 0.397], sr_, s=Eul(0.0, 0.0, 0.433))
+  for b in [(-0.294, 1.039, 0.75, 0.0, 939345), (0.432, 0.917, 0.642, -0.27, 12330548), (-0.11, 1.621, 0.425, -0.174, 9917219)] {
+    let (h, u, d, f, p) = b
+    n.box([h, u, 0.0], [d, d, d], p, s=Eul(0.0, 0.0, f))
+    n.box([h, u, 0.0], [d * 0.21, d * 1.009, d * 1.02], sr_, s=Eul(0.0, 0.0, f))
+  }
+  let r = 16772828
+  let a = 15148841
+  let o = 7414327
+  let l = [0.389, 1.83, 0.254]
+  n.ball([0.235, 1.12, 0.241], [0.565, 0.66, 0.441], a, r=Eul(0.0, 0.0, 0.171), fine=true)
+  n.ball(l, [0.376, 0.409, 0.331], 16364411, fine=true)
+  n.ball([0.686, 1.526, 0.436], [0.275, 0.351, 0.243], r, r=Eul(0.0, 0.0, 0.28), fine=true)
+  n.ball([0.662, 1.62, 0.549], [0.33, 0.144, 0.084], 16775148)
+  n.ball1([0.787, 1.785, 0.374], 0.112, 15766376)
+  n.ball1([0.592, 1.889, 0.528], 0.04, ai_)
+  n.ball([0.11, 1.791, 0.346], [0.185, 0.234, 0.226], r)
+  n.cylinder([0.253, 2.255, 0.272], 0.121, 0.439, 0.525, a, Eul(0.0, 0.0, 0.412), props_c, l=12)
+  n.stick([0.157, 2.44, 0.267], [-0.257, 2.27, 0.287], 0.154, a, a=0.039)
+  n.ball1([-0.281, 2.27, 0.272], 0.136, r)
+  n.ball([0.358, 2.044, 0.262], [0.45, 0.124, 0.393], r, r=Eul(0.0, 0.0, 0.062), fine=true)
+  n.stick([0.356, 1.172, 0.624], [0.895, 1.036, 0.633], 0.166, a, a=0.146)
+  n.ball1([0.914, 1.044, 0.637], 0.145, o)
+  n.cylinder([0.77, 1.071, 0.626], 0.167, 0.167, 0.114, r, Eul(0.0, 0.0, 1.368), props_c)
+  n.stick([1.15, 0.8, 0.0], [1.05, 1.42, 0.0], 0.046, ai_)
+  n.ball1([1.05, 1.442, 0.0], 0.143, 16767612, s=ha(1.4))
+  let c = Lamps::new(t, e)
+  c.add([1.05, 1.46, 0.09], 1.32, n=16751922, s=1.37, r=0.31)
+  c.add([-0.227, 0.29, 0.65], 0.881, n=16758311, s=0.89, r=0.04)
+  c.finish()
+  n.finish()
+  fn(h) {
+    set_rot_z(t, 0.041 * (h * 3.74).sin() + 0.023)
+    set_pos_y(t, -0.37 + 0.064 * (h * 4.11).cos())
+  }
+}
+
+struct Leg {
+  fore : Double
+  side : Double
+  hip : threep::Object3D
+  joint : threep::Object3D
+}
+
+///| `ou(parent, uniforms, x, phase)`: a running reindeer; returns its gait.
+fn reindeer(i : threep::Object3D, e : Map[String, threep::Uniform], t : Double, n : Double, prims : Prims) -> (Double) -> Unit {
+  let s = dn_group(i, x=t, y=0.31 + 0.041 * t)
+  let r = Batch::new(s, e, prims, frag=RIG_FS)
+  r.ball([-0.136, 0.0, 0.0], [0.922, 0.392, 0.314], qi_)
+  r.ball([-0.733, 0.084, 0.0], [0.364, 0.36, 0.317], qi_)
+  r.ball([0.419, 0.09, 0.0], [0.412, 0.431, 0.331], qi_)
+  r.ball([-1.138, 0.319, 0.0], [0.258, 0.104, 0.141], ai_, r=Eul(0.0, 0.0, -0.593))
+  r.stick([0.44, 0.16, 0.0], [0.916, 0.916, 0.0], 0.357, qi_, a=0.207, o=9)
+  r.stick([0.618, 0.484, 0.0], [0.762, 0.701, 0.0], 0.347, lu_, a=0.294, o=9)
+  r.ball([1.035, 1.025, 0.0], [0.378, 0.254, 0.187], qi_, r=Eul(0.0, 0.0, -0.187))
+  r.stick([1.145, 1.017, 0.0], [1.536, 0.956, 0.0], 0.198, qi_, a=0.123, o=8)
+  r.ball1([1.558, 0.956, 0.0], 0.113, ai_)
+  r.ball1([1.159, 1.055, 0.161], 0.033, 16761704, s=ha(1.07))
+  r.ball1([0.997, 0.387, 0.104], 0.104, sr_, s=ha(1.18))
+  for o in [-1.0, 1.0] {
+    let l = 0.136 * o
+    r.ball([0.695, 1.179, l], [0.246, 0.073, 0.104], qi_, r=Eul(0.23, o * 0.42, -0.44))
+    let c = fn(u : (Double, Double), d : (Double, Double), f : Double) {
+      r.stick([u.0, u.1, l * 1.32], [d.0, d.1, l * 1.47], f, ai_, a=f * 0.37, o=5)
+    }
+    let h = [(0.941, 1.186), (0.869, 1.43), (0.432, 1.561), (0.098, 1.91)]
+    let pts : Array[Array[Double]] = []
+    for p in h {
+      pts.push([p.0, p.1, l * 1.26])
+    }
+    r.rope(pts, 0.046, ai_, r=13, a=5)
+    c((0.86, 1.379), (1.193, 1.686), 0.044)
+    c((0.564, 1.521), (0.602, 1.964), 0.044)
+    c((0.332, 1.643), (-0.142, 1.622), 0.044)
+    c((0.259, 1.734), (0.189, 2.107), 0.044)
+  }
+  r.finish()
+  let a : Array[Leg] = []
+  for o in [-1.0, 1.0] {
+    for l in [-1.0, 1.0] {
+      let c = dn_group(s, x=if o > 0.0 { 0.471 } else { -0.663 }, y=0.017, z=0.187 * l)
+      let h = Batch::new(c, e, prims, frag=RIG_FS)
+      let u = if l < 0.0 { ai_ } else { qi_ }
+      h.stick([0.0, 0.0, 0.0], [0.0, -0.57, 0.0], if o > 0.0 { 0.14 } else { 0.211 }, u, a=0.069)
+      h.finish()
+      let d = dn_group(c, y=-0.552)
+      let f = Batch::new(d, e, prims, frag=RIG_FS)
+      f.stick([0.0, 0.0, 0.0], [0.0, -0.528, 0.0], 0.071, u, a=0.038)
+      f.stick([0.0, -0.506, 0.0], [0.025, -0.698, 0.0], 0.052, ai_, a=0.087)
+      f.finish()
+      a.push(Leg::{ fore: o, side: l, hip: c, joint: d })
+    }
+  }
+  fn(o) {
+    let l = 8.42 * o + n
+    set_pos_y(s, 0.31 + 0.041 * t + 0.135 * l.sin())
+    set_rot_z(s, 0.074 * l.cos() - 0.05)
+    for leg in a {
+      let c = leg.fore
+      let f = l + leg.side * 0.561 + c * 0.347
+      set_rot_z(leg.hip, if c > 0.0 { 0.72 + 0.613 * f.sin() } else { -0.534 - 0.611 * f.sin() })
+      set_rot_z(leg.joint, if c > 0.0 { -0.93 + 0.736 * (f + 0.96).sin() } else { 0.03 - 0.774 * (f - 0.681).cos() })
+    }
+  }
+}
+
+///| `E2(parent, uniforms)`: the reins.
+fn reins(i : threep::Object3D, e : Map[String, threep::Uniform], prims : Prims) -> Unit {
+  let t = Batch::new(i, e, prims, frag=RIG_FS)
+  for n in [-0.32, 0.32] {
+    t.rope([[-1.958, 0.651, n], [-0.635, 0.473, n], [1.53, 0.936, n], [3.13, 0.569, n], [5.042, 0.944, n]], 0.027, sr_, r=34, a=4)
+  }
+  t.finish()
+}
+
+///| `_2(scene, uniforms)`: 272 grains of stardust trailing the sleigh.
+fn stardust(i : threep::Object3D, e : Map[String, threep::Uniform]) -> (Double, (Double) -> threep::Vector3, Bool, Double) -> Unit {
+  let s = ft(27298)
+  let a : Array[Array[Double]] = []
+  for _k in 0..<272 {
+    let g = s.next(lo=0.0, hi=0.865)
+    let m = s.next(lo=0.009, hi=0.124)
+    let p = s.next(lo=-0.52, hi=1.219)
+    let aa = s.next(lo=-0.28, hi=0.26)
+    a.push([g, m, p, aa])
+  }
+  let o = sn(Array::make(272 * 3, 0.0), None, None, normals=false)
+  qt(o, "light", Array::make(272 * 2, 0.0), 2)
+  let l = shader(DUST_VS, DUST_FS, e, transparent=true, depth_write=false, additive=true)
+  let c = threep::Points::new(o, l)
+  c.render_order = 6
+  c.frustum_culled = false
+  i.add(c)
+  fn(h, u, d, f) {
+    c.visible = d
+    if !d {
+      return
+    }
+    let pos = attr(o, "position")
+    let light = attr(o, "light")
+    for b in 0..<272 {
+      let g = a[b][0]
+      let m = a[b][1]
+      let pp = a[b][2]
+      let aa = a[b][3]
+      let mm = js_mod(h + g, 0.865)
+      let p = u(h - mm)
+      let ss = mm / 0.865
+      pos.set_xyz(
+        b,
+        p.x - 4.64 * f + mm * (1.53 + aa) * f,
+        p.y + (0.59 + aa + mm * pp - 0.427 * 9.81 * mm * mm) * f,
+        p.z + 0.74 * aa,
+      )
+      light.set(b, 0, m * f)
+      light.set(b, 1, (0.91 + 0.42 * (26.0 * mm + g * 17.0).sin()) * (1.0 - ss))
+    }
+    pos.needs_update()
+    light.needs_update()
+  }
+}
+
+///| `du(scene, uniforms, camera)`: the sleigh's pass across the sky; `(t) -> ()` with
+///| `t` seconds into the pass (negative: hidden).
+fn fly_past(i : threep::Object3D, e : Map[String, threep::Uniform], t : threep::Object3D, prims : Prims) -> (Double) -> Unit {
+  let s = dn_group(i)
+  let r = sleigh(s, e, prims)
+  let a = reindeer(s, e, 0.726, 0.0, prims)
+  let o = reindeer(s, e, 4.24, 1.836, prims)
+  reins(s, e, prims)
+  let l = stardust(i, e)
+  let h = 39.1
+  let st : Array[Double] = [0.0, 0.0]
+  let cam = cam_of(t)
+  let f = fn(p : Double) -> threep::Vector3 {
+    let u = st[0]
+    let d = st[1]
+    let g = p / cu
+    let m = (g - 0.5) * (d * cam.aspect + u * 16.1)
+    let pp = 0.806 + 0.023 * (p * 1.39 + 0.071).sin() + 0.022 * (g * 9.3 - 0.204).sin() + 0.014 * (g - 0.5)
+    ge(m, (pp - 0.5) * d, -h).apply_matrix4(t.matrix_world)
+  }
+  fn(b) {
+    s.visible = b >= 0.0 && b < cu && uf(uni(e, "uMotion")) > 0.3
+    st[1] = 2.0 * h / cam.projection_matrix.e5
+    st[0] = st[1] * 0.0306 * 1.0.min(cam.aspect * 1.54)
+    l(b, f, s.visible, st[0])
+    if s.visible {
+      s.position = f(b)
+      set_scalar(s, st[0])
+      s.set_quaternion(t.quaternion())
+      s.rotate_z(0.062 * (b * 1.39).cos() + 0.032)
+      r(b)
+      a(b)
+      o(b)
+    }
+  }
+}

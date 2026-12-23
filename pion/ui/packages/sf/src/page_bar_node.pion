@@ -53,14 +53,14 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
     v
     .width(.By(fn() { Some(side()) }), loc="src/controls/page_bar_node.pion@ui")
     .height(.By(fn() { Some(side()) }), loc="src/controls/page_bar_node.pion@ui")
-    .radius(.By(fn() { side() / 2.0 }), loc="src/controls/page_bar_node.pion@ui")
+    .radius(.By(fn() { icon_key_corner(side() / 2.0) }), loc="src/controls/page_bar_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/page_bar_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_bar_node.pion@ui")
     .alpha(.By(fn() { if enabled() { 1.0 } else { bar_key_faint } }), loc="src/controls/page_bar_node.pion@ui")
     .ground(.By(fn() { if lit() { ui::tree_theme().color(mark_key_on) } else { no_ground } }), loc="src/controls/page_bar_node.pion@ui")
     |> ignore
     hover_ground_node(v, on=fn() { enabled() && !lit() && !ripples }, lit=Some(fn() {
-      b.hovered() || b.pressed() || b.focus_shown()
+      b.open() || b.hovered() || b.pressed() || b.focus_shown()
     }))
     v.box(fn(i) {
       i
@@ -78,7 +78,7 @@ pub fn bar_key_node(parent : view::View, icon : () -> String, label : () -> Stri
     }, loc="src/controls/page_bar_node.pion@ui")
     |> ignore
     if ripples {
-      press_look(v, .By(fn() { side() / 2.0 }), fn() { false }, loc="src/controls/page_bar_node.pion@ui") |> ignore
+      press_look(v, .By(fn() { icon_key_corner(side() / 2.0) }), fn() { false }, loc="src/controls/page_bar_node.pion@ui") |> ignore
     }
     match tips {
       Some(tl) => tip_node(tl, v, label) |> ignore
@@ -118,7 +118,12 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
             bar_field_box()
           }
         ).then(ui::style(h=.Fixed(theme().bars.field)))
-        if end is Some(_) {
+        if end is Some(_) && comma_look_set.untracked() {
+          // (its end key as far from its end as from its top and foot, the capsule round it concentric with it:
+          // Comma's keys are boxes, not a capsule's circles)
+          let t = theme().bars
+          look.then(bar_field_ended()).then(ui::style(radius=.Exact(paint::concentric_out(icon_key_corner(t.key / 2.0), bar_field_end_in()))))
+        } else if end is Some(_) {
           look.then(bar_field_ended())
         } else {
           look
@@ -133,7 +138,10 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
           }, loc="src/controls/page_bar_node.pion@ui")
           |> ignore
           cap.box(fn(k) {
-            style_node(k, fn() { bar_field_end().then(ui::style(w=ui::Len::Fixed(ui::room_least()))) }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
+            style_node(k, fn() {
+              let base = bar_field_end().then(ui::style(w=ui::Len::Fixed(ui::room_least())))
+              if comma_look_set.untracked() { base.then(ui::style(pr=room_of(bar_field_end_in()))) } else { base }
+            }, in_row=true, loc="src/controls/page_bar_node.pion@ui")
             e(k)
           }, loc="src/controls/page_bar_node.pion@ui")
           |> ignore
@@ -169,4 +177,12 @@ pub fn bar_field_node(parent : view::View, editing : () -> Bool, body : (view::V
     }, loc="src/controls/page_bar_node.pion@ui")
     |> ignore
   }, loc="src/controls/page_bar_node.pion@ui")
+}
+
+///|
+/// How far in from a bar's place's capsule's end and its top its end key stands in Comma's look: as far as the capsule is
+/// taller than the key, halved (the key in its middle).
+fn bar_field_end_in() -> Double {
+  let t = theme().bars
+  dmax(0.0, (t.field - t.key) / 2.0)
 }

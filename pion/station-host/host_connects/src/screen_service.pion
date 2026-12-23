@@ -102,7 +102,7 @@ pub fn ScreenService::request(self : ScreenService, raw : String, manages : Bool
 }
 
 fn service_binary(w : World, app : String) -> String {
-  let given = env_get(w,"STILLFAIL_SCREEN_SVC").unwrap_or("")
+  let given = connects_env_get(w, "STILLFAIL_SCREEN_SVC").unwrap_or("")
   for path in [given,app+"/station/"+SCREEN_SERVICE_NAME,app+"/native/screen/target/release/"+SCREEN_SERVICE_NAME] {
     if path != "" && station_sys::stat_raw(path).is_some() { return path }
   }
@@ -110,7 +110,7 @@ fn service_binary(w : World, app : String) -> String {
 }
 
 fn service_ps(w : World, stop : host_runtime::CancelToken, script : String, timeout : Int) -> Result[String,String] {
-  let root = env_get(w,"SystemRoot").unwrap_or("")
+  let root = connects_env_get(w, "SystemRoot").unwrap_or("")
   if root == "" { return Err("Windows system directory is unavailable") }
   let powershell = root+"/System32/WindowsPowerShell/v1.0/powershell.exe"
   let command = base_codec::base64_encode(js_json::utf16le_bytes(js_json::utf16_units(script)))

@@ -99,8 +99,40 @@ pub fn is_run_attempt_key(key : String) -> Bool {
 
 /// A rolling cache's kind (its key without the id), or None for one kept by its own name
 pub fn kind_of(key : String) -> Option[String] {
+  if is_pion_linux_linker_cache(key) {
+    return Some(key)
+  }
   let parts = key.split("-")
   let n = parts.length()
+  if key.starts_with("pion-ui-cas-") || key.starts_with("pion-ui-reach-") || key.starts_with("pion-station-reach-") {
+    // pion-{ui,station}-{cas,reach}-<slot>-<os>-v<N>-<40/64-hex pin_sha>-<rolling suffix>:
+    // strip trailing lockfile/content/pionc/commit hashes and date/run buckets after `v<N>-<pin_sha>` so rolling
+    // snapshots supersede on the same ref and `family_of` can retire older `v<N>` / `pin_sha` variants.
+    let mut i = n - 3
+    while i >= 3 {
+      if is_version_tag(parts[i]) && is_long_hex(parts[i + 1]) {
+        let rest_len = n - (i + 2)
+        let r0 = parts[i + 2]
+        let ok = if rest_len == 1 {
+          r0.length() >= 16 && is_hex(r0)
+        } else if rest_len == 2 {
+          let r1 = parts[i + 3]
+          (r0.length() >= 16 && is_hex(r0) && r1.length() >= 16 && is_hex(r1)) ||
+          (is_digits(r0) && r0.length() >= 6 && is_digits(r1))
+        } else if rest_len == 3 {
+          let r1 = parts[i + 3]
+          let r2 = parts[i + 4]
+          r0.length() >= 16 && is_hex(r0) && is_digits(r1) && r1.length() >= 6 && is_digits(r2)
+        } else {
+          false
+        }
+        if ok {
+          return Some(joined(parts, 0, i + 2))
+        }
+      }
+      i = i - 1
+    }
+  }
   if n >= 2 && parts[n - 1].length() >= 16 && is_hex(parts[n - 1]) {
     // scripts/native.ts keys a part by 24-hex-digit hashes, one per part in it (natives-<os>-<arch>-<shell>-<engine>
     // and -<shell>-<engine>-<ghostty-vt>): each is the id, or each build kept a kind of its own (28 of them, 807 MB on
@@ -232,17 +264,55 @@ pub fn idle_branch_cache(c : Cache, default_head : String, now : Double) -> Bool
   c.ref_.starts_with("refs/heads/") && c.ref_ != default_head && c.accessed > 0.0 && now - c.accessed >= idle_branch_s
 }
 
+/// A hosted Mac's cut Rust build, saved only when main's build of a heavy part ran out of time
+/// (`native-mac-cargo-v<N>-<part>-<run_id>-<attempt>`, pipeline.yml and main-natives-linux.yml) so the next run carries
+/// on from it. Once a run finishes the part, none of that part is saved again: kept as its kind's newest, main's cut
+/// target sat there till GitHub evicted it (two of 316 MB, read last 5 hours before, 2026-12-17). 4 hours covers the
+/// runs that resume it.
+let idle_cut_mac_cargo_s : Double = 4.0 * 3600.0
+
+/// `native-mac-cargo-v<N>-<part>-<run_id>-<attempt>`: a cut build's target, never the natives' long-lived Cargo caches
+/// (`native-<part>-cargo-v<N>-…`, `native-cargo-reg-v<N>-…`)
+pub fn is_cut_mac_cargo_cache(key : String) -> Bool {
+  let parts = key.split("-")
+  parts.length() >= 6 && parts[0] == "native" && parts[1] == "mac" && parts[2] == "cargo" &&
+  is_version_tag(parts[3]) && is_run_attempt_key(key)
+}
+
+/// A cut Mac Rust build's target neither made nor read for `idle_cut_mac_cargo_s`, on any ref (a missing time keeps it)
+pub fn stale_cut_mac_cargo_cache(c : Cache, now : Double) -> Bool {
+  is_cut_mac_cargo_cache(c.key) && c.created > 0.0 && c.accessed > 0.0 && now - c.created >= idle_cut_mac_cargo_s &&
+  now - c.accessed >= idle_cut_mac_cargo_s
+}
+
 /// The most the caches kept may hold: GitHub's 10 GB less two and a half for what runs save while this one has not
 /// run again (a prune each quarter hour, and after each of main's runs).
 pub let repo_cache_cap_bytes : Int64 = 7500000000L
 
-/// Small pinned Pion compiler toolchains (~2-3 MB) saved by unit jobs and restored seconds later by downstream build
-/// jobs in the same run. Keeping them out of `over_cap_caches` stops `cache-prune` from deleting a non-main/tag run's
-/// freshly bootstrapped toolchain before its build jobs start (2026-11-28, run 46165066060 deleted deployed/stable's
-/// 2 MB `pion-station-toolchain-*` 30 s after `pion-main-unit` saved it, forcing 3 cold bootstraps); `kind_of`,
-/// `deleted_head_cache` (5 m) and `idle_branch_cache` (2 h) still bound them.
+/// Small pinned Pion compiler toolchains (~2-3 MB) and immutable Linux linker binaries (`pion-linux-linker-*`, ~6 MB
+/// compressed) saved by CI and restored across jobs. Keeping them out of `over_cap_caches` stops `cache-prune` from
+/// deleting a freshly saved toolchain or linker mid-run; `kind_of`, `deleted_head_cache` (a deleted branch's, 5 m) and
+/// `idle_branch_cache` (an idle branch's, 2 h) still bound them. Their versioned keys (`-v<N>-...`) also keep each
+/// pin's own slot on the default branch (see `select_prune_targets`).
 fn is_pion_toolchain_cache(key : String) -> Bool {
-  key.starts_with("pion-station-toolchain-") || key.starts_with("pion-ui-toolchain-")
+  key.starts_with("pion-station-toolchain-") || key.starts_with("pion-ui-toolchain-") ||
+  key.starts_with("pion-linux-linker-")
+}
+
+/// `pion-linux-linker-<arch>-v<N>-<tool>-<ver>` (e.g. `pion-linux-linker-x64-v1-mold-2.42.1`)
+fn is_pion_linux_linker_cache(key : String) -> Bool {
+  let parts = key.split("-")
+  parts.length() >= 7 && parts[0] == "pion" && parts[1] == "linux" && parts[2] == "linker" &&
+  is_version_tag(parts[4])
+}
+
+/// What `over_cap_caches` never takes: the pinned toolchains above and the station host's
+/// (`pion-station-host-toolchain-<os>-<pin>`, 3 MB, keyed on the host's pion.lock; run 49288313470 deleted PR 12580's
+/// 3 m after it was saved, so its `station-host-*` jobs bootstrapped pionc from source). Only the over-cap pass: the
+/// host's has no `-v<N>`, so on the default branch an older pin's is superseded by `kind_of` as before, never kept as
+/// its own slot.
+fn is_over_cap_exempt_toolchain(key : String) -> Bool {
+  is_pion_toolchain_cache(key) || key.starts_with("pion-station-host-toolchain-")
 }
 
 fn cmp_double(a : Double, b : Double) -> Int {
@@ -331,7 +401,7 @@ pub fn over_cap_caches(kept : Array[Cache], default_head : String, cap : Int64) 
   }
   let others : Array[Cache] = []
   for c in kept {
-    if c.ref_ != default_head && !c.ref_.starts_with("refs/heads/release/") && !is_pion_toolchain_cache(c.key) &&
+    if c.ref_ != default_head && !c.ref_.starts_with("refs/heads/release/") && !is_over_cap_exempt_toolchain(c.key) &&
     c.size >= 1000000L {
       others.push(c)
     }
@@ -371,7 +441,7 @@ pub fn is_image_version(s : String) -> Bool {
   true
 }
 
-/// A Linux runner's compiler in a key: cc and 12 hex digits (mbui-check.yml's IMG, of clang and the C headers it
+/// A Linux runner's compiler in a key: cc and 12 hex digits (the Linux unit stores' IMG, .github/AGENTS.md: of clang and the C headers it
 /// preprocesses)
 pub fn is_cc_tag(s : String) -> Bool {
   s.length() == 14 && s.starts_with("cc") && is_hex(s)
@@ -398,13 +468,58 @@ fn is_long_hex(s : String) -> Bool {
   (s.length() == 40 || s.length() == 64) && is_hex(s)
 }
 
+/// A Rust toolchain's version in a key: `1.95.0` (one to three digits, then two numbers), never an image's version
+/// (`20261111.127.1`, whose first number has 8 digits)
+fn is_semver(s : String) -> Bool {
+  let parts = s.split(".")
+  parts.length() == 3 && parts[0].length() <= 3 && is_digits(parts[0]) && is_digits(parts[1]) && is_digits(parts[2])
+}
+
+/// `native-<part>-cargo-v<N>-<target>-<rust>` (main-natives-linux.yml's Cargo targets)
+fn is_native_cargo(parts : Array[String]) -> Bool {
+  let n = parts.length()
+  n >= 6 && parts[0] == "native" && parts[2] == "cargo" && is_version_tag(parts[3]) && is_semver(parts[n - 1])
+}
+
+/// `native-cargo-reg-v<N>-<scope>` (Cargo's registry of a lockfile's family)
+fn is_native_cargo_reg(parts : Array[String]) -> Bool {
+  parts.length() >= 5 && parts[0] == "native" && parts[1] == "cargo" && parts[2] == "reg" && is_version_tag(parts[3])
+}
+
+/// `native-zig-cache-v<N>-<target>-<use>`
+fn is_native_zig_cache(parts : Array[String]) -> Bool {
+  parts.length() >= 5 && parts[0] == "native" && parts[1] == "zig" && parts[2] == "cache" && is_version_tag(parts[3])
+}
+
+/// Whether a kind is a variant of a family only ever moved forward on main, one slot read at a time: a pinned
+/// toolchain's Pion CAS (`pion-cas-v<N>-<slot>-<sha>`, `pion-ui-cas-<rest>-v<N>-<sha>`,
+/// `pion-{ui,station}-reach-<rest>-v<N>-<sha>`) and the natives' Cargo and
+/// Zig caches (a schema's `v<N>`, a Rust version). Once a newer one is read the older is read no more, so it need
+/// not wait the 12 hours two images in turn take. Not the toolchains' or checkouts' caches (`pion-*-toolchain-*`,
+/// `pion-*-git-*`: one family holds several pins at once), apt's, an image's or compiler's store, or a cut build's.
+pub fn is_monotonic_variant(kind : String) -> Bool {
+  let parts = kind.split("-")
+  let n = parts.length()
+  (kind.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1])) ||
+  ((kind.starts_with("pion-ui-cas-") || kind.starts_with("pion-ui-reach-") || kind.starts_with("pion-station-reach-")) &&
+    n >= 6 && is_long_hex(parts[n - 1]) &&
+    is_version_tag(parts[n - 2])) ||
+  is_native_cargo(parts) ||
+  is_native_cargo_reg(parts) ||
+  is_native_zig_cache(parts)
+}
+
 /// A rolling cache's family and whether it is a variant of it: an apt cache's kind less its spec (v1's
 /// apt-<name>-<inputs> and v2's apt-<name>-<spec>-<inputs> both apt-<name>), a kind naming an image's version or a
 /// compiler's tag less it (mbui-linux-moon-x64-20261111.127.1: mbui-linux-moon-x64; mbui-linux-store-app-pkgs-m-
 /// cc0123456789ab and the -m-20261116.133.1 it replaced: mbui-linux-store-app-pkgs-m, so the images' stores go 12 hours
 /// after the compiler's was first read, and a clang's once another's took its place), or versioned/toolchain-keyed
-/// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
-/// `pion-*-git-v<N>`); any other kind is its own family, not a variant. None for a cache kept by its own name.
+/// Pion caches (`pion-cas-v<N>-<slot>-<toolchain>`, `pion-ui-cas-<rest>-v<N>-<sha>`,
+/// `pion-{ui,station}-reach-<rest>-v<N>-<sha>`, `pion-*-toolchain-<rest>-v<N>`,
+/// `pion-*-git-v<N>`), or the natives' Cargo and Zig caches less their `v<N>` and Rust version
+/// (`native-shell-cargo-v2-win32-x64-1.95.0`: native-shell-cargo-win32-x64, `native-cargo-reg-v2-client`:
+/// native-cargo-reg-client, `native-zig-cache-v1-linux-x64-shell`: native-zig-cache-linux-x64-shell); any other kind
+/// is its own family, not a variant. None for a cache kept by its own name.
 pub fn family_of(key : String) -> Option[(String, Bool)] {
   if key.starts_with("moonbit-") || key.starts_with("pnpm-") {
     return None
@@ -421,15 +536,29 @@ pub fn family_of(key : String) -> Option[(String, Bool)] {
   if k.starts_with("pion-cas-") && n >= 5 && is_version_tag(parts[2]) && is_long_hex(parts[n - 1]) {
     return Some(("pion-cas-" + joined(parts, 3, n - 1), true))
   }
-  if k.starts_with("pion-ui-cas-") && n >= 6 && is_long_hex(parts[n - 1]) && is_version_tag(parts[n - 2]) {
+  if (k.starts_with("pion-ui-cas-") || k.starts_with("pion-ui-reach-") || k.starts_with("pion-station-reach-")) &&
+  n >= 6 && is_long_hex(parts[n - 1]) &&
+  is_version_tag(parts[n - 2]) {
     return Some((joined(parts, 0, n - 2), true))
   }
   if (k.starts_with("pion-ui-toolchain-") || k.starts_with("pion-station-toolchain-")) && n >= 5 &&
   is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
   }
+  if is_pion_linux_linker_cache(k) {
+    return Some(("pion-linux-linker-" + parts[3], true))
+  }
   if (k.starts_with("pion-station-git-") || k.starts_with("pion-ui-git-")) && n >= 4 && is_version_tag(parts[n - 1]) {
     return Some((joined(parts, 0, n - 1), true))
+  }
+  if is_native_cargo(parts) {
+    return Some(("native-" + parts[1] + "-cargo-" + joined(parts, 4, n - 1), true))
+  }
+  if is_native_cargo_reg(parts) {
+    return Some(("native-cargo-reg-" + joined(parts, 4, n), true))
+  }
+  if is_native_zig_cache(parts) {
+    return Some(("native-zig-cache-" + joined(parts, 4, n), true))
   }
   if k.starts_with("apt-") {
     let fam = if n >= 2 && is_apt_spec(parts[n - 1]) { joined(parts, 0, n - 1) } else { k }
@@ -470,7 +599,8 @@ fn raise_to(m : Map[String, Double], k : String, t : Double) -> Unit {
 /// mbui-win-build-mono came), by an image retired, and an apt cache of a spec retired. One goes when a newer of its
 /// family was read since, and it has not been read for 4 hours with its family's plain key read since, or for 1 hour
 /// once at least two newer caches of its family were read since (retiring 3rd+ old ImageVersion apt caches without
-/// waiting 12 hours), or for 12 hours (two images in turn both read within that: both kept). The family's most
+/// waiting 12 hours), or for 1 hour when its family only moves forward (`is_monotonic_variant`), or for 12 hours
+/// (two images in turn both read within that: both kept). The family's most
 /// recently read is never one of them, nor one under a megabyte (2.0 GB of main's 12.89, 2026-11-19).
 pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Double) -> Array[Cache] {
   let h = 3600.0
@@ -543,7 +673,94 @@ pub fn stale_family_caches(kept : Array[Cache], default_head : String, now : Dou
       Some(t2) => kind_read.get(s.fam + "\n" + s.kind).unwrap_or(c.accessed) < t2 && idle >= 1.0 * h
       None => false
     }
-    if replaced || extra_variant || idle >= 12.0 * h {
+    let monotonic_superseded = is_monotonic_variant(s.kind) && idle >= 1.0 * h
+    if replaced || extra_variant || monotonic_superseded || idle >= 12.0 * h {
+      out.push(c)
+    }
+  }
+  out
+}
+
+/// What the repository's caches may hold before main's replaced variants stop waiting their hour: past GitHub's 10 GB
+/// it evicts the least recently read, which are main's seldom read ones, not the variants just replaced (10.15 GB on
+/// 2026-12-18 with a Pion toolchain's 18 `pion-cas-v2-*` slots there twice, 879 MB of them an hour from going, and the
+/// Windows apps' `pion-ui-cas-*` evicted).
+pub let main_hard_cap_bytes : Int64 = 9000000000L
+
+/// Warn when the default branch keeps more than 8.5 GB after pruning, before the 10 GB repo limit evicts warm caches.
+pub let main_floor_warn_bytes : Int64 = 8500000000L
+
+/// Bytes that stay on `default_head` after `gone` is removed (deduplicated by cache ID).
+pub fn main_kept_bytes(raw_caches : Array[Cache], gone : Array[Cache], default_head : String) -> Int64 {
+  let going : Map[String, Bool] = Map::new()
+  for c in gone {
+    going[c.id] = true
+  }
+  let mut kept = 0L
+  for c in dedup_caches(raw_caches) {
+    if c.ref_ == default_head && !going.contains(c.id) {
+      kept = kept + c.size
+    }
+  }
+  kept
+}
+
+/// How long a replaced variant goes unread before it goes over `main_hard_cap_bytes`: a main run's jobs (5 minutes
+/// at most each) that began before the newer variant was made may still save the older one beside it.
+let pressed_idle_s : Double = 10.0 * 60.0
+
+/// Over `main_hard_cap_bytes`, the default branch's variants of a family only moved forward (`is_monotonic_variant`:
+/// a Pion toolchain's CAS, the natives' Cargo targets and registries by `v<N>`) that another kind of their family has
+/// replaced: the family's newest cache read since it was made (a later run used it, so it is not an older variant a
+/// run begun before saved back) and they not read since it was made, nor for `pressed_idle_s`. Never the family's most
+/// recently read, nor its most recently made one's kind, nor one under a megabyte. At or under it: none, and such a
+/// variant waits its hour in `stale_family_caches`.
+pub fn pressed_family_caches(kept : Array[Cache], default_head : String, now : Double) -> Array[Cache] {
+  let out : Array[Cache] = []
+  let mut bytes = 0L
+  for c in kept {
+    bytes = bytes + c.size
+  }
+  if bytes <= main_hard_cap_bytes {
+    return out
+  }
+  let seen : Array[Seen] = []
+  let max_read : Map[String, Double] = Map::new()
+  let newest_made : Map[String, Double] = Map::new()
+  let newest_kind : Map[String, String] = Map::new()
+  let newest_read : Map[String, Double] = Map::new()
+  for c in kept {
+    if c.ref_ != default_head || c.size < 1000000L || c.accessed <= 0.0 || c.created <= 0.0 {
+      continue
+    }
+    let kind = match kind_of(c.key) {
+      Some(k) => k
+      None => continue
+    }
+    let (fam, variant) = match family_of(c.key) {
+      Some(fv) => fv
+      None => continue
+    }
+    if !variant || !is_monotonic_variant(kind) {
+      continue
+    }
+    seen.push(Seen::{ c: c, fam: fam, kind: kind, variant: variant })
+    raise_to(max_read, fam, c.accessed)
+    if c.created > newest_made.get(fam).unwrap_or(0.0) {
+      newest_made[fam] = c.created
+      newest_kind[fam] = kind
+      newest_read[fam] = c.accessed
+    }
+  }
+  for s in seen {
+    let c = s.c
+    let made = newest_made.get(s.fam).unwrap_or(0.0)
+    if s.kind == newest_kind.get(s.fam).unwrap_or(s.kind) || c.accessed >= max_read.get(s.fam).unwrap_or(0.0) {
+      continue
+    }
+    // (GitHub gives a cache it has just saved as read then: a minute later is a run's restore)
+    let used = newest_read.get(s.fam).unwrap_or(0.0) >= made + 60.0
+    if used && c.accessed < made && now - c.accessed >= pressed_idle_s {
       out.push(c)
     }
   }
@@ -643,10 +860,9 @@ pub fn parse_caches(lines : Array[String]) -> Array[Cache] {
   dedup_caches(raw)
 }
 
-/// How many of a kind are kept on a ref, the newest first: one, but for the scale gate's corpus (scale-corpus.yml), of
-/// which main keeps two: a branch made before main's newest still finds the one of its own key.
+/// Keep a previous corpus for older branches and a previous web cache for overlapping releases.
 pub fn kept_of(kind : String) -> Int {
-  if kind == "pion-scale-corpus-v1" {
+  if kind == "pion-scale-corpus-v1" || kind == "web-br-q11-v1" {
     2
   } else {
     1
@@ -721,6 +937,10 @@ pub fn select_prune_targets(
       gone.push(c)
       continue
     }
+    if stale_cut_mac_cargo_cache(c, now) {
+      gone.push(c)
+      continue
+    }
     if is_gradle_part(c.key) {
       let since = match homes_read.get(c.ref_) {
         Some(t) => t
@@ -769,6 +989,16 @@ pub fn select_prune_targets(
     }
   }
   for c in stale_family_caches(left, default_head, now) {
+    gone.push(c)
+    going[c.id] = true
+  }
+  let pressed : Array[Cache] = []
+  for c in caches {
+    if !going.contains(c.id) {
+      pressed.push(c)
+    }
+  }
+  for c in pressed_family_caches(pressed, default_head, now) {
     gone.push(c)
     going[c.id] = true
   }
@@ -893,5 +1123,13 @@ pub fn cache_prune(w : World, args : Array[String]) -> Int {
     gone.length().to_string() + " of " + caches.length().to_string() + " caches, " + (freed / 1000000L).to_string() +
     " MB of " + (total / 1000000L).to_string() + " MB",
   )
+  let main_kept = main_kept_bytes(caches, gone, default_head)
+  if main_kept > main_floor_warn_bytes {
+    io_println(
+      w,
+      "::warning title=main cache floor > 8.5 GB::" + default_head + " keeps " + (main_kept / 1000000L).to_string() +
+      " MB after pruning (threshold 8500 MB; repo limit 10000 MB)",
+    )
+  }
   0
 }

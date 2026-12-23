@@ -66,6 +66,11 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 windows-future = "0.3"
 
+# Pure-Rust Opus DSP (audio_packets.rs 10-minute drift test encodes 60,000 frames):
+# opt-level = 0 takes ~70 s in `cargo test`; optimizing opus-rs keeps all 60,000 real encodes in ~2-3 s.
+[profile.dev.package.opus-rs]
+opt-level = 3
+
 [profile.release]
 opt-level = "s"
 lto = true

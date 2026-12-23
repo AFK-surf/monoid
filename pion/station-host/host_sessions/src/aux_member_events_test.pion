@@ -1,0 +1,41 @@
+import "host_devices"
+import "host_mesh"
+import "host_shim"
+
+test "tell_device_changes delivers workspace-scoped rig events without email filter and keeps owner email filter" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("events-device-changes")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let alice_w1 = viewer_of("w1", true, "member")
+  let bob_w1 = host_mesh::Viewer::{ ..alice_w1, sub: "bob", email: "bob@example.com" }
+  let alice_w2 = viewer_of("w2", false, "member")
+  let before = ev.log.at()
+  let had = tell_device_changes(ev, [
+    host_devices::DeviceEvent::{
+      name: "rig.changed",
+      data_json: "{\"workspace\":\"w1\",\"at\":1000}",
+      workspace: "w1",
+      email: "",
+      key: "rig.changed\u{0}w1",
+    },
+    host_devices::DeviceEvent::{
+      name: "adb-grant",
+      data_json: "{\"id\":\"g1\"}",
+      workspace: "w1",
+      email: "alice@example.com",
+      key: "adb-grant\u{0}g1",
+    },
+  ])
+  debug_assert(had, "reported device changes")
+  let has = fn(v : host_mesh::Viewer, needle : String) -> Bool {
+    for e in ev.log.after(before) {
+      if ev.replays(v, "zh", e) && e.text.contains(needle) { return true }
+    }
+    false
+  }
+  debug_assert(has(alice_w1, "event: rigs") && !has(alice_w1, "event: rig.changed") && has(alice_w1, "event: adb-grant"), "alice gets workspace rigs snapshot and own adb-grant")
+  debug_assert(has(bob_w1, "event: rigs") && !has(bob_w1, "event: rig.changed") && !has(bob_w1, "event: adb-grant"), "bob gets workspace rigs snapshot only")
+  debug_assert(!has(alice_w2, "event: rigs") && !has(alice_w2, "event: adb-grant"), "other workspace gets neither")
+  db.close()
+}

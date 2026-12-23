@@ -6,7 +6,7 @@
 //! these to both ways, as station/test/cold-compat.test.ts holds them to the Rust station's.
 
 use crate::err;
-use crate::fs_ops::{own_file, read_up_to};
+use crate::storage::{own_file, read_up_to};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;

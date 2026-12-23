@@ -219,6 +219,29 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
           }
           return shell::AskResult::Ok(base_codec::json_arr(rows))
         }
+        // (a page's rows read in one statement: each held one with its id after its first columns)
+        if q.contains("SELECT ord, unread, mine, pinned_at") && q.contains("json_each(?2)") && ps.length() == 2 {
+          let rows : Array[base_codec::Json] = []
+          let ids = match ps[1] {
+            base_codec::Json::Str(s) => match base_codec::json_parse(s) {
+              base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+              _ => []
+            }
+            _ => []
+          }
+          for k in ids {
+            let id = match k { base_codec::Json::Str(s) => s; _ => "" }
+            match stored.get(id) {
+              Some(raw) => rows.push(base_codec::json_arr([
+                base_codec::json_num(1.0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_null(),
+                base_codec::json_int(0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+                base_codec::json_str(raw), base_codec::json_null(), base_codec::json_str(id),
+              ]))
+              None => ()
+            }
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
         if q.contains("SELECT ord, unread, mine, pinned_at") && ps.length() >= 3 {
           let id = match ps[2] { base_codec::Json::Str(s) => s; _ => "" }
           match stored.get(id) {
@@ -266,7 +289,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
   ])
   let seen : Map[String, Bool] = Map::new()
   seen.set("a1", true)
-  let page2 = ArchivedPage::{ rows: [row_untagged], seen, prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
+  let page2 = ArchivedPage::{ rows: archived_rows_in_words([row_untagged]), seen, prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
   let put2 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page2, 10000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
@@ -293,7 +316,7 @@ test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags 
     ("tags", base_codec::json_arr([base_codec::json_str("t2")])),
     ("archived", base_codec::json_obj([("at", base_codec::json_int(4000)), ("by", base_codec::json_str("manual"))])),
   ])
-  let page3 = ArchivedPage::{ rows: [row_tagged], seen: Map::new(), prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
+  let page3 = ArchivedPage::{ rows: archived_rows_in_words([row_tagged]), seen: Map::new(), prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
   let put3 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page3, 11000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => panic(e.to_string())
@@ -530,4 +553,17 @@ test "R3 P2-2 whitebox: archive_found_rows constrains remote message hits to act
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
   xs_must(j_int(res, "total") == 2, "expected both title hit m2500 and remote hit m10")
+}
+
+test "outside search read of the list (no index yet) finds a chat by the title it is shown with, its made title" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let other_st = XS_B + "/sb1"
+  sc_put_chat(core, other_st, "made-1", 1.0, "made-1", "{\"id\":\"made-1\",\"session\":\"made-1\",\"thread\":1,\"title\":\"\",\"autoTitle\":\"Rollout A\",\"mine\":true,\"unread\":false,\"agents\":[],\"lastActiveAt\":1000}")
+  sc_put_chat(core, other_st, "bare-1", 2.0, "bare-1", "{\"id\":\"bare-1\",\"session\":\"bare-1\",\"thread\":2,\"title\":\"\",\"mine\":true,\"unread\":false,\"agents\":[],\"lastActiveAt\":999}")
+  let found = core.outside_found(OPS_WS, "Rollout", ["rollout"], Map::new())
+  xs_must(found.length() == 1 && j_str(found[0], "id") == "made-1", "its made title found: " + found.length().to_string())
+  // (a chat no one named says no words: never found by the new chat's)
+  xs_must(core.outside_found(OPS_WS, "新对话", ["新对话"], Map::new()).length() == 0, "no new chat's words searched")
 }

@@ -174,7 +174,7 @@ pub fn GroupLink::connect(
     Err(e) => return GroupConnectOutcome::Unreached("bind failed: " + e)
   }
   match conn_slot {
-    Some(mu) => { let a = mu.lock(); a[1] = eid; mu.unlock() }
+    Some(mu) => { mu.with_lock(fn(a) { a[1] = eid }) }
     None => ()
   }
   if token_cancelled(cancel) || token_cancelled(stop) {
@@ -200,7 +200,7 @@ pub fn GroupLink::connect(
   }
   if conn_id < 0L { return GroupConnectOutcome::Unreached("iroh.connect returned no conn id") }
   match conn_slot {
-    Some(mu) => { let a = mu.lock(); a[0] = conn_id; mu.unlock() }
+    Some(mu) => { mu.with_lock(fn(a) { a[0] = conn_id }) }
     None => ()
   }
   if token_cancelled(cancel) || token_cancelled(stop) {

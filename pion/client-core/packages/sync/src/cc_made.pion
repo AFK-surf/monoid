@@ -13,6 +13,7 @@ enum MadeOf {
   Json(base_codec::Json)
   ChatPage(base_codec::Json)
   Pick(String, base_codec::Json)
+  LongJobs(LongJobsInput, base_codec::Json, base_codec::Json)
 }
 
 fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {
@@ -179,11 +180,6 @@ pub fn overview_made_of_json(overview : base_codec::Json, fields : Array[String]
   base_codec::json_obj(out)
 }
 
-/// Text form of `overview_made_of_json` (kept for callers assembling composite string keys).
-pub fn overview_made_of(overview : base_codec::Json, fields : Array[String]) -> String {
-  base_codec::json_stringify(overview_made_of_json(overview, fields))
-}
-
 /// What a station's accounts are made of, as text: its overview's profiled part as kept beside it (`data.ts`
 /// `overviewProfiled`, made again only as that changes: what `views.ts` `#stationShownOf`'s `profile` and the rows
 /// `#offeredOf` takes the logins of are made of).
@@ -192,7 +188,7 @@ pub fn ClientCore::profiled_made_of(self : ClientCore, station : String) -> Stri
 }
 
 /// `data.ts` `overviewProfiled`'s fields (`store` `station_view_part`'s `profiled`).
-let OVERVIEW_PROFILED : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins"]
+let OVERVIEW_PROFILED : Array[String] = ["profiles", "sharing", "shareAllowAuto", "autoChats", "mesh", "machineLogins", "profileMode"]
 
 /// `data.ts` `overviewSettings`'s fields (`store` `station_view_part`'s `settings`).
 let OVERVIEW_SETTINGS : Array[String] = ["automaticDecisions", "archiving"]

@@ -1,0 +1,129 @@
+import "base_codec"
+
+enum SummaryPut {
+  Skipped
+  Written(String, Bool)
+  VolatileOnly(String, Int, Option[base_codec::Json])
+}
+
+enum VolatileDiff {
+  Durable
+  VolatileOnly(Option[base_codec::Json])
+}
+
+/// Node reports an active process. Pure Pion can report a cold process with an active run.
+fn summary_is_running(summary : base_codec::Json, process : Option[String]) -> Bool {
+  process == Some("running") || j_bool(summary, "running")
+}
+
+fn running_summary_diff(old : HotSessionRow, written : HotSessionRow, moved : Array[String], snapshot : Bool, summary : base_codec::Json) -> VolatileDiff {
+  if snapshot || old.listed != written.listed || moved.length() != 1 || moved[0] != "summary" ||
+  !summary_is_running(summary, written.process) {
+    return VolatileDiff::Durable
+  }
+  summary_volatile_diff_inner(old.summary, summary, true, old.process)
+}
+
+fn summary_volatile_diff(old_json : String, incoming : base_codec::Json) -> VolatileDiff {
+  summary_volatile_diff_inner(old_json, incoming, false, None)
+}
+
+fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, require_old_running : Bool, old_process : Option[String]) -> VolatileDiff {
+  let old = match base_codec::json_parse(old_json) {
+    base_codec::JsonParseResult::Ok(v) => v
+    _ => return VolatileDiff::Durable
+  }
+  if require_old_running && !summary_is_running(old, old_process) { return VolatileDiff::Durable }
+  if base_codec::json_stringify(old) != old_json { return VolatileDiff::Durable }
+  match (old, incoming) {
+    (base_codec::Json::Obj(before), base_codec::Json::Obj(after)) => {
+      let remaining : Map[String, base_codec::Json] = Map::new()
+      for item in before {
+        let (k, v) = item
+        if remaining.contains(k) { return VolatileDiff::Durable }
+        remaining.set(k, v)
+      }
+      let seen : Map[String, Bool] = Map::new()
+      let mut changed = false
+      let mut usage : Option[base_codec::Json] = None
+      for item in after {
+        let (k, v) = item
+        if seen.contains(k) { return VolatileDiff::Durable }
+        seen.set(k, true)
+        let same = match remaining.get(k) {
+          Some(previous) => base_codec::json_stringify(previous) == base_codec::json_stringify(v)
+          None => false
+        }
+        if !same {
+          if k != "transcriptLength" && k != "usage" { return VolatileDiff::Durable }
+          if k == "usage" { usage = Some(v) }
+          changed = true
+        }
+        remaining.remove(k)
+      }
+      for k in remaining.keys() {
+        if k != "transcriptLength" && k != "usage" { return VolatileDiff::Durable }
+        if k == "usage" { usage = Some(base_codec::Json::Null) }
+        changed = true
+      }
+      if changed { VolatileDiff::VolatileOnly(usage) } else { VolatileDiff::Durable }
+    }
+    _ => VolatileDiff::Durable
+  }
+}
+
+fn summary_transcript_length(summary : base_codec::Json) -> Int {
+  tr_u64(base_codec::json_get(summary, "transcriptLength")).unwrap_or(0)
+}
+
+fn summary_owners_unchanged(existing : Option[HotSessionRow], listed : Int, ord : Double, summary : base_codec::Json) -> Bool {
+  match existing {
+    Some(r) if r.listed == 0 && listed == 0 => true
+    Some(r) if r.listed == 1 && listed == 1 && r.ord == ord =>
+    match base_codec::json_parse(r.summary) {
+      // SQLite may resolve duplicate or escaped keys differently.
+      base_codec::JsonParseResult::Ok(old) if base_codec::json_stringify(old) == r.summary =>
+      match (store::session_owner_from_json(old), store::session_owner_from_json(summary)) {
+        (Some(a), Some(b)) => a.0 == b.0 && a.1 == b.1
+        _ => false
+      }
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn summary_owner_delta(
+  existing : Option[HotSessionRow],
+  listed : Int,
+  ord : Double,
+  prepend_strict : Bool,
+  summary : base_codec::Json,
+) -> store::ListedOwnerDelta {
+  if summary_owners_unchanged(existing, listed, ord, summary) {
+    return store::ListedOwnerDelta::Unchanged
+  }
+  if listed == 0 {
+    return match existing {
+      Some(r) if r.listed == 1 => store::ListedOwnerDelta::Remove
+      _ => store::ListedOwnerDelta::Unchanged
+    }
+  }
+  if listed != 1 { return store::ListedOwnerDelta::Invalidate }
+  let (ok, ow) = match store::session_owner_from_json(summary) {
+    Some(pair) => pair
+    None => return store::ListedOwnerDelta::Invalidate
+  }
+  let old_listed = match existing { Some(r) => r.listed; None => 0 }
+  if existing.is_none() || old_listed != 1 {
+    return if prepend_strict {
+      store::ListedOwnerDelta::Prepend(ok, ow)
+    } else {
+      store::ListedOwnerDelta::Invalidate
+    }
+  }
+  match existing {
+    Some(r) if r.listed == 1 && r.ord == ord => store::ListedOwnerDelta::Update(ok, ow)
+    _ => store::ListedOwnerDelta::Invalidate
+  }
+}

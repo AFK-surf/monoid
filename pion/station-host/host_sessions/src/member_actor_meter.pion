@@ -18,7 +18,7 @@
 let ACTOR_PRINTS_MOST : Int = 32
 
 struct ActorTurns {
-  gate_prints : Array[String]
+  gate_prints : ImmArray[String]
   gate : AtomicInt
   gate_most : AtomicInt
   reads : AtomicInt
@@ -32,7 +32,7 @@ fn ActorTurns::new() -> ActorTurns {
   let prints : Array[String] = []
   for sql in seen_sqls() { prints.push(sql_db::fingerprint_of(sql)) }
   ActorTurns::{
-    gate_prints: prints,
+    gate_prints: prints.take_imm(),
     gate: AtomicInt::new(0),
     gate_most: AtomicInt::new(0),
     reads: AtomicInt::new(0),
@@ -65,16 +65,18 @@ fn ActorTurns::note(self : ActorTurns, ran : Array[sql_db::RanPrint], whole : Bo
   if !whole { let _ = self.lost.fetch_add(1) }
   let mut gate = 0
   for p in ran {
-    if self.gate_prints.contains(p.fp) {
+    let mut gated = false
+    for fp in self.gate_prints { if fp == p.fp { gated = true; break } }
+    if gated {
       gate += p.calls
     } else if p.read {
       let _ = self.reads.fetch_add(p.calls)
-      let prints = self.read_prints.lock()
-      match prints.get(p.fp) {
-        Some(had) => prints.set(p.fp, (had.0, had.1 + p.calls))
-        None => if prints.length() < ACTOR_PRINTS_MOST { prints.set(p.fp, (p.text, p.calls)) }
-      }
-      self.read_prints.unlock()
+      self.read_prints.with_lock(fn(prints) {
+        match prints.get(p.fp) {
+          Some(had) => prints.set(p.fp, (had.0, had.1 + p.calls))
+          None => if prints.length() < ACTOR_PRINTS_MOST { prints.set(p.fp, (p.text, p.calls)) }
+        }
+      })
     } else {
       let _ = self.writes.fetch_add(p.calls)
     }
@@ -89,12 +91,12 @@ fn ActorTurns::note(self : ActorTurns, ran : Array[sql_db::RanPrint], whole : Bo
 /// GET /status `readLane`'s account of the actor's connection.
 fn ActorTurns::fields(self : ActorTurns) -> Array[(String, base_codec::Json)] {
   let named : Array[base_codec::Json] = []
-  let prints = self.read_prints.lock()
-  for fp in prints.keys() {
-    let e = prints[fp]
-    named.push(base_codec::json_obj([("fp", base_codec::json_str(fp)), ("text", base_codec::json_str(e.0)), ("calls", base_codec::json_int(e.1))]))
-  }
-  self.read_prints.unlock()
+  self.read_prints.with_lock(fn(prints) {
+    for fp in prints.keys() {
+      let e = prints[fp]
+      named.push(base_codec::json_obj([("fp", base_codec::json_str(fp)), ("text", base_codec::json_str(e.0)), ("calls", base_codec::json_int(e.1))]))
+    }
+  })
   let gate : Array[base_codec::Json] = []
   for fp in self.gate_prints { gate.push(base_codec::json_str(fp)) }
   [

@@ -1,6 +1,6 @@
 // Signs releases with the key in $RELEASE_SIGNING_KEY (Ed25519, PKCS#8 PEM: CI's
 // `production` environment), as the station (station/src/updates/signed.ts) and the apps' core
-// (client/core-ts/src/app-release.ts) verify them.
+// (pion/client-core/packages/vault/src/app_release.pion) verify them.
 //   release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST] …
 //       the station's feed (station.json): its version, and the signed words naming each platform's archive, its raw
 //       form (rawSha256, rawSize: what a delta to it makes, scripts/delta.ts rawOf: the tar in the .tar.gz, the .zip
@@ -13,8 +13,8 @@
 //   release-sign.ts file FILE --kind stillfail-desktop-win|stillfail-desktop-mac|stillfail-desktop-linux --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW | --raw-archive]
 //       FILE.sig: the signed words naming FILE (or NAME when the published filename differs from the local staging
 //       path), its SHA-256 and size, optional `min_os` / `expires`, and given RAW (or --raw-archive for `.zip` /
-//       `.tar.gz` archives), `raw` {sha256, size}: what a delta to it makes, verified by both client/core-ts
-//       (src/app-release.ts) and pion/updater (stillfail-updater).
+//       `.tar.gz` archives), `raw` {sha256, size}: what a delta to it makes, verified by both pion/client-core
+//       (packages/vault/src/app_release.pion) and pion/updater (stillfail-updater).
 //   release-sign.ts tui OUT --build N --commit SHA PLATFORM=FILE… [--meta PLATFORM=BUCKET_PATH,SHA256,SIZE]…
 //       the signed Monoid TUI feed. Each platform is named once, by its local content-addressed archive or its metadata.
 //   release-sign.ts keygen PRIVATE_FILE

@@ -56,13 +56,13 @@ pub struct LegacyEditsCoordinator {
 let LEGACY_EDITS_COORD_SLOT : Mutex[Array[LegacyEditsCoordinator]] = Mutex::new([])
 
 fn set_active_legacy_edits_coordinator(next : Option[LegacyEditsCoordinator]) -> Unit {
-  let cur = LEGACY_EDITS_COORD_SLOT.lock()
-  cur.clear()
-  match next {
-    Some(c) => cur.push(c)
-    None => ()
-  }
-  LEGACY_EDITS_COORD_SLOT.unlock()
+  LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    cur.clear()
+    match next {
+      Some(c) => cur.push(c)
+      None => ()
+    }
+  })
 }
 
 fn canonical_db_path(p : String) -> String {
@@ -93,24 +93,25 @@ fn canonical_db_path(p : String) -> String {
 
 fn clear_active_legacy_edits_coordinator(db_path : String) -> Unit {
   let want = canonical_db_path(db_path)
-  let cur = LEGACY_EDITS_COORD_SLOT.lock()
-  if cur.length() > 0 && canonical_db_path(cur[0].db_path) == want {
-    cur.clear()
-  }
-  LEGACY_EDITS_COORD_SLOT.unlock()
+  LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    if cur.length() > 0 && canonical_db_path(cur[0].db_path) == want {
+      cur.clear()
+    }
+  })
 }
 
 fn active_legacy_edits_coordinator(db_path : String) -> Option[LegacyEditsCoordinator] {
   let want = canonical_db_path(db_path)
-  let cur = LEGACY_EDITS_COORD_SLOT.lock()
-  let mut out : Option[LegacyEditsCoordinator] = None
-  for c in cur {
-    if canonical_db_path(c.db_path) == want {
-      out = Some(c)
-      break
+  let out = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    let mut out : Option[LegacyEditsCoordinator] = None
+    for c in cur {
+      if canonical_db_path(c.db_path) == want {
+        out = Some(c)
+        break
+      }
     }
-  }
-  LEGACY_EDITS_COORD_SLOT.unlock()
+    out
+  })
   out
 }
 
@@ -121,19 +122,21 @@ fn LegacyEditsCoordinator::signal_wake(self : LegacyEditsCoordinator) -> Unit {
 }
 
 fn has_active_legacy_edits_coordinator() -> Bool {
-  let cur = LEGACY_EDITS_COORD_SLOT.lock()
-  let has = cur.length() > 0
-  LEGACY_EDITS_COORD_SLOT.unlock()
+  let has = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    let has = cur.length() > 0
+    has
+  })
   has
 }
 
 fn wake_active_legacy_edits_coordinator() -> Unit {
-  let cur = LEGACY_EDITS_COORD_SLOT.lock()
-  let mut target : Option[LegacyEditsCoordinator] = None
-  if cur.length() > 0 {
-    target = Some(cur[0])
-  }
-  LEGACY_EDITS_COORD_SLOT.unlock()
+  let target = LEGACY_EDITS_COORD_SLOT.with_lock(fn(cur) {
+    let mut target : Option[LegacyEditsCoordinator] = None
+    if cur.length() > 0 {
+      target = Some(cur[0])
+    }
+    target
+  })
   match target {
     Some(c) => c.request_background()
     None => ()
@@ -189,54 +192,56 @@ fn LegacyEditsCoordinator::stopped(self : LegacyEditsCoordinator) -> Bool {
 }
 
 fn LegacyEditsCoordinator::has_waiters(self : LegacyEditsCoordinator) -> Bool {
-  let ws = self.waiters.lock()
-  let n = ws.length()
-  self.waiters.unlock()
+  let n = self.waiters.with_lock(fn(ws) {
+    let n = ws.length()
+    n
+  })
   n > 0
 }
 
 fn LegacyEditsCoordinator::broadcast(self : LegacyEditsCoordinator, res : Result[Unit, String]) -> Unit {
-  let ws = self.waiters.lock()
   let copy : Array[LegacyEditsWaiter] = []
-  for item in ws {
-    copy.push(item)
-  }
-  ws.clear()
-  self.waiters.unlock()
+  self.waiters.with_lock(fn(ws) {
+    for item in ws {
+      copy.push(item)
+    }
+    ws.clear()
+  })
   for item in copy {
     let _ = item.ch.send(res)
   }
 }
 
 fn LegacyEditsCoordinator::remove_waiter(self : LegacyEditsCoordinator, id : Int64) -> Unit {
-  let ws = self.waiters.lock()
-  let kept : Array[LegacyEditsWaiter] = []
-  for item in ws {
-    if item.id != id {
-      kept.push(item)
+  self.waiters.with_lock(fn(ws) {
+    let kept : Array[LegacyEditsWaiter] = []
+    for item in ws {
+      if item.id != id {
+        kept.push(item)
+      }
     }
-  }
-  ws.clear()
-  for item in kept {
-    ws.push(item)
-  }
-  self.waiters.unlock()
+    ws.clear()
+    for item in kept {
+      ws.push(item)
+    }
+  })
 }
 
 pub fn LegacyEditsCoordinator::register_waiter(self : LegacyEditsCoordinator) -> (Int64, Channel[Result[Unit, String]]) {
   let id = self.next_waiter_id.fetch_add(1).to_int64()
   let ch : Channel[Result[Unit, String]] = Channel::new(1)
-  let ws = self.waiters.lock()
-  ws.push(LegacyEditsWaiter::{ id: id, ch: ch })
-  self.waiters.unlock()
+  self.waiters.with_lock(fn(ws) {
+    ws.push(LegacyEditsWaiter::{ id: id, ch: ch })
+  })
   self.signal_wake()
   (id, ch)
 }
 
 pub fn LegacyEditsCoordinator::waiter_count(self : LegacyEditsCoordinator) -> Int {
-  let ws = self.waiters.lock()
-  let n = ws.length()
-  self.waiters.unlock()
+  let n = self.waiters.with_lock(fn(ws) {
+    let n = ws.length()
+    n
+  })
   n
 }
 

@@ -139,6 +139,22 @@ test "shape_station_answer: only GETs, and paths as station/calls.ts matches the
   cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/machine-sessions", base_codec::json_arr([]), SHAPE_NOW, 0), base_codec::json_arr([])), "sessions not an object: as they came")
 }
 
+test "a Telegram pairing code's answer gets its link as a QR code, as station/calls.ts does; nothing else does" {
+  let link = "https://t.me/my_bot?start=K7Q2M9XA"
+  let ans = shape_parse("{\"connect\":\"k1\",\"code\":\"K7Q2M9XA\",\"link\":\"" + link + "\",\"expiresAt\":9}")
+  let code = match present::qr_code(link) {
+    Some(c) => c
+    None => panic("a link has a QR code")
+  }
+  let want = base_codec::json_obj([("connect", base_codec::json_str("k1")), ("code", base_codec::json_str("K7Q2M9XA")), ("link", base_codec::json_str(link)), ("expiresAt", base_codec::json_int(9)), ("qr", code)])
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/k1/pairings", ans, SHAPE_NOW, 0), want), "the code's answer has its QR code")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "GET", "/telegram/connects/k1/pairings", ans, SHAPE_NOW, 0), ans), "a GET is as it came")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects", ans, SHAPE_NOW, 0), ans), "another POST path is as it came")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/a/b/pairings", ans, SHAPE_NOW, 0), ans), "an id with a slash is no pairing")
+  let bare = shape_parse("{\"connect\":\"k1\",\"link\":\"\"}")
+  cc_calls_ops_shape_must(base_codec::json_eq(shape_station_answer("zh", "POST", "/telegram/connects/k1/pairings", bare, SHAPE_NOW, 0), bare), "no link, no QR code")
+}
+
 /// A check kept in `--release` builds too.
 fn cc_calls_ops_shape_must(cond : Bool, msg : String) -> Unit {
   if !cond {

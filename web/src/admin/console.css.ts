@@ -5,6 +5,13 @@ import { vars } from "@stillfail/ui/styles/tokens.css.ts";
 
 const NARROW = "(max-width: 700px)";
 
+// Dialogs render in a portal beside the console.
+const checkedSwitch = 'body:has([data-admin]) [role="switch"][data-state="checked"]';
+globalStyle(checkedSwitch, { background: vars.primary });
+globalStyle(`${checkedSwitch} > span`, { background: vars.onPrimary });
+export const groupTitle = style({ fontWeight: "500" });
+export const metadata = style({ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 8px" });
+
 export const accountEmail = style({
   fontSize: vars.textMeta, color: vars.muted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
 });
@@ -103,6 +110,8 @@ export const detail = style({
   background: vars.sidebar, fontSize: vars.textUi,
   "@media": { [NARROW]: { padding: "24px 18px 60px" } },
 });
+// Children keep their own height while the pane scrolls, rather than shrinking down to a minHeight or 0.
+globalStyle(`${detail} > *`, { flexShrink: 0 });
 export const detailHead = style({ display: "flex", alignItems: "flex-start", gap: "12px", marginBottom: "18px" });
 export const detailTitle = style({ flex: "1", minWidth: "0", display: "grid" });
 globalStyle(`${detailTitle} > b`, { fontSize: vars.textTitle, fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis" });
@@ -127,17 +136,19 @@ export const line = style({
   },
 });
 globalStyle(`${line} > svg`, { flex: "none", color: vars.subtle });
-export const grow = style({ flex: "1", minWidth: "0", display: "grid", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+export const grow = style({ flex: "1", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+/** A stacked title and hint beside a row's actions, each line truncating or wrapping on its own. */
+export const growStack = style({ flex: "1", minWidth: "0", display: "grid" });
 export const hint = style({ fontSize: vars.textMeta, color: vars.muted, whiteSpace: "normal", overflowWrap: "anywhere" });
 /** A switch or buttons beside a title and its hint: on the title's line, however many lines the hint takes (never centred on them). */
 export const switchLine = style({
   alignItems: "flex-start", paddingTop: "7px", paddingBottom: "7px",
   selectors: { "&[data-tight]": { paddingTop: "7px", paddingBottom: "7px", paddingRight: "4px" } },
 });
-export const switchTitle = style({ lineHeight: "22px" });
+export const switchTitle = style({ lineHeight: "22px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 /** As tall as the title's line, so what it holds (a 32px button too) is centred on that line. */
 export const switchBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
-export const lineAside = style({ flex: "none", fontSize: vars.textMeta, color: vars.muted, whiteSpace: "nowrap" });
+export const lineAside = style([metadata, { minWidth: "0", justifyContent: "flex-end", fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" }]);
 globalStyle(`${lineAside} [data-off]`, { color: vars.amber });
 export const link = style({ color: vars.text, textDecoration: "underline", textDecorationColor: vars.lineStrong, textUnderlineOffset: "3px" });
 export const actions = style({ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "20px" });
@@ -322,3 +333,84 @@ globalStyle(`${metricsTable} thead th`, { color: vars.muted });
 globalStyle(`${metricsTable} tr > :first-child`, { textAlign: "start", paddingInlineStart: "0" });
 globalStyle(`${metricsTable} tr > :last-child`, { paddingInlineEnd: "0" });
 globalStyle(`${metricsTable} tbody tr:last-child > *`, { borderBottom: "0" });
+
+// ── an organization's dialog: compact boxes, its four quotas two by two, each stepped with − and + ──
+const BOX = "8px"; // own corner: the compact form's boxes, smaller than a page's --r-field pill
+const focusRing = { borderColor: vars.fieldFocus, boxShadow: `0 0 0 3px color-mix(in srgb, ${vars.fieldFocus} 22%, transparent)` };
+export const orgStats = style({
+  display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "12px", margin: "0",
+  fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere",
+  "@media": { [NARROW]: { gridTemplateColumns: "repeat(2, minmax(0, 1fr))" } },
+});
+globalStyle(`${orgStats} dt`, { color: vars.muted, fontSize: vars.textMeta, lineHeight: "18px" });
+globalStyle(`${orgStats} dd`, { margin: "0", fontSize: vars.textUi, lineHeight: "22px", fontWeight: "500" });
+export const orgForm = style({ display: "grid", gap: "12px", gridTemplateColumns: "minmax(0, 1fr)" });
+export const orgSection = style([orgForm, { paddingTop: "12px", borderTop: `1px solid ${vars.line}` }]);
+export const quotaSummary = style({
+  display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 12px",
+  fontSize: vars.textMeta, color: vars.muted, fontVariantNumeric: "tabular-nums",
+});
+export const claimDetails = style({ display: "grid", gap: "4px", paddingInlineStart: "16px", borderInlineStart: `1px solid ${vars.line}` });
+export const orgInput = style({});
+globalStyle(`input${orgInput}${orgInput}`, {
+  height: "36px", minHeight: "36px", padding: "0 10px", borderRadius: BOX, cornerShape: "round",
+});
+globalStyle(`input${orgInput}${orgInput}:focus`, focusRing);
+export const orgSize = style({ display: "grid", gap: "6px" });
+export const orgSizeLabel = style({ fontSize: vars.textUi, fontWeight: "500" });
+export const quotaGrid = style({
+  display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "12px 16px",
+  "@media": { [NARROW]: { gridTemplateColumns: "minmax(0, 1fr)" } },
+});
+export const quota = style({ display: "grid", alignContent: "start", gap: "6px", minWidth: "0" });
+export const quotaTop = style({ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "8px", minWidth: "0" });
+globalStyle(`${quotaTop} > label`, { fontSize: vars.textUi, fontWeight: "500", whiteSpace: "nowrap" });
+globalStyle(`${quotaTop} > span`, {
+  fontSize: vars.textMeta, color: vars.subtle, fontVariantNumeric: "tabular-nums", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+});
+export const stepper = style({
+  display: "grid", gridTemplateColumns: "34px minmax(0, 1fr) 34px", alignItems: "stretch", height: "36px",
+  border: `1px solid ${vars.lineStrong}`, borderRadius: BOX, background: vars.canvas, overflow: "hidden",
+  transition: `border-color ${vars.dur} ${vars.easeOut}, box-shadow ${vars.dur} ${vars.easeOut}`,
+  selectors: {
+    "&:hover": { borderColor: vars.fieldHover },
+    "&:focus-within": focusRing,
+    [`${quota}[data-invalid] &`]: { borderColor: vars.red },
+  },
+});
+globalStyle(`${stepper} > input`, {
+  minWidth: "0", width: "100%", border: "0", padding: "0 4px", background: "transparent", outline: "none",
+  fontSize: vars.textInput, textAlign: "center", fontVariantNumeric: "tabular-nums", color: vars.text,
+});
+globalStyle(`${stepper} > button`, {
+  display: "grid", placeItems: "center", padding: "0", border: "0", background: "transparent", color: vars.muted, transition: `background ${vars.dur} ${vars.easeOut}`,
+});
+globalStyle(`${stepper} > button:hover:not(:disabled)`, { background: vars.hover, color: vars.text });
+globalStyle(`${stepper} > button:disabled`, { color: vars.subtle, opacity: "0.5", cursor: "default" });
+globalStyle(`${stepper} > button:first-child`, { borderRight: `1px solid ${vars.line}` });
+globalStyle(`${stepper} > button:last-child`, { borderLeft: `1px solid ${vars.line}` });
+export const quotaError = style({ fontSize: vars.textMeta, color: vars.red });
+
+export const dialogFootStack = style({ width: "100%", minWidth: "0", display: "grid", gap: "10px", overflowWrap: "anywhere" });
+export const dialogFootRow = style({ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px" });
+export const orgHead = style({ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "12px", overflowWrap: "anywhere" });
+globalStyle(`${orgHead} > ${growStack}`, { flexBasis: "190px" });
+export const choices = style({ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "8px", overflowWrap: "anywhere" });
+export const choice = style({
+  display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 10px", minWidth: "0", textAlign: "start",
+  padding: "10px 12px", background: vars.canvas, color: vars.text, border: "0", borderRadius: vars.rOption, cursor: "pointer",
+  selectors: { "&:hover": { background: vars.hover } },
+});
+export const policy = style({ width: "100%" });
+globalStyle(`${policy} button`, { paddingInline: "2px", whiteSpace: "normal", lineHeight: "15px", minWidth: "0" });
+export const warning = style({ color: vars.amber, fontSize: vars.textUi, overflowWrap: "anywhere" });
+export const stationId = style({ fontFamily: "monospace", fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" });
+
+export const migrationWarning = style({
+  display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "8px", padding: "14px 16px",
+  background: vars.canvas, borderRadius: vars.rOption, cornerShape: vars.cornerShape, overflowWrap: "anywhere", fontSize: vars.textUi,
+});
+globalStyle(`${migrationWarning} > strong`, { color: vars.amber, fontWeight: "600" });
+export const byodCounts = style({ display: "grid", gap: "4px", margin: "4px 0" });
+globalStyle(`${byodCounts} > div`, { display: "flex", gap: "12px", justifyContent: "space-between" });
+globalStyle(`${byodCounts} dd`, { margin: "0", fontWeight: "500", fontVariantNumeric: "tabular-nums" });

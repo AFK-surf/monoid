@@ -50,7 +50,7 @@ fn StationContact::queue(self : StationContact, now : Int64, later : (() -> Unit
         base_codec::json_str(CONTACT_DOC),
         base_codec::json_str(at.to_string()),
         base_codec::json_int64(now),
-      ], later) {
+      ], later, deadline_ms=Some(self.db.shell.rt.now() + CONTACT_SOON_MS.to_int64())) {
         sql::SqlResult::Ok(_) => {
           self.last_seen_kept.remove(self.address)
           store::station_brief_cache_preserved(self.db, before_gen)
@@ -119,11 +119,11 @@ fn j_memory_seconds(value : base_codec::Json) -> Option[Int64] {
   }
 }
 
-fn ClientCore::station_contact(self : ClientCore, st : String) -> StationContact {
+fn ClientCore::station_contact(self : ClientCore, st : String, kept_last_seen : Option[Option[Int64]] = None) -> StationContact {
   match self.station_contacts.get(st) {
     Some(contact) => contact
     None => {
-      let kept = j_memory_seconds(self.read_kept_station_memory(st, "lastSeen"))
+      let kept = match kept_last_seen { Some(v) => v; None => j_memory_seconds(self.read_kept_station_memory(st, "lastSeen")) }
       let contact = StationContact::{
         db: self.db,
         address: st,
@@ -149,13 +149,37 @@ fn contact_clock(clock : ChooseClock, rt : effect::Runtime) -> Int64 {
   }
 }
 
+pub fn ClientCore::preload_contact_last_seen(self : ClientCore, addrs : Array[String]) -> Map[String, Option[Int64]] {
+  let out : Map[String, Option[Int64]] = Map::new()
+  if addrs.length() <= 1 { return out }
+  let pairs : Array[(String, String)] = []
+  let queried : Array[String] = []
+  for st in addrs {
+    if self.station_contacts.get(st).is_none() && !queried.contains(st) {
+      pairs.push((st, CONTACT_DOC))
+      queried.push(st)
+    }
+  }
+  if pairs.length() == 0 { return out }
+  let rows = match store::get_station_docs_many(self.db, pairs) { sql::SqlResult::Ok(rs) => rs; sql::SqlResult::Err(_) => return out }
+  for st in queried {
+    let v = match rows.get(store::station_doc_key(st, CONTACT_DOC)) {
+      Some(row) => match base_codec::json_parse(row.json) { base_codec::JsonParseResult::Ok(j) => j_memory_seconds(j); _ => None }
+      None => None
+    }
+    out.set(st, v)
+  }
+  out
+}
+
 pub fn ClientCore::with_station_contact(
   self : ClientCore,
   st : String,
   transport : StationTransport,
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
+  kept_last_seen : Option[Option[Int64]] = None,
 ) -> StationTransport {
-  let contact = self.station_contact(st)
+  let contact = self.station_contact(st, kept_last_seen=kept_last_seen)
   // The wrapper holds the contact record and clock, so the core can release it on detach.
   let clock = self.choose.wall_now
   let rt = self.rt
@@ -188,8 +212,7 @@ pub fn ClientCore::with_station_contact(
           _ => ()
         }
         // (what the core's thread is told now, by its route alone: `core_runtime`'s steps)
-        let keys = client_trace_query_keys(path)
-        self.client_reports.answering = method + " " + client_trace_route(path) + (if keys.length() > 0 { "?" + keys } else { "" })
+        self.client_reports.answering = answering_route(method, path)
         k(answer)
       })
     },
@@ -313,9 +336,81 @@ fn ClientCore::resume_station_contacts(self : ClientCore) -> Unit {
   }
 }
 
+/// A station answer as the core's thread is told it (`take_answering`): its method, its route as its trace names it,
+/// its query's keys.
+fn answering_route(method : String, path : String) -> String {
+  let keys = client_trace_query_keys(path)
+  method + " " + client_trace_route(path) + (if keys.length() > 0 { "?" + keys } else { "" })
+}
+
 /// The route of the station request whose answer was told last since asked, let go of as it is taken ("" none).
 pub fn ClientCore::take_answering(self : ClientCore) -> String {
   let a = self.client_reports.answering
   self.client_reports.answering = ""
   a
+}
+
+/// The most a turn's named timers say (`timer_who`), so a burst of them never grows a step's name past a trace's look.
+let TIMER_WHO_MAX : Int = 96
+
+/// A named timer of the core's fired (`who`), told as `take_timer_who` reads it: each name once, joined by `+`, none
+/// past `TIMER_WHO_MAX`.
+pub fn ClientCore::note_timer_who(self : ClientCore, who : String) -> Unit {
+  self.client_reports.timer_who = timer_who_join(self.client_reports.timer_who, who)
+}
+
+/// `had` with the timer name `who` joined on by `+`: each name once, the whole within `TIMER_WHO_MAX` (a name past it
+/// left out, a first one cut to it).
+pub fn timer_who_join(had : String, who : String) -> String {
+  if who.length() == 0 {
+    return had
+  }
+  if had.length() == 0 {
+    return if who.length() > TIMER_WHO_MAX { who.slice(0, TIMER_WHO_MAX) } else { who }
+  }
+  if ("+" + had + "+").contains("+" + who + "+") {
+    return had
+  }
+  let joined = had + "+" + who
+  if joined.length() <= TIMER_WHO_MAX { joined } else { had }
+}
+
+/// The names of the core's timers fired since last asked, let go of as they are taken ("" none).
+pub fn ClientCore::take_timer_who(self : ClientCore) -> String {
+  let a = self.client_reports.timer_who
+  self.client_reports.timer_who = ""
+  a
+}
+
+fn ClientCore::preload_station_last_seen(self : ClientCore, ws : String, offline_addrs : Array[String]) -> Unit {
+  let memo = self.overview_cache.station_rows
+  if !workspace_db_trusted(self.db) { return }
+  let st_gen = store::station_last_seen_gen_sync(self.db)
+  if memo.last_seen_db_id != self.db.id || memo.last_seen_gen != st_gen {
+    memo.last_seen_kept.clear()
+    memo.last_seen_db_id = self.db.id
+    memo.last_seen_gen = st_gen
+  }
+  let missing : Map[String, Bool] = Map::new()
+  for st in offline_addrs {
+    match self.station_contacts.get(st) {
+      Some(contact) if contact.last.is_some() => continue
+      _ => ()
+    }
+    if memo.last_seen_kept.get(st).is_none() { missing.set(st, true) }
+  }
+  if missing.length() < 2 { return }
+  let rows = match store::list_workspace_station_docs(self.db, ws, kind="memory\nlastSeen") {
+    sql::SqlResult::Err(_) => return
+    sql::SqlResult::Ok(rows) => rows
+  }
+  if memo.last_seen_db_id != self.db.id || memo.last_seen_gen != store::station_last_seen_gen_sync(self.db) { return }
+  for addr in missing.keys() { memo.last_seen_kept.set(addr, None) }
+  for row in rows {
+    let seen = match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(value) => present::pt_u64(Some(value))
+      _ => None
+    }
+    memo.last_seen_kept.set(row.address, seen)
+  }
 }

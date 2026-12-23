@@ -1,3 +1,4 @@
+import "station_sys"
 import "host_runtime"
 
 test "browser.test.ts: normalize_browser_url, extract_first_http_url, address_or_search, and site_of_browser_url" {
@@ -69,7 +70,8 @@ test "browser.test.ts: normalize_browser_url, extract_first_http_url, address_or
   debug_assert(address_or_search("   ") == None, "address_or_search blank -> None")
 }
 
-test "browser.test.ts: BrowserManager chat dir hash, running tabs, and valid_signin_site" {
+test "browser.test.ts: BrowserManager chat dir hash, running tabs, and valid_signin_site" (w : World) {
+  station_sys::set_world(w)
   let tok = host_runtime::CancelToken::new()
   // Fixed SHA-256("chat:c-demo")[:24] = "11aebc84c2a03a702d2b9a52" (never derived from the function under test).
   let expected_dir = "11aebc84c2a03a702d2b9a52"
@@ -149,7 +151,8 @@ test "browser.test.ts: ScreenInput coordinate clamping and wheel bounds" {
   debug_assert(port_input_flags(8) == 131072, "shift flag")
 }
 
-test "browser.test.ts: chrome_port_file DevToolsActivePort edge cases, ChromeProcess::owns_profile_with SingletonLock/argv, and chrome_profile_path" {
+test "browser.test.ts: chrome_port_file DevToolsActivePort edge cases, ChromeProcess::owns_profile_with SingletonLock/argv, and chrome_profile_path" (w : World) {
+  station_sys::set_world(w)
   // 1. DevToolsActivePort parser edge cases.
   debug_assert(chrome_port_file("9222\n/devtools/browser/abc-123\n") == Some((9222, "/devtools/browser/abc-123")), "valid DevToolsActivePort")
   debug_assert(chrome_port_file("0\n/devtools/browser/abc").is_none(), "port 0 rejected")
@@ -203,7 +206,7 @@ test "parity(browser-passkey & security-boundaries): ChromeScreenPasskeys emits 
   let cdp = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
     let p = base_codec::json_obj(params)
     match method {
-      "Page.enable" | "Runtime.addBinding" | "Runtime.enable" | "Runtime.removeBinding" | "Page.removeScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([]))
+      "Page.enable" | "Runtime.addBinding" | "Runtime.removeBinding" | "Page.removeScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([]))
       "Page.addScriptToEvaluateOnNewDocument" => Ok(base_codec::json_obj([input_word("identifier", "pk-script-1")]))
       "Page.getFrameTree" => Ok(base_codec::json_obj([("frameTree", base_codec::json_obj([("frame", base_codec::json_obj([input_word("id", "f1"), input_word("url", frame_url)]))]))]))
       "Runtime.evaluate" => {
@@ -271,4 +274,339 @@ test "parity(browser-passkey & security-boundaries): ChromeScreenPasskeys emits 
   ]), fn() { true })
   debug_assert(evals.length() == 1 && evals[0].0 == 9 && evals[0].1.contains("NotAllowedError"), "origin mismatch on answer refuses with NotAllowedError")
   (port.watch)(false)
+}
+
+test "parity(browser-clipboard): top-frame navigation re-adds clipboard binding when driving without Runtime.enable" {
+  let clip = BrowserClipboard::new()
+  let enqueued : Array[String] = []
+  let enq = fn(method : String, _params : Array[(String, base_codec::Json)]) -> Int { enqueued.push(method); 1 }
+  let nav = base_codec::json_obj([
+    input_word("sessionId", "sid-c"),
+    input_word("method", "Page.frameNavigated"),
+    ("params", base_codec::json_obj([("frame", base_codec::json_obj([input_word("id", "f1")]))])),
+  ])
+  chrome_clipboard_event(clip, "sid-c", nav, enqueue=Some(enq))
+  debug_assert(enqueued.length() == 0, "not driving: navigation does not re-add binding")
+  clip.driving = true
+  chrome_clipboard_event(clip, "sid-c", nav, enqueue=Some(enq))
+  debug_assert(enqueued == ["Runtime.addBinding"], "driving: top-frame navigation re-adds clipboard binding")
+}
+
+fn parity_fake_jpeg(w : Int, h : Int) -> Bytes {
+  let b : Array[Byte] = [
+    0xFF.to_byte(), 0xD8.to_byte(),
+    0xFF.to_byte(), 0xC0.to_byte(), 0x00.to_byte(), 0x11.to_byte(), 0x08.to_byte(),
+    ((h >> 8) & 0xFF).to_byte(), (h & 0xFF).to_byte(),
+    ((w >> 8) & 0xFF).to_byte(), (w & 0xFF).to_byte(),
+    0x03.to_byte(), 0x01.to_byte(), 0x11.to_byte(), 0x00.to_byte(),
+    0x02.to_byte(), 0x11.to_byte(), 0x00.to_byte(),
+    0x03.to_byte(), 0x11.to_byte(), 0x00.to_byte(),
+    0xFF.to_byte(), 0xD9.to_byte(),
+  ]
+  let out = Bytes::new(b.length())
+  for i in 0..<b.length() { out[i] = b[i] }
+  out
+}
+
+fn parity_video_dims(v : ScreenVideo) -> (Int, Int) {
+  match base_codec::json_parse(v.config) {
+    Ok(doc) => (
+      station_common::json_int_field(doc, "width").unwrap_or(0),
+      station_common::json_int_field(doc, "height").unwrap_or(0),
+    )
+    Err(_) => (0, 0)
+  }
+}
+
+test "parity(chrome-view): first-frame retry on transient error/empty data, immediate cancel, and pushed screencastFrame preservation" {
+  let jpg320 = base_codec::base64_encode(parity_fake_jpeg(320, 240))
+  let jpg640 = base_codec::base64_encode(parity_fake_jpeg(640, 480))
+  let doc = base_codec::json_obj([("maxWidth", base_codec::json_int(1280)), ("maxHeight", base_codec::json_int(900))])
+
+  // 1. Transient error -> retry succeeds; then empty data -> retry succeeds; deterministic wait records [500L, 1000L].
+  let mut err_attempts = 0
+  let waits1 : Array[Int64] = []
+  let fake_wait1 = fn(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+    waits1.push(ms)
+    host_runtime::cancelled(stop)
+  }
+  let req_err = fn(method : String, _params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(640)), ("clientHeight", base_codec::json_int(480))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+    }
+    if method == "Page.captureScreenshot" {
+      err_attempts += 1
+      if err_attempts == 1 { return Err("transient compositor error") }
+      if err_attempts == 2 { return Ok(base_codec::json_obj([("data", base_codec::json_str(""))])) }
+      return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg640))]))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip1 = chrome_clipboard(BrowserClipboard::new(), req_err)
+  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_err, fn(_m, _p) { 1 })
+  let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_err)
+  let pk1 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_err)
+  let mut got_w = 0
+  let mut second_first_w = 0
+  let r1 = chrome_capture_frames(req_err, src1, "browser:T", doc, None, false, clip1, mic1, login1, pk1, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    match (cap.next)(true, false)? {
+      Some(f) => got_w = parity_video_dims(f).0
+      None => ()
+    }
+    // Second first-frame call (e.g. encoder fallback) reuses cached first frame without extra screenshot attempts.
+    match (cap.next)(true, false)? {
+      Some(f) => second_first_w = parity_video_dims(f).0
+      None => ()
+    }
+    Ok(())
+  }, wait=Some(fake_wait1))
+  debug_assert(r1.is_ok() && err_attempts == 3 && got_w == 640 && second_first_w == 640, "retries transient error and empty data up to 3 attempts and caches first frame")
+  debug_assert(waits1 == [500L, 1000L], "deterministic backoff wait sequence is [500L, 1000L]")
+
+  // 1b. Exhausted first-frame retry budget is bound to capture instance (second first-frame call does not re-consume 3 attempts).
+  let mut exh_attempts = 0
+  let waits_exh : Array[Int64] = []
+  let fake_wait_exh = fn(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+    waits_exh.push(ms)
+    host_runtime::cancelled(stop)
+  }
+  let req_exh = fn(method : String, _params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(640)), ("clientHeight", base_codec::json_int(480))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+    }
+    if method == "Page.captureScreenshot" {
+      exh_attempts += 1
+      return Err("permanent failure")
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src_exh = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip_exh = chrome_clipboard(BrowserClipboard::new(), req_exh)
+  let mic_exh = chrome_mic_port(ChromeScreenMic::new("0000"), req_exh, fn(_m, _p) { 1 })
+  let login_exh = chrome_screen_login(ChromeScreenLogin::new(), req_exh)
+  let pk_exh = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_exh)
+  let mut second_call_err = ""
+  let _ = chrome_capture_frames(req_exh, src_exh, "browser:T", doc, None, false, clip_exh, mic_exh, login_exh, pk_exh, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    let first_res = (cap.next)(true, false)
+    debug_assert(first_res.is_err(), "first call exhausts budget")
+    match (cap.next)(true, false) {
+      Err(e) => second_call_err = e
+      Ok(_) => ()
+    }
+    Ok(())
+  }, wait=Some(fake_wait_exh))
+  debug_assert(exh_attempts == 3 && waits_exh == [500L, 1000L] && second_call_err == "permanent failure", "exhausted first-frame budget is not re-consumed on fallback")
+
+  // 2. Cancelling stop token aborts first-frame wait/backoff immediately with 0 waits.
+  let stop2 = host_runtime::CancelToken::new()
+  let mut cancel_calls = 0
+  let waits2 : Array[Int64] = []
+  let fake_wait2 = fn(stop : host_runtime::CancelToken, ms : Int64) -> Bool {
+    waits2.push(ms)
+    host_runtime::cancelled(stop)
+  }
+  let req_cancel = fn(method : String, _params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(640)), ("clientHeight", base_codec::json_int(480))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+    }
+    if method == "Page.captureScreenshot" {
+      cancel_calls += 1
+      host_runtime::cancel(stop2)
+      return Err("transient")
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src2 = BrowserViewOpen::{ ws: "", stop: stop2, target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip2 = chrome_clipboard(BrowserClipboard::new(), req_cancel)
+  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_cancel, fn(_m, _p) { 1 })
+  let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_cancel)
+  let pk2 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_cancel)
+  let r2 = chrome_capture_frames(req_cancel, src2, "browser:T", doc, None, false, clip2, mic2, login2, pk2, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    let _ = (cap.next)(true, false)?
+    Ok(())
+  }, wait=Some(fake_wait2))
+  debug_assert(r2.is_err() && cancel_calls == 1 && waits2.length() == 0, "cancelled stop aborts immediately with 0 waits")
+
+  // 3. Pushed Page.screencastFrame arriving during Page.captureScreenshot (both Ok and Err) is preserved.
+  for fail_shot in [false, true] {
+    let sc = ChromeScreencast::new()
+    let req_push = fn(method : String, _params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+      if method == "Page.getLayoutMetrics" {
+        return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(640)), ("clientHeight", base_codec::json_int(480))]))]))
+      }
+      if method == "Runtime.evaluate" {
+        return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+      }
+      if method == "Page.captureScreenshot" {
+        // Simulate screencastFrame arriving while screenshot is in flight.
+        let ev = base_codec::json_obj([
+          input_word("sessionId", "sid-p"),
+          input_word("method", "Page.screencastFrame"),
+          ("params", base_codec::json_obj([input_word("data", jpg320), input_int("sessionId", 1)])),
+        ])
+        let _ = sc.hear("sid-p", ev, fn(_m, _p) { 1 }, false)
+        if fail_shot { return Err("screenshot failed") }
+        return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg640))]))
+      }
+      Ok(base_codec::json_obj([]))
+    }
+    let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+    let clip3 = chrome_clipboard(BrowserClipboard::new(), req_push)
+    let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_push, fn(_m, _p) { 1 })
+    let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_push)
+    let pk3 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_push)
+    let mut pushed_w = 0
+    let mut pushed_h = 0
+    let r3 = chrome_capture_frames(req_push, src3, "browser:T", doc, None, false, clip3, mic3, login3, pk3, fn(cap : ScreenCapture) -> Result[Unit, String] {
+      match (cap.next)(true, false)? {
+        Some(f) => {
+          let dims = parity_video_dims(f)
+          pushed_w = dims.0
+          pushed_h = dims.1
+        }
+        None => ()
+      }
+      Ok(())
+    }, screencast=Some(sc))
+    debug_assert(r3.is_ok() && pushed_w == 320 && pushed_h == 240, "pushed 320x240 screencastFrame wins over in-flight screenshot")
+  }
+}
+
+test "parity(chrome-view): visualViewport fallback, viewport/DPR change, DPR failure conservative cap, and oversized JPEG retry" {
+  let smooth_doc = base_codec::json_obj([
+    ("maxWidth", base_codec::json_int(960)),
+    ("maxHeight", base_codec::json_int(675)),
+    ("quality", base_codec::json_str("smooth")),
+  ])
+  let no_sleep = fn(stop : host_runtime::CancelToken, _ms : Int64) -> Bool { host_runtime::cancelled(stop) }
+
+  // 1. Legacy visualViewport fallback divides physical coords/size by DPR (conservative 2.0 when eval fails).
+  let jpg960 = base_codec::base64_encode(parity_fake_jpeg(960, 675))
+  let mut metrics_calls = 0
+  let mut seen_clip_w = 0
+  let mut seen_clip_h = 0
+  let mut seen_clip_x = 0.0
+  let mut seen_clip_y = 0.0
+  let mut seen_clip_scale = 0.0
+  let req_dpr_fail = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      metrics_calls += 1
+      if metrics_calls == 1 {
+        return Ok(base_codec::json_obj([("visualViewport", base_codec::json_obj([("clientWidth", base_codec::json_int(800)), ("clientHeight", base_codec::json_int(600))]))]))
+      }
+      return Ok(base_codec::json_obj([("visualViewport", base_codec::json_obj([("pageX", base_codec::json_int(20)), ("pageY", base_codec::json_int(500)), ("clientWidth", base_codec::json_int(1280)), ("clientHeight", base_codec::json_int(900))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Err("eval unavailable")
+    }
+    if method == "Page.captureScreenshot" {
+      let p = base_codec::json_obj(params)
+      if let Some(c) = base_codec::json_get(p, "clip") {
+        seen_clip_w = station_common::json_int_field(c, "width").unwrap_or(0)
+        seen_clip_h = station_common::json_int_field(c, "height").unwrap_or(0)
+        seen_clip_x = member_num(c, "x").unwrap_or(0.0)
+        seen_clip_y = member_num(c, "y").unwrap_or(0.0)
+        seen_clip_scale = member_num(c, "scale").unwrap_or(0.0)
+      }
+      return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg960))]))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src1 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip1 = chrome_clipboard(BrowserClipboard::new(), req_dpr_fail)
+  let mic1 = chrome_mic_port(ChromeScreenMic::new("0000"), req_dpr_fail, fn(_m, _p) { 1 })
+  let login1 = chrome_screen_login(ChromeScreenLogin::new(), req_dpr_fail)
+  let pk1 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_dpr_fail)
+  let r1 = chrome_capture_frames(req_dpr_fail, src1, "browser:T", smooth_doc, None, false, clip1, mic1, login1, pk1, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    let _ = (cap.next)(true, false)?
+    Ok(())
+  }, wait=Some(no_sleep))
+  debug_assert(r1.is_ok() && seen_clip_x == 20.0 && seen_clip_y == 500.0 && seen_clip_w == 640 && seen_clip_h == 450, "legacy visualViewport preserves CSS pageX/pageY and divides width/height by DPR=2 -> (20, 500, 640x450)")
+  debug_assert(seen_clip_scale == 0.75, "scale=min(1, 960/(640*2), 675/(450*2))=0.75")
+
+  // 2. Persistent reported DPR=1 while actual JPEG is DPR=2 (1920x1350 > 960x675) -> observed_dpr overrides reported DPR, scales=[1.0, 0.5].
+  let jpg1920 = base_codec::base64_encode(parity_fake_jpeg(1920, 1350))
+  let mut shot_calls = 0
+  let scales : Array[Double] = []
+  let req_oversize = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("pageX", base_codec::json_int(0)), ("pageY", base_codec::json_int(0)), ("clientWidth", base_codec::json_int(960)), ("clientHeight", base_codec::json_int(675))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Ok(base_codec::json_obj([("result", base_codec::json_obj([("value", base_codec::json_int(1))]))]))
+    }
+    if method == "Page.captureScreenshot" {
+      shot_calls += 1
+      let p = base_codec::json_obj(params)
+      if let Some(c) = base_codec::json_get(p, "clip") {
+        scales.push(member_num(c, "scale").unwrap_or(0.0))
+      }
+      if shot_calls == 1 { return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg1920))])) }
+      return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg960))]))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src2 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip2 = chrome_clipboard(BrowserClipboard::new(), req_oversize)
+  let mic2 = chrome_mic_port(ChromeScreenMic::new("0000"), req_oversize, fn(_m, _p) { 1 })
+  let login2 = chrome_screen_login(ChromeScreenLogin::new(), req_oversize)
+  let pk2 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_oversize)
+  let mut final_w = 0
+  let r2 = chrome_capture_frames(req_oversize, src2, "browser:T", smooth_doc, None, false, clip2, mic2, login2, pk2, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    match (cap.next)(true, false)? {
+      Some(f) => final_w = parity_video_dims(f).0
+      None => ()
+    }
+    Ok(())
+  }, wait=Some(no_sleep))
+  debug_assert(r2.is_ok() && shot_calls == 2 && final_w == 960, "oversized JPEG rejected and retried until within 960x675")
+  debug_assert(scales == [1.0, 0.5], "persistent DPR=1 overridden by observed_dpr=2.0 -> scales=[1.0, 0.5]")
+
+  // 3. fit mode scale=1.0 with DPR unavailable while actual JPEG is DPR=2 -> observed_dpr overrides fit.scale, scales=[1.0, 0.5].
+  let mut fit_shots = 0
+  let fit_scales : Array[Double] = []
+  let req_fit = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Page.getLayoutMetrics" {
+      return Ok(base_codec::json_obj([("cssVisualViewport", base_codec::json_obj([("pageX", base_codec::json_int(0)), ("pageY", base_codec::json_int(0)), ("clientWidth", base_codec::json_int(960)), ("clientHeight", base_codec::json_int(675))]))]))
+    }
+    if method == "Runtime.evaluate" {
+      return Err("eval unavailable")
+    }
+    if method == "Page.captureScreenshot" {
+      fit_shots += 1
+      let p = base_codec::json_obj(params)
+      if let Some(c) = base_codec::json_get(p, "clip") {
+        fit_scales.push(member_num(c, "scale").unwrap_or(0.0))
+      }
+      if fit_shots == 1 { return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg1920))])) }
+      return Ok(base_codec::json_obj([("data", base_codec::json_str(jpg960))]))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let src3 = BrowserViewOpen::{ ws: "", stop: host_runtime::CancelToken::new(), target: "T", title: "T", url: "https://example.com", owner: "", login_workspace: None, passkeys: None, target_meta: None, frame_port: 0 }
+  let clip3 = chrome_clipboard(BrowserClipboard::new(), req_fit)
+  let mic3 = chrome_mic_port(ChromeScreenMic::new("0000"), req_fit, fn(_m, _p) { 1 })
+  let login3 = chrome_screen_login(ChromeScreenLogin::new(), req_fit)
+  let pk3 = chrome_screen_passkeys(ChromeScreenPasskeys::new("0000"), false, fn(_r) { false }, req_fit)
+  let fit_opt = Some(BrowserViewFit::{ width: 960, height: 675, scale: 1.0 })
+  let mut fit_final_w = 0
+  let r3 = chrome_capture_frames(req_fit, src3, "browser:T", smooth_doc, fit_opt, false, clip3, mic3, login3, pk3, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    match (cap.next)(true, false)? {
+      Some(f) => fit_final_w = parity_video_dims(f).0
+      None => ()
+    }
+    Ok(())
+  }, wait=Some(no_sleep))
+  debug_assert(r3.is_ok() && fit_shots == 2 && fit_final_w == 960, "fit mode oversized JPEG retried cleanly")
+  debug_assert(fit_scales == [1.0, 0.5], "fit mode scale=1.0 overridden by observed_dpr=2.0 -> scales=[1.0, 0.5]")
 }

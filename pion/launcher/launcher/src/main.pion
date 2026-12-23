@@ -1,0 +1,136 @@
+struct Args { mut words : Array[String] }
+
+fn take(a : Args, k : String) -> Option[String] {
+  let mut i = 0
+  let rest : Array[String] = []
+  let mut found = false
+  let mut value : Option[String] = None
+  while i < a.words.length() {
+    if !found && a.words[i] == k {
+      found = true
+      if k != "--with-parent" && i + 1 < a.words.length() {
+        i = i + 1
+        value = Some(a.words[i])
+      } else if k == "--with-parent" { value = Some("") }
+    } else { rest.push(a.words[i]) }
+    i = i + 1
+  }
+  a.words = rest
+  value
+}
+
+pub fn main(w : World) -> Int {
+  let raw = world_args(w)
+  if raw.length() == 2 && raw[1] == "handoff-version" {
+    io_println(w, "4")
+    return 0
+  }
+  if raw.length() == 2 && !is_command(raw[1]) {
+    io_eprintln(w, usage)
+    return 2
+  }
+  let args : Array[String] = []
+  let mut index = 1
+  while index < raw.length() {
+    args.push(raw[index])
+    index = index + 1
+  }
+  let a = Args::{ words : args }
+  let data = take(a, "--data")
+  let app = take(a, "--app")
+  let _ = take(a, "--node")
+  let port = take(a, "--port")
+  let handoff = take(a, "--handoff")
+  let resume = take(a, "--resume")
+  let parent = take(a, "--with-parent").is_some()
+  let cmd = if a.words.length() > 0 { a.words[0] } else { "" }
+  if cmd == "handoff-version" {
+    io_println(w, "4")
+    return 0
+  }
+  let pass = is_command(cmd)
+  if !pass && (cmd != "run" || app.is_none()) {
+    io_eprintln(w, usage)
+    return 2
+  }
+  let home = env_get(w, "HOME").unwrap_or(if win { env_get(w, "USERPROFILE").unwrap_or(".") } else { "." }) + "/.stillfail"
+  let d = data.unwrap_or(env(w, "DATA", home))
+  let root = match app {
+    Some(path) => path
+    None => discover(w, cstr_to_str(exe()))
+  }
+  if root == "" && app.is_none() {
+    io_eprintln(w, "the release was not found; give it as --app DIR")
+    return 1
+  }
+  let c = Config::{
+    app : root,
+    data : d,
+    run : d + "/run/",
+    raw : raw,
+    cache : [],
+    latch : "",
+    durable : false
+  }
+  if init() != 0 { return 1 }
+  if pass {
+    let e = match select_station(w, c, cmd, true) {
+      Ok(found) => found
+      Err(reason) => {
+        io_eprintln(w, "stillfail-station: " + reason)
+        return 1
+      }
+    }
+    let v = command(e)
+    for s in args { v.push(s) }
+    let list = argv(v)
+    let result = passthrough(list)
+    ptr_free(list)
+    if result >= 0 { return result }
+    io_eprintln(w, "cannot execute " + e.program)
+    return 1
+  }
+  let text = port.unwrap_or("4760")
+  let n = whole(if text.starts_with("+") { text.slice(1, text.length()) } else { text })
+  if n < 0 || n > 65535 {
+    io_eprintln(w, "--port: expected 0 to 65535")
+    return 1
+  }
+  if handoff.is_some() {
+    io_eprintln(w, "a handoff file was given; starting afresh")
+    forget(handoff.unwrap_or(""))
+  }
+  run(w, c, n, port.is_some(), normalized(d) == normalized(home), parent, resume)
+}
+
+fn normalized(value : String) -> String {
+  let path = if win { ascii_lower(value.replace("\\", "/")) } else { value }
+  let mut result = if path.starts_with("/") { "/" } else { "" }
+  for p in path.split("/") {
+    if p != "" && p != "." { result = result + p + "/" }
+  }
+  result
+}
+
+fn discover(w : World, path : String) -> String {
+  let mut i = path.length()
+  while i > 0 {
+    i = i - 1
+    if path.code_unit_at(i) == 47 {
+      let root = if i == 0 { "/" } else { path.slice(0, i) }
+      if stamp(root + "/station/main.js") != "" || stamp(root + "/station/" + pion_file) != "" { return root }
+    }
+  }
+  ""
+}
+
+fn command(e : Engine) -> Array[String] {
+  if e.script == "" { [e.program] } else { [e.program, e.script] }
+}
+fn is_command(cmd : String) -> Bool {
+  match cmd {
+    "enroll" | "status" | "id" | "channel" | "update" | "lock" | "heap" | "cpu-profile" => true
+    _ => false
+  }
+}
+let usage : String = "usage:\n  stillfail-station run --app DIR [--port N] [--data DIR] [--with-parent]\n  stillfail-station enroll <cloud-origin> <token> [--data DIR]\n  stillfail-station status [--data DIR]\n  stillfail-station id [--data DIR]\n  stillfail-station lock status|reset [--data DIR]\n  stillfail-station channel [stable|beta] [--app DIR] [--data DIR]\n  stillfail-station update [--beta|--stable] [--app DIR] [--data DIR]\n  stillfail-station heap [--data DIR]\n  stillfail-station cpu-profile [seconds] [--data DIR]\n  stillfail-station handoff-version\n\n--data: default ~/.stillfail ($STILLFAIL_DATA).\nrun: --app is the release; --port the loopback port's (default 4760, a free one when it is taken); --with-parent: end when the parent does, once no turn runs.\n$STILLFAIL_NODE: the Node to run instead of <app>/node/bin/node, for a release with station/main.js."

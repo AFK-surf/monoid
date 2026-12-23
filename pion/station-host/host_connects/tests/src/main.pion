@@ -7,44 +7,25 @@ import "drive_io_proto"
 import "group_proto"
 import "host_connects"
 import "host_runtime"
+import "host_sessions"
 import "host_upkeep"
 import "net"
 import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
+import "station_store"
+import "station_sys"
+import "host_shim"
 
 extern "C" fn getpid() -> Int
 extern "C" fn chmod(path : Ptr, mode : Int) -> Int
 extern "C" fn hc_ignore_sigpipe() -> Unit
 extern "C" fn hc_disable_adb_if_unset() -> Unit
 
-fn fail(w : World, msg : String) -> Int {
-  io_eprintln(w, "FAIL: " + msg)
-  1
-}
-
-fn run_e2e_step(w : World, label : String, res : Result[Unit, String]) -> Result[Unit, String] {
-  match res {
-    Ok(_) => {
-      io_println(w, "PASS: " + label)
-      Ok(())
-    }
-    Err(e) => Err(e)
-  }
-}
-
 // Duplex terminal E2E test lives in `terminal_duplex_e2e.pion`.
 // Farview, SignInCardSink, and Drive inotify E2E tests live in `farview_signin_drive_e2e.pion`.
 
 // ── 4b. Terminal Dual-Workspace Isolation + 512 KiB Slow-Reader Backpressure Zero-Drop ──
-
-fn count_char_x(s : String) -> Int {
-  let mut n = 0
-  for i in 0..<s.length() {
-    if s.code_unit_at(i) == 88 { n = n + 1 }
-  }
-  n
-}
 
 fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
@@ -268,7 +249,7 @@ fn extract_first_event_json(body : String) -> Result[String, String] {
 }
 
 fn run_interop_emit(w : World) -> Int {
-  let base = "/tmp/host_connects_interop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let base = station_sys::tmpdir() + "/host_connects_interop_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   let _ = fs_mkdir_p(w, base)
   let mut err_msg : Option[String] = None
   let mut post_ev_json = ""
@@ -333,7 +314,7 @@ fn run_interop_emit(w : World) -> Int {
     }
     edit_ev_id = host_connects::group_event_id(edit_frame)
   })
-  let _ = host_upkeep::remove_tree_under_root("/tmp", base)
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), base)
   match err_msg {
     Some(e) => return fail(w, e)
     None => ()
@@ -399,6 +380,8 @@ fn run_interop_verify(w : World, group_json : String, comma_reqs : Array[String]
 }
 
 pub fn main(w : World) -> Int {
+  host_shim::set_world(w)
+  let _ = station_store::keep_fresh_schemas_in_tests()
   hc_ignore_sigpipe()
   hc_disable_adb_if_unset()
   let args = world_args(w)
@@ -409,6 +392,9 @@ pub fn main(w : World) -> Int {
     let reqs : Array[String] = []
     for i in 3..<args.length() { reqs.push(args[i]) }
     return run_interop_verify(w, args[2], reqs)
+  }
+  if args.length() == 5 && args[1] == "--weixin-state" {
+    return run_weixin_state_interop(w, args[2], args[3], args[4])
   }
   if args.length() >= 2 && args[1] == "--screen-stream" {
     match test_screen_stream_release_parity(w) {
@@ -436,25 +422,36 @@ pub fn main(w : World) -> Int {
 }
 
 fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
+  if args.length() >= 2 && args[1] == "--telegram-call-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_call_stop_e2e", test_telegram_call_stop_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
+  if args.length() >= 2 && args[1] == "--telegram-stop" {
+    if let Err(e) = run_e2e_step(w, "telegram_download_stop_e2e", test_telegram_download_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_send_stop_e2e", test_telegram_send_stop_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_send_loopback_e2e", test_telegram_send_loopback_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_connect_stop_e2e", test_telegram_connect_stop_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_token_refused_e2e", test_telegram_token_refused_e2e(w, base)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_react_e2e", test_telegram_react_e2e(w)) { return fail(w, e) }
+    if let Err(e) = run_e2e_step(w, "telegram_album_e2e", test_telegram_album_e2e(w, base)) { return fail(w, e) }
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")
     return 0
   }
-  if args.length() >= 2 && (args[1] == "--read-lane" || args[1] == "--read-lane-only") {
+  if args.length() >= 2 && (args[1] == "--read-lane" || args[1] == "--read-lane-only" || args[1] == "--read-lane-skills") {
     if let Err(e) = run_e2e_step(w, "member_read_lane_e2e", test_member_read_lane_e2e(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_acceptance", test_member_read_lane_acceptance(w, base)) { return fail(w, e) }
     if let Err(e) = run_e2e_step(w, "member_read_lane_equivalence", test_member_read_lane_equivalence(w, base)) { return fail(w, e) }
-    return 0
-  }
-  if args.length() >= 2 && args[1] == "--agy-version-probe" {
-    if let Err(e) = test_agy_version_probe_deadline(w, base) { return fail(w, e) }
-    io_println(w, "PASS: agy_version_probe_deadline")
-    return 0
-  }
-  if args.length() >= 2 && args[1] == "--agy-proxy" {
-    if let Err(e) = test_agy_proxy_e2e(w, base) { return fail(w, e) }
-    io_println(w, "PASS: agy_proxy_e2e")
+    // CI pairs two independent contracts with the read lane. Keep --read-lane focused on member reads.
+    if args[1] == "--read-lane-only" || args[1] == "--read-lane-skills" {
+      if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+    }
+    if args[1] == "--read-lane-only" {
+      if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+    }
     return 0
   }
   if args.length() >= 2 && args[1] == "--group-parity" {
@@ -501,6 +498,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
       Err(e) => return fail(w, e)
     }
   }
+  if args.length() >= 2 && args[1] == "--account-profile" {
+    match test_account_profile_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: account_profile_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--login-sibling" {
+    match test_login_sibling_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: login_sibling_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
   if args.length() >= 2 { if let Some(rc) = run_q_parity_flag(w, base, args[1]) { return rc } }
   if args.length() >= 2 && args[1] == "--jobs-actor" {
     match test_jobs_actor_e2e(w, base) {
@@ -521,12 +530,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--wave7b" {
-    let w7b_base = "/tmp/host-connects-w7b-" + getpid().to_string()
+    let w7b_base = station_sys::tmpdir() + "/host-connects-w7b-" + getpid().to_string()
     let _ = fs_mkdir_p(w, w7b_base)
     let res = test_wave7b_cc_feishu_failover_e2e(w, w7b_base)
-    let _ = host_upkeep::remove_tree_under_root("/tmp", w7b_base)
+    let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), w7b_base)
     match res {
       Ok(_) => { io_println(w, "PASS: wave7b_cc_feishu_failover_e2e"); return 0 }
+      Err(e) => return fail(w, e)
+    }
+  }
+  if args.length() >= 2 && args[1] == "--feishu-wsr" {
+    match test_feishu_ws_reliability_e2e(w, base) {
+      Ok(_) => { io_println(w, "PASS: feishu_ws_reliability_e2e"); return 0 }
       Err(e) => return fail(w, e)
     }
   }
@@ -547,6 +562,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     }
   }
   match run_tail_e2e_flag(w, base, args) { Some(rc) => return rc; None => () }
+  if args.length() >= 2 && args[1] == "--linux-desktop-media-portal" {
+    if let Err(e) = run_e2e_step(w, "linux_desktop_media_portal", test_linux_desktop_media_portal_only(w, base)) {
+      return fail(w, e)
+    }
+    return 0
+  }
+  if args.length() >= 2 && args[1] == "--linux-desktop-media-rest" {
+    if let Err(e) = run_e2e_step(w, "linux_desktop_media_rest", test_linux_desktop_media_rest_only(w, base)) {
+      return fail(w, e)
+    }
+    return 0
+  }
   if args.length() >= 2 && args[1] == "--linux-desktop-media" {
     if let Err(e) = run_e2e_step(w, "linux_desktop_media_e2e_all", test_linux_desktop_media_e2e_all(w, base)) {
       return fail(w, e)
@@ -554,109 +581,113 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     return 0
   }
   if args.length() >= 2 && args[1] == "--tail-only" {
-    return run_tail_e2e_suite(w, base)
+    return run_tail_e2e_suite(w, base, include_x11=!(args.length() >= 3 && args[2] == "--without-x11"))
   }
   if args.length() >= 2 && args[1] == "--terminal-hub-tail" {
     return run_terminal_hub_tail(w, base)
   }
-  let core_only = args.length() >= 2 && (args[1] == "--core-only" || args[1] == "--terminal-hub-core")
-  let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core")
+  // (--terminal-hub-core in two processes run at once: -b its three cases mostly waiting on timers and sockets, -a all
+  // else, together exactly --terminal-hub-core's cases)
+  if args.length() >= 2 && args[1] == "--terminal-hub-core-b" {
+    return run_terminal_hub_core_b(w, base)
+  }
+  let core_part_a = args.length() >= 2 && args[1] == "--core-part-a"
+  let core_part_b = args.length() >= 2 && args[1] == "--core-part-b"
+  let split_core_b = core_part_b && args.length() == 3 && args[2] == "--without-feishu-r2-profile"
+  let ci_core = (args.length() >= 2 && args[1] == "--core-only") || core_part_a || core_part_b
+  let core_a = args.length() >= 2 && args[1] == "--terminal-hub-core-a"
+  let core_only = ci_core || core_a || (args.length() >= 2 && args[1] == "--terminal-hub-core")
+  let hub_only = args.length() >= 2 && (args[1] == "--terminal-hub" || args[1] == "--terminal-hub-core" || core_a)
   let shares_only = args.length() >= 2 && args[1] == "--shares"
-  if !hub_only {
-    match run_skills_share(w, base) {
-      Ok(_) => io_println(w, "PASS: skills_shared_between_stations")
+  if !hub_only && !ci_core {
+    if let Err(e) = run_e2e_step(w, "skills_shared_between_stations", run_skills_share(w, base)) { return fail(w, e) }
+  }
+  if !core_part_b {
+    if !hub_only {
+      match run_profile_reset(w, base) {
+        Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
+        Err(e) => return fail(w, e)
+      }
+      if shares_only { return 0 }
+    }
+    if !hub_only {
+      match test_terminal_duplex_async_and_cancel(w, base) {
+        Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+        Err(e) => return fail(w, e)
+      }
+      match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
+        Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
+        Err(e) => return fail(w, e)
+      }
+      match test_farview_env_fv_state_dir(w, base) {
+        Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+        Err(e) => return fail(w, e)
+      }
+      match test_signin_sink_and_drive_grant(w, base) {
+        Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_inotify_watch(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_transfers(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_transfers")
+        Err(e) => return fail(w, e)
+      }
+      match test_drive_trash(w, base) {
+        Ok(_) => io_println(w, "PASS: drive_trash")
+        Err(e) => return fail(w, e)
+      }
+    }
+    match test_http_hijack_terminal_e2e(w, base) {
+      Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
       Err(e) => return fail(w, e)
     }
-    match run_profile_reset(w, base) {
-      Ok(_) => io_println(w, "PASS: profile_reset_codex_env_and_claude_renewal")
+    match test_terminal_hub_channel_gate_spectate_and_reconnect(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_channel_gate_spectate_and_reconnect")
       Err(e) => return fail(w, e)
     }
-    if shares_only { return 0 }
-  }
-  if !hub_only {
-    match test_terminal_duplex_async_and_cancel(w, base) {
-      Ok(_) => io_println(w, "PASS: terminal_duplex_async_and_cancel")
+    match test_terminal_hub_r4_vt_evict_order_and_cleanup(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
       Err(e) => return fail(w, e)
     }
-    match test_terminal_workspace_isolation_and_backpressure_512k(w, base) {
-      Ok(_) => io_println(w, "PASS: terminal_workspace_isolation_and_backpressure_512k")
+    match test_terminal_hub_typist_behind_is_given_the_screen(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_is_given_the_screen")
       Err(e) => return fail(w, e)
     }
-    match test_farview_env_fv_state_dir(w, base) {
-      Ok(_) => io_println(w, "PASS: farview_env_fv_state_dir")
+    match test_terminal_hub_big_screen_and_taken_while_behind(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
       Err(e) => return fail(w, e)
     }
-    match test_signin_sink_and_drive_grant(w, base) {
-      Ok(_) => io_println(w, "PASS: signin_sink_and_drive_grant")
+    match test_terminal_hub_stream_end_whole_or_cut(w) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
       Err(e) => return fail(w, e)
     }
-    match test_drive_inotify_watch(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_inotify_watch")
+    match test_terminal_hub_typist_behind_told_the_end(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
       Err(e) => return fail(w, e)
     }
-    match test_drive_transfers(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_transfers")
+    match test_terminal_hub_screen_past_4mib_line_keeps_terminal(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_screen_past_4mib_line_keeps_terminal")
       Err(e) => return fail(w, e)
     }
-    match test_drive_trash(w, base) {
-      Ok(_) => io_println(w, "PASS: drive_trash")
+    match test_terminal_hub_big_screen_then_output(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_then_output")
+      Err(e) => return fail(w, e)
+    }
+    match test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w, base) {
+      Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
       Err(e) => return fail(w, e)
     }
   }
-  match test_http_hijack_terminal_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_channel_gate_spectate_and_reconnect(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_channel_gate_spectate_and_reconnect")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_r4_vt_evict_order_and_cleanup(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_typist_behind_is_given_the_screen(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_is_given_the_screen")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_big_screen_and_taken_while_behind(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_stream_end_whole_or_cut(w) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_stream_end_whole_or_cut")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_typist_behind_told_the_end(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_screen_past_4mib_line_keeps_terminal(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_screen_past_4mib_line_keeps_terminal")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_big_screen_then_output(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_then_output")
-    Err(e) => return fail(w, e)
-  }
-  match test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w, base) {
-    Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
-    Err(e) => return fail(w, e)
-  }
+  if core_part_a { return 0 }
   match test_group_fallback_late_ack_preserves_card_raw(w, base) {
     Ok(_) => io_println(w, "PASS: group_fallback_late_ack_preserves_card_raw")
     Err(e) => return fail(w, e)
   }
   match test_machine_sessions_concurrency(w, base) {
     Ok(_) => io_println(w, "PASS: machine_sessions_concurrency")
-    Err(e) => return fail(w, e)
-  }
-  match test_agy_version_probe_deadline(w, base) {
-    Ok(_) => io_println(w, "PASS: agy_version_probe_deadline")
-    Err(e) => return fail(w, e)
-  }
-  match test_agy_proxy_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: agy_proxy_e2e")
     Err(e) => return fail(w, e)
   }
   match test_screen_stream_release_parity(w) {
@@ -679,9 +710,42 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: feishu_api_files_e2e")
     Err(e) => return fail(w, e)
   }
-  match test_comma_ws_inflight_and_surface_scope(w, base) {
-    Ok(_) => io_println(w, "PASS: comma_ws_inflight_and_surface_scope")
+  // (in the connects' core run, with the other connects' end to end tests, once per CI invocation of it)
+  match test_telegram_download_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_download_stop_e2e")
     Err(e) => return fail(w, e)
+  }
+  match test_telegram_send_stop_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_send_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_send_loopback_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_send_loopback_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_connect_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_connect_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_token_refused_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_token_refused_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_call_stop_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_call_stop_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_react_e2e(w) {
+    Ok(_) => io_println(w, "PASS: telegram_react_e2e")
+    Err(e) => return fail(w, e)
+  }
+  match test_telegram_album_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: telegram_album_e2e")
+    Err(e) => return fail(w, e)
+  }
+  let without_comma_ws = core_a || core_part_b || (args.length() == 3 && args[1] == "--core-only" && args[2] == "--without-comma-ws")
+  if !without_comma_ws {
+    if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
   }
   match test_search_job_bg_start_with_gate(w, base) {
     Ok(_) => io_println(w, "PASS: search_job_bg_start_with_gate")
@@ -695,20 +759,38 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave7_slack_subscription_apps_and_routes")
     Err(e) => return fail(w, e)
   }
-  match test_wave7b_cc_feishu_failover_e2e(w, base) {
-    Ok(_) => io_println(w, "PASS: wave7b_cc_feishu_failover_e2e")
-    Err(e) => return fail(w, e)
+  if !ci_core && !core_a {
+    if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
   }
-  if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
-  if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
+  // On macOS the read lane runs --feishu-wsr and --r2-parity after its own cases.
+  let on_read_lane = core_a && args.length() == 3 && args[2] == "--without-feishu-group-r2"
+  if !on_read_lane {
+    if !split_core_b {
+      if let Err(e) = run_e2e_step(w, "feishu_ws_reliability_e2e", test_feishu_ws_reliability_e2e(w, base)) { return fail(w, e) }
+      if let Err(e) = run_e2e_step(w, "group_connect_parity_e2e", test_group_connect_parity_e2e(w, base)) { return fail(w, e) }
+      if let Err(e) = run_e2e_step(w, "r2_parity_e2e_all", test_r2_parity_e2e_all(w, base)) { return fail(w, e) }
+    }
+  }
   if let Err(e) = run_e2e_step(w, "agent_env_connect_proxy_e2e", test_agent_env_connect_proxy_e2e(w)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "win_native_screen_frames_exit_release_coords", test_win_native_screen_frames_exit_release_coords(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "wave11_signin_interleaved_waitpool_e2e", test_wave11_signin_interleaved_waitpool_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "wave11_signin_slack_external_http_e2e", test_wave11_signin_slack_external_http_e2e(w, base)) { return fail(w, e) }
   if let Err(e) = run_e2e_step(w, "colab_closed_key_e2e", test_colab_closed_key_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "login_sibling_e2e", test_login_sibling_e2e(w, base)) { return fail(w, e) }
+  if !core_a && !split_core_b {
+    if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  }
   if let Err(e) = run_e2e_step(w, "connect_fence_foreground_and_coalesce_e2e", test_connect_fence_foreground_and_coalesce_e2e(w, base)) { return fail(w, e) }
   if core_only { return 0 }
   run_terminal_hub_tail(w, base)
+}
+
+// (--terminal-hub-core-a leaves out exactly these, in this order)
+fn run_terminal_hub_core_b(w : World, base : String) -> Int {
+  if let Err(e) = run_e2e_step(w, "comma_ws_inflight_and_surface_scope", test_comma_ws_inflight_and_surface_scope(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "wave7b_cc_feishu_failover_e2e", test_wave7b_cc_feishu_failover_e2e(w, base)) { return fail(w, e) }
+  if let Err(e) = run_e2e_step(w, "account_profile_e2e", test_account_profile_e2e(w, base)) { return fail(w, e) }
+  0
 }
 
 fn run_terminal_hub_tail(w : World, base : String) -> Int {

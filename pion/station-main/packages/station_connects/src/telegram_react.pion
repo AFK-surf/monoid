@@ -1,0 +1,66 @@
+// What a working Telegram thread's 👀 asks of Telegram, decided apart from any request: `station/src/telegram/reaction.ts`,
+// byte for byte (`telegram_vectors_test.pion`: `reactions`). A thread wants the 👀 on one message (or none), and one request at
+// a time brings Telegram to it: the old message's 👀 is taken off before the new one is put on. The host keeps the state and
+// makes the requests (`host_connects/src/telegram_react.pion`).
+
+import "base_codec"
+import "station_common"
+
+pub let TG_WORKING_EMOJI : String = "👀"
+/// The threads whose 👀 the station keeps at once (the oldest idle one let go once there are more).
+pub let TG_REACTIONS_MOST : Int = 500
+
+/// The next request: none, take the 👀 off a message, or put it on one.
+pub enum TgReactStep {
+  Idle
+  Clear(String)
+  Set(String)
+}
+
+/// What a request ended as: it landed, Telegram refused it (4xx), the connect stopped, or no one knows (a network that gave
+/// no answer, a 5xx).
+pub enum TgReactOutcome {
+  Landed
+  Refused
+  Unknown
+  Stopped
+}
+
+/// Whether a message's `ts` ("" for none) is a Telegram message id a reaction can go on: `^[1-9][0-9]{0,14}$`, so not a
+/// button's `cb-…`, and never a number too long to be safe.
+pub fn tg_reaction_target(ts : String) -> Bool {
+  tg_digits(ts, 1, 15) && !station_common::str_has_prefix(ts, "0")
+}
+
+/// The message that should carry the 👀 after a `working` call: none when the status is empty, the new one when `ts` is a
+/// target, else what it was.
+pub fn tg_react_next_want(want : String, ts : String, status : String) -> String {
+  if status.trim() == "" { "" } else if tg_reaction_target(ts) { ts } else { want }
+}
+
+/// The next request that brings Telegram (`shown`) to `want`: the old 👀 off first, then the new one on.
+pub fn tg_react_step(want : String, shown : String) -> TgReactStep {
+  if want == shown { TgReactStep::Idle } else if shown != "" { TgReactStep::Clear(shown) } else { TgReactStep::Set(want) }
+}
+
+/// What Telegram carries after a request: a 👀 that may have gone on counts as on, except when Telegram refused it; a 👀
+/// asked off counts as off, except when the connect stopped, which may be before the request went.
+pub fn tg_react_shown_after(step : TgReactStep, outcome : TgReactOutcome) -> String {
+  match step {
+    Set(m) => if outcome is Refused { "" } else { m }
+    Clear(m) => if outcome is Stopped { m } else { "" }
+    Idle => ""
+  }
+}
+
+/// `setMessageReaction`'s parameters (the chat and message as the integers they are).
+pub fn tg_reaction_params(chat : String, message : String, on : Bool) -> base_codec::Json {
+  let reaction : Array[base_codec::Json] = if on {
+    [base_codec::json_obj([("type", base_codec::json_str("emoji")), ("emoji", base_codec::json_str(TG_WORKING_EMOJI))])]
+  } else { [] }
+  base_codec::json_obj([
+    ("chat_id", base_codec::json_int64(base_codec::parse_int64_str(chat).unwrap_or(0L))),
+    ("message_id", base_codec::json_int64(base_codec::parse_int64_str(message).unwrap_or(0L))),
+    ("reaction", base_codec::json_arr(reaction)),
+  ])
+}

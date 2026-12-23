@@ -23,13 +23,15 @@ struct MemberDuplex {
   sid : Int64
   key : String
   is_peer : Bool
+  // A peer stream only a full station of its workspace keeps (`eligible`); else rigs' too (`eligible_peer_http`).
+  full_peer : Bool
   in_box : host_runtime::Mailbox[DuplexIn]
   cancel : host_runtime::CancelToken
   plane_done : Channel[Bool]
   mut in_inflight : Int
   mut in_reading : Bool
   mut in_eof : Bool
-  mut out_queue : Array[Bytes]
+  out_queue : station_common::FifoQueue[Bytes]
   mut out_queued : Int
   mut out_writing : Bool
   mut out_finishing : Bool
@@ -44,16 +46,15 @@ pub struct ReverseBiReq {
   conn : Int64
   viewer_key : String
   cancel : host_runtime::CancelToken
-  reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool]), String]]
+  reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]]
 }
 
 pub struct ReverseBiOpener {
   conn : Int64
-  viewer : Viewer
   viewer_key : String
   inbox : PlaneInbox
   reverse_reqs : Option[Channel[ReverseBiReq]]
-  mock_open : Option[Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])]]
+  mock_open : Option[(Viewer, Channel[(host_runtime::CancelToken, Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]])])]
 }
 
 pub fn ReverseBiOpener::from_mock(
@@ -62,11 +63,10 @@ pub fn ReverseBiOpener::from_mock(
 ) -> ReverseBiOpener {
   ReverseBiOpener::{
     conn: -1L,
-    viewer: viewer,
     viewer_key: viewer_key(viewer),
     inbox: PlaneInbox::new(),
     reverse_reqs: None,
-    mock_open: Some(ch),
+    mock_open: Some((viewer, ch)),
   }
 }
 
@@ -79,7 +79,7 @@ pub fn ReverseBiOpener::open(
     return Err("reverse tunnel cancelled")
   }
   match self.mock_open {
-    Some(ch) => {
+    Some((viewer, ch)) => {
       let mreply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], PlaneInbox), String]] = Channel::new(1)
       if !ch.send((cancel, mreply)) {
         return Err("phone reverse transport closed")
@@ -94,7 +94,7 @@ pub fn ReverseBiOpener::open(
           Ok(Some(Ok((token, in_box, plane_done, inbox)))) => {
             return Ok(MemberDuplexOpen::{
               kind: MemberDuplexKind::Phone,
-              viewer: self.viewer,
+              viewer,
               viewer_key: self.viewer_key,
               conn: self.conn,
               method: "POST",
@@ -111,6 +111,7 @@ pub fn ReverseBiOpener::open(
               reverse_reqs: None,
               media:None,
               media_token:0L,
+              asked_at: clock_monotonic_us(),
             })
           }
           Ok(Some(Err(e))) => return Err(e)
@@ -126,7 +127,7 @@ pub fn ReverseBiOpener::open(
     Some(v) => v
     None => return Err("reverse bi-stream not available on this stream")
   }
-  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool]), String]] = Channel::new(1)
+  let reply : Channel[Result[(Int64, host_runtime::Mailbox[DuplexIn], Channel[Bool], Viewer), String]] = Channel::new(1)
   if !q.send(ReverseBiReq::{
     conn: self.conn,
     viewer_key: self.viewer_key,
@@ -152,10 +153,10 @@ pub fn ReverseBiOpener::open(
     }
     let step = if rem_ms > 50L { 50L } else { rem_ms }
     match reply.recv_timeout(step) {
-      Ok(Some(Ok((token, in_box, plane_done)))) => {
+      Ok(Some(Ok((token, in_box, plane_done, viewer)))) => {
         return Ok(MemberDuplexOpen::{
           kind: MemberDuplexKind::Phone,
-          viewer: self.viewer,
+          viewer,
           viewer_key: self.viewer_key,
           conn: self.conn,
           method: "POST",
@@ -172,6 +173,7 @@ pub fn ReverseBiOpener::open(
           reverse_reqs: None,
           media:None,
           media_token:0L,
+          asked_at: clock_monotonic_us(),
         })
       }
       Ok(Some(Err(e))) => return Err(e)
@@ -201,12 +203,14 @@ pub struct MemberDuplexOpen {
   reverse_reqs : Option[Channel[ReverseBiReq]]
   media : Option[Channel[Bool]]
   media_token : Int64
+  // When it was asked (the monotonic clock): what its client waits for its answer is counted from here, whatever is
+  // waited for before it is served.
+  pub asked_at : Int64
 }
 
 pub fn MemberDuplexOpen::reverse_opener(self : MemberDuplexOpen) -> ReverseBiOpener {
   ReverseBiOpener::{
     conn: self.conn,
-    viewer: self.viewer,
     viewer_key: self.viewer_key,
     inbox: self.inbox,
     reverse_reqs: self.reverse_reqs,
@@ -446,6 +450,7 @@ pub fn open_member_duplex_channel(
     reverse_reqs: None,
     media:None,
     media_token:0L,
+    asked_at: clock_monotonic_us(),
   }
   Ok((open, in_box, plane_done, inbox))
 }
@@ -486,9 +491,12 @@ pub fn MemberDuplexOpen::pump_socket(
     self.release_with_plane(w, true)
     return Err("cannot watch duplex endpoints")
   }
-  let in_pending : Array[(String, Int, Bool)] = []
+  // What the peer sent not yet written to the local socket (each with whether its read is acknowledged once written),
+  // and how much of the head was written.
+  let in_pending : station_common::FifoQueue[(String, Bool)] = station_common::FifoQueue::new()
+  let mut in_off = 0
   if prefix_to_app.length() > 0 {
-    in_pending.push((prefix_to_app, 0, false))
+    in_pending.push((prefix_to_app, false))
   }
   let mut peer_in_eof = self.client_fin || initial_peer_fin
   let mut mesh_in_finished = false
@@ -506,22 +514,16 @@ pub fn MemberDuplexOpen::pump_socket(
   }
 
   while !aborted && !host_runtime::cancelled(self.cancel) {
-    while in_pending.length() > 0 {
-      let (chunk, off, ack) = in_pending[0]
-      let pushed = sock.enqueue_from(chunk, off)
+    while true {
+      let (chunk, ack) = match in_pending.peek() { Some(head) => head; None => break }
+      let pushed = sock.enqueue_from(chunk, in_off)
       if pushed == 0 { break }
-      let next_off = off + pushed
-      if next_off >= chunk.length() {
-        let rest : Array[(String, Int, Bool)] = []
-        for i in 1..<in_pending.length() { rest.push(in_pending[i]) }
-        in_pending.clear()
-        for item in rest { in_pending.push(item) }
-        if ack {
-          let _ = self.inbox.input.send(PlaneMessage::DuplexReadAck(self.token))
-        }
-      } else {
-        in_pending[0] = (chunk, next_off, ack)
-        break
+      in_off += pushed
+      if in_off < chunk.length() { break }
+      let _ = in_pending.pop()
+      in_off = 0
+      if ack {
+        let _ = self.inbox.input.send(PlaneMessage::DuplexReadAck(self.token))
       }
     }
     if sock.pending() > 0 {
@@ -531,7 +533,7 @@ pub fn MemberDuplexOpen::pump_socket(
         break
       }
     }
-    if peer_in_eof && in_pending.length() == 0 && sock.pending() == 0 && !mesh_in_finished {
+    if peer_in_eof && in_pending.is_empty() && sock.pending() == 0 && !mesh_in_finished {
       if host_runtime::shutdown_write(mesh_fd) < 0 {
         aborted = true
         result = Err("local duplex socket shutdown_write failed")
@@ -543,7 +545,7 @@ pub fn MemberDuplexOpen::pump_socket(
       break
     }
     let want_mesh_read = !mesh_out_eof && out_inflight < DUPLEX_OUT_WINDOW
-    let want_mesh_write = sock.pending() > 0 || in_pending.length() > 0
+    let want_mesh_write = sock.pending() > 0 || !in_pending.is_empty()
     if !reactor.interest(w, mesh_fd, want_mesh_read, want_mesh_write) {
       aborted = true
       result = Err("cannot update duplex socket interest")
@@ -569,7 +571,7 @@ pub fn MemberDuplexOpen::pump_socket(
           while true {
             match self.in_box.receive() {
               None => break
-              Some(DuplexIn::Data(s)) => in_pending.push((s, 0, true))
+              Some(DuplexIn::Data(s)) => in_pending.push((s, true))
               Some(DuplexIn::Fin) => { peer_in_eof = true }
               Some(DuplexIn::Reset(why)) => {
                 aborted = true

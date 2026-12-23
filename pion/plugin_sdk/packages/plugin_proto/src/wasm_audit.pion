@@ -19,12 +19,12 @@
 // - asks for more initial memory than `limits.maxMemoryPages`;
 // - does not hash to `wasm.sha256`.
 
-pub let REQUIRED_EXPORTS : Array[String] = [
+pub let REQUIRED_EXPORTS : ImmArray[String] = [
   "memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke",
 ]
 
 /// Exports the Pion compiler adds to every `--wasm-plugin` module.
-pub let PION_EXPORTS : Array[String] = ["__indirect_function_table", "__heap_base", "__pion_slab_ctl", "__pion_wasm_rt_abi"]
+pub let PION_EXPORTS : ImmArray[String] = ["__indirect_function_table", "__heap_base", "__pion_slab_ctl", "__pion_wasm_rt_abi"]
 
 pub let HOST_MODULE : String = "monoid"
 
@@ -45,7 +45,7 @@ fn hi(name : String, params : String, results : String, needs : String, pure : B
 
 /// The `monoid` host functions of `monoid-plugin-v1`. Network, timers, connect messages, schedule
 /// signals and UI go through effects, never imports.
-pub let HOST_IMPORTS : Array[HostImport] = [
+pub let HOST_IMPORTS : ImmArray[HostImport] = [
   hi("log", "iii", "", "", true),
   hi("now_ms", "", "I", "", false),
   hi("random_bytes", "ii", "i", "", false),
