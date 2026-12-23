@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -879,8 +879,9 @@ test("a station updating itself to the MoonBit station (no NODE_VERSION, no main
     const app = join(data, "app");
     assert.ok(existsSync(join(app, "station", "stillfail-reader")));
     for (const gone of ["node", "NODE_VERSION", join("station", "main.js")]) assert.throws(() => lstatSync(join(app, gone)), gone);
-    // the Node a release from before ran on, taken away once it runs on none
-    assert.equal(existsSync(join(data, "node")), false);
+    // the Node a release from before ran on, taken away once it runs on none (while <data>/node itself stays for own-Node/global)
+    assert.equal(existsSync(join(data, "node", "v24.21.0")), false);
+    assert.deepEqual(readdirSync(join(data, "node")), []);
   } finally {
     m.done();
   }
@@ -1018,7 +1019,8 @@ test("a Node release updated to the MoonBit station keeps its Node while that ha
     assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "mb-2\n");
     assert.ok(existsSync(join(app, "station", "stillfail-reader")));
     assert.throws(() => lstatSync(join(app, "node")), "no Node linked");
-    assert.equal(existsSync(join(data, "node")), false, "the Node pruned");
+    assert.equal(existsSync(join(data, "node", "v24.21.0")), false, "the Node pruned");
+    assert.deepEqual(readdirSync(join(data, "node")), [], "legacy runtime Node pruned");
     assert.ok(!existsSync(join(app + ".old")));
 
     // back to a Node release (a downgrade, the stable channel's of the day before): its Node fetched, checked and linked
@@ -1061,8 +1063,49 @@ test("a station from before the MoonBit station's release (17902afdac's bundled 
     assert.equal(readFileSync(join(app, "VERSION"), "utf8"), "mb\n");
     assert.ok(existsSync(join(app, "station", "stillfail-reader")));
     for (const gone of ["node", "NODE_VERSION"]) assert.throws(() => lstatSync(join(app, gone)), gone);
-    assert.equal(existsSync(join(data, "node")), false, "the Node of before taken away by the release's own installer");
+    assert.equal(existsSync(join(data, "node", "v24.21.0")), false, "the Node of before taken away by the release's own installer");
+    assert.deepEqual(readdirSync(join(data, "node")), []);
   } finally {
     m.done();
+  }
+});
+
+test("prune_node removes only legacy v[0-9]* runtime dirs and always preserves node-v* and global (whether node_dir is set or empty)", () => {
+  const script = installScript("https://ember.test", "stable", "en");
+  const fn = /^prune_node\(\) \{[\s\S]*?^\}$/m.exec(script)?.[0];
+  assert.ok(fn, "prune_node function found");
+  const root = mkdtempSync(join(tmpdir(), "prune-node-"));
+  const decoy = join(root, "decoy-station");
+  mkdirSync(join(decoy, "node", "v20.0.0"), { recursive: true });
+  writeFileSync(join(decoy, "node", "v20.0.0", "keep"), "untouched");
+  try {
+    for (const mode of ["with-node-dir", "empty-node-dir"] as const) {
+      const cur = join(root, mode);
+      const nodeRoot = join(cur, "node");
+      mkdirSync(join(nodeRoot, "v22.19.0", "bin"), { recursive: true });
+      mkdirSync(join(nodeRoot, "v24.21.0", "bin"), { recursive: true });
+      mkdirSync(join(nodeRoot, "node-v24.22.1-linux-x64", "bin"), { recursive: true });
+      mkdirSync(join(nodeRoot, "global", "bin"), { recursive: true });
+      writeFileSync(join(nodeRoot, "node-v24.22.1-linux-x64", "bin", "npm"), "own-npm");
+      writeFileSync(join(nodeRoot, "global", "bin", "codex"), "global-codex");
+      const nodeDir = mode === "with-node-dir" ? join(nodeRoot, "v24.21.0") : "";
+      const res: SpawnSyncReturns<string> = spawnSync(
+        "/bin/sh",
+        ["-c", `set -eu\ncur='${cur}'\nnode_dir='${nodeDir}'\n${fn}\nprune_node\n`],
+        {
+          // Whitelisted env only (plus a decoy STILLFAIL_DATA to prove prune_node never touches it).
+          env: { HOME: cur, PATH: "/usr/bin:/bin", STILLFAIL_DATA: decoy } as unknown as NodeJS.ProcessEnv,
+          encoding: "utf8",
+        },
+      );
+      assert.equal(res.status, 0, `${mode}: ${res.stderr}`);
+      assert.equal(existsSync(join(nodeRoot, "v22.19.0")), false, `${mode}: old legacy v22 pruned`);
+      assert.equal(existsSync(join(nodeRoot, "v24.21.0")), mode === "with-node-dir", `${mode}: current v24 kept iff node_dir set`);
+      assert.equal(readFileSync(join(nodeRoot, "node-v24.22.1-linux-x64", "bin", "npm"), "utf8"), "own-npm", `${mode}: station own-Node preserved`);
+      assert.equal(readFileSync(join(nodeRoot, "global", "bin", "codex"), "utf8"), "global-codex", `${mode}: global npm packages preserved`);
+    }
+    assert.equal(readFileSync(join(decoy, "node", "v20.0.0", "keep"), "utf8"), "untouched", "decoy STILLFAIL_DATA untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

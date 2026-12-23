@@ -333,6 +333,19 @@ fn install_own_node(
   res
 }
 
+fn clean_old_own_node_dirs(home : String, sep : String, remove_tree : (String, String) -> Result[Unit, String]) -> Unit {
+  match station_sys::read_dir(home) {
+    Some(entries) => {
+      for name in entries {
+        if name.starts_with(".old-") {
+          let _ = remove_tree(home, path_join_os(sep, home, name))
+        }
+      }
+    }
+    None => ()
+  }
+}
+
 /// `Updates.placeNode`: downloads nodejs.org's archive for `node`, verifies it against `SHASUMS256.txt`,
 /// unpacks into `<data>/node/.unpacking-<dist>`, atomically renames into `<data>/node/<dist>`, and cleans up.
 fn place_own_node_with(
@@ -407,8 +420,13 @@ fn place_own_node_with(
     match remove_tree(home, node.at) {
       Ok(_) => ()
       Err(e) => {
-        let _ = remove_tree(home, unpacked)
-        return Err(host_upkeep::Said::Text(e))
+        // On Windows, a running node.exe inside `node.at` makes unlink fail with EPERM, while renaming
+        // the directory within the same parent succeeds. Move it aside so the fresh unpack can take its place.
+        let aside = path_join_os(sep, home, ".old-" + dist + "-" + station_sys::random_hex(4).unwrap_or("0000"))
+        if !station_sys::rename(node.at, aside) {
+          let _ = remove_tree(home, unpacked)
+          return Err(host_upkeep::Said::Text(e))
+        }
       }
     }
   }
@@ -418,6 +436,7 @@ fn place_own_node_with(
     let _ = remove_tree(home, node.at)
     return Err(said("station.updates.nodeUnverified", []))
   }
+  clean_old_own_node_dirs(home, sep, remove_tree)
   Ok(())
 }
 
