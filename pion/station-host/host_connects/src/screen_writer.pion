@@ -1,0 +1,87 @@
+import "host_runtime"
+import "net"
+
+/// Single-slot asynchronous socket writer so capture (Chrome or native helper) and
+/// client socket transmission never block each other, while excluding socket writability
+/// wait from `ScreenLoopStall`.
+struct ScreenWriter {
+  tx : Channel[Option[String]]
+  err : Mutex[String]
+}
+
+fn ScreenWriter::new() -> ScreenWriter {
+  ScreenWriter::{ tx: Channel::new(1), err: Mutex::new("") }
+}
+
+fn ScreenWriter::last_error(self : ScreenWriter) -> String {
+  let e = self.err.lock()
+  self.err.unlock()
+  e
+}
+
+fn ScreenWriter::set_error(self : ScreenWriter, msg : String) -> Unit {
+  let cur = self.err.lock()
+  if cur == "" { self.err.set(msg) }
+  self.err.unlock()
+}
+
+fn screen_write_fd(w : World, reactor : host_runtime::Reactor[Int], stream : host_runtime::Stream, fd : Int, stop : host_runtime::CancelToken, text : String) -> Result[Unit,String] {
+  let mut at = 0
+  let until = clock_monotonic_us()+10000000L
+  while at < text.length() || stream.pending() > 0 {
+    at += stream.enqueue_from(text,at)
+    if !stream.drain(w) { return Err("cannot write to the connected socket") }
+    if at == text.length() && stream.pending() == 0 { break }
+    if !reactor.interest(w,fd,false,true) { return Err("cannot watch the connected socket") }
+    let left = ((until-clock_monotonic_us()+999L)/1000L).to_int()
+    if left <= 0 || host_runtime::cancelled(stop) { return Err("socket closed or stalled") }
+    let _ = reactor.wait(w,left)?
+  }
+  Ok(())
+}
+
+fn run_screen_writer(w : World, fd : Int, stop : host_runtime::CancelToken, writer : ScreenWriter) -> Unit {
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => {
+      writer.set_error(e)
+      writer.tx.close()
+      return
+    }
+  }
+  if !reactor.add(w,fd,0,net::EV_WRITE) {
+    reactor.close(w)
+    writer.set_error("cannot watch the connected socket")
+    writer.tx.close()
+    return
+  }
+  let stream = host_runtime::Stream::new(fd)
+  while true {
+    match writer.tx.recv() {
+      Some(Some(data)) => {
+        if let Err(e) = screen_write_fd(w,reactor,stream,fd,stop,data) {
+          writer.set_error(e)
+          writer.tx.close()
+          break
+        }
+      }
+      _ => break
+    }
+  }
+  reactor.close(w)
+}
+
+/// Enqueues `data` to the single-slot socket writer while excluding blocking socket
+/// backpressure from `stall` so a slow remote reader is never misclassified as local stall.
+fn screen_write(writer : ScreenWriter, data : String, stall : ScreenLoopStall) -> Result[Unit,String] {
+  let prev = writer.last_error()
+  if prev != "" { return Err(prev) }
+  stall.tick(screen_clock_ms())
+  let ok = writer.tx.send(Some(data))
+  stall.pause_until(screen_clock_ms())
+  let after = writer.last_error()
+  if after != "" { return Err(after) }
+  if !ok { return Err("screen writer closed") }
+  Ok(())
+}

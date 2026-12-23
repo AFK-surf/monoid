@@ -1,6 +1,7 @@
 import "host_native"
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
 // The station's config.json, written by several parts of this process (profiles shared, settings, a held update):
 // each read, changed and written whole for this user alone (0600), one at a time, so that none loses another's change.
@@ -16,7 +17,8 @@ let CONFIG_WRITTEN_NEXT : AtomicInt = AtomicInt::new(1)
 // (each a wake rung after the write: a handle, shared by design, never a closure, as a writer may be on any thread)
 struct ConfigWrittenListener {
   id : Int
-  wake : host_runtime::WakeBell
+  wake : Option[host_runtime::WakeBell]
+  sys_event : Int
 }
 
 let CONFIG_WRITTEN_LISTENERS : Mutex[Array[ConfigWrittenListener]] = Mutex::new([])
@@ -24,7 +26,14 @@ let CONFIG_WRITTEN_LISTENERS : Mutex[Array[ConfigWrittenListener]] = Mutex::new(
 /// `wake` is rung after each write of config.json through `update_config`, outside its lock; returns its id.
 pub fn on_config_written(wake : host_runtime::WakeBell) -> Int {
   let id = CONFIG_WRITTEN_NEXT.fetch_add(1)
-  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) { locked.push(ConfigWrittenListener::{ id: id, wake: wake }) })
+  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) { locked.push(ConfigWrittenListener::{ id: id, wake: Some(wake), sys_event: 0 }) })
+  id
+}
+
+/// Pushes `sys_event` via `sth_push_sys` after each write of config.json through `update_config`, outside its lock; returns its id.
+pub fn on_config_written_sys(sys_event : Int) -> Int {
+  let id = CONFIG_WRITTEN_NEXT.fetch_add(1)
+  CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) { locked.push(ConfigWrittenListener::{ id: id, wake: None, sys_event: sys_event }) })
   id
 }
 
@@ -39,10 +48,62 @@ pub fn off_config_written(id : Int) -> Unit {
 
 fn tell_config_written() -> Unit {
   let wakes : Array[host_runtime::WakeBell] = []
+  let sys_events : Array[Int] = []
   CONFIG_WRITTEN_LISTENERS.with_lock(fn(locked) {
-    for l in locked { wakes.push(l.wake) }
+    for l in locked {
+      if let Some(w) = l.wake { wakes.push(w) }
+      if l.sys_event != 0 { sys_events.push(l.sys_event) }
+    }
   })
   for wake in wakes { wake.ring() }
+  for ev in sys_events { sth_push_sys(ev.to_int64(), ptr_null(), 0L) }
+}
+
+/// Local `config.json` `desktopScreen` policy: `"all"` (default), `"home"`, or `"off"`.
+/// Absent/`null`/`"all"` -> `"all"`; `"home"` -> `"home"`; `"off"` or any other explicit value -> `"off"` (fail-closed).
+pub fn desktop_screen_policy_of_json(doc : base_codec::Json) -> String {
+  match base_codec::json_get(doc, "desktopScreen") {
+    None | Some(Null) => "all"
+    Some(Str("all")) => "all"
+    Some(Str("home")) => "home"
+    _ => "off"
+  }
+}
+
+/// Resolves the active station config file path, honoring wide-safe `STILLFAIL_CONFIG` before `<data>/config.json`.
+pub fn desktop_screen_config_path(data : String) -> String {
+  match station_sys::env_get("STILLFAIL_CONFIG") {
+    Some(p) if p.trim().length() > 0 => p
+    _ => data + "/config.json"
+  }
+}
+
+/// Reads the current `desktopScreen` policy from `STILLFAIL_CONFIG` (or `<data>/config.json`) via `host_native::station_snapshot`.
+/// Missing config file defaults to `"all"`. Any unreadable or invalid config fails closed to `"off"`.
+pub fn desktop_screen_policy(data : String) -> String {
+  let path = desktop_screen_config_path(data)
+  match host_native::station_snapshot(host_native::StationFile::Config, path) {
+    Ok(snap) => match base_codec::json_parse(snap.raw) {
+      Ok(Obj(fields)) => desktop_screen_policy_of_json(base_codec::json_obj(fields))
+      _ => "off"
+    }
+    Err(NotFound) => "all"
+    Err(_) => "off"
+  }
+}
+
+/// Whether `desktop` is allowed for a caller in the home workspace (`is_home == true`) vs a joined workspace.
+pub fn desktop_screen_allowed_for(policy : String, is_home : Bool) -> Bool {
+  match policy {
+    "all" => true
+    "home" => is_home
+    _ => false
+  }
+}
+
+/// Convenience wrapper reading `<data>/config.json` and checking `is_home`.
+pub fn desktop_screen_allowed(data : String, is_home : Bool) -> Bool {
+  desktop_screen_allowed_for(desktop_screen_policy(data), is_home)
 }
 
 // `change` given config.json's fields (none for a file not there yet): Ok(true) writes them, Ok(false) leaves the

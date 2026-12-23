@@ -10,6 +10,7 @@ import { Events as EventStreams, eventsHandoverFile } from "./api/events.ts";
 import { Host } from "./api/host.ts";
 import { EgressLook } from "./api/egress.ts";
 import { jobSeen, screenSeen, seerOf, sessionSeen, threadSeen } from "./api/seen.ts";
+import { type DesktopScreenPolicy, desktopPolicyOfConfig } from "./screens/policy.ts";
 import { Store as StationStore } from "./store/store.ts";
 import { type InWorkspace, sees } from "./store/rows.ts";
 import { buildLegacyEntryLookups } from "./store/legacy-said-builder.ts";
@@ -63,17 +64,24 @@ import { wall } from "./ops/fibers.ts";
 /// Tells the screens to who follows the station as they change, each workspace its own (`screens`), until the station stops
 /// or the returned function is called. While a first look goes on (`ScreenHub.first`) the changes are told as one after it:
 /// the list is always read as it is told.
-export function tellScreens(events: EventStreams, screens: ScreenHub, store: StationStore): () => void {
+export function tellScreens(
+  events: EventStreams,
+  screens: ScreenHub,
+  store: StationStore,
+  desktopPolicy: () => DesktopScreenPolicy = () => "all",
+): () => void {
   const over = new AbortController();
   let waiting = false;
-  const tell = () =>
+  const tell = () => {
+    const policy = desktopPolicy();
     events.screens((lang) => {
       const { browser, entries } = screens.listedEntries(lang);
       return (viewer: InWorkspace) => ({
         ...(browser ? { browser: true } : {}),
-        screens: entries.filter((e) => screenSeen(store, viewer, e.source)).map((e) => e.data),
+        screens: entries.filter((e) => screenSeen(store, viewer, e.source, policy)).map((e) => e.data),
       });
     });
+  };
   const unwatch = screens.onChange(() => {
     if (waiting || !events.tellsScreens()) return;
     screens.told();
@@ -344,9 +352,23 @@ export class Events extends Context.Service<Events, EventStreams>()("stillfail/E
         admin.attachWorkloadStore(null);
         await events.handOver();
       }));
-      // The screens as they change, and who is on them (`screens`).
+      // The screens as they change, and who is on them (`screens`), plus live desktopScreen policy enforcement.
       yield* Effect.acquireRelease(
-        Effect.sync(() => tellScreens(events, screens, store)),
+        Effect.sync(() => {
+          const offTell = tellScreens(events, screens, store, () => desktopPolicyOfConfig(config));
+          let lastPolicy = desktopPolicyOfConfig(config);
+          const offConfig = config.listen(() => {
+            const nextPolicy = desktopPolicyOfConfig(config);
+            if (nextPolicy === lastPolicy) return;
+            lastPolicy = nextPolicy;
+            screens.endDisallowedDesktop(nextPolicy);
+            screens.changed();
+          });
+          return () => {
+            offConfig();
+            offTell();
+          };
+        }),
         (off) => Effect.sync(off),
       );
       return events;

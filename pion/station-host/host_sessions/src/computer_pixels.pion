@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_sys"
@@ -37,6 +38,13 @@ fn Remoting::computer_pixels(self : Remoting, pool : WaitPool, owner : TurnOwner
   if screen != "desktop" && host_connects::simulator_screen_id(screen).is_none() && !host_connects::valid_browser_agent_screen_id(screen) {
     return Some(text_result("no screen "+screen+" on this station; the `screen` tool lists its screens",true))
   }
+  if screen == "desktop" {
+    let policy = host_upkeep::desktop_screen_policy(owner.data)
+    if policy != "all" && policy != "home" {
+      let _ = self.computer_views.close_session_screen(session, "desktop")
+      return Some(text_result(desktop_screen_disabled_words_opt(self.w, owner.data), true))
+    }
+  }
   let call_epoch = self.computer_views.session_epoch(session)
   let work = ComputerPixelsJob::{
     helper:self.desktop_helper,connects,data:owner.data,assets:self.assets,session,screen,action:act,args:base_codec::json_stringify(args),stop:owner.stop,
@@ -71,7 +79,14 @@ fn computer_pixels_run_pipe(
   get_title : () -> String,
   get_url : () -> String,
   expected_epoch : Int = -1,
+  check_allowed : Option[() -> Result[Unit, String]] = None,
 ) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
+  let guard_allowed = fn() -> Result[Unit, String] {
+    match check_allowed {
+      Some(f) => f()
+      None => Ok(())
+    }
+  }
   let operating = action != "wait" && action != "screenshot"
   let sample_human_gen = fn() -> Int {
     match views {
@@ -94,6 +109,7 @@ fn computer_pixels_run_pipe(
     )
   }
   if action == "screenshot" {
+    guard_allowed()?
     if let Some(v) = views {
       if v.acting(screen, false).is_none() && v.has_held_inputs(screen) {
         let rel_res = (raw_pipe.release_holds)()
@@ -103,6 +119,7 @@ fn computer_pixels_run_pipe(
     }
     let obs_human_gen = sample_human_gen()
     let first = (raw_pipe.picture)()?
+    guard_allowed()?
     record_obs(first, obs_human_gen)
     return Ok(("",Some(first),get_title()))
   }
@@ -155,6 +172,7 @@ fn computer_pixels_run_pipe(
   let pipe = ComputerPipe::{
     picture: raw_pipe.picture,
     input: fn(mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json, hold_tag : String, release_tag : String, release : Option[(base_codec::Json,base_codec::Json,base_codec::Json)]) -> Result[Unit,String] {
+      guard_allowed()?
       let r = (raw_pipe.input)(mac, linux, portal, hold_tag, release_tag, release)
       if r.is_ok() { let _ = sent.fetch_add(1) }
       r
@@ -203,6 +221,7 @@ fn computer_pixels_run_pipe(
       }
     }
   }
+  guard_allowed()?
   let obs_human_gen = sample_human_gen()
   let shot = match (raw_pipe.picture)() {
     Ok(f) => f
@@ -214,6 +233,7 @@ fn computer_pixels_run_pipe(
       return Err(e)
     }
   }
+  guard_allowed()?
   record_obs(shot, obs_human_gen)
   Ok((said,Some(shot),get_title()))
 }
@@ -239,8 +259,16 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
       return Err("Accessibility is not granted to still.fail Helper. Your input was not sent. Ask for it with the `permissions` tool (request control).")
     }
   }
+  let check_desktop : Option[() -> Result[Unit, String]] = if self.screen == "desktop" {
+    Some(fn() -> Result[Unit, String] {
+      if !desktop_screen_session_status(w, self.data, self.session).0 {
+        let _ = self.computer_views.close_session_screen(self.session, "desktop")
+        Err(desktop_screen_disabled_words(w, self.data))
+      } else { Ok(()) }
+    })
+  } else { None }
   let do_pipe = fn(pipe : ComputerPipe, get_title : () -> String, get_url : () -> String) -> Result[(String,Option[host_connects::DesktopPicture],String),String] {
-    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch)
+    computer_pixels_run_pipe(w,self.stop,self.views,self.computer_views,self.session,self.screen,action,args,pipe,get_title,get_url,expected_epoch=self.call_epoch,check_allowed=check_desktop)
   }
   let mut start_view_id = initial_view_id
   let mut start_gen = initial_gen
@@ -326,7 +354,13 @@ fn ComputerPixelsJob::act(self : ComputerPixelsJob, w : World, args : base_codec
     db.close()
     return out
   }
-  if self.screen == "desktop" { return host_connects::with_desktop_frames(w,self.stop,self.helper,self.data,self.assets,do_desktop) }
+  if self.screen == "desktop" {
+    if !desktop_screen_session_status(w, self.data, self.session).0 {
+      let _ = self.computer_views.close_session_screen(self.session, "desktop")
+      return Err(desktop_screen_disabled_words(w, self.data))
+    }
+    return host_connects::with_desktop_frames(w,self.stop,self.helper,self.data,self.assets,do_desktop)
+  }
   let device = match host_connects::simulator_screen(w,self.stop,self.screen) {
     Some(device) => device
     None => return Err("no screen "+self.screen+" on this station; the `screen` tool lists its screens")
@@ -343,13 +377,14 @@ fn computer_pixels_gate(
   acting : Bool,
   now_ms : Int64,
   expected_epoch : Int = -1,
+  is_home : Bool = true,
 ) -> Result[(String, Int), String] {
   if acting {
     if let Some(person) = views.acting(screen, false) {
       return Err(person + " is driving " + screen + " right now, so your input was not sent. Wait until they leave it. The `screen` tool shows who is on it.")
     }
   }
-  let view_id = match computer_views.acquire(session, screen, name, now_ms, expected_epoch=expected_epoch) {
+  let view_id = match computer_views.acquire(session, screen, name, now_ms, expected_epoch=expected_epoch, is_home=is_home) {
     Some(v) => v.id
     None => return Err("the session has been archived")
   }
@@ -376,12 +411,26 @@ fn ComputerPixelsJob::run(self : ComputerPixelsJob, w : World) -> Unit {
       Ok(_) => if self.screen.starts_with("browser:") {
         self.act(w,args)
       } else {
-        match self.views {
-          Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch) {
-            Err(e) => Err(e)
-            Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+        let mut is_home = true
+        let mut desktop_denied = false
+        if self.screen == "desktop" {
+          let (allowed, home) = desktop_screen_session_status(w, self.data, self.session)
+          is_home = home
+          if !allowed {
+            let _ = self.computer_views.close_session_screen(self.session, "desktop")
+            desktop_denied = true
           }
-          None => self.act(w,args)
+        }
+        if desktop_denied {
+          Err(desktop_screen_disabled_words(w, self.data))
+        } else {
+          match self.views {
+            Some(views) => match computer_pixels_gate(views,self.computer_views,self.session,self.screen,self.name,acting,clock_now_ms(w),expected_epoch=self.call_epoch,is_home=is_home) {
+              Err(e) => Err(e)
+              Ok((vid,gen)) => self.act(w,args,initial_view_id=vid,initial_gen=gen)
+            }
+            None => self.act(w,args)
+          }
         }
       }
     }

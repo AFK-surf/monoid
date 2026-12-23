@@ -64,7 +64,8 @@ fn member_screen_verb_route(closable : Bool, owner : String, method : String, pa
 // `stop` is the station's: a wait for adb ends with it.
 fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::CancelToken) -> host_http::Reply {
   let ask = self.ask
-  let words = host_upkeep::config_lang(w,self.data)
+  let words = member_words(w,self.data,ask.headers)
+  let desktop_allowed = host_upkeep::desktop_screen_allowed(self.data,ask.viewer.home)
   let parts = self.path.split("/")
   if host_connects::is_android_screen_close(ask.method,self.path) {
     if ask.viewer.read_only() { return said(403,"read-only members cannot change this station") }
@@ -85,7 +86,7 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
     let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
     // (a device is not missing from the first list read after a cold start: its first look is waited for, a little)
     self.connects.android_look(w,stop)
-    return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder)))
+    return reply(200,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=self.connects.simulator_listing(w,stop),drop_folder=drop_folder,include_desktop=desktop_allowed)))
   }
   let raw = parts[2]
   let id = host_connects::agent_browser_screen_id(raw).unwrap_or("")
@@ -121,7 +122,7 @@ fn MemberScreens::read(self : MemberScreens, w : World, stop : host_runtime::Can
         }
       }
       let name = if ask.viewer.name != "" { ask.viewer.name } else { ask.viewer.email }
-      return self.connects.desktop_screen_route(words,ask.method,self.path,ask.viewer.read_only(),name,agent_screen=source.id).unwrap_or(said(404,"not found"))
+      return self.connects.desktop_screen_route(words,ask.method,self.path,ask.viewer.read_only(),name,agent_screen=source.id,desktop_allowed=desktop_allowed).unwrap_or(said(404,"not found"))
     }
   }
   said(404,words.tr("station.screen.notFound",[]))

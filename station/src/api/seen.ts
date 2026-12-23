@@ -1,18 +1,22 @@
 // What of the station's chats a viewer sees: those of their own workspace. A request that names
 // a session, a chat or a job of another workspace is answered as one naming what is not there.
 import { type Answer, type Request, codedError, codedRefusal, error, input, segment } from "./request.ts";
+import { type DesktopScreenPolicy, desktopScreenAllowed, isDesktopScreen } from "../screens/policy.ts";
 import type { ScreenSource } from "../screens/source.ts";
 import { type InWorkspace, handedWs, sees, seesMissing } from "../store/rows.ts";
 import type { Store } from "../store/store.ts";
 
-/// Whether `viewer` sees a screen source: host-shared sources (desktop, simulators, Android, persistent user tabs)
-/// are visible to every workspace on the station; session-owned browser tabs (Chrome / Farview) follow `sessionSeen`;
-/// workspace-bound tabs without a session (e.g. profile/vault login tabs) follow `sees`.
+/// Whether `viewer` sees a screen source: the physical desktop follows the station's local `desktopScreen` policy;
+/// other host-shared sources (simulators, Android, persistent user tabs) are visible to every workspace on the station;
+/// session-owned browser tabs (Chrome / Farview) follow `sessionSeen`; workspace-bound tabs without a session
+/// (e.g. profile/vault login tabs) follow `sees`.
 export function screenSeen(
   store: Store,
   viewer: InWorkspace,
-  source: Pick<ScreenSource, "id" | "userTab" | "openedBy" | "workspace">,
+  source: Pick<ScreenSource, "id" | "userTab" | "openedBy" | "workspace"> & { kind?: ScreenSource["kind"] },
+  desktopPolicy: DesktopScreenPolicy = "all",
 ): boolean {
+  if (isDesktopScreen(source)) return desktopScreenAllowed(desktopPolicy, viewer.home !== false);
   if (source.userTab === true) return true;
   const session = source.openedBy?.();
   if (session) return sessionSeen(store, viewer, session);

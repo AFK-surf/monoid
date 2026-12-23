@@ -329,7 +329,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let machine = MachineDoor::new()
     let machine_said : Map[String,String] = Map::new()
     let machine_read = host_mesh::RosterLatch::new()
-    let screens = ScreenUpdates::new(connects)
+    let screens = ScreenUpdates::new(connects,data=data)
+    let config_wake_id = host_upkeep::on_config_written_sys(1)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
     // (whether the app here asked anything with no account: from then on this machine's logins are its, local_logins.pion)
     let local_here : Array[Bool] = [false]
@@ -891,7 +892,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
         }
-        screens.publish(data,remoting.events,connect_pool)
+        screens.publish(data,remoting.events,connect_pool,computer_views=Some(remoting.computer_views),computer_trees=Some(remoting.computer_trees),db=Some(db),w=Some(w))
         remoting.account_summary_tick(w,owner)
         watch.at_sub(SUB_TIMERS)
         let warm = trim_warm(w,owner)
@@ -2100,6 +2101,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     for id in owner.accounts.keys() { owner.accounts[id].box.release(w) }
     host_runtime::cancel(side)
     dedup.stop()
+    host_upkeep::off_config_written(config_wake_id)
     watch.stop()
     // Release the shell before joining outer scope so `run_shell_side` wakes from
     // `host_shim::wait_side` immediately via `sth_stop` instead of waiting out `SIDE_LOOK_MS`.

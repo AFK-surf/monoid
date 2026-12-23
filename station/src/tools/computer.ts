@@ -13,6 +13,7 @@ import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { tr } from "../ops/i18n.ts";
 import { type ScreenHub, ScreenRefused, accessShown, viewOn } from "../screens/hub.ts";
+import { isDesktopScreen } from "../screens/policy.ts";
 import { treeText } from "../screens/ui.ts";
 import type { Frame, ScreenInput, ScreenSource, ScreenView } from "../screens/source.ts";
 import type { Content, Tool, ToolReply } from "./mcp.ts";
@@ -105,6 +106,8 @@ export type ComputerParts = {
   name: (session: string) => string;
   /// Whether `session` may see and operate `source` (defaults to every non-userTab screen).
   visible?: (session: string, source: ScreenSource) => boolean;
+  /// Whether `session` may access the station's physical desktop screen under `desktopScreen` policy.
+  desktopAllowed?: (session: string) => boolean;
   timers?: Timers;
 };
 
@@ -624,6 +627,38 @@ export class Computer {
     this.#treeOps.clear();
   }
 
+  /// Closes active agent views and drops cached tree/pixel observations on desktop screens for sessions disallowed
+  /// by the current `desktopScreen` policy.
+  closeDisallowedDesktop(allowed: (session: string) => boolean): number {
+    let closed = 0;
+    for (const v of [...this.#views.values()]) {
+      if (isDesktopScreen(v.source) && !allowed(v.session)) {
+        v.close();
+        closed++;
+      }
+    }
+    for (const key of [...this.#trees.keys()]) {
+      const sep = key.indexOf("\n");
+      if (sep < 0) continue;
+      const session = key.slice(0, sep);
+      const id = key.slice(sep + 1);
+      const src = this.#p.hub.get(id);
+      if ((id === "desktop" || (src !== undefined && isDesktopScreen(src))) && !allowed(session)) {
+        this.#trees.delete(key);
+      }
+    }
+    for (const [key, obs] of [...this.#pixelObs.entries()]) {
+      const sep = key.indexOf("\n");
+      if (sep < 0) continue;
+      const session = key.slice(0, sep);
+      const id = key.slice(sep + 1);
+      if ((id === "desktop" || (obs.source !== undefined && isDesktopScreen(obs.source))) && !allowed(session)) {
+        this.#pixelObs.delete(key);
+      }
+    }
+    return closed;
+  }
+
   /// The link a person opens the screen with, and what to do with it.
   #handOver(session: string, id: string): string {
     const base = this.#p.base(session);
@@ -705,6 +740,11 @@ export class Computer {
         throw new Refused(`${access?.message || tr("en", error.key, error.args)}\n${this.#handOver(session, source.id)}`);
       }
       throw new Refused(`The screen ${source.id} could not be opened: ${(error as Error).message}`);
+    }
+    // Desktop policy tightened while opening (TOCTOU guard).
+    if (isDesktopScreen(source) && ((this.#p.visible && !this.#p.visible(session, source)) || (this.#p.desktopAllowed && !this.#p.desktopAllowed(session)))) {
+      view.close();
+      throw new Refused(tr("en", "station.screen.desktopDisabled"));
     }
     // Gone or session closed while it opened.
     if (this.#epochOf(session) !== callEpoch || this.#p.hub.get(source.id) !== source) {
@@ -802,10 +842,19 @@ export class Computer {
       if (!(COMPUTER.inputSchema.properties.action.enum as string[]).includes(action)) throw new Refused(`unknown action ${action}: ${COMPUTER.inputSchema.properties.action.enum.join(", ")}`);
       const id = typeof args.screen === "string" ? args.screen.trim() : "";
       const hub = this.#p.hub;
-      const canSee = (s: ScreenSource) => !s.userTab && (this.#p.visible === undefined || this.#p.visible(session, s));
+      const canSee = (s: ScreenSource) =>
+        !s.userTab &&
+        (this.#p.visible === undefined || this.#p.visible(session, s)) &&
+        (!isDesktopScreen(s) || this.#p.desktopAllowed === undefined || this.#p.desktopAllowed(session));
       const there = () => hub.list().filter(canSee).map((s) => s.id).join(", ") || "none";
       if (id === "") throw new Refused(`screen is required: the id of one of this station's screens (${there()}); the \`screen\` tool lists them.`);
       const source = hub.get(id);
+      if (source !== undefined && isDesktopScreen(source) && !canSee(source)) {
+        throw new Refused(tr("en", "station.screen.desktopDisabled"));
+      }
+      if (source === undefined && id === "desktop" && this.#p.desktopAllowed && !this.#p.desktopAllowed(session)) {
+        throw new Refused(tr("en", "station.screen.desktopDisabled"));
+      }
       if (source === undefined || !canSee(source)) throw new Refused(`no screen ${id} on this station (it has: ${there()})`);
       if (action === "tree" || action === "set" || str(args.ref) !== "" || (action === "key" && str(args.app) !== "")) return await this.#byTree(session, source, action, args);
       const acting = action !== "screenshot" && action !== "wait";
@@ -824,6 +873,9 @@ export class Computer {
       const alive = () => this.#epochOf(session) === callEpoch && hub.get(id) === source;
       if (source.access) {
         await hub.refresh();
+        if (isDesktopScreen(source) && !canSee(source)) {
+          throw new Refused(tr("en", "station.screen.desktopDisabled"));
+        }
         if (!alive()) {
           throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
         }
@@ -864,6 +916,10 @@ export class Computer {
       }
 
       let view = await this.#view(session, source, callEpoch, { acting, startRecovery });
+      if (isDesktopScreen(source) && !canSee(source)) {
+        view.close();
+        throw new Refused(tr("en", "station.screen.desktopDisabled"));
+      }
       if (!alive()) {
         throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       }
@@ -897,6 +953,9 @@ export class Computer {
         // Validate coordinates/args BEFORE draining any pending releases so invalid/out-of-bounds calls never emit releases.
         const events = plan.events(size);
         const beforeEvent = () => {
+          if (isDesktopScreen(source) && !canSee(source)) {
+            throw new Refused(tr("en", "station.screen.desktopDisabled"));
+          }
           if (!alive() || view.ended || this.#views.get(key) !== view) {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
@@ -960,6 +1019,9 @@ export class Computer {
       } else if (action === "wait") {
         const ms = num(args.ms) ? Math.min(WAIT_MAX, Math.max(0, args.ms)) : 1000;
         await this.#sleep(ms);
+        if (isDesktopScreen(source) && !canSee(source)) {
+          throw new Refused(tr("en", "station.screen.desktopDisabled"));
+        }
         did = `Waited ${Math.round(ms)} ms.`;
       } else if (action === "screenshot") {
         let drained = false;
@@ -987,16 +1049,24 @@ export class Computer {
       view.touch();
       const shoot = action === "screenshot" || action === "wait" || args.screenshot !== false;
       if (!shoot) return { content: [{ type: "text", text: did || "Done." }] };
+      if (acting) {
+        await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+        if (isDesktopScreen(source) && !canSee(source)) {
+          throw new Refused(tr("en", "station.screen.desktopDisabled"));
+        }
+      }
       let frame: Frame;
       let size: Size;
       let codec: string;
       let framePageKey: string;
       let obsHumanGen: number;
       try {
-        if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
         const wasUncertain = this.#pixelObs.get(key)?.uncertain === true;
         obsHumanGen = hub.humanControlState(id).gen;
         const got = await view.frame({ matchLivePage: true, fresh: acting || wasUncertain, freshIfDirty: true });
+        if (isDesktopScreen(source) && !canSee(source)) {
+          throw new Refused(tr("en", "station.screen.desktopDisabled"));
+        }
         if (!alive()) {
           throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
         }
@@ -1008,6 +1078,7 @@ export class Computer {
         if (codec !== "jpeg") throw new Refused(`The screen ${id} sent ${codec || "no"} pictures, not JPEG: an agent cannot take them on this station yet (update the station).`);
         if (frame.data.byteLength === 0) throw new Refused(`The screen ${id} returned an empty screenshot; try again.`);
       } catch (error) {
+        if (error instanceof Refused && error.message === tr("en", "station.screen.desktopDisabled")) throw error;
         if (acting) {
           if (alive()) {
             const prev = this.#pixelObs.get(key);
@@ -1048,6 +1119,12 @@ export class Computer {
   /// An app's tree (`tree`), or an action on one of its elements by ref, answered with its tree again.
   async #byTree(session: string, source: ScreenSource, action: string, args: Record<string, unknown>): Promise<ToolReply> {
     const id = source.id;
+    const assertDesktopAllowed = () => {
+      if (isDesktopScreen(source) && ((this.#p.visible && !this.#p.visible(session, source)) || (this.#p.desktopAllowed && !this.#p.desktopAllowed(session)))) {
+        throw new Refused(tr("en", "station.screen.desktopDisabled"));
+      }
+    };
+    assertDesktopAllowed();
     if (source.ui === undefined) throw new Refused(`The screen ${id} has no accessibility trees: use screenshots and coordinates there (trees are the desktop's).`);
     const assertNotTaken = () => {
       if (action === "tree" || !this.#p.hub.hasTakenView(id)) return;
@@ -1058,14 +1135,19 @@ export class Computer {
     assertNotTaken();
     if (source.access) {
       await this.#p.hub.refresh();
+      assertDesktopAllowed();
       const access = source.access();
       if (!access.control) throw new Refused(`${accessShown(access, "en")?.message ?? `The screen ${id} cannot be driven now.`}\n${this.#handOver(session, id)}`);
     }
+    assertDesktopAllowed();
     assertNotTaken();
-    const ui = (cmd: string[]) => source.ui!(cmd).catch((error) => {
-      if (error instanceof Refused) throw error;
-      throw new Refused(`The screen ${id}'s apps could not be read: ${error instanceof ScreenRefused ? (accessShown(error.access, "en")?.message ?? error.message) : (error as Error).message}`);
-    });
+    const ui = (cmd: string[]) => {
+      assertDesktopAllowed();
+      return source.ui!(cmd).catch((error) => {
+        if (error instanceof Refused) throw error;
+        throw new Refused(`The screen ${id}'s apps could not be read: ${error instanceof ScreenRefused ? (accessShown(error.access, "en")?.message ?? error.message) : (error as Error).message}`);
+      });
+    };
     const key = `${session}\n${id}`;
     const latest = this.#trees.get(key);
     const ref = str(args.ref);

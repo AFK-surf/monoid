@@ -76,6 +76,7 @@ import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
 import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
 import { screenSeen } from "../api/seen.ts";
+import { desktopPolicyOfConfig, isDesktopScreen, sessionDesktopAllowed } from "../screens/policy.ts";
 import type { ScreenSource } from "../screens/source.ts";
 import { type CardHub, postCard } from "./card-place.ts";
 import { remoteTools } from "../tools/remote.ts";
@@ -317,14 +318,19 @@ export const AgentsLive = (control: Control) =>
         const s = pages(ws);
         return s ? `${s.origin}/w/${ws}/s/${s.station}` : null;
       };
+      const desktopAllowedForSession = (session: string): boolean =>
+        sessionDesktopAllowed(store, cloud.home(), session, desktopPolicyOfConfig(config));
       const screenVisible = (session: string, source: ScreenSource): boolean => {
+        const policy = desktopPolicyOfConfig(config);
+        // Check desktopScreen policy BEFORE the empty-workspace short-circuit.
+        if (isDesktopScreen(source)) return sessionDesktopAllowed(store, cloud.home(), session, policy);
         const home = cloud.home();
         const at = store.sessionWs(session);
         if (at === "") return !source.openedBy?.() && source.workspace?.() === undefined;
         const viewer: InWorkspace = at === null || at === undefined || (home !== null && at === home)
           ? { workspace: home ?? "\0", home: true }
           : { workspace: at, home: false };
-        return screenSeen(store, viewer, source);
+        return screenSeen(store, viewer, source, policy);
       };
 
       // config.json as the hub reads it: the accounts' (each profile running the models its last check found besides
@@ -743,6 +749,7 @@ export const AgentsLive = (control: Control) =>
         base: stationBase,
         name: agentName,
         visible: screenVisible,
+        desktopAllowed: desktopAllowedForSession,
       });
       // The profiles' homes elsewhere and the machine's runtime logins are the station's own too (ops/own.ts): never
       // reached through the drive, the device tools or a search.
@@ -752,7 +759,7 @@ export const AgentsLive = (control: Control) =>
         ...remoteTools(remote),
         ...workspaceSizeTools(workspaceWatch, remote),
         ...jobTools(jobs, (key) => store.getSession(key)?.workspace ?? null, hub.places),
-        ...screenTools(screens, stationBase, agentName, screenVisible),
+        ...screenTools(screens, stationBase, agentName, screenVisible, desktopAllowedForSession),
         // What macOS lets still.fail Helper do here, and a grant asked of a person.
         ...permissionTools(grants, stationBase),
         ...computerTools(computer),
@@ -1163,6 +1170,7 @@ export const AgentsLive = (control: Control) =>
       hub.profilesChanged();
       // What the overview shows changes: told on the event streams.
       let rowsSaid = rowsMadeWith(config.raw());
+      let lastDesktopPolicy = desktopPolicyOfConfig(config);
       const unlistenOverview = [
         accounts.onChange(() => {
           events.overviewSoon("accounts");
@@ -1172,6 +1180,11 @@ export const AgentsLive = (control: Control) =>
         // macOS's grants to still.fail Helper (the station's page shows them as they change).
         grants?.onChange(() => events.overviewChanged("grants")) ?? (() => {}),
         config.listen((raw) => {
+          const nextDesktopPolicy = desktopPolicyOfConfig(config);
+          if (nextDesktopPolicy !== lastDesktopPolicy) {
+            lastDesktopPolicy = nextDesktopPolicy;
+            computer.closeDisallowedDesktop((session) => sessionDesktopAllowed(store, cloud.home(), session, nextDesktopPolicy));
+          }
           hub.profilesChanged();
           meshSide.hub?.current?.describeChanged?.();
           void managedMcp.syncConfig();

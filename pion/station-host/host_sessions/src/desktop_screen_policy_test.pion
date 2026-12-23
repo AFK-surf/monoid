@@ -1,0 +1,278 @@
+// Parity tests for local `config.json` `desktopScreen` policy in `host_sessions`:
+// - `handle_live_screen_tool`: omits desktop and refuses actions targeting desktop for disallowed workspaces (English errors)
+// - `ScreenSnapshot::run` & `ScreenUpdates::publish`: workspace-scoped visibility, immediate enforcement with zero subscribers,
+//   closing agent `ComputerViews`/observations/`computer_trees`, and no spurious snapshot on unrelated config edits
+// - `ComputerPixelsJob::act` (incl. mid-call TOCTOU after delay) and `ComputerTreeJob::act`/`ui`
+
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn dsps_setup(w : World, tag : String) -> (String, sql_db::Db) {
+  let dir = station_sys::tmpdir() + "/sf-dsps-" + tag + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir + "/mesh")
+  let cloud = "{\"workspace\":\"ws-home\",\"station\":\"st-1\",\"removed_at\":null}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes()), "write cloud.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title,ws) VALUES('s-null','c','s-null','claude','p',?1,'tok-null',1000,1000,'Null Home',NULL)", [base_codec::json_str(dir)]).is_ok(), "insert s-null")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title,ws) VALUES('s-home','c','s-home','claude','p',?1,'tok-home',1000,1000,'Home','ws-home')", [base_codec::json_str(dir)]).is_ok(), "insert s-home")
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title,ws) VALUES('s-join','c','s-join','claude','p',?1,'tok-join',1000,1000,'Joined','ws-join')", [base_codec::json_str(dir)]).is_ok(), "insert s-join")
+  let _ = w
+  (dir, db)
+}
+
+fn dsps_write_cfg(dir : String, raw : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes()), "write config.json")
+  host_native::invalidate_config()
+}
+
+fn dsps_tool_text(res : base_codec::Json) -> String {
+  for item in values(prop(res, "content")) {
+    let t = field(item, "text")
+    if t != "" { return t }
+  }
+  ""
+}
+
+test "parity(desktop-policy): screen tool omits desktop and refuses desktop actions per workspace in English" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dsps_setup(w, "screen-tool")
+  let stop = host_runtime::CancelToken::new()
+  let ran = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    // Even with station language=zh, MCP tool errors stay English.
+    dsps_write_cfg(dir, "{\"language\":\"zh\",\"desktopScreen\":\"home\"}")
+    let expected = desktop_screen_disabled_words(w, dir)
+    debug_assert(expected.contains("Remote desktop viewing is disabled"), "MCP desktopDisabled must be English: " + expected)
+
+    let list_args = base_codec::json_obj([("action", base_codec::json_str("list"))])
+    let null_list = handle_live_screen_tool(w, db, "s-null", connects, dir, list_args, stop)
+    debug_assert(!(prop(null_list, "isError") is Bool(true)) && dsps_tool_text(null_list).contains("\"desktop\""), "null ws session sees desktop under home")
+
+    let home_list = handle_live_screen_tool(w, db, "s-home", connects, dir, list_args, stop)
+    debug_assert(!(prop(home_list, "isError") is Bool(true)) && dsps_tool_text(home_list).contains("\"desktop\""), "home ws session sees desktop under home")
+
+    let join_list = handle_live_screen_tool(w, db, "s-join", connects, dir, list_args, stop)
+    debug_assert(!(prop(join_list, "isError") is Bool(true)) && !dsps_tool_text(join_list).contains("\"desktop\""), "joined ws session omits desktop under home")
+
+    // Both empty action and explicit action targeting desktop are refused.
+    let empty_act = base_codec::json_obj([("id", base_codec::json_str("desktop"))])
+    let join_empty = handle_live_screen_tool(w, db, "s-join", connects, dir, empty_act, stop)
+    debug_assert((prop(join_empty, "isError") is Bool(true)) && dsps_tool_text(join_empty) == expected, "joined empty action desktop refused")
+
+    let take_args = base_codec::json_obj([("action", base_codec::json_str("take_control")), ("id", base_codec::json_str("desktop"))])
+    let join_refused = handle_live_screen_tool(w, db, "s-join", connects, dir, take_args, stop)
+    debug_assert((prop(join_refused, "isError") is Bool(true)) && dsps_tool_text(join_refused) == expected, "joined take_control desktop refused with English desktopDisabled")
+
+    // "all" allows joined session to see desktop.
+    dsps_write_cfg(dir, "{\"language\":\"zh\",\"desktopScreen\":\"all\"}")
+    let join_all = handle_live_screen_tool(w, db, "s-join", connects, dir, list_args, stop)
+    debug_assert(dsps_tool_text(join_all).contains("\"desktop\""), "joined sees desktop under all")
+
+    // Explicit "off" and fail-closed invalid config disable desktop even for home session.
+    for cfg in ["{\"language\":\"zh\",\"desktopScreen\":\"off\"}", "{\"language\":\"zh\",\"desktopScreen\":false}"] {
+      dsps_write_cfg(dir, cfg)
+      let home_off_list = handle_live_screen_tool(w, db, "s-home", connects, dir, list_args, stop)
+      debug_assert(!dsps_tool_text(home_off_list).contains("\"desktop\""), "off/invalid omits desktop for home")
+      let home_off_act = handle_live_screen_tool(w, db, "s-home", connects, dir, take_args, stop)
+      debug_assert((prop(home_off_act, "isError") is Bool(true)) && dsps_tool_text(home_off_act) == expected, "off/invalid refuses home desktop action in English")
+    }
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects ran")
+  db.close()
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): computer tool pixels (incl. mid-call TOCTOU) and tree refuse disallowed desktop" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dsps_setup(w, "computer")
+  dsps_write_cfg(dir, "{\"language\":\"zh\",\"desktopScreen\":\"home\"}")
+  let expected = desktop_screen_disabled_words(w, dir)
+  debug_assert(expected.contains("Remote desktop viewing is disabled"), "English error expected")
+
+  // Session status check respects home vs joined.
+  let (null_ok, null_home) = desktop_screen_session_status(w, dir, "s-null")
+  let (home_ok, home_home) = desktop_screen_session_status(w, dir, "s-home")
+  let (join_ok, join_home) = desktop_screen_session_status(w, dir, "s-join")
+  debug_assert(null_ok && null_home, "s-null allowed and home")
+  debug_assert(home_ok && home_home, "s-home allowed and home")
+  debug_assert(!join_ok && !join_home, "s-join denied and not home")
+
+  // Missing DB fails closed even under policy="all".
+  let no_db_dir = station_sys::tmpdir() + "/sf-dsps-nodb-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(no_db_dir)
+  dsps_write_cfg(no_db_dir, "{\"desktopScreen\":\"all\"}")
+  let (nodb_ok, _) = desktop_screen_session_status(w, no_db_dir, "s-any")
+  debug_assert(!nodb_ok, "missing DB fails closed")
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", no_db_dir], 5000)
+
+  // ComputerPixelsJob refuses joined desktop and closes cached view.
+  let views = host_connects::ScreenViews::new()
+  let cv = ComputerViews::new(Some(views))
+  debug_assert(cv.acquire("s-join", "desktop", "agent: Joined", 1000L, is_home=false).is_some(), "cached view opened")
+  let done_p = host_http::Pending::waiting(Channel::new(1))
+  let px_job = ComputerPixelsJob::{
+    helper: None, connects: None, data: dir, assets: "", session: "s-join", screen: "desktop",
+    action: "screenshot", args: "{}", stop: host_runtime::CancelToken::new(),
+    operating: Mutex::new([0]), views: Some(views), computer_views: cv, name: "agent: Joined",
+    call_epoch: cv.session_epoch("s-join"), rid: "1", done: done_p,
+  }
+  match px_job.act(w, base_codec::json_obj([])) {
+    Err(e) => debug_assert(e == expected, "pixels error matches desktopDisabled: " + e)
+    Ok(_) => panic("expected pixels desktop refusal")
+  }
+  debug_assert(cv.open_keys(1000L).length() == 0, "cached desktop view closed on refusal")
+
+  // Mid-call TOCTOU: policy flips off between wait/delay and screenshot capture -> refused before returning image.
+  let pic = host_connects::DesktopPicture::{ width: 2, height: 2, jpeg: Bytes::new(0) }
+  let mid_pipe = ComputerPipe::{
+    picture: fn() -> Result[host_connects::DesktopPicture, String] { Ok(pic) },
+    input: fn(_ : base_codec::Json, _ : base_codec::Json, _ : base_codec::Json, _ : String, _ : String, _ : Option[(base_codec::Json, base_codec::Json, base_codec::Json)]) -> Result[Unit, String] { Ok(()) },
+    release_holds: fn() -> Result[Unit, String] { Ok(()) },
+  }
+  let mut calls = 0
+  let flipping_check = fn() -> Result[Unit, String] {
+    calls += 1
+    if calls >= 2 { Err(expected) } else { Ok(()) }
+  }
+  match computer_pixels_run_pipe(w, host_runtime::CancelToken::new(), Some(views), cv, "s-home", "desktop", "screenshot", base_codec::json_obj([]), mid_pipe, fn() { "host" }, fn() { "" }, check_allowed=Some(flipping_check)) {
+    Err(e) => debug_assert(e == expected, "mid-call screenshot TOCTOU refused: " + e)
+    Ok(_) => panic("expected mid-call screenshot refusal")
+  }
+
+  // ComputerTreeJob refuses joined desktop before calling helper and clears tree anchor.
+  let _ = station_sys::mkdir_p(dir + "/helper/still.fail Helper.app/Contents")
+  debug_assert(station_sys::write_file_atomic(dir + "/helper/still.fail Helper.app/Contents/Info.plist", "<plist/>".to_bytes()), "write dummy plist")
+  let helper = match host_connects::DesktopHelper::new(w, dir, "") {
+    Some(h) => h
+    None => panic("DesktopHelper::new on darwin")
+  }
+  let trees : Mutex[Map[String, TreeAnchor]] = Mutex::new(Map::new())
+  trees.with_lock(fn(m) { m.set("s-join", TreeAnchor::{ snapshot: "s1", app: "Finder", window: "1" }) })
+  debug_assert(cv.acquire("s-join", "desktop", "agent: Joined", 1000L, is_home=false).is_some(), "re-opened view")
+  let done_t = host_http::Pending::waiting(Channel::new(1))
+  let tr_job = ComputerTreeJob::{
+    helper, data: dir, args: "{\"action\":\"tree\",\"screen\":\"desktop\"}", action: "tree",
+    session: "s-join", views: Some(views), computer_views: cv, trees,
+    stop: host_runtime::CancelToken::new(), rid: "2", done: done_t,
+  }
+  match tr_job.act(w, base_codec::json_obj([("action", base_codec::json_str("tree")), ("screen", base_codec::json_str("desktop"))])) {
+    Err(e) => debug_assert(e == expected, "tree act error matches desktopDisabled: " + e)
+    Ok(_) => panic("expected tree act refusal")
+  }
+  debug_assert(cv.open_keys(1000L).length() == 0, "tree refusal closed cached desktop view")
+  debug_assert(trees.with_lock(fn(m) { m.get("s-join") }).is_none(), "tree refusal cleared anchor")
+  match tr_job.ui(w, ["list-apps"], "apps") {
+    Err(e) => debug_assert(e == expected, "tree ui error matches desktopDisabled: " + e)
+    Ok(_) => panic("expected tree ui refusal")
+  }
+
+  db.close()
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): ScreenUpdates enforces policy without subscribers, clears ComputerViews/trees, and skips unrelated config writes" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dsps_setup(w, "updates")
+  let ev = lr_events("desktop-updates")
+  let stop = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(1, 4)
+  let ran = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"all\",\"language\":\"en\"}")
+    let updates = ScreenUpdates::new(Some(connects), simulators=false, data=dir)
+    let cv = ComputerViews::new(Some(connects.screen_views))
+    let trees : Mutex[Map[String, TreeAnchor]] = Mutex::new(Map::new())
+
+    let r_home = host_connects::ScreenReader::{ name: "Home", device: "dh", client: "web", app: "", self_id: "" }
+    let r_join = host_connects::ScreenReader::{ name: "Join", device: "dj", client: "web", app: "", self_id: "" }
+    let v_home = connects.screen_views.join("desktop", r_home, false, false, 1L, is_home=true)
+    let v_join = connects.screen_views.join("desktop", r_join, false, false, 2L, is_home=false)
+    let _ = cv.acquire("s-home", "desktop", "agent: Home", 1000L, is_home=true)
+    let _ = cv.acquire("s-join", "desktop", "agent: Joined", 1000L, is_home=false)
+    cv.set_observation("s-join", "desktop", PixelObservation::{ width: 2, height: 2, page_key: "", human_gen: 0, uncertain: false })
+    cv.set_observation("s-home", "desktop", PixelObservation::{ width: 2, height: 2, page_key: "", human_gen: 0, uncertain: false })
+    trees.with_lock(fn(m) {
+      m.set("s-home", TreeAnchor::{ snapshot: "h1", app: "Finder", window: "1" })
+      m.set("s-join", TreeAnchor::{ snapshot: "j1", app: "Finder", window: "2" })
+    })
+
+    // Zero subscribers: tightening "all" -> "home" STILL enforces immediately and clears joined view/obs/tree.
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"home\",\"language\":\"en\"}")
+    updates.publish(dir, ev, pool, computer_views=Some(cv), computer_trees=Some(trees), db=Some(db), w=Some(w))
+    debug_assert(v_join.ended.load() == 1 && v_home.ended.load() == 0, "joined human view ended with 0 subscribers")
+    debug_assert(cv.get_observation("s-join", "desktop").is_none(), "joined observation cleared")
+    debug_assert(cv.get_observation("s-home", "desktop").is_some(), "home observation kept")
+    debug_assert(trees.with_lock(fn(m) { m.get("s-join") }).is_none(), "joined tree anchor cleared")
+    debug_assert(trees.with_lock(fn(m) { m.get("s-home") }).is_some(), "home tree anchor kept")
+
+    // With subscriber: initial snapshot runs, then unrelated config change does NOT queue a spurious snapshot.
+    let _ = ev.open_local("noping=1", None, follower_box(16))
+    updates.publish(dir, ev, pool, computer_views=Some(cv), computer_trees=Some(trees), db=Some(db), w=Some(w))
+    match screen_events_asked(pool) {
+      Some(job) => { job.run(w, stop) }
+      None => panic("expected initial snapshot")
+    }
+    updates.publish(dir, ev, pool, computer_views=Some(cv), computer_trees=Some(trees), db=Some(db), w=Some(w))
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"home\",\"language\":\"ja\"}")
+    updates.publish(dir, ev, pool, computer_views=Some(cv), computer_trees=Some(trees), db=Some(db), w=Some(w))
+    debug_assert(screen_events_asked(pool) is None, "unrelated config edit must not trigger spurious ScreenSnapshot")
+
+    // Tightening "home" -> "off" ends home view and clears all remaining desktop agent slots/trees.
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"off\",\"language\":\"ja\"}")
+    updates.publish(dir, ev, pool, computer_views=Some(cv), computer_trees=Some(trees), db=Some(db), w=Some(w))
+    debug_assert(v_home.ended.load() == 1, "home view ended on off")
+    debug_assert(cv.open_keys(1000L).length() == 0, "all desktop ComputerViews closed on off")
+    debug_assert(trees.with_lock(fn(m) { m.length() }) == 0, "all tree anchors cleared on off")
+    debug_assert(screen_events_asked(pool) is Some(_), "policy tighten schedules fresh ScreenSnapshot")
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects ran")
+  ev.db.close()
+  db.close()
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): ScreenSnapshot projects desktop per workspace under home and off" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = dsps_setup(w, "events")
+  let stop = host_runtime::CancelToken::new()
+  let ran = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    let v_home = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "h", email: "h@x", name: "H", role: "owner", workspace: "ws-home", device: "dh", home: true, lock_base: None, lock_proof: None }
+    let v_join = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "j", email: "j@x", name: "J", role: "member", workspace: "ws-join", device: "dj", home: false, lock_base: None, lock_proof: None }
+    let viewers = [ScreenAudience::{ viewer: v_home, lang: "en" }, ScreenAudience::{ viewer: v_join, lang: "en" }]
+
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"home\"}")
+    let r1 : Mutex[Option[ImmArray[ScreenProjection]]] = Mutex::new(None)
+    ScreenSnapshot::{ connects, data: dir, viewers: viewers.to_imm(), result: r1, simulators: false }.run(w, stop)
+    let rows1 = r1.lock().unwrap_or([])
+    r1.unlock()
+    debug_assert(rows1.length() == 2, "two audience projections")
+    let mut home_has = false
+    let mut join_has = false
+    for row in rows1 {
+      let has = row.payload.contains("\"id\":\"desktop\"")
+      if row.audience.viewer.home { home_has = has } else { join_has = has }
+    }
+    debug_assert(home_has && !join_has, "home sees desktop, joined omits desktop")
+
+    dsps_write_cfg(dir, "{\"desktopScreen\":\"off\"}")
+    let r2 : Mutex[Option[ImmArray[ScreenProjection]]] = Mutex::new(None)
+    ScreenSnapshot::{ connects, data: dir, viewers: viewers.to_imm(), result: r2, simulators: false }.run(w, stop)
+    let rows2 = r2.lock().unwrap_or([])
+    r2.unlock()
+    for row in rows2 {
+      debug_assert(!row.payload.contains("\"id\":\"desktop\""), "off omits desktop for all audiences")
+    }
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects ran")
+  db.close()
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}

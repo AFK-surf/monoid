@@ -54,6 +54,11 @@ export class ConfigFile {
     this.raw();
   }
 
+  /// Whether the last read of config.json failed (syntax/parse error on disk).
+  isInvalid(): boolean {
+    return this.invalid !== null;
+  }
+
   /// The config as stored now. Not to be changed in place: `update` and `updateSoon` do that.
   raw(): any {
     // (an edit on its way: the file is behind what is in memory, and would be taken for someone else's)
@@ -267,9 +272,11 @@ export class ConfigFile {
   /// refused until the file can be read again; read first, it is thrown, never turned into the defaults.
   private take(now: Stamp, text: string | null) {
     const first = this.seen === "";
+    const wasInvalid = this.invalid !== null;
     if (text !== null && text === this.#lastWrittenText) {
       this.seen = now;
       this.invalid = null;
+      if (!first && wasInvalid) this.tell();
       return;
     }
     // Someone else's now: the same text written back later is theirs too, never taken for this process's own.
@@ -282,6 +289,7 @@ export class ConfigFile {
       this.seen = now;
       this.invalid = error instanceof Error ? error : new Error(String(error));
       if (first) throw this.invalid;
+      if (!wasInvalid) this.tell();
       return;
     }
     setStationLang(this.value?.language);

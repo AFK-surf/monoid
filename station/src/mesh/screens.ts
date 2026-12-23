@@ -29,6 +29,7 @@ import { type Lang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { type Platform, platform } from "../platform/index.ts";
 import { type AccessShown, type ScreenHub, ScreenRefused, type Watcher, accessShown, addressShown } from "../screens/hub.ts";
+import { isDesktopScreen } from "../screens/policy.ts";
 import { type Clip, type ClipType, type Codec, type Frame, type FrameConfig, type LoginFill, type PasskeyAnswer, type Region, type ScreenCursor, type ScreenInput, type ScreenMic, type ScreenSource, type ScreenView, type ViewFit, CLIP_PNG_MAX, CURSOR_IMAGES_MOST, GAMEPAD_BUTTONS, GAMEPADS_MOST, PRIVACY_CODE, clipFits, gamepadReleased, MIC_PCM_MAX, privacyOf, regionOf } from "../screens/source.ts";
 import { type Viewer, readOnly } from "./credential.ts";
 import type { Connection } from "./endpoint.ts";
@@ -413,14 +414,14 @@ function said<K extends string>(field: K, v: unknown, most: number): { [F in K]?
 /// A stream whose head says `"screen"` (serve.ts dispatches it): a view of a screen, for as long as both sides keep it.
 /// `carry`: what came after the head line; `conn`: the connection it came on, whose paths say what of the view's link was
 /// lost (none: nothing said of it) and where it goes (what the view starts at: `startRate`). Resolves once the view ended.
-export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock = liveClock, conn?: Pick<Connection, "paths">, canSee?: (viewer: Viewer, source: ScreenSource) => boolean): Promise<void> {
+export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock = liveClock, conn?: Pick<Connection, "paths">, canSee?: (viewer: Viewer, source: ScreenSource) => boolean, desktopAllowed?: (viewer: Viewer) => boolean): Promise<void> {
   // What waits for the opening (a device away for the moment) stops as the client goes or the station stops.
   const gone = new AbortController();
   const stop = () => gone.abort();
   const unstop = hub.whenStopping(stop);
   void stream.stopped().then(stop, stop);
   try {
-    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, gone.signal);
+    await answeredScreen(hub, stream, carry, head, viewer, up, clock, conn, canSee, desktopAllowed, gone.signal);
   } finally {
     unstop();
   }
@@ -430,7 +431,7 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
 /// client waits for it (`SOCKET_OPEN_MS`).
 const OPEN_MOST = 25_000;
 
-async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, signal: AbortSignal): Promise<void> {
+async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, head: any, viewer: Viewer, up: () => boolean, clock: Clock.Clock, conn: Pick<Connection, "paths"> | undefined, canSee: ((viewer: Viewer, source: ScreenSource) => boolean) | undefined, desktopAllowed: ((viewer: Viewer) => boolean) | undefined, signal: AbortSignal): Promise<void> {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(head.headers ?? {})) if (typeof v === "string") headers[k] = v;
   const lang = langOfCore(headers);
@@ -456,7 +457,9 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
   // (the client or the station gone while it waited: nothing is opened for them)
   if (signal.aborted) return;
   const source = hub.get(id);
-  if (source === undefined || (canSee && !canSee(viewer, source))) return refuse(404, tr(lang, "station.screen.notFound"));
+  if (source === undefined) return refuse(404, tr(lang, "station.screen.notFound"));
+  if (isDesktopScreen(source) && desktopAllowed && !desktopAllowed(viewer)) return refuse(403, tr(lang, "station.screen.desktopDisabled"));
+  if (canSee && !canSee(viewer, source)) return refuse(404, tr(lang, "station.screen.notFound"));
   const ask = asked(head.screen);
   if (ask.codecs.length === 0) return refuse(400, `screen.codecs: one of ${CODECS.join(", ")}`);
   if (ask.peek && !source.peek) return refuse(501, "this screen is not previewed");
@@ -500,9 +503,19 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
       view.close();
       return await refuse(404, tr(lang, "station.screen.notFound"));
     }
+    // Desktop policy tightened while opening (TOCTOU guard).
+    if (isDesktopScreen(source) && desktopAllowed && !desktopAllowed(viewer)) {
+      view.close();
+      return await refuse(403, tr(lang, "station.screen.desktopDisabled"));
+    }
     // Its picture and sound as datagrams where the client takes them under its token and the link carries them (the
     // reply says so: `x-screen-dgram`), else on the stream as before.
     const datagrams = ask.datagrams !== undefined && stream.mediaDatagrams ? await stream.mediaDatagrams(ask.datagrams).catch(() => false) : false;
+    // Re-check desktop policy after awaiting datagram negotiation before answering 200.
+    if (isDesktopScreen(source) && desktopAllowed && !desktopAllowed(viewer)) {
+      view.close();
+      return await refuse(403, tr(lang, "station.screen.desktopDisabled"));
+    }
     const access = accessShown(source.access?.(), lang);
     // (as the source has it now it is open: a grant it found missing as it opened drives nothing)
     // (as it is now it joins: made to only look while it opened, by the Mac's Esc twice or another's taking over, it
@@ -524,10 +537,11 @@ async function answeredScreen(hub: ScreenHub, stream: Stream, carry: Buffer, hea
       const fiber = Effect.runFork(Effect.andThen(clock.sleep(Duration.millis(ms)), Effect.sync(f)));
       return () => void Effect.runFork(Fiber.interrupt(fiber));
     };
-    const session = new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, after, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true });
+    const session = new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, isHome: viewer.home !== false, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, after, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true });
     // (an heir for the curtain before the client is answered: one that closes its view before it at once, as 画质 or 帧率
     // change, finds it)
     session.enlist();
+    session.trackPolicy();
     try {
       await writeLine(stream, { status: 200, headers: { "content-type": SCREEN_TYPE, ...(datagrams ? { [DGRAM_HEADER]: String(ask.datagrams) } : {}) } });
     } catch {
@@ -570,6 +584,7 @@ class ViewSession {
   /// The client's sound is on (`sound`: it muted it, none goes till it is on again).
   #soundOn = true;
   #leave: () => void = () => {};
+  #untrackPolicy: () => void = () => {};
   #unwatch: () => void = () => {};
   #unclip: () => void = () => {};
   #unlock: () => void = () => {};
@@ -628,6 +643,7 @@ class ViewSession {
   /// and what is missing of the source's access (as they read it).
   readonly name: string;
   readonly device: string;
+  readonly isHome: boolean;
   readonly self: string | undefined;
   readonly client: string | undefined;
   readonly app: string | undefined;
@@ -661,7 +677,7 @@ class ViewSession {
   readonly #own: { maxWidth: number; maxHeight: number };
   #region: Region | null = null;
 
-  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; after: (ms: number, f: () => void) => () => void; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
+  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; isHome?: boolean; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; after: (ms: number, f: () => void) => () => void; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
     this.hub = o.hub;
     this.id = o.id;
     this.source = o.source;
@@ -670,6 +686,7 @@ class ViewSession {
     this.frames = o.frames;
     this.name = o.name;
     this.device = o.device;
+    this.isHome = o.isHome !== false;
     this.self = o.self;
     this.client = o.client;
     this.app = o.app;
@@ -761,6 +778,8 @@ class ViewSession {
     this.#curtainDown(true);
     driving.delete(this);
     this.view.close();
+    this.#untrackPolicy();
+    this.#untrackPolicy = () => {};
     this.#leave();
     this.#unwatch();
     this.#wake();
@@ -802,13 +821,28 @@ class ViewSession {
     }
   }
 
+  /// Registers this view (including `peek` previews) so tightening `desktopScreen` terminates it immediately.
+  trackPolicy() {
+    if (this.#closed || !isDesktopScreen(this.source)) return;
+    this.#untrackPolicy();
+    this.#untrackPolicy = this.hub.trackPolicyView({
+      id: this.id,
+      source: this.source,
+      isHome: this.isHome,
+      endDesktopDisabled: () => this.#stop(tr(this.#lang, "station.screen.desktopDisabled")),
+    });
+  }
+
   /// Its client never answered: no heir after all, and a curtain handed on to it meanwhile handed on again or taken
   /// away, locked (it never runs, so never ends otherwise); off the screen.
   unlist() {
+    this.#answered();
     if (this.#closed) return;
     this.#closed = true;
     driving.delete(this);
     this.#curtainDown(true);
+    this.#untrackPolicy();
+    this.#untrackPolicy = () => {};
     this.#leave();
   }
 
@@ -858,6 +892,11 @@ class ViewSession {
   }
 
   async run(): Promise<void> {
+    // (ended before its stream began, e.g. desktopScreen policy tightened during writeLine(200))
+    if (this.#closed) {
+      this.#answered();
+      return this.#over;
+    }
     // How it starts: what it is and whether this view drives it; then who is on it (the hub tells everyone on it).
     // How its pictures are made (the statistics' 采集方式 and 编码器), where the source says.
     const video = this.view.video?.();

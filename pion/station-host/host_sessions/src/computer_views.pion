@@ -9,12 +9,14 @@
 // frees the connection in `checkin_browser` once in-flight I/O completes.
 
 import "host_connects"
+import "host_upkeep"
 
 let COMPUTER_VIEW_IDLE_MS : Int64 = 60000L
 
 struct ComputerViewSlot {
   session : String
   screen : String
+  is_home : Bool
   view : host_connects::ScreenView
   mut browser : Option[host_connects::BrowserAgentSession]
   mut in_use : Bool
@@ -167,6 +169,7 @@ fn ComputerViews::acquire(
   name : String,
   now_ms : Int64,
   expected_epoch : Int = -1,
+  is_home : Bool = true,
 ) -> Option[host_connects::ScreenView] {
   let views = match self.views {
     Some(v) => v
@@ -186,11 +189,12 @@ fn ComputerViews::acquire(
         }
         _ => {
           let who = host_connects::ScreenReader::{ name, device: "agent:" + session, app: "", client: "", self_id: "" }
-          let view = views.join(screen, who, true, false, now_ms, agent=true)
+          let view = views.join(screen, who, true, false, now_ms, agent=true, is_home=is_home)
           let _ = self.opened_count.fetch_add(1)
           slots.set(key, ComputerViewSlot::{
             session,
             screen,
+            is_home,
             view,
             browser: None,
             in_use: false,
@@ -324,6 +328,80 @@ fn ComputerViews::sweep_idle(self : ComputerViews, now_ms : Int64) -> Int {
     computer_views_sweep_locked(self.views, st, now_ms)
   })
   closed
+}
+
+/// Closes disallowed `"desktop"` agent view slots, clears their observations, and prunes matching tree anchors.
+fn ComputerViews::enforce_desktop_policy(
+  self : ComputerViews,
+  policy : String,
+  trees : Mutex[Map[String, TreeAnchor]],
+  is_home~ : Option[(String) -> Bool] = None,
+) -> Int {
+  let dropped_sessions : Array[String] = []
+  let closed = self.state.with_lock(fn(st) {
+    let drop : Array[String] = []
+    for key in st.slots.keys() {
+      let slot = st.slots[key]
+      if slot.screen == "desktop" && !host_upkeep::desktop_screen_allowed_for(policy, slot.is_home) {
+        drop.push(key)
+      }
+    }
+    let mut n = 0
+    for key in drop {
+      if let Some(slot) = st.slots.get(key) {
+        let _ = st.slots.remove(key)
+        let _ = st.observations.remove(key)
+        dropped_sessions.push(slot.session)
+        computer_slot_retire(self.views, slot)
+        n += 1
+      }
+    }
+    if policy != "all" {
+      let obs_drop : Array[String] = []
+      for key in st.observations.keys() {
+        if key.ends_with("\ndesktop") {
+          let sess = key.slice(0, key.length() - 8)
+          let keep = match (policy, is_home) {
+            ("home", Some(check)) => check(sess)
+            _ => false
+          }
+          if !keep { obs_drop.push(key) }
+        }
+      }
+      for key in obs_drop { let _ = st.observations.remove(key) }
+    }
+    n
+  })
+  trees.with_lock(fn(items) {
+    if policy != "all" && policy != "home" {
+      items.clear()
+    } else if policy == "home" {
+      let drop_t : Array[String] = []
+      for sess in dropped_sessions { drop_t.push(sess) }
+      if let Some(check) = is_home {
+        for sess in items.keys() {
+          if !check(sess) && !drop_t.contains(sess) { drop_t.push(sess) }
+        }
+      }
+      for sess in drop_t { let _ = items.remove(sess) }
+    }
+  })
+  closed
+}
+
+/// Closes any open agent view and cached observation for `(session, screen)` (e.g. when desktopScreen policy tightens).
+fn ComputerViews::close_session_screen(self : ComputerViews, session : String, screen : String) -> Int {
+  let key = computer_view_key(session, screen)
+  self.state.with_lock(fn(st) {
+    let mut closed = 0
+    if let Some(slot) = st.slots.get(key) {
+      let _ = st.slots.remove(key)
+      computer_slot_retire(self.views, slot)
+      closed = 1
+    }
+    let _ = st.observations.remove(key)
+    closed
+  })
 }
 
 /// Closes all open agent views belonging to `session` (e.g. when the chat is archived)

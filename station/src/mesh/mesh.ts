@@ -33,6 +33,7 @@ import { SubscriptionRef } from "effect";
 import { fileRecoverStore, keepRelays, wantedRelays } from "./relays.ts";
 import { relayTokensOf } from "./relay-token.ts";
 import { screenSeen } from "../api/seen.ts";
+import { desktopPolicyOfConfig, desktopScreenAllowed } from "../screens/policy.ts";
 import { ALPN, type Members, answerGiven, handledGiven, sawBuild, seenDevicesOf, serve } from "./serve.ts";
 import { FRONT_ROUTES, Served } from "./served.ts";
 import { BUILD_HEADER } from "../api/oldest.ts";
@@ -296,7 +297,7 @@ export const MeshLive = Layer.effectDiscard(
       const members: Members = {
         darkWake: () => SubscriptionRef.getUnsafe(darkWake),
         onDarkWake: (cb) => { powerListeners.add(cb); return () => { powerListeners.delete(cb); }; },
-        ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
+        ...(meshDirectory && endpoint.meshAttachLeaf ? {leaves:new LeafAttachments(endpoint,meshDirectory,cloud.state)} : {}), cloud: cloud.state, admin, up: () => SubscriptionRef.getUnsafe(up), streams: (head: any) => parts.streamOf(head), screens, canSeeScreen: (viewer, source) => screenSeen(store, viewer, source, desktopPolicyOfConfig(config)), desktopAllowed: (viewer) => desktopScreenAllowed(desktopPolicyOfConfig(config), viewer.home !== false), traces, accepted: plane.credential, lan: () => lanAddrs(endpoint.sockets()), tailnet: () => tailnetAddrs(endpoint.sockets()), connected: () => parts.connected() };
       // The reads the reader answers itself (served.ts), where the front keeps the endpoint and the program is
       // here: the front hands it their streams, and this process only who each connection's member is.
       const route = endpoint.route?.bind(endpoint);

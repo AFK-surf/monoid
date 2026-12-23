@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 
 struct ScreenAudience {
@@ -38,13 +39,15 @@ fn ScreenSnapshot::run(self : ScreenSnapshot, w : World, stop : host_runtime::Ca
     if let Ok(live) = self.connects.agent_browser_screens() {
       let simulators = if self.simulators { self.connects.simulator_listing(w,stop) } else { [] }
       let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
+      let desktop_policy = host_upkeep::desktop_screen_policy(self.data)
       let snapshots : Map[String,String] = Map::new()
       for audience in self.viewers {
         let viewer = audience.viewer
         let scope_key = if viewer.home { "home" } else { viewer.workspace }
+        let include_desktop = host_upkeep::desktop_screen_allowed_for(desktop_policy,viewer.home)
         if !snapshots.contains(scope_key) {
           if let Ok(sources) = project_member_screens(self.connects,db,viewer,live) {
-            snapshots.set(scope_key,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=simulators,drop_folder=drop_folder)))
+            snapshots.set(scope_key,base_codec::json_stringify(self.connects.screen_listing(sources,simulators=simulators,drop_folder=drop_folder,include_desktop=include_desktop)))
           }
         }
         if let Some(payload) = snapshots.get(scope_key) { rows.push(ScreenProjection::{audience,payload}) }
@@ -64,32 +67,54 @@ struct ScreenUpdates {
   sent : Map[String,String]
   simulators : Bool
   mut version : Int
+  mut desktop_policy : String
+  mut in_flight_policy : String
+  mut policy_dirty : Bool
   mut audiences : Array[String]
   mut underway : Bool
 }
 
-fn ScreenUpdates::new(connects : Option[host_connects::ConnectsHandle], simulators~ : Bool = true) -> ScreenUpdates {
+fn ScreenUpdates::new(connects : Option[host_connects::ConnectsHandle], simulators~ : Bool = true, data~ : String = "") -> ScreenUpdates {
   if let Some(handle) = connects { handle.screen_views.wake_told_with(1) }
-  ScreenUpdates::{connects,result:Mutex::new(None),sent:Map::new(),simulators,version:-1,audiences:[],underway:false}
+  let policy = if data != "" { host_upkeep::desktop_screen_policy(data) } else { "all" }
+  ScreenUpdates::{connects,result:Mutex::new(None),sent:Map::new(),simulators,version:-1,desktop_policy:policy,in_flight_policy:"",policy_dirty:false,audiences:[],underway:false}
 }
 
-fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEvents, wait : WaitPool) -> Unit {
+fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEvents, wait : WaitPool, computer_views~ : Option[ComputerViews] = None, computer_trees~ : Option[Mutex[Map[String,TreeAnchor]]] = None, db~ : Option[sql_db::Db] = None, w~ : Option[World] = None) -> Unit {
   let connects = match self.connects { Some(handle) => handle; None => return }
+  // Always enforce desktopScreen policy before any `underway` or empty-subscribers early return.
+  let policy = host_upkeep::desktop_screen_policy(data)
+  if policy != self.desktop_policy {
+    let _ = connects.screen_views.enforce_desktop_policy(policy,"station.screen.desktopDisabled")
+    if let (Some(cv),Some(trees)) = (computer_views,computer_trees) {
+      let home_fn : Option[(String) -> Bool] = match (w,db) {
+        (Some(world),Some(store)) => Some(fn(sess : String) -> Bool { desktop_screen_session_home(world,data,store,sess) })
+        _ => None
+      }
+      let _ = cv.enforce_desktop_policy(policy,trees,is_home=home_fn)
+    }
+    self.desktop_policy = policy
+    self.policy_dirty = true
+  }
   if self.underway {
     let result = self.result.lock()
     self.result.set(None)
     self.result.unlock()
     let rows = match result { Some(rows) => rows; None => return }
     self.underway = false
-    for row in rows {
-      let key = row.audience.key()
-      if self.sent.get(key) == Some(row.payload) { continue }
-      let v = row.audience.viewer
-      let workspace = if v.home { base_codec::json_null() } else { base_codec::json_str(v.workspace) }
-      let to = base_codec::json_obj([("lang",base_codec::json_str(row.audience.lang)),("sees",base_codec::json_obj([("ws",workspace)]))])
-      if let Ok(doc) = base_codec::json_parse(row.payload) {
-        events.tell("screens",doc,to,Some(key))
-        self.sent.set(key,row.payload)
+    let stale = self.in_flight_policy != "" && self.in_flight_policy != self.desktop_policy
+    self.in_flight_policy = ""
+    if !stale {
+      for row in rows {
+        let key = row.audience.key()
+        if self.sent.get(key) == Some(row.payload) { continue }
+        let v = row.audience.viewer
+        let workspace = if v.home { base_codec::json_null() } else { base_codec::json_str(v.workspace) }
+        let to = base_codec::json_obj([("lang",base_codec::json_str(row.audience.lang)),("sees",base_codec::json_obj([("ws",workspace)]))])
+        if let Ok(doc) = base_codec::json_parse(row.payload) {
+          events.tell("screens",doc,to,Some(key))
+          self.sent.set(key,row.payload)
+        }
       }
     }
   }
@@ -110,11 +135,12 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
   workspaces.sort()
   if workspaces.length() == 0 {
     self.audiences = []
+    self.policy_dirty = false
     for ws in self.sent.keys() { let _ = self.sent.remove(ws) }
     return
   }
   let version = connects.screen_views.version()
-  let told = version == self.version && workspaces == self.audiences
+  let told = !self.policy_dirty && version == self.version && workspaces == self.audiences
   if told && !events.samples.followers.resumed { return }
   let audience : Array[ScreenAudience] = []
   if !told { for ws in workspaces { audience.push(viewers[ws]) } }
@@ -123,6 +149,8 @@ fn ScreenUpdates::publish(self : ScreenUpdates, data : String, events : MemberEv
     self.underway = true
     events.samples.followers.resumed = false
     self.version = version
+    self.in_flight_policy = policy
+    self.policy_dirty = false
     self.audiences = workspaces
     for ws in self.sent.keys() { if !viewers.contains(ws) { let _ = self.sent.remove(ws) } }
   }

@@ -1,0 +1,77 @@
+import "base_codec"
+import "host_upkeep"
+
+fn ScreenViews::people_count(self : ScreenViews, screens : Array[String]) -> Int {
+  let count = self.views.with_lock(fn(views) {
+    let mut count = 0
+    for key in views.keys() {
+      let active = views[key]
+      if !active.agent && active.view.ended.load() == 0 && screens.contains(active.screen) { count += 1 }
+    }
+    count
+  })
+  count
+}
+
+pub fn ScreenViews::people(self : ScreenViews, screen : String) -> Array[(String,base_codec::Json)] {
+  let viewers : Array[base_codec::Json] = []
+  let driving : Array[base_codec::Json] = []
+  let rows : Array[base_codec::Json] = []
+  self.views.with_lock(fn(views) {
+    for key in views.keys() {
+      let active = views[key]
+      if active.screen != screen || active.view.ended.load() != 0 { continue }
+      let who = active.viewer
+      let name = base_codec::json_str(who.name)
+      let control = active.view.control.load() != 0
+      viewers.push(name)
+      if control { driving.push(name) }
+      let row = [("id",base_codec::json_str(key)),("name",name),("control",base_codec::json_bool(control)),("at",base_codec::json_int64(active.at))]
+      for item in [("device",who.device),("self",who.self_id),("client",who.client),("app",who.app)] {
+        if item.1 != "" { row.push((item.0,base_codec::json_str(item.1))) }
+      }
+      if active.agent { row.push(("agent",base_codec::json_bool(true))) }
+      rows.push(base_codec::json_obj(row))
+    }
+  })
+  [("viewers",base_codec::json_arr(viewers)),("controlledBy",base_codec::json_arr(driving)),("views",base_codec::json_arr(rows))]
+}
+
+pub fn ScreenViews::changed_by(self : ScreenViews, id : String) -> String {
+  self.views.with_lock(fn(views) { match views.get(id) { Some(v) => v.changed_by; None => "" } })
+}
+
+pub fn ScreenViews::ended_reason(self : ScreenViews, id : String) -> String {
+  self.views.with_lock(fn(views) { match views.get(id) { Some(v) => v.ended_reason; None => "" } })
+}
+
+/// Ends active desktop views disallowed by `policy`, recording `reason` so streams close without reconnect.
+pub fn ScreenViews::enforce_desktop_policy(self : ScreenViews, policy : String, reason : String) -> Int {
+  let mut ended = 0
+  self.views.with_lock(fn(views) {
+    for key in views.keys() {
+      let view = views[key]
+      if view.screen == "desktop" && view.view.ended.load() == 0 && !host_upkeep::desktop_screen_allowed_for(policy, view.is_home) {
+        views.set(key, OpenScreenView::{ ..view, ended_reason: reason })
+        view.view.ended.store(1)
+        ended += 1
+      }
+    }
+  })
+  if ended > 0 { self.changed() }
+  ended
+}
+
+pub fn ScreenViews::screen(self : ScreenViews, id : String, kind : String, title : String, clipboard : Array[String] = [], drop_folder : String = "", drop_reveal : Bool = false) -> base_codec::Json {
+  let fields = [("id",base_codec::json_str(id)),("kind",base_codec::json_str(kind)),("title",base_codec::json_str(title))]
+  for pair in self.people(id) { fields.push(pair) }
+  if clipboard.length() > 0 {
+    let types : Array[base_codec::Json] = []
+    for item in clipboard { types.push(base_codec::json_str(item)) }
+    fields.push(("clipboard",base_codec::json_arr(types)))
+  }
+  if drop_folder != "" {
+    fields.push(("drop",base_codec::json_obj([("folder",base_codec::json_str(drop_folder)),("reveal",base_codec::json_bool(drop_reveal))])))
+  }
+  base_codec::json_obj(fields)
+}

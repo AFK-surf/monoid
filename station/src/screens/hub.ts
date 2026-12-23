@@ -3,6 +3,7 @@
 // event stream, the agents' `screen` tool) is said here; the views themselves go over the member link (mesh/screens.ts).
 import { wall } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { type DesktopScreenPolicy, desktopScreenAllowed, isDesktopScreen } from "./policy.ts";
 import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
@@ -107,6 +108,8 @@ export class ScreenHub implements Screens {
   readonly #tellers = new Set<Teller>();
   readonly #finders = new Set<(id: string, o: FindOptions) => Promise<void> | undefined>();
   readonly #stopping = new Set<() => void>();
+  /// Active human views (including `peek` views) tracked for immediate termination when local `desktopScreen` policy tightens.
+  readonly #policyViews = new Set<{ id: string; source: ScreenSource; isHome: boolean; endDesktopDisabled: () => void }>();
   #browser: ScreenBrowser | null = null;
   #accounts: AccountSiblings | null = null;
 
@@ -379,6 +382,26 @@ export class ScreenHub implements Screens {
   whenStopping(stop: () => void): () => void {
     this.#stopping.add(stop);
     return () => this.#stopping.delete(stop);
+  }
+
+  /// Registers a human view (including `peek` previews, which skip `join`) so tightening `desktopScreen` ends it immediately.
+  trackPolicyView(entry: { id: string; source: ScreenSource; isHome: boolean; endDesktopDisabled: () => void }): () => void {
+    this.#policyViews.add(entry);
+    return () => {
+      this.#policyViews.delete(entry);
+    };
+  }
+
+  /// Ends every active human view (including `peek` views) on the desktop screen no longer allowed by `policy`.
+  endDisallowedDesktop(policy: DesktopScreenPolicy): number {
+    let ended = 0;
+    for (const v of [...this.#policyViews]) {
+      if (isDesktopScreen(v.source) && !desktopScreenAllowed(policy, v.isHome)) {
+        v.endDesktopDisabled();
+        ended++;
+      }
+    }
+    return ended;
   }
 
   /// Monotonic human-control generation and last controller name for `id` (bumped only when a human joins with control).

@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "station_common"
 
 struct TreeAnchor {
@@ -12,10 +13,12 @@ struct TreeAnchor {
 
 struct ComputerTreeJob {
   helper : host_connects::DesktopHelper
+  data : String
   args : String
   action : String
   session : String
   views : Option[host_connects::ScreenViews]
+  computer_views : ComputerViews
   trees : Mutex[Map[String,TreeAnchor]]
   stop : host_runtime::CancelToken
   rid : String
@@ -31,18 +34,34 @@ fn Remoting::computer_tree(self : Remoting, pool : WaitPool, owner : TurnOwner, 
     return Some(Some(text_result("screen is required: the id of one of this station's screens (desktop); the `screen` tool lists them.",true)))
   }
   if screen != "desktop" { return Some(Some(text_result("no screen "+screen+" on this station (it has: desktop)",true))) }
+  let policy = host_upkeep::desktop_screen_policy(owner.data)
+  if policy != "all" && policy != "home" {
+    let _ = self.computer_views.close_session_screen(session, "desktop")
+    self.computer_trees.with_lock(fn(items) { let _ = items.remove(session) })
+    return Some(Some(text_result(desktop_screen_disabled_words_opt(self.w, owner.data), true)))
+  }
   let helper = match self.desktop_helper {
     Some(h) => h
     None => return Some(Some(text_result("The screen desktop has no accessibility trees: use screenshots and coordinates there (trees are the desktop's).",true)))
   }
   let job = ComputerTreeJob::{
-    helper,args:base_codec::json_stringify(args),action,session,views:match connects { Some(c) => Some(c.screen_views); None => None },trees:self.computer_trees,stop:owner.stop,
+    helper,data:owner.data,args:base_codec::json_stringify(args),action,session,views:match connects { Some(c) => Some(c.screen_views); None => None },computer_views:self.computer_views,trees:self.computer_trees,stop:owner.stop,
     rid:base_codec::json_stringify(id),done,
   }
   if pool.submit(ComputerTree(job)) { Some(None) } else { Some(Some(text_result("the station is busy; ask again shortly",true))) }
 }
 
+fn ComputerTreeJob::deny_if_disabled(self : ComputerTreeJob, w : World) -> Result[Unit,String] {
+  if !desktop_screen_session_status(w, self.data, self.session).0 {
+    let _ = self.computer_views.close_session_screen(self.session, "desktop")
+    self.trees.with_lock(fn(items) { let _ = items.remove(self.session) })
+    return Err(desktop_screen_disabled_words(w, self.data))
+  }
+  Ok(())
+}
+
 fn ComputerTreeJob::ui(self : ComputerTreeJob, w : World, args : Array[String], what : String) -> Result[base_codec::Json,String] {
+  self.deny_if_disabled(w)?
   if self.action != "tree" {
     if let Some(views) = self.views {
       if let Some(by) = views.acting("desktop",true) {
@@ -118,6 +137,7 @@ fn tree_number(args : base_codec::Json, key : String) -> Option[Double] {
 }
 
 fn ComputerTreeJob::act(self : ComputerTreeJob, w : World, args : base_codec::Json) -> Result[String,String] {
+  self.deny_if_disabled(w)?
   let status = match self.helper.status(w,self.stop) {
     Ok(status) => status
     Err(e) => return Err("The screen desktop's apps could not be read: "+e)

@@ -2,7 +2,9 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_sessions"
+import "host_upkeep"
 import "station_common"
+import "station_ops"
 
 fn member_screen_word(options : base_codec::Json, key : String, limit : Int) -> String {
   let value = station_common::json_str_field(options,key).unwrap_or("").trim()
@@ -20,6 +22,12 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   let head = match base_codec::json_parse(open.head_json) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
   let options = base_codec::json_get(head,"screen").unwrap_or(base_codec::json_null())
   let viewer = open.viewer
+  let lang = station_ops::core_lang_of(open.headers)
+  if id == "desktop" && !host_upkeep::desktop_screen_allowed(data,viewer.home) {
+    let msg = host_upkeep::config_lang(w,data).in_lang(lang).tr("station.screen.desktopDisabled",[])
+    open.reply_error(w,403,msg)
+    return
+  }
   let reader = host_connects::ScreenReader::{
     name:if viewer.name == "" { viewer.email } else { viewer.name },
     device:viewer.lock_base.unwrap_or(viewer.device),
@@ -38,7 +46,7 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   let helper = connects.shared_helper()
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper) }
+      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper,is_home=viewer.home,lang=lang) }
       else if let Some(sim) = host_connects::simulator_screen_id(id) { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=sim,datagrams=datagrams,paths=path_stats,helper=helper) }
       else if let Some(android) = host_connects::android_screen_id(id) { (move connects).serve_android_screen(w,stop,app,assets,android,reader,args,read_only,datagrams=datagrams,paths=path_stats,asked_at=open.asked_at) }
       else {

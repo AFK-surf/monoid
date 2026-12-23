@@ -61,6 +61,7 @@ import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
 import { admit, deviceWrite, elsewhere, members, notHere, screenSeen, went } from "./seen.ts";
+import { type DesktopScreenPolicy, desktopPolicyOfConfig, desktopScreenAllowed, isDesktopScreen } from "../screens/policy.ts";
 import { tr } from "../ops/i18n.ts";
 
 /// What a read-only member (a viewer, contract §4) may still ask besides reads: marks of their own (read, kept,
@@ -278,69 +279,75 @@ export class Admin {
       ...(deps.grants ? permissions({ grants: deps.grants }) : []),
       // The screens members see and drive; a view of one is a stream of its own (mesh/screens.ts).
       ...(deps.screens
-        ? [
-            {
-              method: "GET",
-              pattern: /^\/screens$/,
-              handle: async (r: Request) => {
-                await deps.screens!.refresh();
-                const { browser, entries } = deps.screens!.listedEntries(r.lang);
-                const visible = deps.store ? entries.filter((e) => screenSeen(deps.store!, r.viewer, e.source)) : entries;
-                return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
+        ? (() => {
+            const policyOf = () => desktopPolicyOfConfig(config);
+            return [
+              {
+                method: "GET",
+                pattern: /^\/screens$/,
+                handle: async (r: Request) => {
+                  await deps.screens!.refresh();
+                  const { browser, entries } = deps.screens!.listedEntries(r.lang);
+                  const policy = policyOf();
+                  const visible = deps.store
+                    ? entries.filter((e) => screenSeen(deps.store!, r.viewer, e.source, policy))
+                    : entries.filter((e) => !isDesktopScreen(e.source) || desktopScreenAllowed(policy, r.viewer.home !== false));
+                  return json(200, JSON.stringify({ ...(browser ? { browser: true } : {}), screens: visible.map((e) => e.data) }));
+                },
               },
-            },
-            { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, r) },
-            // A person closes one (a tab of the browser): it leaves the list as it goes (`screens` on the event stream).
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/close$/, handle: async (r: Request, [raw]: string[]) => closeScreen(deps.screens!, deps.store, r, raw!) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/open-url$/, handle: async (r: Request, [raw]: string[]) => openScreenUrl(deps.screens!, deps.store, r, raw!) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/reload$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, r, raw!, (id) => deps.screens!.reloadScreen(id)) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/back$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, r, raw!, (id) => deps.screens!.historyScreen(id, -1)) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/forward$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, r, raw!, (id) => deps.screens!.historyScreen(id, 1)) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/sleep$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, r, raw!, (id) => deps.screens!.sleepScreen(id)) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/end$/, handle: async (r: Request, [raw]: string[]) => screenViews(deps.screens!, deps.store, r, raw!, (id) => ({ ended: deps.screens!.endViews(id, byOf(r)) })) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/([^/]+)\/end$/, handle: async (r: Request, [raw, view]: string[]) => screenViews(deps.screens!, deps.store, r, raw!, (id) => (deps.screens!.endView(id, decodeURIComponent(view!), byOf(r)), {})) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/([^/]+)\/watch$/, handle: async (r: Request, [raw, view]: string[]) => screenViews(deps.screens!, deps.store, r, raw!, (id) => (deps.screens!.watchOnly(id, decodeURIComponent(view!)), {})) },
-            // A person debugging an app on a simulator: its apps' logs (a poll, `after` from the last answer's `next`) and restart.
-            { method: "GET", pattern: /^\/screens\/([^/]+)\/logs$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, r, raw!, async (d) => d.logs(Math.max(0, Number(r.query.find(([k]) => k === "after")?.[1]) || 0))) },
-            { method: "GET", pattern: /^\/screens\/([^/]+)\/apps$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, r, raw!, async (d) => ({ apps: await d.apps() })) },
-            { method: "GET", pattern: /^\/screens\/([^/]+)\/settings$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, r, raw!, async (d) => d.settings()) },
-            {
-              method: "POST",
-              pattern: /^\/screens\/([^/]+)\/settings$/,
-              handle: async (r: Request, [raw]: string[]) =>
-                screenDebug(deps.screens!, deps.store, r, raw!, async (d) => {
-                  const { name, value } = JSON.parse(r.body.toString("utf8") || "{}") as { name?: unknown; value?: unknown };
-                  if (typeof name !== "string" || typeof value !== "string" || !(await d.setSetting(name, value))) throw new ScreenRefused(400, "station.screen.noSetting");
-                  return d.settings();
-                }),
-            },
-            { method: "GET", pattern: /^\/screens\/([^/]+)\/chrome\/(\d)\/(\d)$/, handle: async (r: Request, [raw, panel, turn]: string[]) => screenChrome(deps.screens!, deps.store, r, raw!, Number(panel), Number(turn)) },
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/screenshot$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, r, raw!, async (d) => ({ png: (await d.screenshot()).toString("base64") })) },
-            ...simActions(deps.screens, deps.store),
-            // Its movie, the drive's way for the viewer to download (none: nothing was going on).
-            { method: "POST", pattern: /^\/screens\/([^/]+)\/record\/stop$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, r, raw!, async (d) => (await d.recordStop()) ?? {}) },
-            {
-              method: "POST",
-              pattern: /^\/screens\/([^/]+)\/install$/,
-              handle: async (r: Request, [raw]: string[]) =>
-                screenDebug(deps.screens!, deps.store, r, raw!, async (d) => {
-                  const path = (JSON.parse(r.body.toString("utf8") || "{}") as { path?: unknown }).path;
-                  const app = typeof path === "string" ? await d.install(path) : null;
-                  if (app === null) throw new ScreenRefused(400, "station.screen.notAnApp");
-                  return { app };
-                }),
-            },
-            {
-              method: "POST",
-              pattern: /^\/screens\/([^/]+)\/relaunch$/,
-              handle: async (r: Request, [raw]: string[]) =>
-                screenDebug(deps.screens!, deps.store, r, raw!, async (d) => {
-                  const app = (JSON.parse(r.body.toString("utf8") || "{}") as { app?: unknown }).app;
-                  if (typeof app !== "string" || !(await d.relaunch(app))) throw new ScreenRefused(404, "station.screen.noApp");
-                  return {};
-                }),
-            },
-          ]
+              { method: "POST", pattern: /^\/screens\/browser$/, handle: async (r: Request) => openBrowserScreen(deps.screens!, deps.store, policyOf, r) },
+              // A person closes one (a tab of the browser): it leaves the list as it goes (`screens` on the event stream).
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/close$/, handle: async (r: Request, [raw]: string[]) => closeScreen(deps.screens!, deps.store, policyOf, r, raw!) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/open-url$/, handle: async (r: Request, [raw]: string[]) => openScreenUrl(deps.screens!, deps.store, policyOf, r, raw!) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/reload$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, policyOf, r, raw!, (id) => deps.screens!.reloadScreen(id)) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/back$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, policyOf, r, raw!, (id) => deps.screens!.historyScreen(id, -1)) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/forward$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, policyOf, r, raw!, (id) => deps.screens!.historyScreen(id, 1)) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/sleep$/, handle: async (r: Request, [raw]: string[]) => actScreen(deps.screens!, deps.store, policyOf, r, raw!, (id) => deps.screens!.sleepScreen(id)) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/end$/, handle: async (r: Request, [raw]: string[]) => screenViews(deps.screens!, deps.store, policyOf, r, raw!, (id) => ({ ended: deps.screens!.endViews(id, byOf(r)) })) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/([^/]+)\/end$/, handle: async (r: Request, [raw, view]: string[]) => screenViews(deps.screens!, deps.store, policyOf, r, raw!, (id) => (deps.screens!.endView(id, decodeURIComponent(view!), byOf(r)), {})) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/views\/([^/]+)\/watch$/, handle: async (r: Request, [raw, view]: string[]) => screenViews(deps.screens!, deps.store, policyOf, r, raw!, (id) => (deps.screens!.watchOnly(id, decodeURIComponent(view!)), {})) },
+              // A person debugging an app on a simulator: its apps' logs (a poll, `after` from the last answer's `next`) and restart.
+              { method: "GET", pattern: /^\/screens\/([^/]+)\/logs$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => d.logs(Math.max(0, Number(r.query.find(([k]) => k === "after")?.[1]) || 0))) },
+              { method: "GET", pattern: /^\/screens\/([^/]+)\/apps$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => ({ apps: await d.apps() })) },
+              { method: "GET", pattern: /^\/screens\/([^/]+)\/settings$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => d.settings()) },
+              {
+                method: "POST",
+                pattern: /^\/screens\/([^/]+)\/settings$/,
+                handle: async (r: Request, [raw]: string[]) =>
+                  screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => {
+                    const { name, value } = JSON.parse(r.body.toString("utf8") || "{}") as { name?: unknown; value?: unknown };
+                    if (typeof name !== "string" || typeof value !== "string" || !(await d.setSetting(name, value))) throw new ScreenRefused(400, "station.screen.noSetting");
+                    return d.settings();
+                  }),
+              },
+              { method: "GET", pattern: /^\/screens\/([^/]+)\/chrome\/(\d)\/(\d)$/, handle: async (r: Request, [raw, panel, turn]: string[]) => screenChrome(deps.screens!, deps.store, policyOf, r, raw!, Number(panel), Number(turn)) },
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/screenshot$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => ({ png: (await d.screenshot()).toString("base64") })) },
+              ...simActions(deps.screens, deps.store, policyOf),
+              // Its movie, the drive's way for the viewer to download (none: nothing was going on).
+              { method: "POST", pattern: /^\/screens\/([^/]+)\/record\/stop$/, handle: async (r: Request, [raw]: string[]) => screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => (await d.recordStop()) ?? {}) },
+              {
+                method: "POST",
+                pattern: /^\/screens\/([^/]+)\/install$/,
+                handle: async (r: Request, [raw]: string[]) =>
+                  screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => {
+                    const path = (JSON.parse(r.body.toString("utf8") || "{}") as { path?: unknown }).path;
+                    const app = typeof path === "string" ? await d.install(path) : null;
+                    if (app === null) throw new ScreenRefused(400, "station.screen.notAnApp");
+                    return { app };
+                  }),
+              },
+              {
+                method: "POST",
+                pattern: /^\/screens\/([^/]+)\/relaunch$/,
+                handle: async (r: Request, [raw]: string[]) =>
+                  screenDebug(deps.screens!, deps.store, policyOf, r, raw!, async (d) => {
+                    const app = (JSON.parse(r.body.toString("utf8") || "{}") as { app?: unknown }).app;
+                    if (typeof app !== "string" || !(await d.relaunch(app))) throw new ScreenRefused(404, "station.screen.noApp");
+                    return {};
+                  }),
+              },
+            ];
+          })()
         : []),
       // The agents' side's own (sessions/agents.ts says them as a part in the station; given whole, a test's).
       ...(given ? agentsRoutes(given, { store: deps.store, events: deps.events }) : []),
@@ -807,22 +814,34 @@ export function agentsRoutes(agents: AgentsParts, deps: { store?: Store; events?
   ];
 }
 
-/// Whether `r.viewer` may see screen `id` (false when `id` exists and belongs to another workspace).
-function screenVisible(screens: ScreenHub, store: Store | undefined, r: Request, id: string): boolean {
-  if (store === undefined) return true;
+/// Whether `r.viewer` may see screen `id` (false when `id` exists and belongs to another workspace or desktop is disabled).
+function screenVisible(screens: ScreenHub, store: Store | undefined, r: Request, id: string, policy: DesktopScreenPolicy): boolean {
   const source = screens.get(id);
-  return source === undefined || screenSeen(store, r.viewer, source);
+  if (source === undefined) return true;
+  if (isDesktopScreen(source) && !desktopScreenAllowed(policy, r.viewer.home !== false)) return false;
+  return store === undefined || screenSeen(store, r.viewer, source, policy);
+}
+
+/// Refuses desktop routes with 403 when disabled by `desktopScreen` policy (never misleading 404), and other hidden
+/// screens with 404.
+function screenAccessError(screens: ScreenHub, store: Store | undefined, r: Request, id: string, policy: DesktopScreenPolicy): Answer | null {
+  const source = screens.get(id);
+  if ((id === "desktop" || (source !== undefined && isDesktopScreen(source))) && !desktopScreenAllowed(policy, r.viewer.home !== false)) {
+    return error(403, tr(r.lang, "station.screen.desktopDisabled"));
+  }
+  if (!screenVisible(screens, store, r, id, policy)) return error(404, tr(r.lang, "station.screen.notFound"));
+  return null;
 }
 
 /// A simulator's logs, apps and restart: only for those who may drive it (what apps log may be private; a read-only
 /// member only sees the screen). 404 no such screen, 405 nothing to debug on it, 502 simctl failed.
 /// What a person does of a device as Device Hub would, each with what it is told.
-function simActions(screens: ScreenHub, store: Store | undefined) {
+function simActions(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy) {
   const route = (path: string, act: (d: SimDebug, said: Record<string, unknown>) => Promise<void>) => ({
     method: "POST",
     pattern: new RegExp(`^/screens/([^/]+)/${path}$`),
     handle: async (r: Request, [raw]: string[]) =>
-      screenDebug(screens, store, r, raw!, async (d) => {
+      screenDebug(screens, store, policyOf, r, raw!, async (d) => {
         await act(d, JSON.parse(r.body.toString("utf8") || "{}"));
         return {};
       }),
@@ -845,14 +864,15 @@ function simActions(screens: ScreenHub, store: Store | undefined) {
   ];
 }
 
-async function screenDebug(screens: ScreenHub, store: Store | undefined, r: Request, raw: string, answer: (debug: SimDebug) => Promise<unknown>): Promise<Answer> {
+async function screenDebug(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string, answer: (debug: SimDebug) => Promise<unknown>): Promise<Answer> {
   let id: string;
   try {
     id = decodeURIComponent(raw);
   } catch {
     return error(404, tr(r.lang, "station.screen.notFound"));
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  const denied = screenAccessError(screens, store, r, id, policyOf());
+  if (denied !== null) return denied;
   if (readOnly(r.viewer)) return error(403, "a read-only member does not read an app's logs");
   try {
     return json(200, JSON.stringify(await answer(screens.debugOf(id))));
@@ -865,14 +885,15 @@ async function screenDebug(screens: ScreenHub, store: Store | undefined, r: Requ
 }
 
 /// GET /screens/<id>/chrome/<panel>/<turn>: a simulator's case, its pictures made of what Xcode has on this Mac.
-async function screenChrome(screens: ScreenHub, store: Store | undefined, r: Request, raw: string, panel: number, turn: number): Promise<Answer> {
+async function screenChrome(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string, panel: number, turn: number): Promise<Answer> {
   let id: string;
   try {
     id = decodeURIComponent(raw);
   } catch {
     return error(404, tr(r.lang, "station.screen.notFound"));
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  const denied = screenAccessError(screens, store, r, id, policyOf());
+  if (denied !== null) return denied;
   try {
     return json(200, JSON.stringify(await screens.chromeOf(id, panel, turn)));
   } catch (e) {
@@ -886,14 +907,15 @@ const byOf = (r: Request) => r.viewer.name || r.viewer.email;
 
 /// POST /screens/<id>/views/…: a view ended or made to only look, by a member who may drive the screen (a read-only one
 /// is refused with every other write, Admin's own check). 404 no such screen or view (it ended meanwhile), 405 an agent's.
-async function screenViews(screens: ScreenHub, store: Store | undefined, r: Request, raw: string, act: (id: string) => unknown): Promise<Answer> {
+async function screenViews(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string, act: (id: string) => unknown): Promise<Answer> {
   let id: string;
   try {
     id = decodeURIComponent(raw);
   } catch {
     return error(404, tr(r.lang, "station.screen.notFound"));
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  const denied = screenAccessError(screens, store, r, id, policyOf());
+  if (denied !== null) return denied;
   try {
     return json(200, JSON.stringify(act(id)));
   } catch (e) {
@@ -904,18 +926,19 @@ async function screenViews(screens: ScreenHub, store: Store | undefined, r: Requ
 }
 
 /// POST /screens/<id>/close: 404 no such screen, 405 one not closed from here (the desktop), 502 the browser refused.
-async function closeScreen(screens: ScreenHub, store: Store | undefined, r: Request, raw: string): Promise<Answer> {
-  return actScreen(screens, store, r, raw, (id) => screens.closeScreen(id));
+async function closeScreen(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string): Promise<Answer> {
+  return actScreen(screens, store, policyOf, r, raw, (id) => screens.closeScreen(id));
 }
 
-async function actScreen(screens: ScreenHub, store: Store | undefined, r: Request, raw: string, act: (id: string) => Promise<void>): Promise<Answer> {
+async function actScreen(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string, act: (id: string) => Promise<void>): Promise<Answer> {
   let id: string;
   try {
     id = decodeURIComponent(raw);
   } catch {
     return error(404, tr(r.lang, "station.screen.notFound"));
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  const denied = screenAccessError(screens, store, r, id, policyOf());
+  if (denied !== null) return denied;
   try {
     await act(id);
     return json(200, "{}");
@@ -925,7 +948,7 @@ async function actScreen(screens: ScreenHub, store: Store | undefined, r: Reques
   }
 }
 
-async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r: Request): Promise<Answer> {
+async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request): Promise<Answer> {
   let url: unknown;
   let id: unknown;
   let from: unknown;
@@ -940,7 +963,8 @@ async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r
     const fromId = from.trim();
     if (id !== undefined) return error(400, "from and id cannot both be set");
     if (readOnly(r.viewer)) return error(403, "a read-only member does not open a browser tab");
-    if (!screenVisible(screens, store, r, fromId)) return error(404, tr(r.lang, "station.screen.notFound"));
+    const denied = screenAccessError(screens, store, r, fromId, policyOf());
+    if (denied !== null) return denied;
     try {
       const screen = await screens.openBrowser(url, undefined, { screen: fromId, workspace: r.viewer.workspace ?? null });
       return json(200, JSON.stringify({ screen }));
@@ -960,14 +984,15 @@ async function openBrowserScreen(screens: ScreenHub, store: Store | undefined, r
   }
 }
 
-async function openScreenUrl(screens: ScreenHub, store: Store | undefined, r: Request, raw: string): Promise<Answer> {
+async function openScreenUrl(screens: ScreenHub, store: Store | undefined, policyOf: () => DesktopScreenPolicy, r: Request, raw: string): Promise<Answer> {
   let id: string;
   try {
     id = decodeURIComponent(raw);
   } catch {
     return error(404, tr(r.lang, "station.screen.notFound"));
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  const denied = screenAccessError(screens, store, r, id, policyOf());
+  if (denied !== null) return denied;
   if (readOnly(r.viewer)) return error(403, "a read-only member does not open a link on a screen");
   let url: unknown;
   try {

@@ -1,0 +1,373 @@
+// Parity tests for local `config.json` `desktopScreen` policy in `host_connects`:
+// - fail-closed parsing (`all` / `home` / `off` / absent / null / invalid) + `STILLFAIL_CONFIG`
+// - `screen_listing` and `desktop_screen_route` omission and 403 refusal with `station.screen.desktopDisabled`
+// - `ScreenViews::enforce_desktop_policy` (home vs joined vs non-desktop screens) + privacy curtain cleanup
+// - `serve_desktop_screen` direct 403 refusal in viewer language (en/zh)
+// - pre-frame-0 TOCTOU guard (`run_screen_stream` leaks zero frame 0 bytes)
+// - `screen_stream_loop` live termination for regular and peek views without `endedBy` or `"gone"`
+
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "station_ops"
+import "station_sys"
+
+fn dsp_tmpdir(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-dsp-" + tag + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn dsp_write_cfg(w : World, dir : String, raw : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes()), "write config.json")
+  host_native::invalidate_config()
+  let _ = w
+}
+
+fn dsp_words(lang : String) -> host_upkeep::Words {
+  host_upkeep::Words::{ lang: station_ops::lang_of(Some(lang)), product: station_ops::stillfail_product() }
+}
+
+fn dsp_parse_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(doc) => doc
+    Err(e) => panic("bad json: " + e + " in " + raw)
+  }
+}
+
+fn dsp_json_str(doc : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(doc, key) {
+    Some(Str(s)) => s
+    _ => ""
+  }
+}
+
+fn dsp_make_pipe(first : ScreenVideo) -> ScreenCapture {
+  ScreenCapture::{
+    screen: "desktop",
+    title: "test-host",
+    owner: "",
+    address: "",
+    farview: false,
+    desktop: None,
+    browser_clip: None,
+    browser_mic: None,
+    browser_login: None,
+    browser_passkeys: None,
+    volume: None,
+    rate: None,
+    meta: None,
+    next: fn(_ : Bool, _ : Bool) -> Result[Option[ScreenVideo], String] { let _ = first; Ok(None) },
+    input: fn(_ : base_codec::Json, _ : base_codec::Json, _ : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+  }
+}
+
+fn dsp_screen_ids(doc : base_codec::Json) -> Array[String] {
+  let ids : Array[String] = []
+  if let Some(Arr(items)) = base_codec::json_get(doc, "screens") {
+    for item in items {
+      if let Some(Str(id)) = base_codec::json_get(item, "id") { ids.push(id) }
+    }
+  }
+  ids
+}
+
+fn dsp_read_until_eof(w : World, fd : Int, timeout_ms : Int, stop_after : String = "") -> String {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, fd, true)
+  let _ = reactor.add(w, fd, 0, 1)
+  let out = StringBuilder::new()
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while clock_monotonic_us() < deadline {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk.length() > 0 {
+      out.write_string(chunk.to_string())
+      if stop_after != "" && out.to_string().contains(stop_after) { break }
+      continue
+    }
+    let left = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if left <= 0 { break }
+    match reactor.wait(w, if left > 50 { 50 } else { left }) {
+      Ok(events) => {
+        if events.length() == 0 { continue }
+        let more = tcp_read(w, fd, 4096)
+        if more.length() == 0 { break }
+        out.write_string(more.to_string())
+        if stop_after != "" && out.to_string().contains(stop_after) { break }
+      }
+      Err(_) => break
+    }
+  }
+  reactor.close(w)
+  out.to_string()
+}
+
+fn dsp_packet_texts(raw : String, want_kind : Int) -> Array[String] {
+  let data = raw.to_bytes()
+  let out : Array[String] = []
+  let mut at = 0
+  while at + 5 <= data.length() {
+    let kind = data[at].to_int()
+    let len = screen_u32(data, at + 1).to_int()
+    if len < 0 || at + 5 + len > data.length() { break }
+    if kind == want_kind { out.push(raw.slice(at + 5, at + 5 + len)) }
+    at += 5 + len
+  }
+  out
+}
+
+test "an agent's desktop view does not block a member taking control" {
+  let views = ScreenViews::new()
+  let agent = ScreenReader::{ name: "agent: chat", device: "chat", client: "", app: "", self_id: "" }
+  let member = ScreenReader::{ name: "member", device: "phone", client: "", app: "", self_id: "" }
+  let run = views.join("desktop", agent, true, false, 0L, agent=true)
+  debug_assert(run.control.load() == 1, "agent is driving")
+  let taken = views.join("desktop", member, true, true, 1L)
+  debug_assert(taken.control.load() == 1, "the member can take control")
+  debug_assert(views.acting("desktop", true) == Some("member"), "the computer tool can observe the human claim")
+}
+
+test "parity(desktop-policy): fail-closed parsing of desktopScreen config.json values and STILLFAIL_CONFIG" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{}")) == "all", "absent -> all")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":null}")) == "all", "null -> all")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":\"all\"}")) == "all", "all -> all")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":\"home\"}")) == "home", "home -> home")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":\"off\"}")) == "off", "off -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":false}")) == "off", "false -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":true}")) == "off", "true -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":\"Home\"}")) == "off", "typo case -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":\"maybe\"}")) == "off", "unknown -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":1}")) == "off", "int -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":{}}")) == "off", "object -> off")
+  debug_assert(host_upkeep::desktop_screen_policy_of_json(dsp_parse_json("{\"desktopScreen\":[]}")) == "off", "array -> off")
+
+  let dir = dsp_tmpdir("cfg")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "all", "missing config.json -> all")
+  dsp_write_cfg(w, dir, "{\"desktopScreen\":\"home\"}")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "home", "home read from file")
+  debug_assert(host_upkeep::desktop_screen_allowed(dir, true), "home allowed for home viewer")
+  debug_assert(!host_upkeep::desktop_screen_allowed(dir, false), "home denied for joined viewer")
+  dsp_write_cfg(w, dir, "{\"desktopScreen\":\"bogus\"}")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "off", "bogus string fails closed")
+  debug_assert(!host_upkeep::desktop_screen_allowed(dir, true), "off denies home viewer")
+  debug_assert(!host_upkeep::desktop_screen_allowed(dir, false), "off denies joined viewer")
+  dsp_write_cfg(w, dir, "{broken")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "off", "corrupt JSON fails closed")
+  dsp_write_cfg(w, dir, "[]")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "off", "non-object JSON fails closed")
+
+  // STILLFAIL_CONFIG override wins over <data>/config.json.
+  dsp_write_cfg(w, dir, "{\"desktopScreen\":\"all\"}")
+  let ov_path = dir + "/override.json"
+  debug_assert(station_sys::write_file_atomic(ov_path, "{\"desktopScreen\":\"off\"}".to_bytes()), "write override")
+  let _ = setenv("STILLFAIL_CONFIG".as_cstr(), ov_path.as_cstr(), 1)
+  host_native::invalidate_config()
+  debug_assert(host_upkeep::desktop_screen_config_path(dir) == ov_path, "resolved STILLFAIL_CONFIG")
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "off", "STILLFAIL_CONFIG off wins over data config.json")
+  debug_assert(!host_upkeep::desktop_screen_allowed(dir, true), "override off denies home")
+  let _ = unsetenv("STILLFAIL_CONFIG".as_cstr())
+  host_native::invalidate_config()
+  debug_assert(host_upkeep::desktop_screen_policy(dir) == "all", "restored data config.json after unsetenv")
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): screen_listing omits desktop while keeping other screens and desktop_screen_route returns 403" (w : World) {
+  station_sys::set_world(w)
+  let dir = dsp_tmpdir("routes")
+  let stop = host_runtime::CancelToken::new()
+  let ran = with_connects(w, dir, "", fn(connects : ConnectsHandle) -> Unit {
+    let b_target = "0123456789ABCDEF0123456789ABCDEF"
+    let b_id = "browser:" + b_target
+    let tab = BrowserScreenInfo::{ id: b_id, owner: "s1", title: "Docs", url: "https://example.com", closable: true, farview: false }
+    let sim = SimulatorScreen::{ id: "sim:1", udid: "1", title: "iPhone 16", model: "iPhone 16", type_id: "", details: None, since: 0L, install_folder: "" }
+    let all_ids = dsp_screen_ids(connects.screen_listing([tab], simulators=[sim], include_desktop=true))
+    debug_assert(all_ids.contains("desktop") && all_ids.contains(b_id) && all_ids.contains("sim:1"), "all screens shown when allowed")
+    let filtered_ids = dsp_screen_ids(connects.screen_listing([tab], simulators=[sim], include_desktop=false))
+    debug_assert(!filtered_ids.contains("desktop") && filtered_ids.contains(b_id) && filtered_ids.contains("sim:1"), "desktop omitted while browser & sim stay")
+
+    let en = dsp_words("en")
+    let expected_en = en.tr("station.screen.desktopDisabled", [])
+    let get_filtered = match connects.desktop_screen_route(en, "GET", "/screens", false, "alice", desktop_allowed=false) {
+      Some(r) => r
+      None => panic("GET /screens reply")
+    }
+    debug_assert(get_filtered.status == 200 && !dsp_screen_ids(dsp_parse_json(get_filtered.body)).contains("desktop"), "GET /screens omits desktop when disallowed")
+
+    let refused = match connects.desktop_screen_route(en, "POST", "/screens/desktop/views/end", false, "alice", desktop_allowed=false) {
+      Some(r) => r
+      None => panic("desktop 403 reply")
+    }
+    debug_assert(refused.status == 403, "disallowed desktop route returns 403")
+    debug_assert(dsp_json_str(dsp_parse_json(refused.body), "error") == expected_en, "403 carries localized desktopDisabled")
+
+    let browser_ok = match connects.desktop_screen_route(en, "POST", "/screens/browser%3A" + b_target + "/views/end", false, "alice", agent_screen=b_id, desktop_allowed=false) {
+      Some(r) => r
+      None => panic("browser route reply")
+    }
+    debug_assert(browser_ok.status == 200, "browser route unaffected")
+    host_runtime::cancel(stop)
+  }, stop=stop)
+  debug_assert(ran.is_ok(), "with_connects ran")
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): enforce_desktop_policy distinguishes home vs joined and drops revoked curtain" {
+  let views = ScreenViews::new()
+  let r_home = ScreenReader::{ name: "Home", device: "d1", client: "web", app: "", self_id: "" }
+  let r_join = ScreenReader::{ name: "Joined", device: "d1", client: "web", app: "", self_id: "" }
+  let v_home = views.join("desktop", r_home, true, false, 1L, is_home=true)
+  let v_join = views.join("desktop", r_join, true, true, 2L, is_home=false)
+  let v_browser = views.join("browser:tab1", r_join, true, false, 3L, is_home=false)
+  v_home.curtain_ready.store(1)
+  views.curtain_holder.store(42)
+
+  // "all" ends nothing.
+  debug_assert(views.enforce_desktop_policy("all", "station.screen.desktopDisabled") == 0, "all keeps all views")
+  // "home" ends only joined desktop view; leaving a policy-revoked view does NOT hand its curtain on even to same device.
+  debug_assert(views.enforce_desktop_policy("home", "station.screen.desktopDisabled") == 1, "home ends joined desktop view")
+  debug_assert(v_join.ended.load() == 1 && views.ended_reason(v_join.id) == "station.screen.desktopDisabled", "joined desktop marked with reason")
+  debug_assert(v_home.ended.load() == 0 && v_browser.ended.load() == 0, "home desktop and browser remain open")
+  let left_join = views.leave_with_curtain(v_join.id, 42)
+  debug_assert(left_join == 42 && v_home.curtain_handed.load() == 0, "revoked view must drop curtain rather than hand over")
+  // "off" ends home desktop view and drops its curtain; browser remains open.
+  debug_assert(views.enforce_desktop_policy("off", "station.screen.desktopDisabled") == 1, "off ends home desktop view")
+  debug_assert(v_home.ended.load() == 1 && views.ended_reason(v_home.id) == "station.screen.desktopDisabled", "home desktop marked with reason")
+  debug_assert(views.leave_with_curtain(v_home.id, 42) == 42, "off drops home curtain")
+  debug_assert(v_browser.ended.load() == 0, "browser view unaffected by desktop off")
+}
+
+test "parity(desktop-policy): serve_desktop_screen rejects disallowed desktop with 403 in en and zh" (w : World) {
+  station_sys::set_world(w)
+  let dir = dsp_tmpdir("stream403")
+  dsp_write_cfg(w, dir, "{\"desktopScreen\":\"home\"}")
+  for lang in ["en", "zh"] {
+    let (server_fd, client_fd) = match host_mesh::open_duplex_socketpair() {
+      Ok(p) => p
+      Err(e) => panic(e)
+    }
+    let views = ScreenViews::new()
+    let reader = ScreenReader::{ name: "Guest", device: "d1", client: "web", app: "", self_id: "" }
+    let stop = host_runtime::CancelToken::new()
+    serve_desktop_screen(w, stop, server_fd, dir, "", views, reader, "{\"codecs\":[\"h264\"]}", false, is_home=false, lang=lang)
+    let resp = dsp_read_until_eof(w, client_fd, 500)
+    tcp_close(w, client_fd)
+    let expected = dsp_words(lang).tr("station.screen.desktopDisabled", [])
+    debug_assert(resp.contains("\"status\":403"), "expected 403 for " + lang + ", got: " + resp)
+    debug_assert(resp.contains(expected), "expected localized desktopDisabled for " + lang + ", got: " + resp)
+  }
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["rm", "-rf", "--", dir], 5000)
+}
+
+test "parity(desktop-policy): pre-frame-0 TOCTOU emits ended(desktopDisabled) without leaking frame 0" (w : World) {
+  station_sys::set_world(w)
+  let en = dsp_words("en")
+  let expected = en.tr("station.screen.desktopDisabled", [])
+  let first = ScreenVideo::{ config: "{\"codec\":\"jpeg\",\"width\":2,\"height\":2}", payload: "SECRET_FRAME_0" }
+  let (s1, c1) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let views = ScreenViews::new()
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+      let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+      let _ = tcp_set_nonblock(w, s1, true)
+      let _ = reactor.add(w, s1, 0, 1)
+      let link = SocketStream::{ fd: s1, reactor, stream: host_runtime::Stream::new(s1), stop, received: "", eof: false }
+      let _ = screen_stream_loop(w, link, views, None, dsp_make_pipe(first), first, 20, en, allowed=Some(fn() -> Bool { false }))
+      reactor.close(w)
+      tcp_close(w, s1)
+    })
+  })
+  let raw = dsp_read_until_eof(w, c1, 500)
+  tcp_close(w, c1)
+  debug_assert(dsp_packet_texts(raw, 2).length() == 0 && !raw.contains("SECRET_FRAME_0"), "frame 0 must not leak when policy tightened before first write")
+  let mut got_ended = false
+  for st in dsp_packet_texts(raw, 3) {
+    if dsp_json_str(dsp_parse_json(st), "ended") == expected { got_ended = true }
+  }
+  debug_assert(got_ended, "pre-frame-0 TOCTOU emits ended(desktopDisabled)")
+}
+
+test "parity(desktop-policy): active regular (with curtain) and peek streams emit ended(desktopDisabled) when policy tightens" (w : World) {
+  station_sys::set_world(w)
+  let en = dsp_words("en")
+  let expected = en.tr("station.screen.desktopDisabled", [])
+  let first = ScreenVideo::{ config: "{\"codec\":\"jpeg\",\"width\":2,\"height\":2}", payload: "frame0" }
+
+  // Case 1: Regular joined desktop view stopped by enforce_desktop_policy after frame 0 is received; curtain drops cleanly.
+  let (s1, c1) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let views1 = ScreenViews::new()
+  let v1 = views1.join("desktop", ScreenReader::{ name: "Bob", device: "d2", client: "web", app: "", self_id: "" }, true, false, 1L, is_home=false)
+  let stop1 = host_runtime::CancelToken::new()
+  let curtain_down = AtomicInt::new(0)
+  let raw1_tail = Mutex::new("")
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop1)
+      let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+      let _ = tcp_set_nonblock(w, s1, true)
+      let _ = reactor.add(w, s1, 0, 1)
+      let link = SocketStream::{ fd: s1, reactor, stream: host_runtime::Stream::new(s1), stop: stop1, received: "", eof: false }
+      let ask_curtain = fn(on : Option[Bool], _lock : Bool, _owner : Int) -> Option[(Bool, String, Bool)] {
+        match on {
+          Some(false) => { curtain_down.store(1); Some((false, "", false)) }
+          Some(true) => Some((true, "pion-1", false))
+          None => Some((true, "pion-1", false))
+        }
+      }
+      let _ = screen_stream_loop(w, link, views1, Some(v1), dsp_make_pipe(first), first, 20, en, curtain=Some(ask_curtain))
+      reactor.close(w)
+      tcp_close(w, s1)
+    })
+    let head = dsp_read_until_eof(w, c1, 500, stop_after="frame0")
+    debug_assert(head.contains("frame0"), "client received frame0 before policy tighten")
+    views1.curtain_holder.store(1)
+    v1.curtain_handed.store(1)
+    let _ = views1.enforce_desktop_policy("home", "station.screen.desktopDisabled")
+    let rest = dsp_read_until_eof(w, c1, 500)
+    raw1_tail.with_lock(fn(_) { raw1_tail.set(head + rest) })
+  })
+  tcp_close(w, c1)
+  let raw1 = raw1_tail.with_lock(fn(s) { s })
+  let mut got1 = false
+  for st in dsp_packet_texts(raw1, 3) {
+    if dsp_json_str(dsp_parse_json(st), "ended") == expected { got1 = true }
+  }
+  debug_assert(got1, "regular stream ended with localized desktopDisabled")
+  debug_assert(curtain_down.load() == 1, "privacy curtain dropped when disallowed desktop view ended")
+
+  // Case 2: Active peek view (view = None) stopped by allowed() flipping to false after frame 0 is received.
+  let (s2, c2) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let views2 = ScreenViews::new()
+  let stop2 = host_runtime::CancelToken::new()
+  let allow_flag = AtomicInt::new(1)
+  let raw2_tail = Mutex::new("")
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop2)
+      let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+      let _ = tcp_set_nonblock(w, s2, true)
+      let _ = reactor.add(w, s2, 0, 1)
+      let link = SocketStream::{ fd: s2, reactor, stream: host_runtime::Stream::new(s2), stop: stop2, received: "", eof: false }
+      let _ = screen_stream_loop(w, link, views2, None, dsp_make_pipe(first), first, 20, en, allowed=Some(fn() -> Bool { allow_flag.load() == 1 }))
+      reactor.close(w)
+      tcp_close(w, s2)
+    })
+    let head = dsp_read_until_eof(w, c2, 500, stop_after="frame0")
+    debug_assert(head.contains("frame0"), "peek client received frame0 before policy tighten")
+    allow_flag.store(0)
+    let rest = dsp_read_until_eof(w, c2, 500)
+    raw2_tail.with_lock(fn(_) { raw2_tail.set(head + rest) })
+  })
+  tcp_close(w, c2)
+  let raw2 = raw2_tail.with_lock(fn(s) { s })
+  let mut got2 = false
+  for st in dsp_packet_texts(raw2, 3) {
+    if dsp_json_str(dsp_parse_json(st), "ended") == expected { got2 = true }
+  }
+  debug_assert(got2, "peek stream ended with localized desktopDisabled")
+}

@@ -1,11 +1,58 @@
 import "base_codec"
 import "host_connects"
 import "host_http"
+import "host_native"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "sql_db"
+import "station_ops"
 import "station_sys"
 import "station_common"
+
+fn desktop_screen_session_home(w : World, data : String, db : sql_db::Db, session : String) -> Bool {
+  match browser_screen_session(db, session) {
+    Some(Null) => true
+    Some(Str(ws)) => home_workspace(w, data) == Some(ws)
+    _ => false
+  }
+}
+
+fn desktop_screen_session_allowed(w : World, data : String, db : sql_db::Db, session : String) -> (Bool, Bool) {
+  let policy = host_upkeep::desktop_screen_policy(data)
+  if policy != "all" && policy != "home" { return (false, false) }
+  let is_home = desktop_screen_session_home(w, data, db, session)
+  (host_upkeep::desktop_screen_allowed_for(policy, is_home), is_home)
+}
+
+fn desktop_screen_session_status(w : World, data : String, session : String) -> (Bool, Bool) {
+  let policy = host_upkeep::desktop_screen_policy(data)
+  if policy != "all" && policy != "home" { return (false, false) }
+  match sql_db::Db::attach(data + "/stillfail.db") {
+    Ok(db) => {
+      let is_home = desktop_screen_session_home(w, data, db, session)
+      db.close()
+      (host_upkeep::desktop_screen_allowed_for(policy, is_home), is_home)
+    }
+    Err(_) => (false, false)
+  }
+}
+
+fn desktop_screen_disabled_words(_w : World, data : String) -> String {
+  let product = match host_native::cloud_snapshot(data) {
+    Ok(c) if c.origin != "" => station_ops::product_of(c.origin)
+    _ => station_ops::stillfail_product()
+  }
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product }.tr("station.screen.desktopDisabled", [])
+}
+
+fn desktop_screen_disabled_words_opt(_w : Option[World], data : String) -> String {
+  let product = match host_native::cloud_snapshot(data) {
+    Ok(c) if c.origin != "" => station_ops::product_of(c.origin)
+    _ => station_ops::stillfail_product()
+  }
+  host_upkeep::Words::{ lang: station_ops::Lang::En, product }.tr("station.screen.desktopDisabled", [])
+}
 
 fn screen_agent_name(db : sql_db::Db, session : String) -> String {
   let title = match db.first("SELECT COALESCE(title,key) AS title FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
@@ -81,6 +128,10 @@ fn screen_tool_list(screens : Array[base_codec::Json], ids : Array[String], data
 fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connects : host_connects::ConnectsHandle, data : String, args : base_codec::Json, stop : host_runtime::CancelToken) -> base_codec::Json {
   let action = field(args,"action").trim()
   let id = field(args,"id").trim()
+  let desktop_allowed = desktop_screen_session_allowed(w,data,db,session).0
+  if id == "desktop" && !desktop_allowed {
+    return text_result(desktop_screen_disabled_words(w,data),true)
+  }
   let caller = browser_screen_session(db,session)
   let visible = fn(owner : String) -> Bool {
     match (caller,browser_screen_session(db,owner)) {
@@ -90,7 +141,7 @@ fn handle_live_screen_tool(w : World, db : sql_db::Db, session : String, connect
     }
   }
   let views = connects.screen_views
-  let screens = [views.screen("desktop","desktop",station_sys::hostname())]
+  let screens : Array[base_codec::Json] = if desktop_allowed { [views.screen("desktop","desktop",station_sys::hostname())] } else { [] }
   if id != "desktop" {
     for simulator in connects.simulator_listing(w,host_runtime::CancelToken::new()) { screens.push(simulator.shape(views)) }
     connects.android_look(w,stop)
