@@ -110,16 +110,31 @@ fn tape_topic_key(name : String, params : collections::OrderedMap[String, codec:
 /// each call answered as Android's was (the one recorded with the same name and params, else the same name); over
 /// `base` (a made-up core's, the caller's: the app's own code links none). `at` read where it is followed (a signal's):
 /// what reads a topic of it follows the moment as it moves on.
-fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase::Source {
+fn tape_source(tape : Tape, at : () -> Double, topic_tick : () -> Unit, base : sfbase::Source) -> sfbase::Source {
+  let answered_events : Array[(codec::Json, Double)] = []
+  let set_events : Array[(codec::Json, Double, Option[codec::Json])] = []
+  for e in tape.events {
+    let ev = Some(e)
+    let et = settings::number(ev, "t")
+    match settings::field(ev, "answered") {
+      Some(k) => answered_events.push((k, et))
+      Option::None => ()
+    }
+    match settings::field(ev, "set") {
+      Some(k) => set_events.push((k, et, settings::field(ev, "value")))
+      Option::None => ()
+    }
+  }
   sfbase::Source::{ ..base, now: fn() { tape.wall + at() }, topic_read: fn(name, params) {
+    topic_tick()
     let want = tape_topic_key(name, params)
     let mut value : Option[codec::Json] = Option::None
     let mut version = 0
     let now = at()
     // (a topic first answered while it recorded, as late as Android's app heard it: a chat opened from the list,
     // its value a moment after the tap)
-    match collections::arr_iter(tape.events).find_first(fn(e) { settings::field(Some(e), "answered") == Some(want) }) {
-      Some(e) if settings::number(Some(e), "t") > now =>
+    match collections::arr_iter(answered_events).find_first(fn(e) { e.0 == want }) {
+      Some(e) if e.1 > now =>
       return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
       _ => ()
     }
@@ -129,10 +144,9 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
         version = 1
       }
     }
-    for e in tape.events {
-      let ev = Some(e)
-      if settings::number(ev, "t") <= now && settings::field(ev, "set") == Some(want) {
-        value = settings::field(ev, "value")
+    for e in set_events {
+      if e.1 <= now && e.0 == want {
+        value = e.2
         version = version + 1
       }
     }
@@ -140,7 +154,7 @@ fn tape_source(tape : Tape, at : () -> Double, base : sfbase::Source) -> sfbase:
     if name == "prefs" && value is Option::None {
       return sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
     }
-    // (its values as the tape set them by now: followed by its moment as it moves on, `at`)
+    // (its values as the tape set them by now: followed via `topic_tick` only when a topic event crosses `at`)
     sfbase::Topic::{ value: value, error: Option::None, version: version }
   }, call: fn(name, params, done) {
     // answered as the core's answer comes: an event from outside, here at once
@@ -207,9 +221,37 @@ pub fn tape_differences(json : String, base~ : sfbase::Source, trace? : Array[St
 
   new_run()
   let tape = tape_read(json)
-  // (its moment, told as it moves on: what reads the tape's core follows it, as the core's own topics by what it says)
-  let moment = signals::signal(-1.0)
-  let src = tape_source(tape, fn() { moment.get() }, base)
+  // (its moment kept non-reactively; bump `topic_ver` only when an answered/set event crosses the moment, so topic
+  // readers do not re-evaluate on every frame with no core event)
+  let moment_raw : signals::Ref[Double] = signals::ref_new(-1.0)
+  let topic_ver = signals::signal(0)
+  let topic_ver_raw : signals::Ref[Int] = signals::ref_new(0)
+  let topic_times : Array[Double] = []
+  for e in tape.events {
+    let ev = Some(e)
+    if settings::field(ev, "answered") is Some(_) || settings::field(ev, "set") is Some(_) {
+      topic_times.push(settings::number(ev, "t"))
+    }
+  }
+  let set_moment = fn(next : Double) {
+    let prev = moment_raw.v
+    moment_raw.v = next
+    let mut changed = next < prev
+    if !changed {
+      for ts in topic_times {
+        if ts > prev && ts <= next {
+          changed = true
+          break
+        }
+      }
+    }
+    if changed {
+      let v = topic_ver_raw.v + 1
+      topic_ver_raw.v = v
+      topic_ver.set(v)
+    }
+  }
+  let src = tape_source(tape, fn() { moment_raw.v }, fn() { topic_ver.get() |> ignore }, base)
   tape_open(tape)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=tape.w, h=tape.h, platform=2, loc="src/sfapp/tape.mbt:202:11-202:102@stillfail")
   // the system bars as Android's window had them (the host says them: bars.mbt)
@@ -236,7 +278,7 @@ pub fn tape_differences(json : String, base~ : sfbase::Source, trace? : Array[St
       if t0 + et > t.time() {
         t.run_for(t0 + et - t.time())
       }
-      moment.set(et)
+      set_moment(et)
       match (settings::field(Some(e), "push"), settings::field(Some(e), "tapAt"), settings::field(Some(e), "finger"), settings::field(Some(e), "back")) {
         (Some(p), _, _, _) => tape_open_one(p)
         (_, Some(at), _, _) => t.tap(settings::number(Some(at), "x"), settings::number(Some(at), "y"))
@@ -262,7 +304,7 @@ pub fn tape_differences(json : String, base~ : sfbase::Source, trace? : Array[St
         }
       }
     }
-    moment.set(ft - 0.5)
+    set_moment(ft - 0.5)
     if t0 + ft > t.time() {
       t.run_for(t0 + ft - t.time())
     }
