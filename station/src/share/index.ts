@@ -476,7 +476,7 @@ export function poolMeet(before: PoolKept, next: PoolKept, home: string | null, 
       const bh = b.hosts ?? [];
       const nh = n?.hosts ?? [];
       const sameHosts = bh.length === nh.length && bh.every((h, i) => h === nh[i]);
-      if (n !== undefined && n.proxy_url === b.proxy_url && n.source_ip === b.source_ip && n.dns_server === b.dns_server && sameHosts) {
+      if (n !== undefined && n.proxy_url === b.proxy_url && n.source_ip === b.source_ip && n.dns_server === b.dns_server && n.timezone === b.timezone && sameHosts) {
         both[pid] = { ...b, ...(b.hosts !== undefined ? { hosts: [...b.hosts] } : {}) };
       }
     }
@@ -5180,6 +5180,7 @@ export class Sharing {
       consumer_egress_bind_supported: true,
       egress_proxy_supported: true,
       login_env_supported: true,
+      account_egress_env_supported: true,
       cgroup_egress_supported: platform.os === "linux" && await stat("/sys/fs/cgroup/cgroup.controllers").then(() => true, () => false),
       profile_mode: this.profileMode(),
       ...(this.pool.role === "pool" ? {

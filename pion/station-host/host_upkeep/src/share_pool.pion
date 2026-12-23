@@ -477,6 +477,56 @@ pub fn pool_egress_cgroup_for(
   Ok(None)
 }
 
+/// Resolves the optional IANA `timezone` configured in `account_egress` for a profile.
+/// Returns `None` while a temporary login egress override is active, or when unset/invalid/unreadable.
+pub fn pool_egress_timezone_for(
+  w : Option[World],
+  data : String,
+  profile_id : String,
+  share_id~ : String = "",
+  now_ms~ : Int64 = -1L,
+) -> Option[String] {
+  if data == "" || (profile_id == "" && share_id == "") { return None }
+  let now = if now_ms >= 0L { now_ms } else { host_shim::wall_ms() }
+  let keys : Array[String] = []
+  if profile_id != "" { keys.push(profile_id) }
+  if share_id != "" && share_id != profile_id { keys.push(share_id) }
+  for k in keys {
+    if pool_login_egress_override_get(data, k, now).is_some() {
+      return None
+    }
+  }
+  let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
+  let pool = match live {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Obj(f)) => {
+        let obj = base_codec::json_obj(f)
+        if jstr(obj, "corrupt_reason") != "" { return None }
+        obj
+      }
+      _ => return None
+    }
+    None => match sh_read_json(w, data + "/share/pool.json") {
+      Ok(Obj(f)) => base_codec::json_obj(f)
+      _ => return None
+    }
+  }
+  let egress_map = jget(pool, "account_egress")
+  for k in keys {
+    match base_codec::json_get(egress_map, k) {
+      Some(Obj(_)) => {
+        let entry = jget(egress_map, k)
+        match base_codec::json_get(entry, "timezone") {
+          Some(Str(tz)) if pool_is_timezone(tz) => return Some(tz)
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
 fn pool_code(s : String, i : Int) -> Int { s.code_unit_at(i) }
 
 fn pool_is_station(s : String) -> Bool { station_common::is_lower_hex_len(s, 64) }
@@ -839,7 +889,7 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
         let (pid, raw) = kv
         if !pool_is_id(pid, true) { return Err("account_egress: key must be a profile id") }
         match raw { Obj(_) => (); _ => return Err("account_egress: entry must be an object") }
-        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path"], "account_egress")?
+        pool_only(raw, ["proxy_url", "source_ip", "dns_server", "hosts", "cgroup_path", "timezone"], "account_egress")?
         let efields : Array[(String, base_codec::Json)] = []
         let mut has_proxy = false
         match jget(raw, "proxy_url") {
@@ -904,6 +954,11 @@ pub fn parse_pool_config(text : String) -> Result[base_codec::Json, String] {
             }
           }
           _ => return Err("account_egress: hosts must be an array of hostnames")
+        }
+        match jget(raw, "timezone") {
+          Null => ()
+          Str(tz) if pool_is_timezone(tz) => efields.push(("timezone", base_codec::json_str(tz)))
+          _ => return Err("account_egress: timezone must be a valid IANA timezone identifier")
         }
         parsed_egress.push((pid, base_codec::json_obj(efields)))
       }
@@ -1488,7 +1543,7 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
         match base_codec::json_get(next_map, pid) {
           Some(Obj(_)) => {
             let n_val = jget(next_map, pid)
-            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && pool_egress_same_hosts(b_val, n_val) {
+            if jstr(b_val, "proxy_url") == jstr(n_val, "proxy_url") && jstr(b_val, "source_ip") == jstr(n_val, "source_ip") && jstr(b_val, "dns_server") == jstr(n_val, "dns_server") && jstr(b_val, "timezone") == jstr(n_val, "timezone") && pool_egress_same_hosts(b_val, n_val) {
               both.push((pid, pool_clone(b_val)))
             }
           }
@@ -1635,7 +1690,7 @@ fn Sharing::pool_state(self : Sharing, w : Option[World], reserve~ : Bool = fals
   let home = if self.rosters.removed { "" } else { self.rosters.home }
   let origin = self.rosters.origin
   let out = base_codec::json_obj([
-    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
+    ("supported", base_codec::json_bool(true)), ("consumer_supported", base_codec::json_bool(true)), ("workspace_targets_supported", base_codec::json_bool(true)), ("profile_mode_supported", base_codec::json_bool(true)), ("egress_bind_supported", base_codec::json_bool(true)), ("consumer_egress_bind_supported", base_codec::json_bool(true)), ("egress_proxy_supported", base_codec::json_bool(true)), ("login_env_supported", base_codec::json_bool(true)), ("account_egress_env_supported", base_codec::json_bool(true)), ("cgroup_egress_supported", base_codec::json_bool(station_sys::os_name() == "linux" && sh_exists(w, "/sys/fs/cgroup/cgroup.controllers"))), ("profile_mode", base_codec::json_str(self.pool_profile_mode())), ("revision", jget(self.pool, "revision")), ("role", base_codec::json_str(if role == "" { "none" } else { role })),
     ("station", if station == "" { base_codec::json_null() } else { base_codec::json_str(station) }),
     ("workspace", if home == "" { base_codec::json_null() } else { base_codec::json_str(home) }),
     ("origin", if origin == "" { base_codec::json_null() } else { base_codec::json_str(origin) }),

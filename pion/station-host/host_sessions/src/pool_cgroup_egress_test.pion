@@ -40,6 +40,7 @@ test "apply_pool_egress_route_to_launch strips proxy env and wraps exec on Linux
     base_spec,
     w=Some(w),
     cgroup_path=Some(cg),
+    timezone=Some("Asia/Ho_Chi_Minh"),
     os_name="linux",
     check_writable=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
   ) {
@@ -49,10 +50,13 @@ test "apply_pool_egress_route_to_launch strips proxy env and wraps exec on Linux
   debug_assert(wrapped.program == "/bin/sh", "wrapped program is /bin/sh")
   let wargs = wrapped.args.to_array()
   debug_assert(wargs.length() >= 6 && wargs[0] == "-c" && wargs[1].contains("cgroup.procs") && wargs[3] == cg && wargs[4] == "claude" && wargs[5] == "--print", "cgroup wrapper argv")
+  let mut saw_tz = false
   for kv in wrapped.env.to_array() {
     debug_assert(!POOL_ALL_PROXY_ENV_KEYS.contains(kv.0), "proxy env var must be stripped: " + kv.0)
     debug_assert(kv.0 != POOL_CGROUP_ENV_KEY, "internal cgroup key must not leak")
+    if kv.0 == "TZ" && kv.1 == "Asia/Ho_Chi_Minh" { saw_tz = true }
   }
+  debug_assert(saw_tz, "slot TZ must be injected on Linux cgroup launch")
 
   // 2. Linux + unwritable cgroup -> fail-closed
   let refused = apply_pool_egress_route_to_launch(
@@ -71,7 +75,7 @@ test "apply_pool_egress_to_env_map and pool_cgroup_prepare_spawn enforce zero-pr
   let dir = station_sys::tmpdir() + "/sf-sess-cg-" + station_sys::random_hex(6).unwrap_or("s")
   debug_assert(station_sys::mkdir_p(dir + "/share"), "mkdir share")
   let delegated = "/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/monoid-egress/slot-esl_1"
-  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-cg\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"" + delegated + "\"}}}\n"
+  let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"prof-cg\":{\"proxy_url\":\"http://u:p@10.77.1.1:12360\",\"cgroup_path\":\"" + delegated + "\",\"timezone\":\"Asia/Ho_Chi_Minh\"}}}\n"
   debug_assert(station_sys::write_file_mode(dir + "/share/pool.json", pool_json.to_bytes(), 384), "write pool.json")
 
   let env_map : Map[String, String] = Map::new()
@@ -95,6 +99,7 @@ test "apply_pool_egress_to_env_map and pool_cgroup_prepare_spawn enforce zero-pr
   debug_assert(!env_map.contains("HTTPS_PROXY") && !env_map.contains("NO_PROXY"), "proxy env stripped from map")
   debug_assert(unset.contains("HTTPS_PROXY") && unset.contains("NO_PROXY"), "proxy env added to unset")
   debug_assert(env_map.get(POOL_CGROUP_ENV_KEY) == Some(delegated), "internal cgroup key set")
+  debug_assert(env_map.get("TZ") == Some("Asia/Ho_Chi_Minh"), "slot TZ injected into env_map")
 
   let argv = match pool_cgroup_prepare_spawn(
     w,

@@ -26,7 +26,7 @@
 //   console paused (`role` none and no `workspace_trusted_hosts` said) borrows from no console's record (`paused`).
 
 import { createHash, createPublicKey, verify as edVerify } from "node:crypto";
-import { isPoolIpLiteral, isPoolProxyUrl, parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused, redactPoolProxyUrl } from "./pool-login.ts";
+import { isPoolIpLiteral, isPoolProxyUrl, isPoolTimezone, parsePoolLoginDirective, POOL_LOGIN_DIRECTIVES_MOST, type PoolLoginDirective, PoolLoginRefused, redactPoolProxyUrl } from "./pool-login.ts";
 export { isPoolIpLiteral, isPoolProxyUrl, redactPoolProxyUrl };
 
 type Json = any;
@@ -58,7 +58,7 @@ export const POOL_APPLIED_OPS_STATE_MOST = 64;
 export const POOL_ACCOUNT_EGRESS_MOST = 512;
 export const POOL_ACCOUNT_EGRESS_HOSTS_MOST = 32;
 export type PoolProfileOp = { id: string; profile_id: string; name?: string; enabled?: boolean };
-export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string; cgroup_path?: string };
+export type PoolAccountEgress = { source_ip?: string; dns_server?: string; hosts?: string[]; proxy_url?: string; cgroup_path?: string; timezone?: string };
 
 const EGRESS_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
 export const isPoolEgressHost = (v: unknown): v is string =>
@@ -478,7 +478,7 @@ export function parsePoolConfig(body: unknown): PoolConfig {
     for (const [pid, raw] of entries) {
       if (!PROFILE_ID.test(pid)) throw new PoolConfigError("account_egress: key must be a profile id");
       if (!isObject(raw)) throw new PoolConfigError("account_egress: entry must be an object");
-      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url", "cgroup_path"], "account_egress");
+      only(raw, ["source_ip", "dns_server", "hosts", "proxy_url", "cgroup_path", "timezone"], "account_egress");
       let sourceIp: string | undefined;
       if (raw.source_ip !== undefined && raw.source_ip !== null) {
         if (!isPoolIpLiteral(raw.source_ip)) throw new PoolConfigError("account_egress: source_ip must be a valid IPv4 or IPv6 literal");
@@ -521,12 +521,18 @@ export function parsePoolConfig(body: unknown): PoolConfig {
         }
         if (keptHosts.length > 0) hosts = keptHosts;
       }
+      let timezone: string | undefined;
+      if (raw.timezone !== undefined && raw.timezone !== null) {
+        if (!isPoolTimezone(raw.timezone)) throw new PoolConfigError("account_egress: timezone must be a valid IANA timezone identifier");
+        timezone = raw.timezone;
+      }
       parsed[pid] = {
         ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
         ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
         ...(cgroupPath !== undefined ? { cgroup_path: cgroupPath } : {}),
         ...(dnsServer !== undefined ? { dns_server: dnsServer } : {}),
         ...(hosts !== undefined ? { hosts } : {}),
+        ...(timezone !== undefined ? { timezone } : {}),
       };
     }
     if (entries.length > 0) accountEgress = parsed;
@@ -660,11 +666,13 @@ export function readPoolKept(raw: unknown): PoolKept {
         }
         if (keptHosts.length > 0) hosts = keptHosts;
       }
+      const timezone = isPoolTimezone(v.timezone) ? v.timezone : undefined;
       parsed[pid] = {
         ...(sourceIp !== undefined ? { source_ip: sourceIp } : {}),
         ...(proxyUrl !== undefined ? { proxy_url: proxyUrl } : {}),
         ...(dns !== undefined ? { dns_server: dns } : {}),
         ...(hosts !== undefined ? { hosts } : {}),
+        ...(timezone !== undefined ? { timezone } : {}),
       };
       count++;
     }
