@@ -6238,7 +6238,9 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                     }
                   }
                 }
-                if a.runtime == "agy" && kind == "failed" && reason == "auth" && is_some(a.agent) {
+                let agy_recycle = reason == "auth" ||
+                (reason == "other" && ascii_lower(message).contains("invalid_argument (code 400)"))
+                if a.runtime == "agy" && kind == "failed" && agy_recycle && is_some(a.agent) {
                   let agent = a.agent
                   self.set_agent(a, None)
                   self.end_process_k(a, agent, fn(ex_ep : effect::Exit[Unit]) -> Unit {

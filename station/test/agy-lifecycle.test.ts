@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, describe, test } from "node:test";
-import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agyMcpStateFailed, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyMcpStateFailed, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { isUnixSocketListening, mcpSocket } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS, splitMcpServers } from "../src/agents/acp.ts";
@@ -2072,6 +2072,91 @@ test("Antigravity open() retries consumer subscriptions on AGY_CATALOG_RETRY_MS 
 
   // Sanity: AgyNoExperiments classifies as network when thrown directly.
   assert.equal(failureOf(new AgyNoExperiments().message), "network");
+});
+
+test("agyMcpStateFailed detects eager MCP fallback logs and open() retries subscription profiles on AGY_CATALOG_RETRY_MS", async () => {
+  assert.equal(agyMcpStateFailed(""), false);
+  assert.equal(
+    agyMcpStateFailed("I1223 14:13:08.000000 100 mcp_manager.go:100] MCP lazy loading enabled\n"),
+    false,
+  );
+  assert.equal(
+    agyMcpStateFailed(
+      "E1223 14:13:08.111222 47232 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: rename /a/b.json.tmp /a/b.json: no such file or directory\n",
+    ),
+    true,
+  );
+  assert.equal(
+    agyMcpStateFailed(
+      "E1223 12:10:01.000000 12345 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: open /a/b.json.tmp: too many open files in system\n",
+    ),
+    true,
+  );
+  assert.equal(failureOf(new AgyMcpStateFailed().message), "network");
+
+  const subSetup = (env: Record<string, string>, token: Record<string, unknown>) => {
+    const s = setup(env);
+    const profile = { ...s.options.profile, access: { kind: "subscription" as const } };
+    mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+    writeFileSync(agyToken(profile.home), JSON.stringify(token));
+    return { ...s, options: { ...s.options, profile } };
+  };
+
+  // 1. Company GCP subscription (non-consumer): first open falls back to eager MCP loading -> retried on
+  //    AGY_CATALOG_RETRY_MS and succeeds on attempt 2.
+  const company = subSetup(
+    { FAKE_AGY_MCP_STATE_FAILED: "1" },
+    { token: { access_token: "ya29.company" }, auth_method: "gcp", project_id: "acme-proj" },
+  );
+  const time1 = testClock();
+  const driver1 = new AgyDriver({ data, clock: time1.clock });
+  drivers.push(driver1);
+  let failed1: unknown = null;
+  const opening1 = driver1.open({ ...company.options, model: "gemini-3.1-pro" }, (e) => company.events.push(e)).then(
+    (s) => s,
+    (e) => {
+      failed1 = e;
+      return undefined;
+    },
+  );
+  await Promise.race([time1.begun(1), opening1]);
+  assert.equal(failed1, null, String(failed1));
+  await time1.adjust(AGY_CATALOG_RETRY_MS[0]!);
+  const s1 = await opening1;
+  assert.equal(failed1, null, String(failed1));
+  assert.ok(s1 !== undefined);
+  assert.equal(readFileSync(company.dump + ".mcpstate", "utf8"), "2");
+  const starts1 = readFileSync(company.dump, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(starts1.length, 2);
+  assert.equal(existsSync(starts1[0].stateDir), false, "failed attempt 1 stateDir cleaned up");
+  assert.deepEqual(company.events.filter((e) => e.type === "closed"), []);
+  await s1.dispose();
+
+  // 2. Retries exhausted with models loaded: opens anyway instead of hard-failing.
+  const stuck = subSetup(
+    { FAKE_AGY_MCP_STATE_FAILED: "100" },
+    { token: { access_token: "ya29.consumer" }, auth_method: "consumer" },
+  );
+  const time2 = testClock();
+  const driver2 = new AgyDriver({ data, clock: time2.clock });
+  drivers.push(driver2);
+  let failed2: unknown = null;
+  const opening2 = driver2.open({ ...stuck.options, model: "gemini-3.1-pro" }, (e) => stuck.events.push(e)).then(
+    (s) => s,
+    (e) => {
+      failed2 = e;
+      return undefined;
+    },
+  );
+  for (const [i, wait] of AGY_CATALOG_RETRY_MS.entries()) {
+    await Promise.race([time2.begun(i + 1), opening2]);
+    await time2.adjust(wait);
+  }
+  const degraded = await opening2;
+  assert.equal(failed2, null, String(failed2));
+  assert.ok(degraded !== undefined);
+  assert.equal(readFileSync(stuck.dump + ".mcpstate", "utf8"), String(AGY_CATALOG_RETRY_MS.length + 1));
+  await degraded.dispose();
 });
 
 test("agy handover preserves elapsed silence budget, fatal notice hang ends in 15s as auth, and expired-lease stall classifies as auth", async () => {

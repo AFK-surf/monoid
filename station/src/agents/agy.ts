@@ -923,6 +923,14 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
   if (lower === AGY_NETWORK_ISSUE || lower === AGY_NETWORK_ISSUE_VS16) return "network";
   if (serviceDisabled(text) !== null) return "auth";
+  const invalid = invalidArgument(text);
+  if (invalid !== null) {
+    const joined = invalid.join("\n");
+    if (!joined.toLowerCase().includes("generatecontentrequest.tools") && classifyFailure(joined) === "context") {
+      return "context";
+    }
+    return "other";
+  }
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
   if (lower.startsWith(AGY_UNABLE_TO_SUBMIT)) return "other";
@@ -961,6 +969,21 @@ export function serviceDisabled(said: string): string[] | null {
   const rest = lines.slice(at);
   return rest.slice(1).every((line) => line.toLowerCase().startsWith(AGY_APPEAL)) ? rest : null;
 }
+const AGY_INVALID_ARGUMENT = "⚠ invalid_argument (code 400):";
+const AGY_INVALID_ARGUMENT_VS16 = "⚠\ufe0f invalid_argument (code 400):";
+/// Antigravity CLI reporting a Gemini HTTP 400 INVALID_ARGUMENT response ("⚠ INVALID_ARGUMENT (code 400): …",
+/// optionally followed by `* …` field-violation bullet lines). Returns the notice lines from the last `⚠` header on
+/// when every following non-empty line is a `* ` bullet; else null.
+export function invalidArgument(said: string): string[] | null {
+  const lines = said.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  let at = lines.length - 1;
+  while (at >= 0 && !lines[at]!.startsWith("⚠")) at--;
+  if (at < 0) return null;
+  const head = lines[at]!.toLowerCase();
+  if (!head.startsWith(AGY_INVALID_ARGUMENT) && !head.startsWith(AGY_INVALID_ARGUMENT_VS16)) return null;
+  const rest = lines.slice(at);
+  return rest.slice(1).every((line) => line.startsWith("* ")) ? rest : null;
+}
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
@@ -996,6 +1019,13 @@ export function agyExperimentsFailed(logText: string): boolean {
     }
   }
   return failed;
+}
+
+/// Whether an Antigravity CLI startup log shows that writing lazy MCP tool state failed and the process permanently
+/// fell back to eagerly loading all MCP tools (for example after a concurrent `.tmp` rename race on a shared
+/// `--gemini-dir` or system file descriptor exhaustion). Fail-open on empty or unrecognized logs.
+export function agyMcpStateFailed(logText: string): boolean {
+  return logText.includes("Failed to write server states, eagerly loading all tools:");
 }
 
 /// Environment of an Antigravity CLI process: the station's scrubbed environment, the profile's own variables (which
@@ -1522,6 +1552,15 @@ export class AgyNoExperiments extends Error {
   }
 }
 
+/// What an opening whose startup MCP state write failed fails with: the network's words (`failureOf`), retried like
+/// `AgyNoCatalog` so a concurrent launch race or transient FD spike does not leave a warm process permanently degraded
+/// to eager MCP tool loading.
+export class AgyMcpStateFailed extends Error {
+  constructor() {
+    super("Antigravity CLI failed to write MCP server states: connection failed");
+  }
+}
+
 /// A borrowed sign-in is asked of its host again as a process opens on it once it has less than this left. A running
 /// `agy` never reads its sign-in's file again (1.5.9, measured 2026-11-15: a file renewed under it, its next call still
 /// "oauth2: token expired and refresh token is not set"), so one that runs out under a process fails its turn as a
@@ -1543,10 +1582,13 @@ export const AGY_LENT_MIN_RUN_MS = 5 * 60_000;
 /// returns its `session/prompt` reply (`agy 1.5.25` executor hang).
 export const AGY_TERMINAL_NOTICE_GRACE_MS = 15_000;
 
-function agyNoticeMessage(said: string): string {
+export function agyNoticeMessage(said: string): string {
   const text = said.trim();
   const disabled = serviceDisabled(text);
-  return chars(disabled !== null ? disabled.join(" ") : text.slice(text.lastIndexOf("\n") + 1).trim(), 1000);
+  if (disabled !== null) return chars(disabled.join(" "), 1000);
+  const invalid = invalidArgument(text);
+  if (invalid !== null) return chars(invalid.join("\n"), 1000);
+  return chars(text.slice(text.lastIndexOf("\n") + 1).trim(), 1000);
 }
 
 export class AgyDriver extends AcpDriver<AgySession> {
@@ -1642,12 +1684,14 @@ export class AgyDriver extends AcpDriver<AgySession> {
     return session;
   }
 
-  /// Opening attempts that still have `AGY_CATALOG_RETRY_MS` retries left for `AgyNoExperiments`: once retries run out
-  /// with a non-empty model catalog, `ready()` opens anyway and relies on `toolsUnheard` at turn end rather than hard-failing.
+  /// Opening attempts that still have `AGY_CATALOG_RETRY_MS` retries left for `AgyMcpStateFailed` and
+  /// `AgyNoExperiments`: once retries run out with a non-empty model catalog, `ready()` opens anyway rather than
+  /// hard-failing.
   readonly #retryExperiments = new WeakSet<OpenOptions>();
 
-  /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`) or a
-  /// consumer subscription failed to load experiments (`AgyNoExperiments`); any other failure is the caller's at once.
+  /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`), fell
+  /// back to eager MCP loading (`AgyMcpStateFailed`), or a consumer subscription failed to load experiments
+  /// (`AgyNoExperiments`); any other failure is the caller's at once.
   /// Given up (`OpenOptions.signal`: timed out, stopped, suspended, closed), it opens nothing again and starts no process.
   protected async begin(options: OpenOptions, events: Events, probe: boolean): Promise<AgySession> {
     const signal = options.signal;
@@ -1664,12 +1708,14 @@ export class AgyDriver extends AcpDriver<AgySession> {
           if (refused !== null) throw new Error(refused);
         }
         const wait = AGY_CATALOG_RETRY_MS[attempt];
-        if ((!(error instanceof AgyNoCatalog) && !(error instanceof AgyNoExperiments)) || wait === undefined) throw error;
+        if ((!(error instanceof AgyNoCatalog) && !(error instanceof AgyNoExperiments) && !(error instanceof AgyMcpStateFailed)) || wait === undefined) throw error;
         log.warn(
           "agents::agy",
-          error instanceof AgyNoExperiments
-            ? "its process could not load experiments (its network not up?); opened again after a wait"
-            : "its process offered no models (its network not up?); opened again after a wait",
+          error instanceof AgyMcpStateFailed
+            ? "its process fell back to eager MCP loading; opened again after a wait"
+            : error instanceof AgyNoExperiments
+              ? "its process could not load experiments (its network not up?); opened again after a wait"
+              : "its process offered no models (its network not up?); opened again after a wait",
           { key: options.key, attempt: attempt + 1, waitMs: wait },
         );
         // timer: retry after a failure (its wait interrupted as the opening is given up)
@@ -1800,9 +1846,14 @@ export class AgyDriver extends AcpDriver<AgySession> {
       if (dialed !== null) throw new AgyUnreached(dialed);
       throw new AgyNoCatalog();
     }
-    // Consumer subscriptions: startup ListExperiments failed even though models recovered (`agy` omits MCP tools until
-    // Mendel recovers ~60 s later). Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open
-    // anyway and rely on `toolsUnheard` at turn end rather than hard-failing.
+    // Startup `--log-file` checks: concurrent launches on one `--gemini-dir` or FD exhaustion can cause `agy` to fail
+    // writing lazy MCP tool state and permanently fall back to eager MCP loading; consumer subscriptions can also fail
+    // startup ListExperiments even though models recovered (`agy` omits MCP tools until Mendel recovers ~60 s later).
+    // Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open anyway rather than hard-failing.
+    if (!probe && !options.textOnly && (await session.mcpStateFailed())) {
+      if (this.#retryExperiments.has(options)) throw new AgyMcpStateFailed();
+      log.warn("agents::agy", "its process still fell back to eager MCP loading after retries; opening anyway", { key: options.key });
+    }
     if (!probe && !options.textOnly && (await agyIsConsumerSubscription(options.profile)) && (await session.experimentsFailed())) {
       if (this.#retryExperiments.has(options)) throw new AgyNoExperiments();
       log.warn("agents::agy", "its process still reported ListExperiments failure after retries; opening anyway", { key: options.key });
@@ -2009,6 +2060,14 @@ export class AgySession extends AcpSession {
     if (this.#stateDir === null) return false;
     const raw = await readFile(agyLogFile(this.#stateDir), "utf8").catch(() => "");
     return agyExperimentsFailed(raw);
+  }
+
+  /// Checks this process's startup `--log-file` for a fallback to eager MCP tool loading (fail-open when the log is
+  /// absent or unreadable).
+  async mcpStateFailed(): Promise<boolean> {
+    if (this.#stateDir === null) return false;
+    const raw = await readFile(agyLogFile(this.#stateDir), "utf8").catch(() => "");
+    return agyMcpStateFailed(raw);
   }
 
   background(): BackgroundTask[] {

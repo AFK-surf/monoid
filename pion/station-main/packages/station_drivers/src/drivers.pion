@@ -829,6 +829,13 @@ pub fn agy_experiments_failed(log_text : String) -> Bool {
   failed
 }
 
+/// Whether an Antigravity CLI startup log shows that writing lazy MCP tool state failed and the process permanently
+/// fell back to eagerly loading all MCP tools (matches `agy.ts` `agyMcpStateFailed`). Fail-open on empty or
+/// unrecognized logs.
+pub fn agy_mcp_state_failed(log_text : String) -> Bool {
+  log_text.contains("Failed to write server states, eagerly loading all tools:")
+}
+
 /// Whether `line` of an Antigravity CLI log is an error or a warning (`E1210 …`, `W1210 …`; `F` too where `fatal`).
 fn agy_log_level_line(line : String, fatal : Bool) -> Bool {
   if line.length() < 6 || line.code_unit_at(5) != 32 {

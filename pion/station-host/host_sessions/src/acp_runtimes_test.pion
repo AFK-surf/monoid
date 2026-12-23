@@ -263,6 +263,21 @@ test "Antigravity CLI opened gates ListExperiments on consumer subscriptions whi
     Ok(_) => ()
     Err(e) => debug_assert(false, "recovered experiments must succeed: " + e)
   }
+  // Eager MCP fallback in acp.log triggers retry for both consumer and non-consumer subscription profiles while
+  // retries remain, and falls open once retries exhaust.
+  debug_assert(station_sys::write_file_atomic(log_path, "E1223 14:13:08.111 47232 mcp_manager.go:2482] Failed to write server states, eagerly loading all tools: rename /a/b.json.tmp /a/b.json: no such file or directory\n".to_bytes()), "wrote mcp fallback log")
+  match consumer_retry.opened("a1", offered) {
+    Err(e) => debug_assert(e == AGY_MCP_STATE_FAILED_ERR && agy_retryable_open_error(e), "consumer eager MCP fallback must return AGY_MCP_STATE_FAILED_ERR: " + e)
+    Ok(_) => debug_assert(false, "consumer eager MCP fallback must trigger retry while retries remain")
+  }
+  match non_consumer.opened("a1", offered) {
+    Err(e) => debug_assert(e == AGY_MCP_STATE_FAILED_ERR && agy_retryable_open_error(e), "non-consumer eager MCP fallback must return AGY_MCP_STATE_FAILED_ERR: " + e)
+    Ok(_) => debug_assert(false, "non-consumer subscription eager MCP fallback must trigger retry while retries remain")
+  }
+  match consumer_fallback.opened("a1", offered) {
+    Ok(_) => ()
+    Err(e) => debug_assert(false, "exhausted retries with eager MCP fallback must open anyway: " + e)
+  }
 }
 
 fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bool) -> WarmTurn {
@@ -590,14 +605,14 @@ test "Antigravity retry loop ends a no-catalog opening at once when the probe sa
   debug_assert(attempts2.length() == 3 && waits2.length() == 2, "unrefused no-catalog opening retried twice")
   debug_assert(probes2.length() == 1 && probes2[0] == 1, "probe asked after attempt 0 alone")
 
-  // An experiments failure is never probed, nor a no-catalog failure after the first attempt.
+  // An experiments or MCP state failure is never probed, nor a no-catalog failure after the first attempt.
   let probes3 : Array[Int] = []
   let waits3 : Array[Int] = []
   let attempts3 : Array[Int] = []
-  let res3 = run([AGY_NO_EXPERIMENTS_ERR, AGY_NO_CATALOG_ERR], Some(revoked), probes3, waits3, attempts3)
-  debug_assert(res3 is Ok(()), "experiments failure retried")
-  debug_assert(probes3.length() == 0, "probe never asked for experiments or a later attempt: " + probes3.length().to_string())
-  debug_assert(waits3.length() == 2, "both failures waited and retried")
+  let res3 = run([AGY_MCP_STATE_FAILED_ERR, AGY_NO_EXPERIMENTS_ERR, AGY_NO_CATALOG_ERR], Some(revoked), probes3, waits3, attempts3)
+  debug_assert(res3 is Ok(()), "MCP state and experiments failures retried")
+  debug_assert(probes3.length() == 0, "probe never asked for MCP state, experiments, or a later attempt: " + probes3.length().to_string())
+  debug_assert(waits3.length() == 3, "all three failures waited and retried")
 }
 
 test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-retry shape" (w : World) {
