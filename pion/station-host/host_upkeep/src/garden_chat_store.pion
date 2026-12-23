@@ -1,0 +1,769 @@
+// SQLite storage helpers for automatic Monoid Garden chat syncing:
+// - `<data>/garden/chat-sync.db` (0700 dir, 0600 file, WAL, NORMAL, busy_timeout 5000, isolated)
+// - `<data>/stillfail.db` (query_only=ON, busy_timeout 5000)
+// All `sql_db::Db` handles are strictly opened, used, and closed on the `GardenChatSync` worker thread.
+
+import "base_codec"
+import "sql_db"
+import "station_cloud"
+import "station_store"
+import "station_sys"
+
+pub let GARDEN_SYNC_DB_BUSY_MS : Int = 5000
+pub let GARDEN_DELTA_PAGE_ROWS : Int = 200
+
+pub struct GcTargetRow {
+  pub target_key : String
+  pub ws : String
+  pub origin : String
+  pub tenant_slug : String
+  pub handle : String
+  pub backfill_done : Bool
+  pub last_backfill_at : Int64
+  pub last_backfill_thread : Int64
+}
+
+pub struct GcThreadCursorRow {
+  pub target_key : String
+  pub thread_id : Int64
+  pub address : String
+  pub garden_chat_id : String
+  pub visibility : String
+  pub state : GardenCursorState
+  pub pending_key : String
+  pub pending_payload : String
+  pub pending_state : String
+  pub retries : Int
+  pub next_retry_at : Int64
+}
+
+pub struct GcStationCaps {
+  pub has_letters : Bool
+  pub has_letter_deliveries : Bool
+  pub has_opened_chats : Bool
+  pub has_runtime_sessions : Bool
+  pub has_turn_sync_seq : Bool
+  pub has_turn_sync_seq_meta : Bool
+}
+
+pub fn gc_empty_cursor_row(target_key : String, thread_id : Int64, address : String) -> GcThreadCursorRow {
+  GcThreadCursorRow::{
+    target_key: target_key,
+    thread_id: thread_id,
+    address: address,
+    garden_chat_id: "",
+    visibility: "",
+    state: GardenCursorState::empty(),
+    pending_key: "",
+    pending_payload: "",
+    pending_state: "",
+    retries: 0,
+    next_retry_at: 0L,
+  }
+}
+
+pub fn gc_open_sync_db(data : String, stop_ptr : Option[Ptr]) -> Result[sql_db::Db, String] {
+  let dir = data + "/garden"
+  let _ = station_sys::mkdir_p(dir)
+  let _ = station_sys::chmod(dir, 448)
+  let path = dir + "/chat-sync.db"
+  let db = match sql_db::Db::create_isolated(path, wait_ms=GARDEN_SYNC_DB_BUSY_MS) {
+    Ok(d) => d
+    Err(e) => return Err("chat-sync.db open: " + e.message)
+  }
+  let _ = station_sys::chmod(path, 384)
+  match stop_ptr { Some(p) => { let _ = db.stop_on(p) }; None => () }
+  match db.set_journal_wal() { Ok(_) => (); Err(e) => { db.close(); return Err("chat-sync.db wal: " + e.message) } }
+  match db.set_synchronous_normal() { Ok(_) => (); Err(e) => { db.close(); return Err("chat-sync.db sync: " + e.message) } }
+  match db.set_busy_timeout_ms(GARDEN_SYNC_DB_BUSY_MS) { Ok(_) => (); Err(e) => { db.close(); return Err("chat-sync.db busy_timeout: " + e.message) } }
+  let schema_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(
+      "CREATE TABLE IF NOT EXISTS targets (" +
+      "target_key TEXT PRIMARY KEY, " +
+      "ws TEXT NOT NULL, " +
+      "origin TEXT NOT NULL, " +
+      "tenant_slug TEXT NOT NULL, " +
+      "handle TEXT NOT NULL, " +
+      "backfill_done INTEGER NOT NULL DEFAULT 0, " +
+      "last_backfill_at INTEGER NOT NULL DEFAULT 0, " +
+      "last_backfill_thread INTEGER NOT NULL DEFAULT 0, " +
+      "updated_at INTEGER NOT NULL" +
+      ")",
+    )?
+    t.exec(
+      "CREATE TABLE IF NOT EXISTS thread_cursors (" +
+      "target_key TEXT NOT NULL, " +
+      "thread_id INTEGER NOT NULL, " +
+      "address TEXT NOT NULL, " +
+      "garden_chat_id TEXT NOT NULL DEFAULT '', " +
+      "visibility TEXT NOT NULL DEFAULT '', " +
+      "entry_n INTEGER NOT NULL DEFAULT 0, " +
+      "letter_n INTEGER NOT NULL DEFAULT 0, " +
+      "turn_at INTEGER NOT NULL DEFAULT 0, " +
+      "turn_seq INTEGER NOT NULL DEFAULT 0, " +
+      "turn_hist_ceiling INTEGER NOT NULL DEFAULT 0, " +
+      "turn_hist_at INTEGER NOT NULL DEFAULT 0, " +
+      "turn_hist_id TEXT NOT NULL DEFAULT '', " +
+      "meta_hash TEXT NOT NULL DEFAULT '', " +
+      "links_hash TEXT NOT NULL DEFAULT '', " +
+      "meta_seq INTEGER NOT NULL DEFAULT 0, " +
+      "pending_key TEXT NOT NULL DEFAULT '', " +
+      "pending_payload TEXT NOT NULL DEFAULT '', " +
+      "pending_state TEXT NOT NULL DEFAULT '', " +
+      "retries INTEGER NOT NULL DEFAULT 0, " +
+      "next_retry_at INTEGER NOT NULL DEFAULT 0, " +
+      "PRIMARY KEY (target_key, thread_id)" +
+      ")",
+    )?
+    t.exec(
+      "CREATE INDEX IF NOT EXISTS thread_cursors_retry ON thread_cursors(target_key, next_retry_at) WHERE next_retry_at > 0",
+    )?
+    t.exec(
+      "CREATE INDEX IF NOT EXISTS thread_cursors_pending ON thread_cursors(target_key, thread_id) WHERE pending_key != ''",
+    )?
+    Ok(())
+  })
+  match schema_res {
+    Ok(_) => Ok(db)
+    Err(e) => { db.close(); Err("chat-sync.db schema: " + e.message) }
+  }
+}
+
+pub fn gc_open_station_db(data : String, stop_ptr : Option[Ptr]) -> Result[sql_db::Db, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=GARDEN_SYNC_DB_BUSY_MS) {
+    Ok(d) => d
+    Err(e) => return Err("stillfail.db open: " + e.message)
+  }
+  match stop_ptr { Some(p) => { let _ = db.stop_on(p) }; None => () }
+  match db.set_read_pragmas(query_only=true) { Ok(_) => (); Err(e) => { db.close(); return Err("stillfail.db query_only: " + e.message) } }
+  match db.set_busy_timeout_ms(GARDEN_SYNC_DB_BUSY_MS) { Ok(_) => (); Err(e) => { db.close(); return Err("stillfail.db busy_timeout: " + e.message) } }
+  Ok(db)
+}
+
+pub fn gc_probe_station_caps(db : sql_db::Db) -> Result[GcStationCaps, String] {
+  let flags = match db.has_schemas([
+    ("table", "letters"),
+    ("table", "letter_deliveries"),
+    ("table", "opened_chats"),
+    ("table", "runtime_sessions"),
+    ("table", "turn_sync_seq"),
+    ("table", "turn_sync_seq_meta"),
+  ]) {
+    Ok(xs) => xs
+    Err(e) => return Err(e.message)
+  }
+  Ok(GcStationCaps::{
+    has_letters: flags[0],
+    has_letter_deliveries: flags[1],
+    has_opened_chats: flags[2],
+    has_runtime_sessions: flags[3],
+    has_turn_sync_seq: flags[4],
+    has_turn_sync_seq_meta: flags[5],
+  })
+}
+
+pub fn gc_turn_sync_seq_complete(station_db : sql_db::Db, caps : GcStationCaps) -> Result[Bool, String] {
+  if !caps.has_turn_sync_seq || !caps.has_turn_sync_seq_meta { return Ok(false) }
+  match station_db.first("SELECT complete FROM turn_sync_seq_meta WHERE id = 1", []) {
+    Ok(Some(r)) => Ok(gc_map_i64(r, "complete") != 0L)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_step_turn_sync_seq_backfill(data : String, stop_ptr : Option[Ptr]) -> Result[Bool, String] {
+  let wdb = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=500) {
+    Ok(d) => d
+    Err(e) => return Err("stillfail.db backfill open: " + e.message)
+  }
+  match stop_ptr { Some(p) => { let _ = wdb.stop_on(p) }; None => () }
+  let res = match station_store::step_turn_sync_seq_backfill(wdb, batch_size=1000) {
+    Ok(done) => Ok(done)
+    Err(e) => Err(e.message)
+  }
+  wdb.close()
+  res
+}
+
+fn gc_placeholders(count : Int, start_idx : Int) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("?" + (start_idx + i).to_string())
+  }
+  sb.to_string()
+}
+
+fn gc_map_str(row : Map[String, base_codec::Json], key : String) -> String {
+  match sql_db::row_val(row, key) { base_codec::Json::Str(s) => s; _ => "" }
+}
+
+fn gc_map_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
+  gc_i64(base_codec::json_obj([(key, sql_db::row_val(row, key))]), key)
+}
+
+pub fn gc_upsert_target(
+  db : sql_db::Db,
+  target_key : String,
+  ws : String,
+  g : station_cloud::CloudGarden,
+  now_ms : Int64,
+  reset_backfill : Bool,
+) -> Result[GcTargetRow, String] {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let sql = if reset_backfill {
+      "INSERT INTO targets(target_key, ws, origin, tenant_slug, handle, backfill_done, last_backfill_at, last_backfill_thread, updated_at) " +
+      "VALUES(?1, ?2, ?3, ?4, ?5, 0, 0, 0, ?6) " +
+      "ON CONFLICT(target_key) DO UPDATE SET backfill_done = 0, last_backfill_at = 0, last_backfill_thread = 0, updated_at = excluded.updated_at"
+    } else {
+      "INSERT INTO targets(target_key, ws, origin, tenant_slug, handle, backfill_done, last_backfill_at, last_backfill_thread, updated_at) " +
+      "VALUES(?1, ?2, ?3, ?4, ?5, 0, 0, 0, ?6) " +
+      "ON CONFLICT(target_key) DO UPDATE SET updated_at = excluded.updated_at"
+    }
+    let _ = t.run(sql, [
+      base_codec::json_str(target_key),
+      base_codec::json_str(ws),
+      base_codec::json_str(g.origin),
+      base_codec::json_str(g.tenant_slug),
+      base_codec::json_str(g.handle),
+      sql_db::int64_to_json(now_ms),
+    ])?
+    Ok(())
+  })
+  match res { Ok(_) => (); Err(e) => return Err(e.message) }
+  gc_load_target(db, target_key)
+}
+
+pub fn gc_load_target(db : sql_db::Db, target_key : String) -> Result[GcTargetRow, String] {
+  match db.first("SELECT * FROM targets WHERE target_key = ?1", [base_codec::json_str(target_key)]) {
+    Ok(Some(row)) => Ok(GcTargetRow::{
+      target_key: gc_map_str(row, "target_key"),
+      ws: gc_map_str(row, "ws"),
+      origin: gc_map_str(row, "origin"),
+      tenant_slug: gc_map_str(row, "tenant_slug"),
+      handle: gc_map_str(row, "handle"),
+      backfill_done: gc_map_i64(row, "backfill_done") != 0L,
+      last_backfill_at: gc_map_i64(row, "last_backfill_at"),
+      last_backfill_thread: gc_map_i64(row, "last_backfill_thread"),
+    })
+    Ok(None) => Err("target row missing")
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_update_target_backfill(
+  db : sql_db::Db,
+  target_key : String,
+  done : Bool,
+  last_at : Int64,
+  last_thread : Int64,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  match db.run(
+    "UPDATE targets SET backfill_done = ?1, last_backfill_at = ?2, last_backfill_thread = ?3, updated_at = ?4 WHERE target_key = ?5",
+    [
+      sql_db::int64_to_json(if done { 1L } else { 0L }),
+      sql_db::int64_to_json(last_at),
+      sql_db::int64_to_json(last_thread),
+      sql_db::int64_to_json(now_ms),
+      base_codec::json_str(target_key),
+    ],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_load_cursor(
+  db : sql_db::Db,
+  target_key : String,
+  thread_id : Int64,
+  fallback_address : String,
+) -> Result[GcThreadCursorRow, String] {
+  match db.first(
+    "SELECT * FROM thread_cursors WHERE target_key = ?1 AND thread_id = ?2",
+    [base_codec::json_str(target_key), sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => Ok(GcThreadCursorRow::{
+      target_key: target_key,
+      thread_id: thread_id,
+      address: gc_map_str(r, "address"),
+      garden_chat_id: gc_map_str(r, "garden_chat_id"),
+      visibility: gc_map_str(r, "visibility"),
+      state: GardenCursorState::{
+        entry_n: gc_map_i64(r, "entry_n"),
+        letter_n: gc_map_i64(r, "letter_n"),
+        turn_at: gc_map_i64(r, "turn_at"),
+        turn_seq: gc_map_i64(r, "turn_seq"),
+        turn_hist_ceiling: gc_map_i64(r, "turn_hist_ceiling"),
+        turn_hist_at: gc_map_i64(r, "turn_hist_at"),
+        turn_hist_id: gc_map_str(r, "turn_hist_id"),
+        meta_hash: gc_map_str(r, "meta_hash"),
+        links_hash: gc_map_str(r, "links_hash"),
+        meta_seq: gc_map_i64(r, "meta_seq"),
+      },
+      pending_key: gc_map_str(r, "pending_key"),
+      pending_payload: gc_map_str(r, "pending_payload"),
+      pending_state: gc_map_str(r, "pending_state"),
+      retries: gc_map_i64(r, "retries").to_int(),
+      next_retry_at: gc_map_i64(r, "next_retry_at"),
+    })
+    Ok(None) => Ok(gc_empty_cursor_row(target_key, thread_id, fallback_address))
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_save_cursor(db : sql_db::Db, row : GcThreadCursorRow) -> Result[Unit, String] {
+  match db.run(
+    "INSERT INTO thread_cursors(" +
+    "target_key, thread_id, address, garden_chat_id, visibility, " +
+    "entry_n, letter_n, turn_at, turn_seq, turn_hist_ceiling, turn_hist_at, turn_hist_id, meta_hash, links_hash, meta_seq, " +
+    "pending_key, pending_payload, pending_state, retries, next_retry_at" +
+    ") VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) " +
+    "ON CONFLICT(target_key, thread_id) DO UPDATE SET " +
+    "address=excluded.address, garden_chat_id=excluded.garden_chat_id, visibility=excluded.visibility, " +
+    "entry_n=excluded.entry_n, letter_n=excluded.letter_n, turn_at=excluded.turn_at, turn_seq=excluded.turn_seq, " +
+    "turn_hist_ceiling=excluded.turn_hist_ceiling, turn_hist_at=excluded.turn_hist_at, turn_hist_id=excluded.turn_hist_id, " +
+    "meta_hash=excluded.meta_hash, links_hash=excluded.links_hash, meta_seq=excluded.meta_seq, " +
+    "pending_key=excluded.pending_key, pending_payload=excluded.pending_payload, pending_state=excluded.pending_state, " +
+    "retries=excluded.retries, next_retry_at=excluded.next_retry_at",
+    [
+      base_codec::json_str(row.target_key),
+      sql_db::int64_to_json(row.thread_id),
+      base_codec::json_str(row.address),
+      base_codec::json_str(row.garden_chat_id),
+      base_codec::json_str(row.visibility),
+      sql_db::int64_to_json(row.state.entry_n),
+      sql_db::int64_to_json(row.state.letter_n),
+      sql_db::int64_to_json(row.state.turn_at),
+      sql_db::int64_to_json(row.state.turn_seq),
+      sql_db::int64_to_json(row.state.turn_hist_ceiling),
+      sql_db::int64_to_json(row.state.turn_hist_at),
+      base_codec::json_str(row.state.turn_hist_id),
+      base_codec::json_str(row.state.meta_hash),
+      base_codec::json_str(row.state.links_hash),
+      sql_db::int64_to_json(row.state.meta_seq),
+      base_codec::json_str(row.pending_key),
+      base_codec::json_str(row.pending_payload),
+      base_codec::json_str(row.pending_state),
+      sql_db::int64_to_json(row.retries.to_int64()),
+      sql_db::int64_to_json(row.next_retry_at),
+    ],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_delete_cursor(db : sql_db::Db, target_key : String, thread_id : Int64) -> Result[Unit, String] {
+  match db.run(
+    "DELETE FROM thread_cursors WHERE target_key = ?1 AND thread_id = ?2",
+    [base_codec::json_str(target_key), sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Resets remote chat ID, visibility, pending outbox, and all watermarks so the next sync re-adopts cleanly.
+pub fn gc_reset_cursor_for_readopt(db : sql_db::Db, target_key : String, thread_id : Int64) -> Result[Unit, String] {
+  match db.run(
+    "UPDATE thread_cursors SET garden_chat_id = '', visibility = '', " +
+    "entry_n = 0, letter_n = 0, turn_at = 0, turn_seq = 0, turn_hist_ceiling = 0, turn_hist_at = 0, turn_hist_id = '', " +
+    "meta_hash = '', links_hash = '', meta_seq = 0, " +
+    "pending_key = '', pending_payload = '', pending_state = '', retries = 0, next_retry_at = 0 " +
+    "WHERE target_key = ?1 AND thread_id = ?2",
+    [base_codec::json_str(target_key), sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Resets cursors for `thread_id` across ALL targets (including temporarily unbound ones) on cross-station move.
+pub fn gc_reset_cursor_for_readopt_all(db : sql_db::Db, thread_id : Int64) -> Result[Unit, String] {
+  match db.run(
+    "UPDATE thread_cursors SET garden_chat_id = '', visibility = '', " +
+    "entry_n = 0, letter_n = 0, turn_at = 0, turn_seq = 0, turn_hist_ceiling = 0, turn_hist_at = 0, turn_hist_id = '', " +
+    "meta_hash = '', links_hash = '', meta_seq = 0, " +
+    "pending_key = '', pending_payload = '', pending_state = '', retries = 0, next_retry_at = 0 " +
+    "WHERE thread_id = ?1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_outbox_total_bytes(db : sql_db::Db) -> Result[Int64, String] {
+  match db.first(
+    "SELECT COALESCE(SUM(LENGTH(CAST(pending_payload AS BLOB))), 0) AS total FROM thread_cursors WHERE pending_key != ''",
+    [],
+  ) {
+    Ok(Some(r)) => Ok(gc_map_i64(r, "total"))
+    Ok(None) => Ok(0L)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Releases global outbox bytes pinned by disconnected targets or non-schedulable rows (`next_retry_at = 0`)
+/// by converting them into clean re-adopt markers, preserving active targets' pending rows verbatim.
+pub fn gc_reclaim_inactive_outbox(db : sql_db::Db, active_target_keys : Array[String]) -> Result[Unit, String] {
+  let reset_cols =
+  "UPDATE thread_cursors SET garden_chat_id = '', visibility = '', " +
+  "entry_n = 0, letter_n = 0, turn_at = 0, turn_seq = 0, turn_hist_ceiling = 0, turn_hist_at = 0, turn_hist_id = '', " +
+  "meta_hash = '', links_hash = '', meta_seq = 0, " +
+  "pending_key = '', pending_payload = '', pending_state = '', retries = 0, next_retry_at = 0 " +
+  "WHERE pending_key != '' AND ("
+  let (sql, params) = if active_target_keys.length() == 0 {
+    (reset_cols + "1 = 1)", [])
+  } else {
+    let ps : Array[base_codec::Json] = []
+    for k in active_target_keys { ps.push(base_codec::json_str(k)) }
+    let ph = gc_placeholders(active_target_keys.length(), 1)
+    (reset_cols + "next_retry_at <= 0 OR target_key NOT IN (" + ph + "))", ps)
+  }
+  match db.run(sql, params) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_due_retry_threads(
+  db : sql_db::Db,
+  target_key : String,
+  now_ms : Int64,
+) -> Result[Array[Int64], String] {
+  match db.all(
+    "SELECT thread_id FROM thread_cursors WHERE target_key = ?1 AND next_retry_at > 0 AND next_retry_at <= ?2 ORDER BY next_retry_at ASC LIMIT 32",
+    [base_codec::json_str(target_key), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(rows) => {
+      let out : Array[Int64] = []
+      for r in rows { out.push(gc_map_i64(r, "thread_id")) }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_next_retry_at(db : sql_db::Db, target_key : String) -> Result[Option[Int64], String] {
+  match db.first(
+    "SELECT next_retry_at FROM thread_cursors WHERE target_key = ?1 AND next_retry_at > 0 ORDER BY next_retry_at ASC LIMIT 1",
+    [base_codec::json_str(target_key)],
+  ) {
+    Ok(Some(r)) => {
+      let ts = gc_map_i64(r, "next_retry_at")
+      Ok(if ts > 0L { Some(ts) } else { None })
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Resolves thread workspace without ever falling back ownerless threads to `home_ws`.
+/// Matches `connects_live.pion`: only falls back to `?1` (`home_ws`) when a matching session row exists with NULL/empty `ws`.
+pub fn gc_thread_select_sql(has_letters : Bool) -> String {
+  let letter_fallback = if has_letters {
+    "(SELECT COALESCE(NULLIF(s3.ws, ''), ?1) FROM letters l JOIN sessions s3 ON s3.key = l.author WHERE l.thread = t.id ORDER BY l.n LIMIT 1), "
+  } else {
+    ""
+  }
+  "SELECT t.*, COALESCE(" +
+  "(SELECT COALESCE(NULLIF(s.ws, ''), ?1) FROM sessions s WHERE s.key = t.home), " +
+  "(SELECT COALESCE(NULLIF(s2.ws, ''), ?1) FROM thread_sessions ts JOIN sessions s2 ON s2.key = ts.session WHERE ts.thread = t.id ORDER BY ts.joined_at LIMIT 1), " +
+  letter_fallback +
+  "''" +
+  ") AS ws FROM threads t"
+}
+
+pub fn gc_load_thread(
+  station_db : sql_db::Db,
+  has_letters : Bool,
+  home_ws : String,
+  thread_id : Int64,
+) -> Result[Option[base_codec::Json], String] {
+  match station_db.first(
+    gc_thread_select_sql(has_letters) + " WHERE t.id = ?2",
+    [base_codec::json_str(home_ws), sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => Ok(Some(gc_row_to_json(r)))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// O(N) primary-key B-tree batch scan for backfill (zero full-table sort/scan).
+pub fn gc_next_backfill_batch(
+  station_db : sql_db::Db,
+  last_thread_id : Int64,
+  limit : Int,
+) -> Result[Array[Int64], String] {
+  let cap = if limit < 1 { 1 } else { limit }
+  match station_db.all(
+    "SELECT id FROM threads WHERE cloud_evicted_at IS NULL AND id > ?1 ORDER BY id ASC LIMIT ?2",
+    [sql_db::int64_to_json(last_thread_id), sql_db::int64_to_json(cap.to_int64())],
+  ) {
+    Ok(rows) => {
+      let out : Array[Int64] = []
+      for r in rows { out.push(gc_map_i64(r, "id")) }
+      Ok(out)
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_threads_for_session(station_db : sql_db::Db, session_key : String) -> Result[Array[Int64], String] {
+  let out : Array[Int64] = []
+  let seen : Map[Int64, Bool] = Map::new()
+  let home_rows = match station_db.all("SELECT id FROM threads WHERE home = ?1", [base_codec::json_str(session_key)]) {
+    Ok(rows) => rows
+    Err(e) => return Err(e.message)
+  }
+  for r in home_rows {
+    let tid = gc_map_i64(r, "id")
+    if tid > 0L && !seen.contains(tid) { seen.set(tid, true); out.push(tid) }
+  }
+  let joined_rows = match station_db.all("SELECT thread FROM thread_sessions WHERE session = ?1", [base_codec::json_str(session_key)]) {
+    Ok(rows) => rows
+    Err(e) => return Err(e.message)
+  }
+  for r in joined_rows {
+    let tid = gc_map_i64(r, "thread")
+    if tid > 0L && !seen.contains(tid) { seen.set(tid, true); out.push(tid) }
+  }
+  Ok(out)
+}
+
+pub fn gc_parent_of(
+  station_db : sql_db::Db,
+  sync_db : sql_db::Db,
+  caps : GcStationCaps,
+  target_key : String,
+  home_ws : String,
+  thread_id : Int64,
+) -> Result[String, String] {
+  if !caps.has_opened_chats { return Ok("") }
+  let opened = match station_db.first(
+    "SELECT o.parent_station AS parent_station, o.parent AS parent FROM opened_chats o " +
+    "WHERE o.child = (SELECT home FROM threads WHERE id = ?1) " +
+    "OR o.child IN (SELECT session FROM thread_sessions WHERE thread = ?1) LIMIT 1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok("")
+    Err(e) => return Err(e.message)
+  }
+  let parent = gc_map_str(opened, "parent")
+  if gc_map_str(opened, "parent_station") != "" || parent == "" { return Ok(parent) }
+  match station_db.first(
+    gc_thread_select_sql(caps.has_letters) +
+    " WHERE t.id = COALESCE((SELECT id FROM threads WHERE home = ?2), (SELECT thread FROM thread_sessions WHERE session = ?2 ORDER BY joined_at LIMIT 1))",
+    [base_codec::json_str(home_ws), base_codec::json_str(parent)],
+  ) {
+    Ok(Some(r)) => {
+      let row_j = gc_row_to_json(r)
+      let home = gc_clean(gc_str(row_j, "home"))
+      if home != "" { return Ok(home) }
+      let pc = gc_load_cursor(sync_db, target_key, gc_i64(row_j, "id"), "")?
+      if pc.address != "" { Ok(pc.address) } else { Ok(gc_thread_address(row_j)) }
+    }
+    Ok(None) => Ok("")
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn gc_runtime_at(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  chains : Map[String, Array[base_codec::Json]],
+  key : String,
+  at_ms : Int64,
+) -> Result[Option[(String, String)], String] {
+  if !caps.has_runtime_sessions || key == "" { return Ok(None) }
+  let chain = match chains.get(key) {
+    Some(xs) => xs
+    None => {
+      let loaded : Array[base_codec::Json] = []
+      let rows = match station_db.all(
+        "SELECT runtime, id, at FROM runtime_sessions WHERE session_key = ?1 AND runtime IS NOT NULL ORDER BY at, id",
+        [base_codec::json_str(key)],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      for r in rows { loaded.push(gc_row_to_json(r)) }
+      chains.set(key, loaded)
+      loaded
+    }
+  }
+  let mut found : Option[(String, String)] = None
+  for r in chain {
+    if found.is_none() || gc_i64(r, "at") <= at_ms {
+      found = Some((gc_str(r, "runtime"), gc_str(r, "id")))
+    }
+  }
+  Ok(found)
+}
+
+pub fn gc_peer_address(
+  station_db : sql_db::Db,
+  has_letters : Bool,
+  peers : Map[String, String],
+  home_ws : String,
+  link : String,
+) -> Result[String, String] {
+  match peers.get(link) { Some(known) => return Ok(known); None => () }
+  let key = gc_letter_link_session_key(link)
+  let mut address = ""
+  if key != "" {
+    match station_db.first(
+      gc_thread_select_sql(has_letters) +
+      " WHERE t.id = COALESCE((SELECT id FROM threads WHERE home = ?2), (SELECT thread FROM thread_sessions WHERE session = ?2 ORDER BY joined_at LIMIT 1))",
+      [base_codec::json_str(home_ws), base_codec::json_str(key)],
+    ) {
+      Ok(Some(r)) => address = gc_thread_address(gc_row_to_json(r))
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  peers.set(link, address)
+  Ok(address)
+}
+
+pub fn gc_thread_links_text(station_db : sql_db::Db, caps : GcStationCaps, thread_id : Int64) -> Result[String, String] {
+  if !caps.has_runtime_sessions { return Ok("") }
+  let sb = StringBuilder::new()
+  let rows = match station_db.all(
+    "SELECT DISTINCT r.session_key AS agent, r.runtime AS runtime, r.id AS id " +
+    "FROM thread_sessions ts JOIN runtime_sessions r ON r.session_key = ts.session " +
+    "WHERE ts.thread = ?1 AND r.runtime IS NOT NULL ORDER BY r.session_key, r.at, r.id",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  for r in rows {
+    let j = gc_row_to_json(r)
+    let line = gc_monoid_link(gc_str(j, "agent"), gc_str(j, "runtime"), gc_str(j, "id"))
+    if line != "" { sb.write_string(line + "\n") }
+  }
+  Ok(sb.to_string())
+}
+
+/// O(log N) max `turn_sync_seq.seq` for `thread_id` (index-only seek on `turn_sync_seq_thread`).
+pub fn gc_max_turn_seq(station_db : sql_db::Db, caps : GcStationCaps, thread_id : Int64) -> Result[Int64, String] {
+  if !caps.has_turn_sync_seq { return Err("turn_sync_seq table not ready") }
+  match station_db.first(
+    "SELECT COALESCE(MAX(seq), 0) AS m FROM turn_sync_seq WHERE thread_id = ?1",
+    [sql_db::int64_to_json(thread_id)],
+  ) {
+    Ok(Some(r)) => Ok(gc_map_i64(r, "m"))
+    Ok(None) => Ok(0L)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// O(log N + K) chronological index seek over `turn_sync_seq_hist(thread_id, ended_at, turn_id)`
+/// for initial historical replay (`seq <= max_seq`), guaranteeing chronological order even when
+/// pre-upgrade cloud-archive restores or handovers assigned `seq` out of `ended_at` order.
+pub fn gc_query_turns_hist_page(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  max_seq : Int64,
+  after_at : Int64,
+  after_id : String,
+  limit : Int,
+) -> Result[(Array[base_codec::Json], Bool), String] {
+  if !caps.has_turn_sync_seq { return Err("turn_sync_seq table not ready") }
+  if limit <= 0 { return Ok(([], false)) }
+  let rows = match station_db.all(
+    "SELECT s.seq AS sync_seq, t.id, t.session_key, t.declared, t.need, t.wait_for, t.detail, t.ended_at, t.thread, t.about_thread " +
+    "FROM turn_sync_seq s JOIN turns t ON t.id = s.turn_id " +
+    "WHERE s.thread_id = ?1 AND (s.ended_at, s.turn_id) > (?2, ?3) AND s.seq <= ?4 " +
+    "ORDER BY s.ended_at ASC, s.turn_id ASC LIMIT ?5",
+    [
+      sql_db::int64_to_json(thread_id),
+      sql_db::int64_to_json(after_at),
+      base_codec::json_str(after_id),
+      sql_db::int64_to_json(max_seq),
+      sql_db::int64_to_json((limit + 1).to_int64()),
+    ],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let truncated = rows.length() > limit
+  let take = if truncated { limit } else { rows.length() }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<take { out.push(gc_row_to_json(rows[i])) }
+  Ok((out, truncated))
+}
+
+/// O(log N + K) index seek over source-DB `turn_sync_seq` (`turn_sync_seq_thread(thread_id, seq)`)
+/// joined by PK to `turns`. Fails with an error if `turn_sync_seq` is not installed (never silently empty).
+pub fn gc_query_turns_page(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  after_seq : Int64,
+  limit : Int,
+) -> Result[(Array[base_codec::Json], Bool), String] {
+  if !caps.has_turn_sync_seq { return Err("turn_sync_seq table not ready") }
+  if limit <= 0 { return Ok(([], false)) }
+  let rows = match station_db.all(
+    "SELECT s.seq AS sync_seq, t.id, t.session_key, t.declared, t.need, t.wait_for, t.detail, t.ended_at, t.thread, t.about_thread " +
+    "FROM turn_sync_seq s JOIN turns t ON t.id = s.turn_id " +
+    "WHERE s.thread_id = ?1 AND s.seq > ?2 ORDER BY s.seq ASC LIMIT ?3",
+    [
+      sql_db::int64_to_json(thread_id),
+      sql_db::int64_to_json(after_seq),
+      sql_db::int64_to_json((limit + 1).to_int64()),
+    ],
+  ) {
+    Ok(rs) => rs
+    Err(e) => return Err(e.message)
+  }
+  let truncated = rows.length() > limit
+  let take = if truncated { limit } else { rows.length() }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<take { out.push(gc_row_to_json(rows[i])) }
+  Ok((out, truncated))
+}
+
+/// Bounded single-batch step of content-verified contiguous prefix matching during `/raw` adopt.
+/// Consumes matched status signatures in place from `rem` (zero map copy) across at most `limit`
+/// local `turn_sync_seq` rows per call, returning `(next_after_seq, next_matched_seq, done)`.
+pub fn gc_adopt_turn_seq_step(
+  station_db : sql_db::Db,
+  caps : GcStationCaps,
+  thread_id : Int64,
+  after_seq : Int64,
+  matched_seq : Int64,
+  rem : Map[String, Int],
+  limit : Int = 500,
+) -> Result[(Int64, Int64, Bool), String] {
+  if !caps.has_turn_sync_seq { return Err("turn_sync_seq table not ready") }
+  let (rows, trunc) = gc_query_turns_page(station_db, caps, thread_id, after_seq, limit)?
+  if rows.length() == 0 { return Ok((after_seq, matched_seq, true)) }
+  let mut cur_after = after_seq
+  let mut cur_matched = matched_seq
+  for row in rows {
+    let seq = gc_i64(row, "sync_seq")
+    cur_after = seq
+    let sig = gc_turn_row_status_sig(row)
+    if sig == "" {
+      cur_matched = seq
+      continue
+    }
+    match rem.get(sig) {
+      Some(c) if c > 0 => {
+        if c == 1 { let _ = rem.remove(sig) } else { rem.set(sig, c - 1) }
+        cur_matched = seq
+      }
+      _ => return Ok((cur_after, cur_matched, true))
+    }
+  }
+  Ok((cur_after, cur_matched, !trunc))
+}

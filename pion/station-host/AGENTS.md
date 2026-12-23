@@ -22,8 +22,15 @@ Rules only: a file's Node source is its head comment's to say.
   once full, never a thread a call, and comes back as a typed `Request`, each sent with its own wake. A pool's job
   names what it answers by a token alone; an answer to an ask a newer one or login generation replaced is dropped.
 - Other long-lived work (updates, share, copies, managed MCP, memory, process watch, mesh directory, xshare, Comma
-  indexes, mover) is an actor or thread owning its state: what others tell it is kept under a lock and wakes it once.
-  Nothing waits on another actor's thread.
+  indexes, mover, Garden chat sync) is an actor or thread owning its state: what others tell it is kept under a lock
+  and wakes it once. Nothing waits on another actor's thread. `host_upkeep`'s `GardenChatSync` worker reads
+  `stillfail.db` read-only, except lazy 1000-row batched `turn_sync_seq` backfill transactions when Garden bindings are
+  active; `turn_sync_seq` advances only on newly recorded or genuinely changed declared turns (no delete trigger so
+  cloud-archive eviction/restore is a no-op; permanent session/handover deletes clean `turn_sync_seq`; initial replay
+  orders by `(ended_at, turn_id)` under a frozen `seq` ceiling before incremental `seq` paging).
+- Every `cloud.json` writer changing `workspace` sets `home_move` (`promote` vs `enroll`); `reconcile_home_workspace`
+  fails closed to pinning old NULL sessions to the previous home unless explicit `enroll` carries them, and handover
+  `show_chat_in_db` resolves `NULL` only against the DB's persisted `station_home_ws` inside the same transaction.
 - Nothing is looked at on a timer when the system can tell it: files and directories by watches (inotify, kqueue, a
   reactor), stations by their events and the roster. A timer is for a deadline, a backoff, a heartbeat or a machine
   sample.

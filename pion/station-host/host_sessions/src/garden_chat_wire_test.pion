@@ -1,0 +1,168 @@
+import "base_codec"
+import "host_connects"
+import "host_shim"
+import "host_upkeep"
+import "station_sys"
+
+fn gcw_row(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => panic("bad json row: " + raw)
+  }
+}
+
+test "garden chat wire: rows_sink_with_garden preserves comma_sink and notifies garden" {
+  let bridge = host_connects::CommaBridge::new()
+  let garden_seen : Array[String] = []
+  let sink = rows_sink_with_garden(
+    comma_sink(bridge),
+    Some(fn(rows : Array[base_codec::Json]) -> Unit {
+      for r in rows { garden_seen.push(base_codec::json_stringify(r)) }
+    }),
+  )
+  let rows = [
+    gcw_row("{\"type\":\"thread\",\"id\":42,\"entries\":[]}"),
+    gcw_row("{\"type\":\"session\",\"key\":\"s-alpha\"}"),
+    gcw_row("{\"type\":\"letters\",\"id\":42,\"letters\":[]}"),
+    gcw_row("{\"type\":\"chatMark\",\"thread\":null,\"session\":\"s-alpha\"}"),
+    gcw_row("{\"type\":\"moved\",\"key\":\"s-alpha\",\"thread\":42}"),
+    gcw_row("{\"type\":\"read\",\"thread\":42}"),
+    gcw_row("{\"type\":\"threadRemoved\",\"id\":99,\"ws\":\"ws-a\"}"),
+  ]
+  match sink {
+    Some(f) => f(rows)
+    None => panic("expected combined sink")
+  }
+  let moved = bridge.take_moved()
+  debug_assert(moved.length() == 1, "comma_bridge should receive batched row update")
+  debug_assert(moved[0] == "{\"ws\":\"\",\"station\":\"\",\"threads\":[42,42,42,99],\"sessions\":[\"s-alpha\",\"s-alpha\"]}", "unexpected comma_bridge moved: " + moved[0])
+  debug_assert(garden_seen.length() == rows.length(), "garden sink should see all " + rows.length().to_string() + " rows, got " + garden_seen.length().to_string())
+  for i in 0..<rows.length() {
+    let want = base_codec::json_stringify(rows[i])
+    debug_assert(garden_seen[i] == want, "row " + i.to_string() + " mismatch: " + garden_seen[i] + " vs " + want)
+  }
+
+  let removed_seen : Array[String] = []
+  let removed_sink = rows_sink_with_garden(
+    comma_sink(bridge),
+    Some(fn(rs : Array[base_codec::Json]) -> Unit {
+      for r in rs { removed_seen.push(base_codec::json_stringify(r)) }
+    }),
+  )
+  let removed_row = gcw_row("{\"type\":\"sessionRemoved\",\"key\":\"s-beta\",\"ws\":\"ws-a\"}")
+  match removed_sink {
+    Some(f) => f([removed_row])
+    None => panic("expected removed sink")
+  }
+  debug_assert(bridge.take_moved() == ["{\"all\":true}"], "sessionRemoved sets all=true in comma_bridge")
+  debug_assert(removed_seen == [base_codec::json_stringify(removed_row)], "garden sink sees sessionRemoved")
+}
+
+test "garden chat wire: rows_sink_with_garden handles optional sinks" {
+  debug_assert(rows_sink_with_garden(None, None).is_none(), "both None -> None")
+
+  let only_base : Array[Int] = []
+  match rows_sink_with_garden(Some(fn(rs : Array[base_codec::Json]) -> Unit { only_base.push(rs.length()) }), None) {
+    Some(f) => f([gcw_row("{\"type\":\"thread\",\"id\":1}")])
+    None => panic("expected base sink")
+  }
+  debug_assert(only_base == [1], "base-only sink called")
+
+  let only_garden : Array[Int] = []
+  match rows_sink_with_garden(None, Some(fn(rs : Array[base_codec::Json]) -> Unit { only_garden.push(rs.length()) })) {
+    Some(f) => f([gcw_row("{\"type\":\"session\",\"key\":\"s1\"}")])
+    None => panic("expected garden sink")
+  }
+  debug_assert(only_garden == [1], "garden-only sink called")
+
+  garden_mark_session(None, "s1")
+  debug_assert(garden_rows_sink(None).is_none(), "None garden handle -> None row sink")
+}
+
+test "garden chat wire: store_told fans out to both comma_bridge and garden sink" (w : World) {
+  station_sys::set_world(w)
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("garden-wire")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-A", root + "/a", clock, 0L, 1L)
+  let bridge = host_connects::CommaBridge::new()
+  let garden_types : Array[String] = []
+  st.remoting.events.on_rows = rows_sink_with_garden(
+    comma_sink(bridge),
+    Some(fn(rows : Array[base_codec::Json]) -> Unit {
+      for r in rows { garden_types.push(field(r, "type")) }
+    }),
+  )
+  st.remoting.store_told([
+    gcw_row("{\"type\":\"thread\",\"id\":7,\"entries\":[]}"),
+    gcw_row("{\"type\":\"letters\",\"id\":7,\"letters\":[]}"),
+    gcw_row("{\"type\":\"session\",\"key\":\"s7\"}"),
+  ], st.admin, None)
+  let moved = bridge.take_moved()
+  st.close()
+  ds_rm_rf(root)
+  debug_assert(moved.length() == 1 && moved[0] == "{\"ws\":\"\",\"station\":\"\",\"threads\":[7],\"sessions\":[\"s7\"]}", "comma_bridge saw store_told")
+  debug_assert(garden_types == ["thread", "letters", "session"], "garden sink saw all three store_told row types")
+}
+
+test "garden chat wire: joined workspace home promotion pins old NULL sessions to old home before Garden sync" (w : World) {
+  station_sys::set_world(w)
+  while host_shim::wait(0L).is_some() {}
+  let root = ds_tmp("garden-home-promote")
+  let clock : Array[Int64] = [host_shim::wall_ms()]
+  let st = ds_open_station("station-P", root + "/p", clock, 0L, 1L)
+  let r_ins_s = st.db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES " +
+    "('s-old-home', 'chat', 's1', 'claude', 'p1', '/tmp', 'tok-1', 100, 100, NULL), " +
+    "('s-joined-b', 'chat', 's2', 'claude', 'p1', '/tmp', 'tok-2', 200, 200, 'ws-b')",
+    [],
+  )
+  debug_assert(r_ins_s.is_ok(), "insert sessions ok")
+  let r_ins_t = st.db.run(
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES " +
+    "(1, 'chat', 'CHAT', 'old1', 'Old A', 100, 's-old-home'), " +
+    "(2, 'chat', 'CHAT', 'b1', 'Joined B', 200, 's-joined-b')",
+    [],
+  )
+  debug_assert(r_ins_t.is_ok(), "insert threads ok")
+
+  // 1) Astra P0: fresh upgrade (no `station_home_ws` row yet) seeing `promote ws-a -> ws-b`
+  //    MUST atomically pin old NULL sessions to ws-a before recording ws-b!
+  debug_assert(station_store::reconcile_home_workspace(st.db, "ws-b", "ws-a", "promote") is Ok(true), "first-boot promote pins old NULL sessions to ws-a")
+  let t1 = match host_upkeep::gc_load_thread(st.db, true, "ws-b", 1L) {
+    Ok(Some(j)) => j
+    _ => panic("missing thread 1")
+  }
+  let t2 = match host_upkeep::gc_load_thread(st.db, true, "ws-b", 2L) {
+    Ok(Some(j)) => j
+    _ => panic("missing thread 2")
+  }
+  debug_assert(field(t1, "ws") == "ws-a", "old home thread must stay ws-a after first-boot ws-b promotion, got " + field(t1, "ws"))
+  debug_assert(field(t2, "ws") == "ws-b", "promoted ws-b thread resolves to ws-b, got " + field(t2, "ws"))
+
+  // 2) Astra P1-3: raced presence `promote ws-b -> ws-c` followed by late explicit `enroll ws-b -> ws-c`:
+  //    first promote pins ws-b NULL sessions (none here; let's insert a ws-b NULL session first);
+  //    then late explicit enroll recovers ws-b sessions back to NULL (following ws-c) without touching ws-a!
+  let r_ins_b2 = st.db.run(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES " +
+    "('s-b-null', 'chat', 's3', 'claude', 'p1', '/tmp', 'tok-3', 300, 300, NULL)",
+    [],
+  )
+  debug_assert(r_ins_b2.is_ok(), "insert s-b-null ok")
+  debug_assert(station_store::reconcile_home_workspace(st.db, "ws-c", "ws-b", "promote") is Ok(true), "raced presence promote pins ws-b NULL session to ws-b")
+  debug_assert(station_store::reconcile_home_workspace(st.db, "ws-c", "ws-b", "enroll") is Ok(true), "late explicit enroll overrides raced promote and moves ws-b sessions to NULL")
+  let t1_after = match host_upkeep::gc_load_thread(st.db, true, "ws-c", 1L) {
+    Ok(Some(j)) => j
+    _ => panic("missing thread 1 after re-enroll")
+  }
+  let t2_after = match host_upkeep::gc_load_thread(st.db, true, "ws-c", 2L) {
+    Ok(Some(j)) => j
+    _ => panic("missing thread 2 after re-enroll")
+  }
+  debug_assert(field(t1_after, "ws") == "ws-a", "pinned ws-a thread stays ws-a on ws-b->ws-c re-enrollment, got " + field(t1_after, "ws"))
+  debug_assert(field(t2_after, "ws") == "ws-c", "old home ws-b thread follows explicit re-enrollment to ws-c, got " + field(t2_after, "ws"))
+  // Idempotent repeat of same enroll move returns false.
+  debug_assert(station_store::reconcile_home_workspace(st.db, "ws-c", "ws-b", "enroll") is Ok(false), "repeat enroll is idempotent")
+  st.close()
+  ds_rm_rf(root)
+}

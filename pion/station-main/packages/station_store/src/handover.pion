@@ -1585,6 +1585,17 @@ fn import_other_row(
   if table == "turns" {
     let cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     let copy = copy_known_columns(cols, r)
+    match row_i64_opt(r, "thread") {
+      Some(rt) => {
+        let tidx = find_mapped_thread_idx(next, rt)
+        if tidx < 0 {
+          copy.set("thread", base_codec::json_null())
+        } else {
+          copy.set("thread", sql_db::int64_to_json(next.threads[tidx].local_id))
+        }
+      }
+      None => ()
+    }
     match row_i64_opt(r, "about_thread") {
       Some(rt) => {
         let tidx = find_mapped_thread_idx(next, rt)
@@ -1981,9 +1992,17 @@ pub fn drop_import_in_tx(
     let (tid, n_val) = state.added_letters[i]
     let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_val)])?
   }
+  let has_turn_sync_seq = db.has_schema("table", "turn_sync_seq")?
   for i in 0..<state.added_rows.length() {
     let (tbl, kvs) = state.added_rows[i]
     let _ = delete_row_by_pk(db, tbl, kvs)?
+    if tbl == "turns" && has_turn_sync_seq {
+      for kv in kvs {
+        if kv.0 == "id" {
+          let _ = db.run("DELETE FROM turn_sync_seq WHERE turn_id = ?1", [kv.1])?
+        }
+      }
+    }
   }
   for i in 0..<state.added_members.length() {
     let (tid, sess) = state.added_members[i]
@@ -2026,6 +2045,9 @@ pub fn drop_import_in_tx(
       Err(e) => return Err(e)
     }
     if !has_mem {
+      if has_turn_sync_seq {
+        let _ = db.run("DELETE FROM turn_sync_seq WHERE thread_id = ?1", [sql_db::int64_to_json(tm.local_id)])?
+      }
       let _ = db.run_projects_live_thread("DELETE FROM threads WHERE id = ?1", [sql_db::int64_to_json(tm.local_id)], tm.local_id)?
     }
   }

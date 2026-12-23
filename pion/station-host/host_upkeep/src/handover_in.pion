@@ -638,14 +638,43 @@ fn HandIns::counts(self : HandIns, id : String, meta : base_codec::Json) -> Resu
   Ok(base_codec::json_obj([("counts",base_codec::json_obj(counts))]))
 }
 
+fn cloud_has_promote_move(w : World, data : String) -> Bool {
+  let path = data + "/mesh/cloud.json"
+  if !fs_exists(w, path) { return false }
+  match fs_read(w, path) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(j) => jstr(jget(j, "home_move"), "kind") == "promote"
+      _ => false
+    }
+    _ => false
+  }
+}
+
 // (`from`, `from_data`, `to_data`: what its agent is told once of it, handover.ts `movedHere`, in the same transaction:
 // a chat shown here is never left untold)
-fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([])) -> Result[Unit,sql_db::SqlError] {
+fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[String], now_ms : Int64, from : String, from_data : String, to_data : String, origin~ : String = "", bindings~ : base_codec::Json = base_codec::json_obj([]), allow_unseeded_null~ : Bool = true) -> Result[Unit,sql_db::SqlError] {
   if origin != "" {
     station_store::hub_handover_peers_ensure(db)?
   }
   let now = base_codec::json_int64(now_ms)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    // Use the DB's persisted `station_home_ws` inside the same tx so an un-reconciled mesh promotion
+    // never collapses an incoming new-home chat to NULL under the old home workspace.
+    let persisted_home = if t.has_schema("table", "station_home_ws")? {
+      match t.first("SELECT home FROM station_home_ws WHERE id = 1", [])? {
+        Some(row) => match sql_db::row_val(row, "home") { Str(h) => h; _ => "" }
+        None => ""
+      }
+    } else {
+      ""
+    }
+    let stored_ws = if persisted_home != "" {
+      if ws == persisted_home { base_codec::json_null() } else { base_codec::json_str(ws) }
+    } else if allow_unseeded_null && ws == home {
+      base_codec::json_null()
+    } else {
+      base_codec::json_str(ws)
+    }
     // (single-session connect bindings imported only where absent here, handover.ts:2422)
     match bindings {
       Obj(bs) => {
@@ -664,7 +693,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       let key = base_codec::json_str(k)
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
       // Node's said only on its way to `shown`, never once its step is)
-      let arrived = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[if ws == home { base_codec::json_null() } else { base_codec::json_str(ws) },key,base_codec::json_str("coming:" + ws)])? > 0
+      let arrived = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,base_codec::json_str("coming:" + ws)])? > 0
       let _ = t.run("DELETE FROM handed_over WHERE session=?1",[key])?
       if origin != "" {
         station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?
@@ -775,7 +804,8 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   }
   let origin = jstr(meta,"origin")
   let from = peer_name_in(w,self.data,ws,origin,short=12)
-  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"))
+  let allow_unseeded_null = !cloud_has_promote_move(w,self.data)
+  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null)
   db.close()
   match r {
     Err(e) => {

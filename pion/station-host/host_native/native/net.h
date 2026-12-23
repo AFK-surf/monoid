@@ -107,6 +107,10 @@ void *hn_http_full_via(const char *method, const char *url, const char *headers,
 void *hn_http_full_err(const char *method, const char *url, const char *headers, const void *body, int32_t body_len,
                        int wake, int32_t timeout_ms, int32_t most, int32_t *status, int32_t *head_out_len,
                        int32_t *body_out_len, char *out_err, int32_t out_err_cap);
+void *hn_http_full_via_err(const char *method, const char *url, const char *headers, const void *body, int32_t body_len,
+                           int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode, const char *proxy,
+                           int32_t *status, int32_t *head_out_len, int32_t *body_out_len, char *out_err,
+                           int32_t out_err_cap);
 int64_t hn_http_stream_open_via(const char *method, const char *url, const char *headers, int wake, int32_t timeout_ms,
                                 int32_t proxy_mode, const char *proxy, int32_t *out_status, char *out_err,
                                 int32_t out_err_cap);

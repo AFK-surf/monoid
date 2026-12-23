@@ -1832,6 +1832,122 @@ export function addSessionStations(db: DatabaseSync): void {
   db.exec("CREATE TABLE IF NOT EXISTS session_stations (session TEXT PRIMARY KEY, auto INTEGER NOT NULL DEFAULT 0, stations TEXT) WITHOUT ROWID;");
 }
 
+export const STATION_HOME_WS_DDL =
+  "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');";
+
+export function addStationHomeWs(db: DatabaseSync): void {
+  db.exec(STATION_HOME_WS_DDL);
+}
+
+// Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
+// `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
+// NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
+// Startup DDL is O(1): `turn_sync_seq_meta` records `(complete, last_rowid, end_rowid)` and reserves
+// `sqlite_sequence > end_rowid` so lazy batched backfill assigns `seq = turns.rowid` while live writes get `seq > end_rowid`.
+export const TURN_SYNC_SEQ_DDL = `
+CREATE TABLE IF NOT EXISTS turn_sync_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, thread_id INTEGER NOT NULL, session_key TEXT NOT NULL, ended_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS turn_sync_seq_meta (id INTEGER PRIMARY KEY CHECK (id = 1), complete INTEGER NOT NULL, last_rowid INTEGER NOT NULL DEFAULT 0, end_rowid INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_thread ON turn_sync_seq (thread_id, seq);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_hist ON turn_sync_seq (thread_id, ended_at, turn_id);
+CREATE INDEX IF NOT EXISTS turn_sync_seq_session ON turn_sync_seq (session_key, thread_id);
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_ins AFTER INSERT ON turns WHEN NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL BEGIN INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = NEW.id); END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_upd AFTER UPDATE OF id, declared, ended_at, need, wait_for, detail, thread, about_thread, session_key ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.declared IS NOT NEW.declared OR OLD.ended_at IS NOT NEW.ended_at OR OLD.need IS NOT NEW.need OR OLD.wait_for IS NOT NEW.wait_for OR OLD.detail IS NOT NEW.detail OR OLD.thread IS NOT NEW.thread OR OLD.about_thread IS NOT NEW.about_thread OR OLD.session_key IS NOT NEW.session_key) BEGIN DELETE FROM turn_sync_seq WHERE turn_id = OLD.id OR turn_id = NEW.id; INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_join AFTER INSERT ON thread_sessions BEGIN UPDATE turn_sync_seq SET thread_id = NEW.thread WHERE session_key = NEW.session AND thread_id = 0; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home AFTER INSERT ON threads WHEN NEW.home IS NOT NULL BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;
+CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home_upd AFTER UPDATE OF home ON threads WHEN NEW.home IS NOT NULL AND (OLD.home IS NULL OR OLD.home != NEW.home) BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;
+INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) SELECT MAX(COALESCE((SELECT MAX(rowid) FROM turns), 0), COALESCE((SELECT MAX(seq) FROM turn_sync_seq), 0)) + 1, '__init__', 0, '', 0 WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq_meta WHERE id = 1) AND EXISTS (SELECT 1 FROM turns LIMIT 1);
+DELETE FROM turn_sync_seq WHERE turn_id = '__init__';
+INSERT OR IGNORE INTO turn_sync_seq_meta (id, complete, last_rowid, end_rowid) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM turns LIMIT 1) THEN 0 ELSE 1 END, 0, COALESCE((SELECT MAX(rowid) FROM turns), 0);
+`;
+
+export function addTurnSyncSeq(db: DatabaseSync): void {
+  const names = new Set(
+    (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE name IN ('turn_sync_seq', 'turn_sync_seq_meta', 'turn_sync_seq_thread', 'turn_sync_seq_hist', 'turn_sync_seq_session')",
+        )
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name),
+  );
+  if (
+    names.has("turn_sync_seq") &&
+    names.has("turn_sync_seq_meta") &&
+    names.has("turn_sync_seq_thread") &&
+    names.has("turn_sync_seq_hist") &&
+    names.has("turn_sync_seq_session")
+  ) {
+    return;
+  }
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(TURN_SYNC_SEQ_DDL);
+    db.exec("COMMIT");
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
+    throw e;
+  }
+}
+
+/**
+ * Lazily installs `turn_sync_seq` (if missing) and advances historical `turns` backfill by at most
+ * `batchSize` rows in a single short write transaction. Returns `true` once `complete = 1`.
+ */
+export function stepTurnSyncSeqBackfill(db: DatabaseSync, batchSize = 1000): boolean {
+  const cap = Math.max(1, Math.trunc(batchSize));
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(TURN_SYNC_SEQ_DDL);
+    const meta = db
+      .prepare("SELECT complete, last_rowid, end_rowid FROM turn_sync_seq_meta WHERE id = 1")
+      .get() as { complete?: number; last_rowid?: number; end_rowid?: number } | undefined;
+    if (!meta) {
+      db.exec("COMMIT");
+      return false;
+    }
+    if (Number(meta.complete ?? 0) !== 0) {
+      db.exec("COMMIT");
+      return true;
+    }
+    const lastRowid = Number(meta.last_rowid ?? 0);
+    const endRowid = Number(meta.end_rowid ?? 0);
+    const bounds = db
+      .prepare(
+        "SELECT COALESCE(MAX(rowid), 0) AS hi, COUNT(*) AS cnt FROM (SELECT rowid FROM turns WHERE rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT ?)",
+      )
+      .get(lastRowid, endRowid, cap) as { hi?: number; cnt?: number } | undefined;
+    const hi = Number(bounds?.hi ?? 0);
+    const cnt = Number(bounds?.cnt ?? 0);
+    if (cnt === 0 || hi <= lastRowid) {
+      db.prepare("UPDATE turn_sync_seq_meta SET complete = 1, last_rowid = ? WHERE id = 1").run(endRowid);
+      db.exec("COMMIT");
+      return true;
+    }
+    db.prepare(
+      "INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) " +
+        "SELECT t.rowid, t.id, COALESCE(" +
+        "(SELECT th.id FROM threads th WHERE th.id = t.thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+        "(SELECT th.id FROM threads th WHERE th.id = t.about_thread AND (th.home = t.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = th.id AND ts.session = t.session_key))), " +
+        "(SELECT id FROM threads WHERE home = t.session_key LIMIT 1), " +
+        "(SELECT thread FROM thread_sessions WHERE session = t.session_key ORDER BY joined_at ASC LIMIT 1), 0), " +
+        "t.session_key, t.ended_at FROM turns t " +
+        "WHERE t.rowid > ? AND t.rowid <= ? AND t.declared IS NOT NULL AND t.ended_at IS NOT NULL " +
+        "AND NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = t.id) ORDER BY t.rowid ASC",
+    ).run(lastRowid, hi);
+    const done = hi >= endRowid || cnt < cap;
+    db.prepare("UPDATE turn_sync_seq_meta SET last_rowid = ?, complete = ? WHERE id = 1").run(hi, done ? 1 : 0);
+    db.exec("COMMIT");
+    return done;
+  } catch (e) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {}
+    throw e;
+  }
+}
+
 /// The columns a station in several workspaces came with: which workspace a session's chat
 /// is in (sessions.ws); NULL is the station's home workspace.
 export function addWorkspaceColumns(db: DatabaseSync): void {

@@ -30,6 +30,30 @@ pub let SESSION_STATIONS_DDL : String = "CREATE TABLE IF NOT EXISTS session_stat
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
 
+// Last applied home workspace; updated atomically with `sessions.ws` rewrites so home workspace
+// promotion / re-enrollment survives a crash between `cloud.json` write and DB commit.
+pub let STATION_HOME_WS_DDL : String = "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');"
+
+// Strictly monotonic AUTOINCREMENT sequence of ended declared turns resolved to their verified local thread_id.
+// Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
+// `wait_for`, `detail`, `thread`, `about_thread`, `session_key`) is newly recorded or genuinely changes —
+// NEVER on `DELETE` + `INSERT OR IGNORE` (cloud-archive eviction/restore) and NEVER on no-op `UPDATE`s.
+// Startup DDL is O(1): `turn_sync_seq_meta` records `(complete, last_rowid, end_rowid)` and reserves
+// `sqlite_sequence > end_rowid` so lazy batched backfill assigns `seq = turns.rowid` while live writes get `seq > end_rowid`.
+pub let TURN_SYNC_SEQ_DDL : String = "CREATE TABLE IF NOT EXISTS turn_sync_seq (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn_id TEXT NOT NULL UNIQUE, thread_id INTEGER NOT NULL, session_key TEXT NOT NULL, ended_at INTEGER NOT NULL);" +
+"CREATE TABLE IF NOT EXISTS turn_sync_seq_meta (id INTEGER PRIMARY KEY CHECK (id = 1), complete INTEGER NOT NULL, last_rowid INTEGER NOT NULL DEFAULT 0, end_rowid INTEGER NOT NULL DEFAULT 0);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_thread ON turn_sync_seq (thread_id, seq);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_hist ON turn_sync_seq (thread_id, ended_at, turn_id);" +
+"CREATE INDEX IF NOT EXISTS turn_sync_seq_session ON turn_sync_seq (session_key, thread_id);" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_ins AFTER INSERT ON turns WHEN NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL BEGIN INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq WHERE turn_id = NEW.id); END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_upd AFTER UPDATE OF id, declared, ended_at, need, wait_for, detail, thread, about_thread, session_key ON turns WHEN (OLD.id IS NOT NEW.id OR OLD.declared IS NOT NEW.declared OR OLD.ended_at IS NOT NEW.ended_at OR OLD.need IS NOT NEW.need OR OLD.wait_for IS NOT NEW.wait_for OR OLD.detail IS NOT NEW.detail OR OLD.thread IS NOT NEW.thread OR OLD.about_thread IS NOT NEW.about_thread OR OLD.session_key IS NOT NEW.session_key) BEGIN DELETE FROM turn_sync_seq WHERE turn_id = OLD.id OR turn_id = NEW.id; INSERT INTO turn_sync_seq (turn_id, thread_id, session_key, ended_at) SELECT NEW.id, COALESCE((SELECT t.id FROM threads t WHERE t.id = NEW.thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT t.id FROM threads t WHERE t.id = NEW.about_thread AND (t.home = NEW.session_key OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.thread = t.id AND ts.session = NEW.session_key))), (SELECT id FROM threads WHERE home = NEW.session_key LIMIT 1), (SELECT thread FROM thread_sessions WHERE session = NEW.session_key ORDER BY joined_at ASC LIMIT 1), 0), NEW.session_key, NEW.ended_at WHERE NEW.declared IS NOT NULL AND NEW.ended_at IS NOT NULL; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_join AFTER INSERT ON thread_sessions BEGIN UPDATE turn_sync_seq SET thread_id = NEW.thread WHERE session_key = NEW.session AND thread_id = 0; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home AFTER INSERT ON threads WHEN NEW.home IS NOT NULL BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;" +
+"CREATE TRIGGER IF NOT EXISTS turn_sync_seq_home_upd AFTER UPDATE OF home ON threads WHEN NEW.home IS NOT NULL AND (OLD.home IS NULL OR OLD.home != NEW.home) BEGIN UPDATE turn_sync_seq SET thread_id = NEW.id WHERE session_key = NEW.home AND thread_id = 0; END;" +
+"INSERT INTO turn_sync_seq (seq, turn_id, thread_id, session_key, ended_at) SELECT MAX(COALESCE((SELECT MAX(rowid) FROM turns), 0), COALESCE((SELECT MAX(seq) FROM turn_sync_seq), 0)) + 1, '__init__', 0, '', 0 WHERE NOT EXISTS (SELECT 1 FROM turn_sync_seq_meta WHERE id = 1) AND EXISTS (SELECT 1 FROM turns LIMIT 1);" +
+"DELETE FROM turn_sync_seq WHERE turn_id = '__init__';" +
+"INSERT OR IGNORE INTO turn_sync_seq_meta (id, complete, last_rowid, end_rowid) SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM turns LIMIT 1) THEN 0 ELSE 1 END, 0, COALESCE((SELECT MAX(rowid) FROM turns), 0);"
+
 pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() +
   "CREATE TABLE IF NOT EXISTS sessions (" +
@@ -314,7 +338,9 @@ pub fn core_schema_ddl() -> String {
   "CREATE TABLE IF NOT EXISTS rig_outbox (" +
   "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
   ");" +
-  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
+  "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);" +
+  STATION_HOME_WS_DDL +
+  TURN_SYNC_SEQ_DDL
 }
 
 pub let MERGED_VIEW_SQL : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"

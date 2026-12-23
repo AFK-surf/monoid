@@ -20,10 +20,16 @@ import "station_sys"
 
 let EQV_WAIT_MS : Int64 = 3000L
 
-// Tables only a builder's own thread writes, whenever it runs (the usage counter's), and the transcripts' lengths the
-// actor writes as the store lets it (put off while another writer holds it): no ask's doing at that ask, in neither
-// account. What the actor took of the lengths is counted instead (`ends`).
-fn eqv_background(name : String) -> Bool { name == "usage_counter" || name == "transcript_lengths" }
+// Tables only a builder's or upkeep fiber's own thread writes, whenever it runs (`usage_counter`, Garden sync
+// home/turn metadata), and the transcripts' lengths the actor writes as the store lets it (put off while another
+// writer holds it): no ask's doing at that ask, in neither account. What the actor took of the lengths is counted
+// instead (`ends`).
+fn eqv_background(name : String) -> Bool {
+  match name {
+    "usage_counter" | "transcript_lengths" | "station_home_ws" | "turn_sync_seq" | "turn_sync_seq_meta" => true
+    _ => false
+  }
+}
 
 // What is the process's and not the station's: the handle tables' counts, which the stations before this one moved.
 fn eqv_unhandled(s : String) -> String {

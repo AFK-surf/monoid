@@ -13038,11 +13038,11 @@ let en_packed : String =
 "Verification code\u{1e}" +
 "Connect Monoid Garden\u{1e}" +
 "Connected to Monoid Garden\u{1e}" +
-"MCP and Git/LFS are configured automatically. If you added a Garden MCP manually before, you can remove it.\u{1e}" +
+"MCP and Git/LFS are configured automatically, and full station chats (existing history and new messages) sync automatically to this Garden for all members of this Garden tenant. If you added a Garden MCP manually before, you can remove it.\u{1e}" +
 "Copy verification code\u{1e}" +
 "I have approved, finish connecting\u{1e}" +
 "Agent identity\u{1e}" +
-"Connecting automatically configures Garden MCP and passwordless Git/LFS for this workspace.\u{1e}" +
+"Connecting automatically configures Garden MCP and passwordless Git/LFS, and syncs full station chats (existing history and new messages) to that Garden for all members of that Garden tenant.\u{1e}" +
 "Open authorization page again\u{1e}" +
 "Could not open browser. Please try again later.\u{1e}" +
 "Open in browser\u{1e}" +
@@ -13050,7 +13050,7 @@ let en_packed : String =
 "The authorization page is open in your browser. Verify the code matches, approve it, then click below to finish.\u{1e}" +
 "Reconnect\u{1e}" +
 "Disconnect\u{1e}" +
-"This workspace will no longer auto-configure Garden MCP or Git/LFS credentials.\u{1e}" +
+"Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
@@ -18545,11 +18545,11 @@ let ja_packed : String =
 "確認コード\u{1e}" +
 "Monoid Garden に接続\u{1e}" +
 "Monoid Garden に接続しました\u{1e}" +
-"MCP と Git/LFS は自動設定されました。同名の MCP を手動追加していた場合は削除できます。\u{1e}" +
+"MCP と Git/LFS は自動設定され、フル Station 上の会話（既存の履歴と新規メッセージ）はこの Garden に自動同期されて、この Garden テナントの全メンバーに共有されます。同名の MCP を手動追加していた場合は削除できます。\u{1e}" +
 "確認コードをコピー\u{1e}" +
 "承認済み・接続を完了\u{1e}" +
 "Agent ID\u{1e}" +
-"接続すると、このワークスペースに Garden MCP とパスワード不要の Git/LFS が自動設定されます。\u{1e}" +
+"接続すると、Garden MCP とパスワード不要の Git/LFS が自動設定され、フル Station 上の会話（既存の履歴と今後の新規メッセージ）がその Garden に自動同期されて、その Garden テナントの全メンバーに共有されます。\u{1e}" +
 "認可ページをもう一度開く\u{1e}" +
 "ブラウザーを開けませんでした。後でもう一度お試しください\u{1e}" +
 "ブラウザーで開く\u{1e}" +
@@ -18557,7 +18557,7 @@ let ja_packed : String =
 "ブラウザーで認可ページを開きました。コードの一致を確認して承認した後、下のボタンを押してください。\u{1e}" +
 "再接続\u{1e}" +
 "接続を解除\u{1e}" +
-"解除すると、Garden MCP と Git/LFS 認証情報の自動設定が停止します。\u{1e}" +
+"解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
@@ -24052,11 +24052,11 @@ let ko_packed : String =
 "확인 코드\u{1e}" +
 "Monoid Garden 연결\u{1e}" +
 "Monoid Garden에 연결됨\u{1e}" +
-"MCP와 Git/LFS가 자동으로 구성되었습니다. 이전에 같은 이름의 MCP를 수동으로 추가했다면 제거해도 됩니다.\u{1e}" +
+"MCP와 Git/LFS가 자동으로 구성되었으며, 전체 Station의 대화(기존 기록과 새 메시지)가 해당 Garden 테넌트의 모든 멤버가 볼 수 있도록 이 Garden에 자동 동기화됩니다. 이전에 같은 이름의 MCP를 수동으로 추가했다면 제거해도 됩니다.\u{1e}" +
 "확인 코드 복사\u{1e}" +
 "승인 완료, 연결 마무리\u{1e}" +
 "Agent 식별자\u{1e}" +
-"연결하면 이 워크스페이스에 Garden MCP와 비밀번호 없는 Git/LFS가 자동으로 구성됩니다.\u{1e}" +
+"연결하면 Garden MCP와 비밀번호 없는 Git/LFS가 자동으로 구성되며, 전체 Station의 대화(기존 기록과 이후 새 메시지)가 해당 Garden 테넌트의 모든 멤버가 볼 수 있도록 그 Garden에 자동 동기화됩니다.\u{1e}" +
 "인증 페이지 다시 열기\u{1e}" +
 "브라우저를 열 수 없습니다. 나중에 다시 시도해 주세요\u{1e}" +
 "브라우저에서 열기\u{1e}" +
@@ -24064,7 +24064,7 @@ let ko_packed : String =
 "브라우저에서 인증 페이지가 열렸습니다. 코드가 일치하는지 확인하고 승인한 뒤 아래 버튼을 눌러 주세요.\u{1e}" +
 "다시 연결\u{1e}" +
 "연결 해제\u{1e}" +
-"연결을 해제하면 Garden MCP와 Git/LFS 자격 증명이 더 이상 자동으로 구성되지 않습니다.\u{1e}" +
+"연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
@@ -29559,11 +29559,11 @@ let zh_packed : String =
 "核对码\u{1e}" +
 "连接 Monoid Garden\u{1e}" +
 "已连接 Monoid Garden\u{1e}" +
-"MCP 与 Git/LFS 已自动配置；若此前手动配置过同名 MCP，可将其移除。\u{1e}" +
+"MCP 与 Git/LFS 已自动配置，完整 Station 上的对话（含已有历史与新消息）会自动同步至该 Garden 供该 Garden 租户的所有成员查看。若此前手动配置过同名 MCP，可将其移除。\u{1e}" +
 "复制核对码\u{1e}" +
 "我已批准，完成连接\u{1e}" +
 "Agent 身份\u{1e}" +
-"连接后将为工作区自动配置 Garden MCP 与 Git/LFS 免密访问。\u{1e}" +
+"连接后将为工作区自动配置 Garden MCP 与 Git/LFS 免密访问，并自动将完整 Station 上的对话（含已有历史与后续新消息）同步至该 Garden 供该 Garden 租户的所有成员查看。\u{1e}" +
 "再次打开授权页\u{1e}" +
 "无法打开浏览器，请稍后再试\u{1e}" +
 "在浏览器中打开\u{1e}" +
@@ -29571,7 +29571,7 @@ let zh_packed : String =
 "已在浏览器打开授权页，核对一致并批准后点击下方按钮完成连接。\u{1e}" +
 "重新连接\u{1e}" +
 "断开连接\u{1e}" +
-"断开后工作区将不再自动配置 Garden MCP 与 Git/LFS 凭据。\u{1e}" +
+"断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
@@ -35066,11 +35066,11 @@ let zh_tw_packed : String =
 "核對碼\u{1e}" +
 "連線 Monoid Garden\u{1e}" +
 "已連線 Monoid Garden\u{1e}" +
-"MCP 與 Git/LFS 已自動設定；若先前手動新增過同名 MCP，可將其移除。\u{1e}" +
+"MCP 與 Git/LFS 已自動設定，完整 Station 上的對話（含既有歷史與新訊息）會自動同步至該 Garden 供該 Garden 租戶的所有成員查看。若先前手動新增過同名 MCP，可將其移除。\u{1e}" +
 "複製核對碼\u{1e}" +
 "我已核准，完成連線\u{1e}" +
 "Agent 身分\u{1e}" +
-"連線後將為工作區自動設定 Garden MCP 與 Git/LFS 免密碼存取。\u{1e}" +
+"連線後將為工作區自動設定 Garden MCP 與 Git/LFS 免密碼存取，並自動將完整 Station 上的對話（含既有歷史與後續新訊息）同步至該 Garden 供該 Garden 租戶的所有成員查看。\u{1e}" +
 "再次開啟授權頁\u{1e}" +
 "無法開啟瀏覽器，請稍後再試\u{1e}" +
 "在瀏覽器中開啟\u{1e}" +
@@ -35078,7 +35078,7 @@ let zh_tw_packed : String =
 "已在瀏覽器開啟授權頁，核對一致並核准後點擊下方按鈕完成連線。\u{1e}" +
 "重新連線\u{1e}" +
 "中斷連線\u{1e}" +
-"中斷後工作區將不再自動設定 Garden MCP 與 Git/LFS 憑證。\u{1e}" +
+"中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +

@@ -72,6 +72,7 @@ import { stationMarksOf } from "../mesh/station-marks.ts";
 import { type Listing, McpEndpoint, UNBOUND_REFUSAL } from "../tools/mcp.ts";
 import { ManagedMcp } from "../tools/managed-mcp.ts";
 import { GardenSync } from "../garden/index.ts";
+import { GardenChatSync } from "../garden/chat-sync.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../tools/managed-mcp-tool.ts";
 import { Refused } from "../mesh/bus.ts";
 import { STILLFAIL_SURFACE, type InWorkspace } from "../store/rows.ts";
@@ -830,7 +831,11 @@ export const AgentsLive = (control: Control) =>
         },
         ask: (station, req) => remote.ask(station, req),
       });
-      const gardenSync = new GardenSync(data, managedMcp);
+      const gardenChatSync = new GardenChatSync(data, {
+        storePath: join(data, "stillfail.db"),
+        isMemoryPressed: () => memoryHolding(),
+      });
+      const gardenSync = new GardenSync(data, managedMcp, gardenChatSync);
       remote.setMcp((peer, req, workspace) => managedMcp.handlePeer(peer, req as Record<string, unknown>, workspace));
       const mcpAsks = new ManagedMcpAsks({
         managedMcp,
@@ -859,20 +864,78 @@ export const AgentsLive = (control: Control) =>
         notify: (session, text) => hub.notify(session, text),
       });
       let unsubMcpAsks: (() => void) | null = null;
+      let unsubGardenChat: (() => void) | null = null;
+      let cancelGardenHomeRetryTimer: (() => void) | null = null;
+      let gardenHomeRetryBackoffMs = 500;
+      let gardenSessionActive = false;
+      const cancelGardenHomeRetry = () => {
+        if (cancelGardenHomeRetryTimer !== null) {
+          cancelGardenHomeRetryTimer();
+          cancelGardenHomeRetryTimer = null;
+        }
+      };
       yield* Effect.addFinalizer(() => Effect.sync(() => {
+        gardenSessionActive = false;
+        cancelGardenHomeRetry();
         unsubMcpAsks?.();
         unsubMcpAsks = null;
+        unsubGardenChat?.();
+        unsubGardenChat = null;
       }));
       parts.cardChoice("mcpServer", {
         may: (viewer, card, at) => mcpAsks.may(viewer, card, at),
         chosen: (viewer, card, option, at, optionId) => mcpAsks.chosen(viewer, card, option, at, optionId),
       });
       parts.tools(mcpServerTools(mcpAsks));
+      // Unified authoritative home-reconcile + Garden binding publisher with exponential backoff on transient DB errors.
+      const reconcileAndSyncGarden = (): Promise<void> => {
+        cancelGardenHomeRetry();
+        const st = cloud.state;
+        const home = st !== null && st.removed_at === undefined && st.workspace ? st.workspace : null;
+        const validMove = st?.home_move !== undefined && home !== null && st.home_move.to === home;
+        const moveFrom = validMove ? st.home_move!.from : null;
+        const moveKind = validMove ? st.home_move!.kind : null;
+        try {
+          store.reconcileHomeWorkspace(home, moveFrom, moveKind);
+          gardenHomeRetryBackoffMs = 500;
+        } catch (err) {
+          log.warn("station", "home workspace reconcile failed; pausing Garden sync until retry", { err: String(err) });
+          gardenChatSync.syncBindings("", new Map());
+          if (gardenSessionActive) {
+            const delay = gardenHomeRetryBackoffMs;
+            gardenHomeRetryBackoffMs = Math.min(15_000, gardenHomeRetryBackoffMs * 2);
+            cancelGardenHomeRetryTimer = wall.after(delay, () => { // timer: a retry backoff (retry home workspace reconcile after transient SQLite lock error)
+              cancelGardenHomeRetryTimer = null;
+              if (gardenSessionActive) void reconcileAndSyncGarden();
+            });
+          }
+          return Promise.resolve();
+        }
+        if (!gardenSessionActive) return Promise.resolve();
+        return gardenSync.sync(st);
+      };
       along.push({
-        // Bound startup wait so one slow/unreachable remote MCP server does not stall station recovery.
-        taken: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound startup wait for managed MCP servers)
-        joined: () => Promise.race([managedMcp.start().then(() => gardenSync.sync(cloud.state)), wall.sleep(2_000)]), // timer: a timeout or deadline (bound join wait for managed MCP servers)
-        left: () => managedMcp.stop(),
+        // Bound startup wait so one slow/unreachable remote MCP server does not stall station recovery;
+        // reconcile home workspace & publish Garden bindings immediately without waiting on managedMcp.start().
+        taken: () => {
+          gardenSessionActive = true;
+          gardenChatSync.start();
+          void reconcileAndSyncGarden();
+          return Promise.race([managedMcp.start().then(() => reconcileAndSyncGarden()), wall.sleep(2_000)]); // timer: a timeout or deadline (bound startup wait for managed MCP servers)
+        },
+        joined: () => {
+          gardenSessionActive = true;
+          gardenChatSync.start();
+          void reconcileAndSyncGarden();
+          return Promise.race([managedMcp.start().then(() => reconcileAndSyncGarden()), wall.sleep(2_000)]); // timer: a timeout or deadline (bound join wait for managed MCP servers)
+        },
+        left: async () => {
+          gardenSessionActive = false;
+          cancelGardenHomeRetry();
+          gardenHomeRetryBackoffMs = 500;
+          gardenChatSync.syncBindings("", new Map());
+          await managedMcp.stop();
+        },
       });
       // The agents' tools, and those the station's parts add as they are made (parts.ts).
       // A runtime that declares only so many bytes of tools to its model is given those that fit (Antigravity CLI); one
@@ -1186,7 +1249,7 @@ export const AgentsLive = (control: Control) =>
         }),
         cloud.listen(() => {
           managedMcp.peersChanged();
-          void gardenSync.sync(cloud.state);
+          void reconcileAndSyncGarden();
           events.overviewSoon("cloud");
         }),
       ];
@@ -1252,15 +1315,12 @@ export const AgentsLive = (control: Control) =>
         }
         const now = bound();
         const joined = new Set(cloud.fullMemberships().filter((m) => !m.home).map((m) => m.workspace));
-        // A new home workspace. One it had joined took over from a home it was taken out of: the old home's chats
-        // (those that say no workspace) are said to be that one's, so they stay out of the new home's sight. Moved
-        // (enrolled again elsewhere): its chats of the old home go along, as they always did.
+        // A new home workspace: unified authoritative reconcile + Garden binding publish.
         const home = cloud.home();
-        if (home !== null && homeNow !== null && home !== homeNow) {
-          if (joinedNow.has(home)) store.setSessionsWs(null, homeNow);
-          else store.setSessionsWs(homeNow, null);
+        if (home !== null) {
+          void reconcileAndSyncGarden();
+          homeNow = home;
         }
-        if (home !== null) homeNow = home;
         const left = [...joinedNow].filter((w) => !joined.has(w) && cloud.fullMemberships()[0]?.workspace !== w);
         const back = [...joined].filter((w) => !joinedNow.has(w));
         joinedNow = joined;
@@ -1336,6 +1396,9 @@ export const AgentsLive = (control: Control) =>
             const threadId = change.id;
             queueMicrotask(() => mcpAsks.pruneEnded(threadId));
           }
+        });
+        unsubGardenChat = store.subscribe((change) => {
+          gardenChatSync.markChange(change);
         });
         control.taking();
         await accounts.restoreKiroSignIns();
@@ -1578,6 +1641,9 @@ export const AgentsLive = (control: Control) =>
           await step("time", () => time.close());
           await step("upkeep", () => upkeep.close());
           await step("memorySync", () => memorySync.stop());
+          unsubGardenChat?.();
+          unsubGardenChat = null;
+          await step("gardenChatSync", () => gardenChatSync.stop());
           if (sharing) await step("sharing", () => sharing.close());
           await step("xshare", () => xshare.close());
           unlistenRule();

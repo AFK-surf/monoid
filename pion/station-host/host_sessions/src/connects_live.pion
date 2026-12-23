@@ -1335,11 +1335,19 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
                     Err(e) => Err(e.message)
                     Ok(wdb) => {
+                      let letter_rows : Array[base_codec::Json] = []
                       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
-                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun)
+                        letter_rows.clear()
+                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card, begun=posted_begun, out_letter_rows=Some(letter_rows))
                       })
                       wdb.close()
-                      match tx_out { Ok(c) => Ok(c); Err(e) => Err(e.message) }
+                      match tx_out {
+                        Ok(c) => {
+                          if letter_rows.length() > 0 { rows_to_actor(Some(job.box), letter_rows) }
+                          Ok(c)
+                        }
+                        Err(e) => Err(e.message)
+                      }
                     }
                   }
                   match db_res {

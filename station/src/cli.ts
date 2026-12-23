@@ -59,6 +59,9 @@ export async function enroll(data: string, origin: string, token: string, provid
     state.gateway_keys = strings(body.gateway_keys);
   }
   if (rig !== undefined) state.rig = { owner: body.rig.owner, owner_email: typeof body.rig.owner_email === "string" ? body.rig.owner_email : "", owner_name: typeof body.rig.owner_name === "string" ? body.rig.owner_name : "", person: rig };
+  if (was !== null && was.workspace !== "" && state.workspace !== "" && was.workspace !== state.workspace) {
+    state.home_move = { from: was.workspace, to: state.workspace, kind: "enroll" };
+  }
   writeState(data, state);
   if (readLock(data) !== null) Cloud.resetLock(data);
   rmSync(pendingLockPath(data), { force: true });
@@ -150,6 +153,9 @@ export async function joinWorkspace(
         ...(now.ways !== undefined ? { ways: now.ways } : {}),
       };
       now.joined = [demoted, ...(now.joined ?? []).filter((j) => j.workspace !== oldHome && j.workspace !== joined.workspace)];
+      if (oldHome !== "" && oldHome !== joined.workspace) {
+        now.home_move = { from: oldHome, to: joined.workspace, kind: "promote" };
+      }
       now.workspace = joined.workspace;
       now.workspace_name = joined.workspace_name;
       now.name = joined.name;

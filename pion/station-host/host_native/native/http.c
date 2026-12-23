@@ -647,6 +647,15 @@ void *hn_http_full_err(const char *method, const char *url, const char *headers,
                            body_out_len, out_err, out_err_cap);
 }
 
+// As hn_http_full_via, also writing any underlying transport error into `out_err` when returning NULL.
+void *hn_http_full_via_err(const char *method, const char *url, const char *headers, const void *body,
+                           int32_t body_len, int wake, int32_t timeout_ms, int32_t most, int32_t proxy_mode,
+                           const char *proxy, int32_t *status, int32_t *head_out_len, int32_t *body_out_len,
+                           char *out_err, int32_t out_err_cap) {
+  return hn_http_full_impl(method, url, headers, body, body_len, wake, timeout_ms, most, proxy_mode, proxy, status,
+                           head_out_len, body_out_len, out_err, out_err_cap);
+}
+
 // Opens a long-lived HTTP(S) response stream (e.g. legacy HTTP+SSE MCP) via the shell's `stream.open`.
 // Returns a non-negative stream id on HTTP 2xx, or -1 on error / non-2xx / timeout / cancel (closing any
 // opened non-2xx stream and filling `out_status` / `out_err`).

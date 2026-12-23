@@ -28,6 +28,20 @@ export type Revocation = { kind: string; id: string; at: number };
 /// Decrypted Monoid Garden binding pushed by still.fail cloud for a full workspace membership.
 export type CloudGarden = { origin: string; tenant_slug: string; handle: string; token: string };
 
+/// Authoritative home workspace transition written atomically into `cloud.json` by the writer
+/// (`presence` / `joinWorkspace` write `"promote"`; explicit `enroll` writes `"enroll"`).
+export type CloudHomeMove = { from: string; to: string; kind: "promote" | "enroll" };
+
+export function cloudHomeMoveOf(raw: unknown): CloudHomeMove | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const from = typeof obj.from === "string" ? obj.from : "";
+  const to = typeof obj.to === "string" ? obj.to : "";
+  const kind = obj.kind === "promote" || obj.kind === "enroll" ? obj.kind : null;
+  if (from === "" || to === "" || kind === null) return null;
+  return { from, to, kind };
+}
+
 export function cloudGardenOf(raw: unknown): CloudGarden | null {
   return parseCloudGarden(raw);
 }
@@ -153,6 +167,8 @@ export type CloudState = {
   garden?: CloudGarden;
   /// Organization ownership & mode pushed by still.fail cloud (absent on standalone/personal stations).
   org?: CloudOrg;
+  /// Authoritative home workspace transition (`"promote"` vs explicit local `"enroll"`).
+  home_move?: CloudHomeMove;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.
@@ -559,6 +575,9 @@ export function readState(data: string): CloudState | null {
   const garden = state.rig === undefined ? cloudGardenOf(raw.garden) : null;
   if (garden !== null) state.garden = garden;
   else delete state.garden;
+  const homeMove = cloudHomeMoveOf(raw.home_move);
+  if (homeMove !== null) state.home_move = homeMove;
+  else delete state.home_move;
   const at = (v: any) => Number.isSafeInteger(v?.at);
   const rigPending: Record<string, RigSelf & { at: number }> = {};
   const legacyPending = rigSelfOf(raw.rig_pending);
@@ -616,6 +635,13 @@ function rigSelfOf(raw: any): RigSelf | null {
 /// Pretty JSON, field order as the Rust struct's, the removal only while there is one; the provider and the gateways
 /// only when there are (a still.fail station's file is as it always was).
 export function writeState(data: string, s: CloudState) {
+  const prev = readState(data);
+  if (prev !== null && prev.workspace !== "" && prev.workspace !== s.workspace) {
+    const validExplicit = s.home_move !== undefined && s.home_move.to === s.workspace && s.home_move.from !== "";
+    if (!validExplicit) s.home_move = { from: prev.workspace, to: s.workspace, kind: "promote" };
+  } else if (prev !== null && prev.workspace === s.workspace && s.home_move === undefined && prev.home_move?.to === s.workspace) {
+    s.home_move = prev.home_move;
+  }
   writePrivate(statePath(data), stateText(s));
 }
 
@@ -646,6 +672,7 @@ function stateText(s: CloudState): string {
   if (s.hub !== undefined && cloudHubOf(s.hub) !== null) out.hub = s.hub;
   if (s.garden !== undefined && s.rig === undefined && cloudGardenOf(s.garden) !== null) out.garden = s.garden;
   if (s.org !== undefined && cloudOrgOf(s.org) !== null) out.org = s.org;
+  if (s.home_move !== undefined && cloudHomeMoveOf(s.home_move) !== null) out.home_move = s.home_move;
   return JSON.stringify(out, null, 2);
 }
 

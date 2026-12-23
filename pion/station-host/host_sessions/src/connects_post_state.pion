@@ -450,6 +450,7 @@ fn connect_post_commit_in_tx(
   now : Int64,
   require_pending_card : Bool = false,
   begun : Option[BegunThread] = None,
+  out_letter_rows : Option[Array[base_codec::Json]] = None,
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
   let mut tid = job.existing_tid
   let mut created_new = false
@@ -523,9 +524,10 @@ fn connect_post_commit_in_tx(
           _ => job.session
         }
         let letter_atts = match posted_attachments { Some(a) => base_codec::json_str(a); None => base_codec::json_null() }
-        let _ = append_letter(
+        let letter_tid_j = sql_db::int64_to_json(letter_tid)
+        let in_n = append_letter(
           t,
-          sql_db::int64_to_json(letter_tid),
+          letter_tid_j,
           job.session,
           "From " + from_title + " (" + job.session + ")\n\n" + job.text,
           "in",
@@ -534,6 +536,7 @@ fn connect_post_commit_in_tx(
           attachments=letter_atts,
           ts=posted_ts,
         )?
+        match out_letter_rows { Some(rows) => letter_change_in_tx(t, letter_tid_j, in_n, rows)?; None => () }
         match sender_home {
           Some(sr) => {
             let their_title = if members.length() > 0 {
@@ -541,7 +544,9 @@ fn connect_post_commit_in_tx(
             } else {
               job.channel
             }
-            let _ = append_letter(t, sql_db::row_val(sr, "id"), job.session, job.text, "out", their_title, now, attachments=letter_atts, ts=posted_ts)?
+            let own_tid_j = sql_db::row_val(sr, "id")
+            let out_n = append_letter(t, own_tid_j, job.session, job.text, "out", their_title, now, attachments=letter_atts, ts=posted_ts)?
+            match out_letter_rows { Some(rows) => letter_change_in_tx(t, own_tid_j, out_n, rows)?; None => () }
           }
           None => ()
         }

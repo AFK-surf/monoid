@@ -281,8 +281,8 @@ fn Remoting::follow_opener(self : Remoting, turn : String, note : OpenerNotice, 
     was,
     moved,
     hops,
-    fn(n : OpenerNotice, h : String) -> Unit { self.tell_local_opener(turn,n,h) },
-    fn(n : OpenerNotice, st : String, hs : Int) -> Unit { self.tell_opener_on(turn,n,st,hs) },
+    fn(n : OpenerNotice, h : String) -> Unit { self.events.changed([comma_session_row(n.child)]); self.tell_local_opener(turn,n,h) },
+    fn(n : OpenerNotice, st : String, hs : Int) -> Unit { self.events.changed([comma_session_row(n.child)]); self.tell_opener_on(turn,n,st,hs) },
     fn(err : String) -> Unit { self.opener_not_told(turn,note.child,err) },
   )
 }

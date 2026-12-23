@@ -1,0 +1,724 @@
+// Unit and loopback HTTP integration tests for automatic Monoid Garden chat syncing
+// (`garden_chat_records.pion`, `garden_chat_store.pion`, `garden_chat_http.pion`, `garden_chat_delta.pion`, `garden_chat_sync.pion`).
+
+import "base64"
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_cloud"
+import "station_common"
+import "station_store"
+import "station_sys"
+
+fn gct_tmp(w : World, tag : String) -> String {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-pion-gcs-" + tag + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  dir
+}
+
+fn gct_must_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic("sql exec failed: " + e.message + " :: " + sql) }
+}
+
+fn gct_must_run(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, params) { Ok(_) => (); Err(e) => panic("sql run failed: " + e.message + " :: " + sql) }
+}
+
+fn gct_must_json(raw : String) -> base_codec::Json {
+  match gc_parse_json(raw) { Some(j) => j; None => panic("bad test json: " + raw) }
+}
+
+fn gct_init_station_db(data : String) -> sql_db::Db {
+  let db = match sql_db::Db::create_isolated(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("create stillfail.db: " + e.message)
+  }
+  let _ = db.set_journal_wal()
+  gct_must_exec(db, "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, running INTEGER NOT NULL DEFAULT 0)")
+  gct_must_exec(db, "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, project TEXT, tags TEXT, cloud_evicted_at INTEGER)")
+  gct_must_exec(db, "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL DEFAULT '', joined_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (thread, session))")
+  gct_must_exec(db, "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, declared TEXT, at INTEGER NOT NULL, card TEXT, PRIMARY KEY (thread, n))")
+  gct_must_exec(db, "CREATE TABLE letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n))")
+  gct_must_exec(db, "CREATE TABLE letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session))")
+  gct_must_exec(db, "CREATE TABLE turns (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'user', started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_for TEXT, need TEXT, about_thread INTEGER, thread INTEGER)")
+  gct_must_exec(db, "CREATE INDEX turns_by_session ON turns (session_key, started_at)")
+  gct_must_exec(db, station_store::TURN_SYNC_SEQ_DDL)
+  gct_must_exec(db, "CREATE TABLE runtime_sessions (session_key TEXT NOT NULL, id TEXT NOT NULL, profile TEXT, at INTEGER NOT NULL, runtime TEXT, PRIMARY KEY (session_key, id))")
+  gct_must_exec(db, "CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (child_station, child))")
+  db
+}
+
+fn gct_bytes_concat(a : Bytes, b : Bytes) -> Bytes {
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  for i in 0..<b.length() { out[a.length() + i] = b[i] }
+  out
+}
+
+fn gct_dec_int(s : String) -> Int {
+  match sql_db::parse_int64_strict(station_common::trim_ascii(s)) { Some(n) if n >= 0L => n.to_int(); _ => -1 }
+}
+
+fn gct_header_get(headers : Array[(String, String)], key : String) -> String {
+  for p in headers { if p.0 == key { return p.1 } }
+  ""
+}
+
+fn gct_read_http_req(w : World, fd : Int) -> Result[(String, String, Array[(String, String)], String), String] {
+  let mut buf = Bytes::new(0)
+  let mut sep = -1
+  while sep < 0 {
+    let chunk = tcp_read(w, fd, 65536)
+    if chunk.length() == 0 { return Err("EOF") }
+    buf = gct_bytes_concat(buf, chunk.to_bytes())
+    sep = buf.to_string().index_of("\r\n\r\n")
+  }
+  let head_str = buf.slice(0, sep).to_string()
+  let mut body = buf.slice(sep + 4, buf.length())
+  let lines = head_str.split("\r\n")
+  if lines.length() == 0 { return Err("empty") }
+  let parts = lines[0].split(" ")
+  if parts.length() < 2 { return Err("bad request line") }
+  let headers : Array[(String, String)] = []
+  for i in 1..<lines.length() {
+    let colon = lines[i].index_of(":")
+    if colon > 0 {
+      headers.push((
+        station_common::ascii_lower(station_common::trim_ascii(lines[i].slice(0, colon))),
+        station_common::trim_ascii(lines[i].slice(colon + 1, lines[i].length())),
+      ))
+    }
+  }
+  let cl = gct_dec_int(gct_header_get(headers, "content-length"))
+  if cl > 0 {
+    while body.length() < cl {
+      let chunk = tcp_read(w, fd, 65536)
+      if chunk.length() == 0 { break }
+      body = gct_bytes_concat(body, chunk.to_bytes())
+    }
+    if body.length() > cl { body = body.slice(0, cl) }
+  } else if cl == 0 {
+    body = Bytes::new(0)
+  }
+  Ok((parts[0], parts[1], headers, body.to_string()))
+}
+
+fn gct_write_http_res(w : World, fd : Int, status : Int, content_type : String, body : String) -> Unit {
+  let raw = body.to_bytes()
+  let reason = match status {
+    200 => "OK"; 201 => "Created"; 400 => "Bad Request"; 401 => "Unauthorized"
+    404 => "Not Found"; 409 => "Conflict"; 429 => "Too Many Requests"; 504 => "Gateway Timeout"; _ => "Status"
+  }
+  let head = "HTTP/1.1 " + status.to_string() + " " + reason + "\r\n" +
+  "content-type: " + content_type + "\r\n" +
+  "content-length: " + raw.length().to_string() + "\r\n" +
+  "connection: close\r\n\r\n"
+  let _ = tcp_write(w, fd, head)
+  if raw.length() > 0 { let _ = tcp_write(w, fd, body) }
+}
+
+struct GctReqLog {
+  method : String
+  path : String
+  auth : String
+  idem_key : String
+  body : String
+}
+
+struct GctMockState {
+  reqs : Array[GctReqLog]
+  chats : Map[String, (String, String)]
+  chat_segs : Array[(String, String)]
+  mut next_id : Int
+  mut fail_next_seg_status : Int
+  mut fail_next_raw_404 : Bool
+  mut fail_next_raw_after_429 : Bool
+  mut fail_next_seg_409_cid : String
+  mut reject_token : String
+  mut base64_raw_page : Bool
+  mut default_visibility : String
+}
+
+fn gct_segs_of(st : GctMockState, ext : String) -> Array[String] {
+  let out : Array[String] = []
+  for pair in st.chat_segs {
+    if pair.0 == ext { out.push(pair.1) }
+  }
+  out
+}
+
+fn gct_drop_chat(st : GctMockState, ext : String) -> Unit {
+  let _ = st.chats.remove(ext)
+  let kept : Array[(String, String)] = []
+  for pair in st.chat_segs {
+    if pair.0 != ext { kept.push(pair) }
+  }
+  st.chat_segs.clear()
+  for pair in kept { st.chat_segs.push(pair) }
+}
+
+fn gct_new_mock() -> Mutex[GctMockState] {
+  Mutex::new(GctMockState::{
+    reqs: [], chats: Map::new(), chat_segs: [], next_id: 1,
+    fail_next_seg_status: 0, fail_next_raw_404: false, fail_next_raw_after_429: false, fail_next_seg_409_cid: "",
+    reject_token: "", base64_raw_page: false, default_visibility: "private",
+  })
+}
+
+fn gct_query_opt(path : String, key : String) -> Option[String] {
+  let q = path.index_of("?")
+  if q < 0 { return None }
+  for pair in path.slice(q + 1, path.length()).split("&") {
+    let eq = pair.index_of("=")
+    if eq > 0 && pair.slice(0, eq) == key { return Some(pair.slice(eq + 1, pair.length())) }
+  }
+  None
+}
+
+fn gct_raw_json_res(segs : Array[String], path : String, use_b64 : Bool) -> (Int, String, String) {
+  let before_opt = gct_query_opt(path, "before_seq")
+  let after_opt = gct_query_opt(path, "after_seq")
+  let limit_raw = match gct_query_opt(path, "limit") { Some(s) => gct_dec_int(s); None => 500 }
+  let limit = if limit_raw < 1 { 1 } else if limit_raw > 1000 { 1000 } else { limit_raw }
+  if before_opt.is_some() && after_opt.is_some() {
+    return (400, "application/json", "{\"error\":\"cannot combine before_seq and after_seq\"}")
+  }
+  let mut start_idx = 0
+  let mut end_idx = segs.length()
+  match before_opt {
+    Some(bs) => {
+      let b = gct_dec_int(bs)
+      if b < 1 { return (400, "application/json", "{\"error\":\"before_seq must be >= 1\"}") }
+      end_idx = if b - 1 < segs.length() { b - 1 } else { segs.length() }
+      start_idx = if end_idx - limit > 0 { end_idx - limit } else { 0 }
+    }
+    None => ()
+  }
+  match after_opt {
+    Some(as_s) => {
+      let a = gct_dec_int(as_s)
+      if a < 1 { return (400, "application/json", "{\"error\":\"after_seq must be >= 1\"}") }
+      start_idx = if a < segs.length() { a } else { segs.length() }
+      end_idx = if start_idx + limit < segs.length() { start_idx + limit } else { segs.length() }
+    }
+    None => ()
+  }
+  let sb = StringBuilder::new()
+  for i in start_idx..<end_idx { sb.write_string(segs[i]) }
+  let raw_str = sb.to_string()
+  let has_more = if after_opt.is_some() { end_idx < segs.length() } else { start_idx > 0 }
+  let first_seq = if end_idx > start_idx { base_codec::json_int(start_idx + 1) } else { base_codec::json_null() }
+  let last_seq = if end_idx > start_idx { base_codec::json_int(end_idx) } else { base_codec::json_null() }
+  let (enc, data) = if use_b64 { ("base64", base64::encode(raw_str.to_bytes())) } else { ("utf-8", raw_str) }
+  let body = base_codec::json_stringify(base_codec::json_obj([
+    ("encoding", base_codec::json_str(enc)),
+    ("raw", base_codec::json_str(data)),
+    ("first_seq", first_seq),
+    ("last_seq", last_seq),
+    ("has_more", base_codec::json_bool(has_more)),
+  ]))
+  (200, "application/json", body)
+}
+
+fn gct_handle_mock(w : World, fd : Int, mock : Mutex[GctMockState]) -> Unit {
+  let (method, path, headers, body) = match gct_read_http_req(w, fd) { Ok(v) => v; Err(_) => return }
+  let auth = gct_header_get(headers, "authorization")
+  let idem = gct_header_get(headers, "idempotency-key")
+  let (status, ct, res_body) = mock.with_lock(fn(st) {
+    st.reqs.push(GctReqLog::{ method: method, path: path, auth: auth, idem_key: idem, body: body })
+    let mut out : (Int, String, String) = (404, "application/json", "{}")
+    if st.reject_token != "" && auth == "Bearer " + st.reject_token {
+      out = (401, "application/json", "{\"error\":\"unauthorized\"}")
+    } else if method == "POST" && path == "/api/v1/chats" {
+      let ext = match gc_parse_json(body) { Some(j) => gc_str(j, "external_chat_id"); None => "" }
+      match st.chats.get(ext) {
+        Some((cid, vis)) => {
+          let seg_cnt = gct_segs_of(st, ext).length()
+          out = (200, "application/json", "{\"id\":\"" + cid + "\",\"visibility\":\"" + vis + "\",\"segment_count\":" + seg_cnt.to_string() + "}")
+        }
+        None => {
+          let cid = "chat-" + st.next_id.to_string()
+          st.next_id = st.next_id + 1
+          let vis = st.default_visibility
+          st.chats.set(ext, (cid, vis))
+          out = (201, "application/json", "{\"id\":\"" + cid + "\",\"visibility\":\"" + vis + "\",\"segment_count\":0}")
+        }
+      }
+    } else {
+      let clean_path = station_common::split_by_byte(path, 63)[0]
+      if method == "POST" && clean_path.ends_with("/visibility") {
+        let cid = clean_path.slice(14, clean_path.length() - 11)
+        for ext in st.chats.keys() {
+          match st.chats.get(ext) {
+            Some((id, _)) if id == cid => {
+              st.chats.set(ext, (id, "tenant"))
+              out = (200, "application/json", "{\"visibility\":\"tenant\"}")
+            }
+            _ => ()
+          }
+        }
+      } else if method == "GET" && clean_path.ends_with("/raw") {
+        if st.fail_next_raw_after_429 && path.contains("after_seq=") {
+          st.fail_next_raw_after_429 = false
+          out = (429, "application/json", "{\"error\":\"rate limited\"}")
+        } else {
+          let cid = clean_path.slice(14, clean_path.length() - 4)
+          for ext in st.chats.keys() {
+            match st.chats.get(ext) {
+              Some((id, _)) if id == cid => out = gct_raw_json_res(gct_segs_of(st, ext), path, st.base64_raw_page)
+              _ => ()
+            }
+          }
+        }
+      } else if method == "POST" && clean_path.ends_with("/segments") {
+        let seg_cid = clean_path.slice(14, clean_path.length() - 9)
+        if st.fail_next_seg_409_cid != "" && st.fail_next_seg_409_cid == seg_cid {
+          st.fail_next_seg_409_cid = ""
+          out = (409, "application/json", "{\"error\":\"conflict\"}")
+        } else if st.fail_next_seg_status != 0 {
+          let code = st.fail_next_seg_status
+          st.fail_next_seg_status = 0
+          out = (code, "application/json", "{\"error\":\"injected\"}")
+        } else if st.fail_next_raw_404 {
+          st.fail_next_raw_404 = false
+          let cid = clean_path.slice(14, clean_path.length() - 9)
+          let mut drop_ext = ""
+          for ext in st.chats.keys() {
+            match st.chats.get(ext) { Some((id, _)) if id == cid => drop_ext = ext; _ => () }
+          }
+          if drop_ext != "" { gct_drop_chat(st, drop_ext) }
+          out = (404, "application/json", "{\"error\":\"deleted\"}")
+        } else {
+          let cid = clean_path.slice(14, clean_path.length() - 9)
+          for ext in st.chats.keys() {
+            match st.chats.get(ext) {
+              Some((id, _)) if id == cid => {
+                st.chat_segs.push((ext, body))
+                out = (201, "application/json", "{\"ok\":true}")
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    out
+  })
+  gct_write_http_res(w, fd, status, ct, res_body)
+}
+
+fn gct_stop_server(w : World, server_stop : host_runtime::CancelToken, lfd : Int, port : Int) -> Unit {
+  host_runtime::cancel(server_stop)
+  // On Linux tcp_close(lfd) from another thread does not wake a blocked accept(), so wake it with a loopback connect.
+  let wake = tcp_connect(w, "127.0.0.1", port)
+  if wake >= 0 { let _ = tcp_close(w, wake) }
+  let _ = tcp_close(w, lfd)
+}
+
+fn gct_wait_until(w : World, timeout_ms : Int64, pred : () -> Bool) -> Bool {
+  let deadline = clock_now_ms(w) + timeout_ms
+  while clock_now_ms(w) < deadline {
+    if pred() { return true }
+    // timer: short test polling interval waiting for background sync worker.
+    sleep_ms(w, 15)
+  }
+  pred()
+}
+
+test "garden_chat_records: exact 1:1 spec encoding, keys, truncation, moved/dirty extraction" {
+  debug_assert(gc_monoid_chat_id("handed:ws1", "chat", "CHAT", "1.2") == "ws1/chat/CHAT/1.2", "handed prefix dropped")
+  debug_assert(gc_rfc3339_ms(1797266131298L) == "2026-12-14T16:35:31.298Z", "rfc3339 ms")
+  debug_assert(gc_rfc3339_ms(5L) == "1970-01-01T00:00:00.005Z", "rfc3339 pad")
+
+  let row = gct_must_json("{\"n\":3,\"kind\":\"message\",\"author_kind\":\"agent\",\"author\":\"chat:c-1\",\"text\":\"done\",\"at\":0,\"attachments\":\"[{\\\"name\\\":\\\"a.png\\\",\\\"path\\\":\\\"/u/a.png\\\",\\\"size\\\":4}]\"}")
+  let out = gc_monoid_entry(row, Some(("claude", "u1")))
+  debug_assert(out.length() == 1 && out[0] == "{\"type\":\"message\",\"id\":\"3\",\"at\":\"1970-01-01T00:00:00.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"text\":\"done\",\"attachments\":[{\"name\":\"a.png\",\"size\":4,\"uri\":\"file:///u/a.png\"}],\"session\":{\"runtime\":\"claude_code\",\"external_session_id\":\"u1\"}}", "exact entry json")
+
+  let person = gct_must_json("{\"n\":4,\"kind\":\"message\",\"author_kind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hi\",\"at\":1000}")
+  let pout = gc_monoid_entry(person, None)
+  debug_assert(pout.length() == 2 && pout[1] == "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:01.000Z\",\"status\":{\"kind\":\"active\"}}", "person active meta")
+
+  let edit = gct_must_json("{\"n\":9,\"kind\":\"edit\",\"target\":7,\"author_kind\":\"station\",\"author\":\"s\",\"text\":null,\"at\":0}")
+  debug_assert(gc_monoid_entry(edit, None)[0] == "{\"type\":\"edit\",\"id\":\"9\",\"at\":\"1970-01-01T00:00:00.000Z\",\"author\":{\"kind\":\"system\",\"id\":\"s\"},\"target\":\"7\",\"text\":null}", "edit json")
+
+  let turn = gct_must_json("{\"session_key\":\"chat:c-1\",\"declared\":\"waiting\",\"wait_for\":\"CI\",\"ended_at\":1000}")
+  debug_assert(gc_monoid_turn(turn, None) == "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:01.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"status\":{\"kind\":\"waiting\",\"text\":\"CI\"}}", "turn json")
+
+  let letter = gct_must_json("{\"n\":4,\"author_kind\":\"agent\",\"author\":\"chat:c-1\",\"text\":\"hi\",\"at\":0,\"letter\":\"{\\\"way\\\":\\\"in\\\",\\\"title\\\":\\\"Other\\\"}\"}")
+  debug_assert(gc_monoid_letter(letter, None, "ws/chat/CHAT/9") == "{\"type\":\"message\",\"id\":\"letter:4\",\"at\":\"1970-01-01T00:00:00.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"chat:c-1\"},\"text\":\"hi\",\"via\":{\"kind\":\"letter\",\"way\":\"in\",\"peer\":{\"source\":\"monoid\",\"external_chat_id\":\"ws/chat/CHAT/9\",\"title\":\"Other\"}}}", "letter json")
+
+  let thread = gct_must_json("{\"title\":null,\"auto_title\":\"Auto\",\"project\":\"Monoid Garden\",\"tags\":\"[\\\"backend\\\"]\",\"archived_at\":5}")
+  debug_assert(gc_monoid_meta(thread, "") == "{\"type\":\"meta\",\"labels\":[\"project:Monoid Garden\",\"tag:backend\",\"archived\"],\"title\":\"Auto\"}", "meta json")
+
+  debug_assert(garden_eligible_ws("ws-a") && !garden_eligible_ws("") && !garden_eligible_ws("handed:ws-a") && !garden_eligible_ws("coming:ws-a") && !garden_eligible_ws("retired:ws-a"), "ws eligibility")
+  debug_assert(garden_idempotency_key("ws/chat/C/1", "{}\n", 0L, 2L, 0L, 1L, 500L, 1L).ends_with(":e0-2_l0-1_t500_m1"), "idempotency key suffix")
+
+  let big_text = StringBuilder::new()
+  for _ in 0..<200 { big_text.write_string("abcdefghij") }
+  let big_line = base_codec::json_stringify(base_codec::json_obj([("type", base_codec::json_str("message")), ("text", base_codec::json_str(big_text.to_string()))]))
+  let trunc = garden_truncate_record(big_line, max_bytes=200)
+  debug_assert(trunc.to_bytes().length() <= 200 && trunc.contains(GARDEN_TRUNCATED_SUFFIX), "safe truncation")
+
+  let batch = garden_extract_dirty_rows([
+    gct_must_json("{\"type\":\"letters\",\"id\":12}"),
+    gct_must_json("{\"type\":\"chatMark\",\"thread\":null,\"session\":\"chat:s1\"}"),
+    gct_must_json("{\"type\":\"moved\",\"thread\":7,\"key\":\"chat:m1\"}"),
+  ])
+  debug_assert(batch.threads == [12L, 7L] && batch.sessions == ["chat:s1", "chat:m1"] && batch.moved_threads == [7L] && batch.moved_sessions == ["chat:m1"], "dirty + moved extraction")
+}
+
+test "garden_chat_store: EXPLAIN QUERY PLAN uses turn_sync_seq_thread and ownerless thread never falls back to home_ws" (w : World) {
+  let data = gct_tmp(w, "store")
+  let db = gct_init_station_db(data)
+  let eqp_sql = "EXPLAIN QUERY PLAN SELECT s.seq AS sync_seq, t.id, t.session_key, t.declared, t.need, t.wait_for, t.detail, t.ended_at, t.thread, t.about_thread FROM turn_sync_seq s JOIN turns t ON t.id = s.turn_id WHERE s.thread_id = ?1 AND s.seq > ?2 ORDER BY s.seq ASC LIMIT ?3"
+  let rows = match db.all(eqp_sql, [sql_db::int64_to_json(1L), sql_db::int64_to_json(0L), sql_db::int64_to_json(201L)]) {
+    Ok(r) => r
+    Err(e) => panic("eqp failed: " + e.message)
+  }
+  let mut plan = ""
+  for r in rows {
+    match sql_db::row_val(r, "detail") { base_codec::Json::Str(d) => plan = plan + d + "\n"; _ => () }
+  }
+  debug_assert(plan.contains("turn_sync_seq_thread") && !plan.contains("SCAN"), "expected turn_sync_seq_thread index without SCAN, got: " + plan)
+
+  // P0-1: ownerless thread (no home session, no thread_sessions, no letter author session) MUST return ws=''.
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(10, 'feishu', 'oc_1', 'om_1', 'Unowned', 100)", [])
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-null', NULL), ('s-b', 'ws-b')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(11, 'chat', 'CHAT', '11', 'NullWs', 100, 's-null')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(12, 'feishu', 'oc_2', 'om_2', 'LetterWsB', 100)", [])
+  gct_must_run(db, "INSERT INTO letters(thread, n, ts, author_kind, author, text, at, letter) VALUES(12, 1, '1', 'agent', 's-b', 'note', 100, '{\"way\":\"out\"}')", [])
+
+  let t10 = match gc_load_thread(db, true, "ws-a", 10L) { Ok(Some(j)) => j; _ => panic("missing t10") }
+  let t11 = match gc_load_thread(db, true, "ws-a", 11L) { Ok(Some(j)) => j; _ => panic("missing t11") }
+  let t12 = match gc_load_thread(db, true, "ws-a", 12L) { Ok(Some(j)) => j; _ => panic("missing t12") }
+  debug_assert(gc_str(t10, "ws") == "", "ownerless thread must have empty ws, got " + gc_str(t10, "ws"))
+  debug_assert(gc_str(t11, "ws") == "ws-a", "session with NULL ws falls back to home_ws")
+  debug_assert(gc_str(t12, "ws") == "ws-b", "letter-only thread resolves from letter author session ws")
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_delta: 201 entries + done turn barrier keeps done after entry 201" (w : World) {
+  let data = gct_tmp(w, "barrier")
+  let db = gct_init_station_db(data)
+  let sdb = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  gct_must_run(db, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Big', 100, 's-a')", [])
+  for n in 1..<202 {
+    gct_must_run(db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, ?1, 'message', 'person', 'lin@example.com', 'm', ?2)", [sql_db::int64_to_json(n.to_int64()), sql_db::int64_to_json((n * 10).to_int64())])
+  }
+  gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-done', 's-a', 2000, 2500, 'all_done', 'finished', 1)", [])
+  let caps = match gc_probe_station_caps(db) { Ok(c) => c; Err(e) => panic(e) }
+  let g = station_cloud::CloudGarden::{ origin: "http://127.0.0.1:1", tenant_slug: "acme", handle: "bot", token: "tok" }
+  let b = GcBinding::{ ws: "ws-a", target_key: garden_target_key("ws-a", g.origin, g.tenant_slug, g.handle), garden: g, cancel: host_runtime::CancelToken::new(), gen: 1L }
+  let cur = gc_empty_cursor_row(b.target_key, 1L, "ws-a/chat/CHAT/1")
+  let p1 = match gc_build_delta(db, sdb, caps, b, "ws-a", 1L, cur, cur.address) { Ok(Some(p)) => p; _ => panic("expected p1") }
+  debug_assert(p1.next_state.entry_n == 200L && p1.next_state.turn_at == 0L && !p1.payload.contains("\"done\""), "page 1 must hold done turn behind truncated 200-entry barrier")
+  debug_assert(p1.has_more, "page 1 reports has_more")
+  let cur2 = GcThreadCursorRow::{ ..cur, garden_chat_id: "c1", visibility: "tenant", state: p1.next_state }
+  let p2 = match gc_build_delta(db, sdb, caps, b, "ws-a", 1L, cur2, cur2.address) { Ok(Some(p)) => p; _ => panic("expected p2") }
+  let idx_201 = p2.payload.index_of("\"id\":\"201\"")
+  let idx_done = p2.payload.index_of("\"done\"")
+  debug_assert(idx_201 >= 0 && idx_done > idx_201, "entry 201 emitted before done status")
+  // Same-millisecond barrier: 201 entries all at at=1000 + done turn at ended_at=1000.
+  gct_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(2, 'chat', 'CHAT', '2', 'SameMs', 100, 's-a')", [])
+  for n in 1..<202 {
+    gct_must_run(db, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(2, ?1, 'message', 'person', 'lin@example.com', 'm', 1000)", [sql_db::int64_to_json(n.to_int64())])
+  }
+  gct_must_run(db, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t-same', 's-a', 900, 1000, 'all_done', 'same-ms', 2)", [])
+  let c2 = gc_empty_cursor_row(b.target_key, 2L, "ws-a/chat/CHAT/2")
+  let sp1 = match gc_build_delta(db, sdb, caps, b, "ws-a", 2L, c2, c2.address) { Ok(Some(p)) => p; _ => panic("expected sp1") }
+  debug_assert(sp1.next_state.entry_n == 200L && sp1.next_state.turn_at == 0L && !sp1.payload.contains("\"done\""), "same-ms barrier must hold done behind truncated entries")
+  let sp2 = match gc_build_delta(db, sdb, caps, b, "ws-a", 2L, GcThreadCursorRow::{ ..c2, garden_chat_id: "c2", visibility: "tenant", state: sp1.next_state }, c2.address) { Ok(Some(p)) => p; _ => panic("expected sp2") }
+  debug_assert(sp2.payload.index_of("\"id\":\"201\"") >= 0 && sp2.payload.index_of("\"done\"") > sp2.payload.index_of("\"id\":\"201\""), "same-ms entry 201 precedes done")
+  sdb.close()
+  db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_records: R3 adopt meta_seq monotonicity, Retry-After 600s, and inactive outbox reclamation" (w : World) {
+  debug_assert(garden_parse_retry_after_ms("HTTP/1.1 503 Service Unavailable\r\nretry-after: 600\r\n") == Some(600000L), "503 Retry-After 600s honored")
+  debug_assert(garden_backoff_ms(20) == GARDEN_RETRY_MAX_MS, "local backoff stays capped at 300s")
+  let mut acc = GardenAdoptAcc::from_state(GardenCursorState::empty())
+  acc = garden_adopt_fold_lines(acc, "{\"type\":\"meta\",\"labels\":[],\"title\":\"A\"}\n{\"type\":\"message\",\"id\":\"1\"}\n", 1L)
+  acc = garden_adopt_fold_lines(acc, "{\"type\":\"meta\",\"labels\":[],\"title\":\"B\"}\n", 6L)
+  let adopted = garden_adopt_finalize(acc, 6L)
+  debug_assert(adopted.meta_seq == 6L && adopted.entry_n == 1L && adopted.links_hash == "", "adopted meta_seq tracks remote seq 6")
+  let data = gct_tmp(w, "reclaim")
+  let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  let active_tk = "tk-active"
+  let dead_tk = "tk-disconnected"
+  let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
+    ..gc_empty_cursor_row(active_tk, 1L, "ws-a/chat/CHAT/1"),
+    garden_chat_id: "c-act", visibility: "tenant", pending_key: "k-act", pending_payload: "active-bytes", pending_state: "{}", next_retry_at: 1L,
+  })
+  let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
+    ..gc_empty_cursor_row(dead_tk, 2L, "ws-dead/chat/CHAT/2"),
+    garden_chat_id: "c-dead", visibility: "tenant", pending_key: "k-dead", pending_payload: "dead-pinned-outbox-bytes", pending_state: "{}", next_retry_at: 1L,
+  })
+  let before = match gc_outbox_total_bytes(sync_db) { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(before == 36L, "before reclaim total bytes")
+  match gc_reclaim_inactive_outbox(sync_db, [active_tk]) { Ok(_) => (); Err(e) => panic(e) }
+  let after = match gc_outbox_total_bytes(sync_db) { Ok(n) => n; Err(e) => panic(e) }
+  let dead_row = match gc_load_cursor(sync_db, dead_tk, 2L, "") { Ok(c) => c; Err(e) => panic(e) }
+  let act_row = match gc_load_cursor(sync_db, active_tk, 1L, "") { Ok(c) => c; Err(e) => panic(e) }
+  debug_assert(after == 12L && dead_row.pending_key == "" && dead_row.garden_chat_id == "" && act_row.pending_key == "k-act", "inactive outbox reclaimed cleanly")
+  sync_db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: JSON /raw base64 adopt, 504 outbox, 404 reset, 429 pause, moved re-adopt, 401 rotate, disconnect" (w : World) {
+  let data = gct_tmp(w, "e2e")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a'), ('s-b', 'ws-b'), ('s-h', 'handed:ws-a')", [])
+  // Thread 1: ws-a, pre-existing 2-segment chat on Garden (adopt JSON base64 mode).
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Adopt Me', 100, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'old', 500), (1, 2, 'message', 'agent', 's-a', 'new', 1500)", [])
+  gct_must_run(sdb, "INSERT INTO turns(id, session_key, started_at, ended_at, declared, detail, thread) VALUES('t1', 's-a', 900, 1000, 'all_done', 'first', 1)", [])
+  // Thread 2: ws-b (unlinked -> isolated).
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(2, 'chat', 'CHAT', '2', 'Other WS', 200, 's-b')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(2, 1, 'message', 'person', 'lin@example.com', 'secret', 200)", [])
+  // Thread 3: handed -> skipped.
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(3, 'chat', 'CHAT', '3', 'Handed', 300, 's-h')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(3, 1, 'message', 'person', 'lin@example.com', 'skip', 300)", [])
+  // Thread 4: ownerless -> skipped (P0-1).
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES(4, 'feishu', 'oc_9', 'om_9', 'Ownerless', 350)", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(4, 1, 'message', 'person', 'lin@example.com', 'skip', 350)", [])
+  // Thread 5: cloud_evicted_at -> skipped in backfill, synced after restore + dirty.
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home, cloud_evicted_at) VALUES(5, 'chat', 'CHAT', '5', 'Evicted', 400, 's-a', 999)", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(5, 1, 'message', 'person', 'lin@example.com', 'restored', 400)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) {
+    let seg0 = "{\"type\":\"meta\",\"labels\":[],\"title\":\"Adopt Me\",\"key\":\"s-a\"}\n{\"type\":\"message\",\"id\":\"1\",\"at\":\"1970-01-01T00:00:00.500Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"old\"}\n{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:00.500Z\",\"status\":{\"kind\":\"active\"}}\n"
+    let seg1 = "{\"type\":\"meta\",\"at\":\"1970-01-01T00:00:01.000Z\",\"author\":{\"kind\":\"agent\",\"id\":\"s-a\"},\"status\":{\"kind\":\"done\",\"text\":\"first\"}}\n"
+    st.chats.set("ws-a/chat/CHAT/1", ("chat-existing", "private"))
+    st.chat_segs.push(("ws-a/chat/CHAT/1", seg0))
+    st.chat_segs.push(("ws-a/chat/CHAT/1", seg1))
+    st.base64_raw_page = true
+    st.fail_next_seg_status = 504
+  })
+
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+
+    let ok = gct_wait_until(w, 6000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        match st.chats.get("ws-a/chat/CHAT/1") { Some((_, vis)) => vis == "tenant" && gct_segs_of(st, "ws-a/chat/CHAT/1").length() == 3; None => false }
+      })
+    })
+    debug_assert(ok, "thread 1 adopted via JSON base64 /raw, set tenant visibility, replayed 504, appended delta")
+    mock.with_lock(fn(st) {
+      debug_assert(!st.chats.contains("ws-b/chat/CHAT/2") && !st.chats.contains("ws-a/chat/CHAT/2"), "ws-b isolated")
+      debug_assert(!st.chats.contains("ws-a/chat/CHAT/3"), "handed skipped")
+      debug_assert(!st.chats.contains("ws-a/feishu/oc_9/om_9"), "ownerless skipped")
+      debug_assert(!st.chats.contains("ws-a/chat/CHAT/5"), "evicted skipped")
+      let mut seg_keys : Array[String] = []
+      for r in st.reqs {
+        if r.path.contains("/raw") {
+          debug_assert(!r.path.contains("after_seq=0") && !r.path.contains("before_seq=0"), "never send seq=0: " + r.path)
+        }
+        if r.method == "POST" && r.path.ends_with("/segments") { seg_keys.push(r.idem_key) }
+      }
+      debug_assert(seg_keys.length() >= 2 && seg_keys[0] == seg_keys[1], "504 replay reused exact Idempotency-Key")
+      let segs = gct_segs_of(st, "ws-a/chat/CHAT/1")
+      debug_assert(segs.length() == 3 && !segs[2].contains("\"id\":\"1\"") && segs[2].contains("\"id\":\"2\""), "zero duplicate entry 1")
+    })
+
+    // 404 full reset & re-upload on thread 1 when entry 3 arrives after server deleted chat.
+    let sdb2 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(sdb2, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 3, 'message', 'agent', 's-a', 'after-404', 2000)", [])
+    sdb2.close()
+    mock.with_lock(fn(st) { st.fail_next_raw_404 = true })
+    sync.mark_thread_dirty(1L)
+    let ok_404 = gct_wait_until(w, 6000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let segs = gct_segs_of(st, "ws-a/chat/CHAT/1")
+        segs.length() == 1 && segs[0].contains("\"id\":\"1\"") && segs[0].contains("\"id\":\"3\"")
+      })
+    })
+    debug_assert(ok_404, "404 reset watermarks and re-uploaded full thread history")
+
+    // Restore thread 5 while 401 active -> paused until token rotates.
+    let sdb2b = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(sdb2b, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 5", [])
+    sdb2b.close()
+    mock.with_lock(fn(st) { st.reject_token = "tok1" })
+    sync.mark_thread_dirty(5L)
+    let saw_401 = gct_wait_until(w, 2000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let mut hit = false
+        for r in st.reqs {
+          if r.auth == "Bearer tok1" && r.body.contains("ws-a/chat/CHAT/5") { hit = true }
+        }
+        hit
+      })
+    })
+    debug_assert(saw_401, "401 hit on tok1")
+    let g2 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok2" }
+    sync.sync_bindings("ws-a", [("ws-a", g2)])
+    let ok_5 = gct_wait_until(w, 3000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        match st.chats.get("ws-a/chat/CHAT/5") { Some((_, vis)) => vis == "tenant" && gct_segs_of(st, "ws-a/chat/CHAT/5").length() == 1; None => false }
+      })
+    })
+    debug_assert(ok_5, "token rotation resumed and synced restored thread 5")
+
+    // `moved` event resets cursor and re-adopts remote segment written by station B (zero duplicates).
+    mock.with_lock(fn(st) {
+      let (_, vis) = match st.chats.get("ws-a/chat/CHAT/5") { Some(v) => v; None => panic("missing t5") }
+      st.chat_segs.push(("ws-a/chat/CHAT/5", "{\"type\":\"message\",\"id\":\"2\",\"at\":\"1970-01-01T00:00:00.800Z\",\"author\":{\"kind\":\"agent\",\"id\":\"s-a\"},\"text\":\"from-B\"}\n"))
+      st.chats.set("ws-a/chat/CHAT/5", ("chat-5-b", vis))
+    })
+    let sdb3 = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    gct_must_run(sdb3, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(5, 2, 'message', 'agent', 's-a', 'from-B', 800), (5, 3, 'message', 'agent', 's-a', 'back-on-A', 900)", [])
+    sdb3.close()
+    sync.mark_rows_dirty([gct_must_json("{\"type\":\"moved\",\"thread\":5}")])
+    let ok_moved = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let segs = gct_segs_of(st, "ws-a/chat/CHAT/5")
+        segs.length() == 3 && !segs[2].contains("\"id\":\"2\"") && segs[2].contains("\"id\":\"3\"")
+      })
+    })
+    debug_assert(ok_moved, "moved re-adopted station B segment and uploaded only entry 3")
+
+    // Disconnect stops sync cleanly.
+    sync.sync_bindings("ws-a", [])
+    let count_after = mock.with_lock(fn(st) { st.reqs.length() })
+    sync.mark_thread_dirty(5L)
+    sleep_ms(w, 80) // timer: confirm disconnected sync sends no further HTTP requests.
+    debug_assert(mock.with_lock(fn(st) { st.reqs.length() }) == count_after, "no requests after disconnect")
+
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: crash recovery replays pending outbox row on restart" (w : World) {
+  let data = gct_tmp(w, "crash")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'Crash', 100, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'saved', 100)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let tk = garden_target_key("ws-a", origin, "acme", "bot")
+  let pending_payload = "{\"type\":\"message\",\"id\":\"1\",\"at\":\"1970-01-01T00:00:00.100Z\",\"author\":{\"kind\":\"human\",\"id\":\"lin@example.com\"},\"text\":\"saved\"}\n"
+  let pending_key = "crash-replay-key-1"
+  let pending_state = GardenCursorState::{ ..GardenCursorState::empty(), entry_n: 1L, meta_hash: gc_sha256_str("{}"), links_hash: gc_sha256_str(""), meta_seq: 1L }
+
+  let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+  let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+  let _ = gc_upsert_target(sync_db, tk, "ws-a", g1, 100L, false)
+  let _ = gc_save_cursor(sync_db, GcThreadCursorRow::{
+    target_key: tk, thread_id: 1L, address: "ws-a/chat/CHAT/1", garden_chat_id: "chat-crash", visibility: "tenant",
+    state: GardenCursorState::empty(), pending_key: pending_key, pending_payload: pending_payload, pending_state: pending_state.to_json(),
+    retries: 0, next_retry_at: 1L,
+  })
+  sync_db.close()
+
+  mock.with_lock(fn(st) { st.chats.set("ws-a/chat/CHAT/1", ("chat-crash", "tenant")) })
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    let replayed = gct_wait_until(w, 4000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let mut hit = false
+        for r in st.reqs {
+          if r.method == "POST" && r.path.ends_with("/segments") && r.idem_key == pending_key { hit = true }
+        }
+        hit
+      })
+    })
+    debug_assert(replayed, "restart recovered pending outbox row via thread_cursors_retry with exact key")
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}
+
+test "garden_chat_sync: 429 pauses target without advancing backfill cursor" (w : World) {
+  let data = gct_tmp(w, "429")
+  let sdb = gct_init_station_db(data)
+  gct_must_run(sdb, "INSERT INTO sessions(key, ws) VALUES('s-a', 'ws-a')", [])
+  gct_must_run(sdb, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at, home) VALUES(1, 'chat', 'CHAT', '1', 'T1', 100, 's-a'), (2, 'chat', 'CHAT', '2', 'T2', 200, 's-a')", [])
+  gct_must_run(sdb, "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES(1, 1, 'message', 'person', 'lin@example.com', 'm1', 100), (2, 1, 'message', 'person', 'lin@example.com', 'm2', 200)", [])
+  sdb.close()
+
+  let mock = gct_new_mock()
+  mock.with_lock(fn(st) { st.fail_next_seg_status = 429 })
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, lfd)
+  let origin = "http://127.0.0.1:" + port.to_string()
+  let server_stop = host_runtime::CancelToken::new()
+  let sync_stop = host_runtime::CancelToken::new()
+  let tk = garden_target_key("ws-a", origin, "acme", "bot")
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while !host_runtime::cancelled(server_stop) {
+        let cfd = tcp_accept(w, lfd)
+        if cfd < 0 { break }
+        gct_handle_mock(w, cfd, mock)
+        let _ = tcp_close(w, cfd)
+      }
+    })
+    let sync = GardenChatSync::start_with_debounce(w, s, data, sync_stop, 0L)
+    let g1 = station_cloud::CloudGarden::{ origin: origin, tenant_slug: "acme", handle: "bot", token: "tok1" }
+    sync.sync_bindings("ws-a", [("ws-a", g1)])
+    let saw_seg = gct_wait_until(w, 3000L, fn() -> Bool {
+      mock.with_lock(fn(st) {
+        let mut hit = false
+        for r in st.reqs { if r.method == "POST" && r.path.ends_with("/segments") { hit = true } }
+        hit
+      })
+    })
+    debug_assert(saw_seg, "thread 1 POST /segments hit 429")
+    sleep_ms(w, 120) // timer: verify paused target does not proceed to thread 2.
+    mock.with_lock(fn(st) {
+      debug_assert(!st.chats.contains("ws-a/chat/CHAT/2"), "429 must pause whole target and not advance to thread 2")
+    })
+    let sync_db = match gc_open_sync_db(data, None) { Ok(d) => d; Err(e) => panic(e) }
+    let tgt = match gc_load_target(sync_db, tk) { Ok(t) => t; Err(e) => panic(e) }
+    let cur = match gc_load_cursor(sync_db, tk, 1L, "ws-a/chat/CHAT/1") { Ok(c) => c; Err(e) => panic(e) }
+    sync_db.close()
+    debug_assert(tgt.last_backfill_thread == 0L, "backfill cursor must not advance past 429")
+    debug_assert(cur.pending_key != "" && cur.retries == 0, "429 keeps pending outbox and does not bump thread retries")
+    sync.stop()
+    gct_stop_server(w, server_stop, lfd, port)
+  })
+  let _ = remove_tree_under_root(station_sys::tmpdir(), data)
+}

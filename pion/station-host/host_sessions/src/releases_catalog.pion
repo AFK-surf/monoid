@@ -6,6 +6,7 @@ import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "readops_local"
 import "sql_db"
 import "station_cli"
@@ -804,8 +805,29 @@ fn run_catalog_and_feed_watcher(
   plane : Option[host_mesh::PlaneInbox] = None,
   on_rig_yield : Option[host_runtime::CancelToken] = None,
   app : String = "",
+  garden_chat : Option[host_upkeep::GardenChatSync] = None,
 ) -> Unit {
   if host_runtime::cancelled(stop) { return }
+  let init_cloud = host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or("")
+  let mut last_membership = full_membership_view(w, data)
+  let mut pending_home_change = false
+  let mut home_retry_at : Int64 = 0L
+  let mut home_backoff_ms : Int64 = 500L
+  // Always reconcile persisted `station_home_ws` BEFORE publishing initial Garden bindings from the
+  // exact same `cloud.json` snapshot so a promotion can never leak old home chats into the new home.
+  if box.is_some() || garden_chat.is_some() {
+    let init_state = parse_cloud_state_opt(init_cloud)
+    let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
+    match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
+      Ok(_) => publish_garden_chat_from_state(garden_chat, init_state)
+      Err(msg) => {
+        io_eprintln(w, "WARN: startup home workspace reconcile failed: " + msg)
+        pending_home_change = true
+        home_retry_at = clock_monotonic_us() / 1000L + home_backoff_ms
+        match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+      }
+    }
+  }
   let _ = fetch_release_feed(w, data, stop, app=app)
   if host_runtime::cancelled(stop) { return }
   let mut last_channel = current_update_channel(w, data, app=app)
@@ -839,12 +861,11 @@ fn run_catalog_and_feed_watcher(
   }
   let rig_watch = RigWatchState::{
     checked_initial: false,
-    last_cloud: host_native::station_text(w, data + "/mesh/cloud.json").unwrap_or(""),
+    last_cloud: init_cloud,
     pending_rig_due: false,
     retry_at: 0L,
     backoff_ms: 500L,
   }
-  let mut last_membership = full_membership_view(w, data)
   let mut pending_back : Array[String] = []
   let mut pending_left : Array[String] = []
   while !host_runtime::cancelled(stop) {
@@ -892,13 +913,30 @@ fn run_catalog_and_feed_watcher(
       match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
       return
     }
-    if cloud_changed {
-      let now_membership = full_membership_view(w, data)
-      let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
-      pending_back = next_back
-      pending_left = next_left
-      last_membership = now_membership
-      let _ = on_change.send(true)
+    if cloud_changed || (pending_home_change && now_ms >= home_retry_at) {
+      let snap_state = parse_cloud_state_opt(rig_watch.last_cloud)
+      let (snap_home, snap_move_from, snap_move_kind) = cloud_home_and_move(snap_state)
+      match request_reconcile_home_workspace(snap_home, snap_move_from, snap_move_kind, box) {
+        Ok(_) => {
+          pending_home_change = false
+          home_backoff_ms = 500L
+          home_retry_at = 0L
+          let now_membership = full_membership_view(w, data)
+          let (next_back, next_left) = reconcile_joined_workspace_queues(last_membership, now_membership, pending_back, pending_left)
+          pending_back = next_back
+          pending_left = next_left
+          last_membership = now_membership
+          publish_garden_chat_from_state(garden_chat, snap_state)
+          let _ = on_change.send(true)
+        }
+        Err(msg) => {
+          io_eprintln(w, "WARN: home workspace reconcile failed: " + msg)
+          pending_home_change = true
+          home_retry_at = now_ms + home_backoff_ms
+          home_backoff_ms = if home_backoff_ms * 2L > 15000L { 15000L } else { home_backoff_ms * 2L }
+          match garden_chat { Some(gc) => gc.sync_bindings("", []); None => () }
+        }
+      }
     }
     if pending_left.length() > 0 {
       pending_left = flush_pending_workspace_left(pending_left, box)

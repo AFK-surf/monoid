@@ -1913,7 +1913,7 @@ let OUTFLOW_CHATS_THREADS_COLUMNS : ImmArray[String] = [
 // Of `turns` an answer reads a session's latest turn (readops_chats `last_turns_batch`, `last_turn_of`, `latest_turn`,
 // outflowchats.pion's own batch): it is found by `session_key`, `started_at` and the rowid, and read of the columns this
 // names. A turn's `progress_seq`, `state_seq`, `profile`, `person` and `thread` are read by none; the triggers on
-// `turns` write only tables no answer reads (`session_recover_*`, `session_turns*`, `session_work`, `turn_workload_by_id`).
+// `turns` write only tables no answer reads (`session_recover_*`, `session_turns*`, `session_work`, `turn_sync_seq`, `turn_sync_seq_meta`, `turn_workload_by_id`).
 let OUTFLOW_CHATS_TURNS_COLUMNS : ImmArray[String] = [
   "id", "session_key", "kind", "started_at", "ended_at", "outcome", "detail", "declared", "wait_seconds", "wait_for",
   "wait_watch", "need", "about_thread", "about_n", "about_ts", "rowid", "_rowid_", "oid",
@@ -2027,6 +2027,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
     "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
     "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true
+    "turn_sync_seq" | "turn_sync_seq_meta" => true
     "turn_workload_by_id" | "turn_workload_ended" | "turn_workload_meta" => true
     "usage" | "usage_15m" | "usage_15m_meta" | "usage_15m_replace" | "usage_cache_15m" | "usage_cache_dirty" => true
     "usage_cache_fill" | "usage_chat_cards" | "usage_chat_dirty" | "usage_chat_dirty_scope" => true
@@ -2071,8 +2072,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "project_rename_events" | "project_rename_op_keys" | "proposal_outcomes" | "relayed_to" => true
     "replica_retire_old_gens" | "restate_guard" | "restate_guard_meta" | "runtime_sessions" => true
     "said_state_guard" | "scheduling_policy" | "shown_chats" | "sidebar_orders" | "sidebar_said" => true
-    "slack_stops" | "station_said" | "stats_index" | "task_index" | "tg_pass_probe" | "thread_mentions" => true
-    "transcript_lengths" | "user_folders" | "vaults" | "ws_records" => true
+    "slack_stops" | "station_home_ws" | "station_said" | "stats_index" | "task_index" | "tg_pass_probe" => true
+    "thread_mentions" | "transcript_lengths" | "user_folders" | "vaults" | "ws_records" => true
     _ => false
   }
 }
