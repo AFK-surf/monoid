@@ -98,6 +98,7 @@ def should_include_path(
     keep_tests: Sequence[str] = (),
     keep_files: frozenset[str] = frozenset(),
     exclude_dirs: Sequence[str] = (),
+    exclude_wbtests: bool = False,
 ) -> bool:
     """Return True when `path` can affect compiled Pion CAS output for a job."""
     if path.endswith(".md") or path in ALWAYS_EXCLUDED_FILES:
@@ -108,6 +109,8 @@ def should_include_path(
     for prefix in exclude_dirs:
         if path.startswith(prefix):
             return False
+    if exclude_wbtests and path.endswith(".pion") and "_wbtest" in path.rsplit("/", 1)[-1]:
+        return False
     if path.endswith("_test.pion"):
         if path in keep_files:
             return True
@@ -123,6 +126,7 @@ def hash_ls_tree_entries(
     keep_files: Iterable[str] = (),
     keep_app_target_tests: bool = False,
     exclude_dirs: Iterable[str] = (),
+    exclude_wbtests: bool = False,
 ) -> str:
     """Filter `git ls-tree -r -z` output and return the 16-hex SHA-256 digest."""
     norm_keep_tests = tuple(_norm_prefix(p) for p in keep_tests)
@@ -151,6 +155,7 @@ def hash_ls_tree_entries(
             keep_tests=norm_keep_tests,
             keep_files=norm_keep_files,
             exclude_dirs=norm_exclude_dirs,
+            exclude_wbtests=exclude_wbtests,
         ):
             kept.append((path_b, meta))
 
@@ -177,6 +182,7 @@ def compute_src_hash(
     keep_files: Iterable[str] = (),
     keep_app_target_tests: bool = False,
     exclude_dirs: Iterable[str] = (),
+    exclude_wbtests: bool = False,
     cwd: Path | str | None = None,
 ) -> str:
     rev, roots = _parse_specs(specs)
@@ -193,6 +199,7 @@ def compute_src_hash(
         keep_files=keep_files,
         keep_app_target_tests=keep_app_target_tests,
         exclude_dirs=exclude_dirs,
+        exclude_wbtests=exclude_wbtests,
     )
 
 
@@ -206,6 +213,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Keep the *_test.pion files declared in pion/app/packages/*/pion.toml [targets].",
     )
     parser.add_argument("--exclude-dir", action="append", default=[], help="Exclude directory prefix.")
+    parser.add_argument(
+        "--exclude-wbtests",
+        action="store_true",
+        help="Exclude *_wbtest*.pion files matching basename glob.",
+    )
     parser.add_argument("specs", nargs="+", help="Git tree specs (<rev>:<path>).")
     args = parser.parse_args(argv)
     digest = compute_src_hash(
@@ -214,6 +226,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         keep_files=args.keep_file,
         keep_app_target_tests=args.keep_app_target_tests,
         exclude_dirs=args.exclude_dir,
+        exclude_wbtests=args.exclude_wbtests,
     )
     sys.stdout.write(digest + "\n")
     return 0

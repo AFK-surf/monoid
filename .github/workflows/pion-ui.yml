@@ -755,11 +755,11 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
       - uses: actions/checkout@v7
-        with: &pion-ui-pion-ui-check-checkout
+        with:
           # shared/ops.ts & shared/shapes: check-structure.mjs's rule 7 reads the operations' contracts, rule 8 the clients' runtime words
           # scripts/native.ts: test_ci_plan_pion_ui.py reads the native shell's inputs the live contract links
           sparse-checkout-cone-mode: false
-          sparse-checkout: |
+          sparse-checkout: &pion-ui-pion-ui-check-checkout |
             /*
             !/*/*
             /.github/**
@@ -799,15 +799,116 @@ jobs:
             !/pion/client-core/test/**
             /pion/client-core/test/shell-contract-parity.test.mjs
             !/pion/app/ios/**
-        id: checkout
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        id: checkout-main
         timeout-minutes: 1
         continue-on-error: true
-      - if: steps.checkout.outcome != 'success'
+      - if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.checkout-main.outcome != 'success'
         shell: bash
         run: rm -rf .git
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-ui-check-checkout
-        if: steps.checkout.outcome != 'success'
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-ui-check-checkout
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && steps.checkout-main.outcome != 'success'
+        timeout-minutes: 1
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: *pion-ui-pion-ui-check-checkout
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: &checkout-seeded-run |
+          set -euo pipefail
+          t0="$(date +%s)"
+          cleanup_fail() {
+            rc=$?
+            if [ -e "$SEED_DIR" ]; then
+              chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+              rm -rf "$SEED_DIR"
+            fi
+            if [ "$rc" -ne 0 ] && [ -e .git ]; then
+              chmod -R u+w .git 2>/dev/null || true
+              rm -rf .git
+            fi
+            exit "$rc"
+          }
+          trap cleanup_fail EXIT
+
+          case "$INPUT_REF" in
+            ""|-*) echo "checkout-seeded: invalid ref; falling back"; exit 1 ;;
+          esac
+          [ -d "$SEED_DIR" ] || { echo "checkout-seeded: no seed dir; falling back"; exit 1; }
+
+          shopt -s nullglob
+          seed_packs=("$SEED_DIR"/*.pack)
+          shopt -u nullglob
+          [ "${#seed_packs[@]}" -gt 0 ] || { echo "checkout-seeded: empty seed; falling back"; exit 1; }
+
+          rm -rf .git
+          git init -q
+          git config gc.auto 0
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+
+          copied=0
+          for p in "${seed_packs[@]}"; do
+            idx="${p%.pack}.idx"
+            if [ ! -f "$p" ] || [ ! -f "$idx" ]; then
+              continue
+            fi
+            base="$(basename "$p")"
+            cp "$p" ".git/objects/pack/$base"
+            cp "$idx" ".git/objects/pack/${base%.pack}.idx"
+            : > ".git/objects/pack/${base%.pack}.promisor"
+            copied=$((copied + 1))
+          done
+          chmod -R u+w "$SEED_DIR" 2>/dev/null || true
+          rm -rf "$SEED_DIR"
+          [ "$copied" -gt 0 ] || { echo "checkout-seeded: no complete pack+idx pairs; falling back"; exit 1; }
+
+          auth_b64="$(printf 'x-access-token:%s' "$INPUT_TOKEN" | base64 | tr -d '\n\r')"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --depth=1 origin "$INPUT_REF"
+          git config core.sparseCheckout true
+          printf '%s\n' "$INPUT_SPARSE_CHECKOUT" > .git/info/sparse-checkout
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.${GITHUB_SERVER_URL}/.extraheader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $auth_b64" \
+            git checkout --force --detach FETCH_HEAD
+
+          if printf '%s' "$INPUT_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+            got_head="$(git rev-parse HEAD)"
+            [ "$got_head" = "$INPUT_REF" ] || { echo "checkout-seeded: HEAD $got_head != $INPUT_REF"; exit 1; }
+          fi
+          [ -z "$(git status --porcelain)" ] || { echo "checkout-seeded: dirty worktree after checkout"; exit 1; }
+          [ -n "$(git ls-files | head -n 1)" ] || { echo "checkout-seeded: empty index after checkout"; exit 1; }
+          echo "checkout-seeded: ok ($copied seed pack(s), $(( $(date +%s) - t0 ))s)"
+      - if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-ui-check-checkout
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
       # Pure source/Node/Python/system-cc gates (zero dependency on pionc, ~/.cache/pion/*, or PION_TOKEN):
@@ -1826,6 +1927,46 @@ jobs:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
 
+      - name: Compute UI Git object-pack seed bucket key (main)
+        id: pack-seed-key
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          day="$(date -u +%Y%m%d)"
+          hour="$(date -u +%H)"
+          even_hour="$(printf '%02d' $(( (10#$hour / 2) * 2 )))"
+          echo "key=pion-ui-pack-seed-v1-${day}-${even_hour}" >> "$GITHUB_OUTPUT"
+      - name: Check UI Git object-pack seed bucket (main)
+        id: pack-seed-check
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.pack-seed-key.outputs.key }}
+          lookup-only: true
+      - name: Build union UI Git object-pack seed (main)
+        id: pack-seed-build
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' }}
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_TOKEN: ${{ github.token }}
+          PACK_SEED_KEY: ${{ steps.pack-seed-key.outputs.key }}
+        run: bash scripts/build-ui-pack-seed.sh
+      - name: Save union UI Git object-pack seed (main)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && steps.pack-seed-check.outputs.cache-hit != 'true' && steps.pack-seed-build.outputs.ok == 'true' }}
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: ${{ steps.pack-seed-key.outputs.key }}
+
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
@@ -1851,10 +1992,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-ui-cold-cas-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-ui-cold-cas-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -1879,14 +2033,17 @@ jobs:
             /.github/actions/linux-linker/**
             !/pion/app/e2e/**
             !/pion/app/screens/**
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-ui-cold-cas-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-ui-cold-cas-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2034,10 +2191,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-sfpages-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-sfpages-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -2069,14 +2239,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-sfpages-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-sfpages-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2270,10 +2443,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-web-build-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-web-build-checkout |
             /*
             !/*/*
             /website/*
@@ -2322,14 +2508,17 @@ jobs:
             /web/vendor/**
             /web/src/core/**
             /web/src/app/boot-fetch.ts
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-web-build-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-web-build-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2670,10 +2859,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-pages-test-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-pages-test-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -2705,14 +2907,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-pages-test-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-pages-test-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -2890,10 +3095,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-sfapp-smoke-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-sfapp-smoke-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -2926,14 +3144,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-sfapp-smoke-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-sfapp-smoke-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3455,10 +3676,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-ui-motion-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-ui-motion-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -3490,14 +3724,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-ui-motion-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-ui-motion-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3704,10 +3941,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-pages-motion-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-pages-motion-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -3739,14 +3989,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-pages-motion-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-pages-motion-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -3948,10 +4201,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-realsize-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-realsize-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -3983,14 +4249,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-realsize-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-realsize-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -4189,10 +4458,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-fullstack-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-fullstack-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -4233,14 +4515,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-fullstack-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-fullstack-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -4439,10 +4724,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-replay-flows-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-replay-flows-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -4473,14 +4771,17 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-replay-flows-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-replay-flows-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -4660,10 +4961,23 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-app-host-build-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-app-host-build-checkout |
             /*
             !/*/*
             /pion/ui/**
@@ -4697,14 +5011,17 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
             /pion/app/packages/stillfail_host/**/*_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-app-host-build-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-app-host-build-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -6163,10 +6480,23 @@ jobs:
       # - pion/station/packages/sqlite_ffi (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
       # - pion/app/packages (the 10 shipped packages' pion.toml and non-test sources read by check-structure.mjs rules 6 & 18)
       # - scripts/with-timeout.sh (the deadline the test step runs under on main and dispatch)
-      - uses: actions/checkout@v7
-        with: &pion-ui-pion-client-core-test-checkout
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-client-core-test-checkout |
             /*
             !/*/*
             /.node-version
@@ -6234,14 +6564,17 @@ jobs:
             !/.github/*/*
             /.github/actions/linux-linker/**
             /.github/actions/node/**
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
-        with: *pion-ui-pion-client-core-test-checkout
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-client-core-test-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
 
@@ -6833,8 +7166,22 @@ jobs:
 
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
 
-      - uses: actions/checkout@v7
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
         with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
           # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
           # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
           # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
@@ -6842,8 +7189,7 @@ jobs:
           # (skip coverage-ledger.mjs's skipDir packages and non-.pion files; keep sfkept, sfreplay_flows, and manifest [targets] tests)
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
           # Cone mode pulls in every sibling of the station sources and fixtures. Keep root files, then opt into subtrees explicitly.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &pion-ui-pion-client-core-contract-paths |
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-client-core-contract-paths |
             /*
             !/*/*
             /.github/**
@@ -6942,20 +7288,15 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
-        id: checkout
-        timeout-minutes: 1
-        continue-on-error: true
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
       - if: steps.checkout.outcome != 'success'
         shell: bash
-        run: rm -rf .git
+        run: rm -rf .git .git-pack-seed
       - uses: actions/checkout@v7
         with:
-          # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
-          # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
-          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
-          # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
-          # (skip coverage-ledger.mjs's skipDir packages and non-.pion files; keep sfkept, sfreplay_flows, and manifest [targets] tests)
-          # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
           sparse-checkout-cone-mode: false
           sparse-checkout: *pion-ui-pion-client-core-contract-paths
         if: steps.checkout.outcome != 'success'
@@ -6973,6 +7314,14 @@ jobs:
           else
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
+          src_hash="$(python3 pion/app/scripts/ci_src_hash.py \
+            --exclude-wbtests \
+            HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
+            HEAD:pion/plugin_registry/packages/plugin_registry \
+            HEAD:pion/plugin_sdk/packages/plugin_proto \
+            HEAD:pion/station/packages/sqlite_ffi)" || exit 1
+          test "${#src_hash}" -eq 16
+          echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
@@ -7024,7 +7373,7 @@ jobs:
         id: cas-key
         run: |
           set -euo pipefail
-          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**', '!pion/client-core/**/*.md', '!pion/base/**/*.md', '!pion/rules/**/*.md', '!pion/plugin_sdk/packages/plugin_proto/**/*.md', '!pion/plugin_registry/packages/plugin_registry/**/*.md', '!pion/station/packages/sqlite_ffi/**/*.md', '!pion/client-core/**/*_test.pion', '!pion/base/**/*_test.pion', '!pion/rules/**/*_test.pion', '!pion/plugin_sdk/packages/plugin_proto/**/*_test.pion', '!pion/plugin_registry/packages/plugin_registry/**/*_test.pion', '!pion/station/packages/sqlite_ffi/**/*_test.pion', '!pion/client-core/**/*_wbtest*.pion', '!pion/base/**/*_wbtest*.pion', '!pion/rules/**/*_wbtest*.pion', '!pion/plugin_sdk/packages/plugin_proto/**/*_wbtest*.pion', '!pion/plugin_registry/packages/plugin_registry/**/*_wbtest*.pion', '!pion/station/packages/sqlite_ffi/**/*_wbtest*.pion') }}"
+          inputs="${{ steps.pin.outputs.src_hash }}"
           pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
           [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
           echo "pionc sha256 $pionc_sha"
