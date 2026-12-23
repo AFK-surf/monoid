@@ -9,6 +9,8 @@ import "station_mesh"
 let HUB_OUTBOX_MAX : Int = 8388608
 let HUB_DROP_WARN_INTERVAL_MS : Int64 = 60000L
 let HUB_OUTBOX_FRAMES : Int = 2048
+let HUB_OUTPUT_SOFT_BYTES : Int = HUB_OUTBOX_MAX / 2
+let HUB_OUTPUT_SOFT_FRAMES : Int = HUB_OUTBOX_FRAMES / 2
 // Matches Node `station/src/mesh/hub-client.ts` `HUB_MAX_PAYLOAD_BYTES` (32 MiB),
 // within the shell's `WS_MAX_BYTES_RANGE` (64 KiB..64 MiB).
 let HUB_MAX_PAYLOAD_BYTES : Int = 33554432
@@ -82,6 +84,8 @@ struct HubRuntime {
   mut output : Array[HubPacked]
   mut output_at : Int
   mut output_bytes : Int
+  pump_queue : station_common::FifoQueue[Int64]
+  mut pumping_pending : Bool
   asks : Map[String, HubAsk]
   inbound : Map[Int64, HubPeerWork]
   // A state.event may advance heads before the first state.sync.ok.
@@ -130,7 +134,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
-    encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0,
+    encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [],
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
@@ -453,6 +457,8 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.output = []
   h.output_at = 0
   h.output_bytes = 0
+  h.pump_queue.clear()
+  h.pumping_pending = false
   h.machine.lost()
   let _ = self.hub_sync_carried(secs)
   self.rosters_changed()

@@ -314,19 +314,20 @@ test "ways: a local change arriving while ways.put is in flight is not stamped s
 
 test "the members' queue refuses a member's request busy once as many wait untaken as it holds, never waits" {
   let q = MemberQueue::new()
+  let inbox = PlaneInbox::new()
+  let v = Viewer::{ managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", name: "Lin", role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
   for i in 0..<MEMBER_QUEUED_MOST {
     debug_assert(!q.full(), "room while under the most")
-    debug_assert(q.put(MemberNote::Gone(i.to_int64())), "put without waiting")
+    debug_assert(q.put(MemberNote::Asked(MemberAsk::new(v, "GET", "/events", "{}", "", i.to_int64(), inbox))), "put asked without waiting")
   }
-  debug_assert(q.full(), "as many wait as it holds")
+  debug_assert(q.full() && q.asked_len() == MEMBER_QUEUED_MOST, "as many Asked wait as it holds")
   debug_assert(q.put(MemberNote::Gone(-1L)), "what the plane tells is never refused")
+  debug_assert(q.asked_len() == MEMBER_QUEUED_MOST && q.len() == MEMBER_QUEUED_MOST + 1, "Gone does not change Asked count")
   match q.try_take() {
-    Some(Gone(t)) => debug_assert(t == 0L, "taken in order")
+    Some(Asked(a)) => debug_assert(a.token() == 0L, "taken in order")
     _ => debug_assert(false, "the first put taken first")
   }
-  debug_assert(q.full(), "still as many as it holds")
-  let _ = q.try_take()
-  debug_assert(!q.full(), "room again once taken")
+  debug_assert(!q.full() && q.asked_len() == MEMBER_QUEUED_MOST - 1, "room again once an Asked is taken")
 }
 
 test "R3 P2-1: MemberQueue coalesces duplicate Told events by key while untaken and suppresses redundant wakes" {

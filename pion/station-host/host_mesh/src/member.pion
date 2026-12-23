@@ -26,6 +26,7 @@ let MEMBER_DISCARD_MAX : Int64 = 134217728L
 let ASKED_MS : Int64 = 120000L
 // Fail-open monotonic cap for refused/ending control streams while awaiting QUIC FIN ACK (`istream.stopped`).
 let REFUSED_CLOSE_CAP_MS : Int64 = 2000L
+let MEMBER_BUSY_WARN_INTERVAL_MS : Int64 = 10000L
 
 // Who a member's request is from, as the credential and the lock let them in (credential.ts `Viewer`).
 pub struct Viewer {
@@ -180,6 +181,7 @@ pub enum MemberNote {
 pub struct MemberQueue {
   notes : Channel[MemberNote]
   queued : AtomicInt
+  asked_queued : AtomicInt
   // Coalesce duplicate `Told` events by key (e.g. `ways\0<ws>`) while one is already queued untaken,
   // avoiding unbounded queue growth if the sessions actor stalls.
   told_keys : Mutex[Map[String, Bool]]
@@ -187,12 +189,13 @@ pub struct MemberQueue {
   told_to_latest : Mutex[Map[String, (String, String, String)]]
 }
 
-pub let MEMBER_QUEUED_MOST : Int = 64
+pub let MEMBER_QUEUED_MOST : Int = 256
 
 pub fn MemberQueue::new() -> MemberQueue {
   MemberQueue::{
     notes: Channel::new(0),
     queued: AtomicInt::new(0),
+    asked_queued: AtomicInt::new(0),
     told_keys: Mutex::new(Map::new()),
     told_to_latest: Mutex::new(Map::new()),
   }
@@ -204,6 +207,10 @@ pub fn MemberQueue::try_take(self : MemberQueue) -> Option[MemberNote] {
     Ok(Some(n)) => {
       let _ = self.queued.fetch_add(-1)
       match n {
+        Asked(_) => {
+          let _ = self.asked_queued.fetch_add(-1)
+          Some(n)
+        }
         Told(_, _, _, key) => {
           self.told_keys.with_lock(fn(keys) {
             let _ = keys.remove(key)
@@ -254,11 +261,14 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
     }
     _ => ()
   }
+  let is_asked = match note { Asked(_) => true; _ => false }
   let _ = self.queued.fetch_add(1)
+  if is_asked { let _ = self.asked_queued.fetch_add(1) }
   if self.notes.send(move note) {
     true
   } else {
     let _ = self.queued.fetch_add(-1)
+    if is_asked { let _ = self.asked_queued.fetch_add(-1) }
     match told_key {
       Some(key) => {
         self.told_keys.with_lock(fn(keys) {
@@ -279,9 +289,13 @@ pub fn MemberQueue::put(self : MemberQueue, note : MemberNote) -> Bool {
   }
 }
 
-// Whether a member's request is to be refused busy: as many wait untaken as it holds.
+// Whether a member's request is to be refused busy: as many `Asked` requests wait untaken as it holds.
 fn MemberQueue::full(self : MemberQueue) -> Bool {
-  self.queued.load() >= MEMBER_QUEUED_MOST
+  self.asked_queued.load() >= MEMBER_QUEUED_MOST
+}
+
+pub fn MemberQueue::asked_len(self : MemberQueue) -> Int {
+  self.asked_queued.load()
 }
 
 pub fn MemberQueue::len(self : MemberQueue) -> Int {
@@ -389,9 +403,30 @@ struct Members {
   door_meta : Map[Int64,(String,Int64)]
   // Doors whose device closed its connection, while why is asked: until when, and what the accept said (member_reply.pion).
   closing_why : Map[Int64,(Int64,String)]
+  mut busy_warn_at : Int64
+  mut busy_suppressed : Int
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),closing_why:Map::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),local:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),closing_why:Map::new(),busy_warn_at:-1L,busy_suppressed:0} }
+
+fn Plane::warn_member_busy(self : Plane, via : String, path : String, queue : MemberQueue, now_ms : Int64 = -1L) -> Unit {
+  let at = if now_ms >= 0L { now_ms } else { clock_monotonic_us() / 1000L }
+  if self.members.busy_warn_at < 0L || at - self.members.busy_warn_at >= MEMBER_BUSY_WARN_INTERVAL_MS {
+    let q = path.index_of("?")
+    let safe_path = if q >= 0 { path.slice(0, q) } else { path }
+    self.emit_mesh_log("WARN", "member request refused busy", [
+      ("via", base_codec::json_str(via)),
+      ("path", base_codec::json_str(safe_path)),
+      ("askedQueued", base_codec::json_int(queue.asked_len())),
+      ("totalQueued", base_codec::json_int(queue.len())),
+      ("suppressed", base_codec::json_int(self.members.busy_suppressed)),
+    ])
+    self.members.busy_warn_at = at
+    self.members.busy_suppressed = 0
+  } else {
+    self.members.busy_suppressed += 1
+  }
+}
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")

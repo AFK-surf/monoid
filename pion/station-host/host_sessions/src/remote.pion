@@ -449,19 +449,31 @@ fn Remoting::reply_to(self : Remoting, token : Int64) -> host_mesh::Reply { host
 // Never take the next item to check the budget, and keep the item cap even on a coarse clock.
 // If a turn yields early (budget or item cap) while queued items remain, re-emit one MESH_WAKE
 // so remaining items cannot stall even if upstream wakes were coalesced or batched.
+let MESH_TURN_ITEMS : Int = 8
+let MESH_TURN_HOUSEKEEPING : Int = 256
+
 struct MeshTurn {
   until : Int64
   mut taken : Int
+  mut housekeeping : Int
 }
 
 fn MeshTurn::new(now_us : Int64) -> MeshTurn {
-  MeshTurn::{ until: now_us + 2000L, taken: 0 }
+  MeshTurn::{ until: now_us + 2000L, taken: 0, housekeeping: 0 }
 }
 
 fn MeshTurn::next(self : MeshTurn, now_us : Int64) -> Bool {
-  if self.taken >= 8 || (self.taken > 0 && now_us >= self.until) { return false }
+  let total = self.taken + self.housekeeping
+  if self.taken >= MESH_TURN_ITEMS || self.housekeeping >= MESH_TURN_HOUSEKEEPING || (total > 0 && now_us >= self.until) {
+    return false
+  }
   self.taken += 1
   true
+}
+
+fn MeshTurn::note_housekeeping(self : MeshTurn) -> Unit {
+  if self.taken > 0 { self.taken -= 1 }
+  self.housekeeping += 1
 }
 
 fn mesh_turn_needs_rewake(drained : Bool, remaining : Int) -> Bool {
