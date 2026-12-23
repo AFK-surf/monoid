@@ -1248,6 +1248,11 @@ const case5 = lane(async () => {
 
     // "a Claude subscription's limit reset is used as the installed Claude Code uses it, and wakes its account" (all
     // but the account's chats woken, which hub.allowanceReset is told)
+    const beforeReset = (await s.owner("POST", "/profiles/cc/quota"))[1];
+    assert.equal(beforeReset.resetCount, 1);
+    assert.deepEqual(beforeReset.resetExpiries, [Date.parse("2027-03-09T07:59:00+00:00")]);
+    assert.deepEqual(beforeReset.resets, [{ id: "full", kind: "full", left: 1, expiries: [Date.parse("2027-03-09T07:59:00+00:00")], usable: true }]);
+    assert.ok(anthropic.asked.some((a) => a.url === "/api/oauth/usage?at_wall=1"), "usage read asks ?at_wall=1 when Claude Code version is known");
     const redeem = (key: string, reset?: string) => s.owner("POST", "/profiles/cc/reset-quota", reset !== undefined ? { reset } : undefined, { "idempotency-key": key });
     const posts = () => anthropic.asked.filter((a) => a.method === "POST");
     const weekly = await redeem("weekly", "weekly");
@@ -1258,6 +1263,9 @@ const case5 = lane(async () => {
     assert.deepEqual(JSON.parse(claim.body), { program: "cedar_ember", grant_id: "launch-fable", request_id: createHash("sha256").update("first").digest("hex") });
     assert.equal(claim.headers.authorization, "Bearer claude-token");
     assert.equal(claim.headers["user-agent"], "claude-cli/2.1.321 (external, cli)");
+    const afterReset = (await view("cc")).quota;
+    assert.equal(afterReset.resetCount, undefined);
+    assert.equal(afterReset.resets, undefined);
     assert.equal((await redeem("second"))[0], 409, "none left now: said so");
     assert.equal(posts().length, 1, "nothing claimed");
 
