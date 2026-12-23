@@ -96,7 +96,7 @@ fn put_profile_should_recheck(
   let has_dec = profile_has_decision_capability(data, profile, prev_check)
   let mut only_scope_or_priority = true
   for k in body_keys {
-    let skippable = k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
+    let skippable = k == "labels" || k == "priority" || k == "withheld" || k == "workspaces" || k == "contextDefault"
     || (["disabledModels", "enableModels", "disableModels", "modelPolicy", "allowedModels", "expectedPolicy"].contains(k) && !has_dec)
     if !skippable {
       only_scope_or_priority = false
