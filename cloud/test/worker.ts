@@ -2,7 +2,7 @@
 import { DirectoryDb, rowsRead, stationViewsQuery } from "../src/directory/db";
 import { initSchema } from "../src/directory/schema";
 import { membershipFrame } from "../src/grants";
-import { NO_CLOUD_ENTERPRISE, NO_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise";
+import { NO_CLOUD_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise";
 import { DurableObject } from "cloudflare:workers";
 import * as productionEntry from "../src/index";
 import productionWorker, { CoreDirectory, createCloudWorker, Account as ProductionAccount, Directory as ProductionDirectory, LoginAttempt as ProductionLoginAttempt, LoginLimiter as ProductionLoginLimiter, Pairing as ProductionPairing, RelayLoad as ProductionRelayLoad, ServiceStatus as ProductionServiceStatus, Station as ProductionStation, TelemetryLimiter as ProductionTelemetryLimiter } from "../src/index";
@@ -367,8 +367,10 @@ export class OpenDirectory extends CoreDirectory {
 
 export class Directory extends ProductionDirectory {
   #signIn?: { sub: string; proof?: string };
-  protected override createEnterprise(): DirectoryEnterprise {
-    return { ...NO_ENTERPRISE, onUserSignIn: (sub, _email, proof) => { this.#signIn = { sub, proof }; } };
+  // Delegate to super.createEnterprise so the enterprise overlay keeps its real DirectoryEnterprise in pre-deploy tests.
+  protected override createEnterprise(...args: [never, never]): DirectoryEnterprise {
+    const enterprise = (super.createEnterprise as (...a: unknown[]) => DirectoryEnterprise)(...args);
+    return { ...enterprise, onUserSignIn: (sub, email, proof) => { this.#signIn = { sub, proof }; enterprise.onUserSignIn(sub, email, proof); } };
   }
   signInProof(sub: string) {
     if (this.#signIn?.sub !== sub) throw new Error("missing sign-in");
