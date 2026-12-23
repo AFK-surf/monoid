@@ -1,0 +1,669 @@
+// Adversarial unit tests for `history_prefilter`:
+// cross-chunk 3-grams, JSON escapes, CJK UTF-8, short words, AlwaysTrue, U+FFFD guard,
+// racy-clean <2s guard, stamp invalidation, TOCTOU rejection, early-exit/error/cancel non-caching,
+// skip-path check_visible & 64-skip yield, bounded LRU eviction (entry & byte caps),
+// and 100,000 random zero-false-negative differential checks.
+
+import "base_codec"
+import "js_json"
+
+fn pf_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_prefilter_test: " + msg)
+  }
+}
+
+fn pf_stamp(
+  is_zst~ : Bool = false,
+  size~ : Int64 = 1000L,
+  ino~ : Int64 = 101L,
+  mtime_ms~ : Int64 = 10000L,
+  mtime_nsec~ : Int = 123,
+  ctime_ms~ : Int64 = 10000L,
+  ctime_nsec~ : Int = 456,
+) -> HistFileStamp {
+  HistFileStamp::{ is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec }
+}
+
+fn pf_make_driver(
+  clock_ms : Array[Int64],
+  stamps_by_path : Map[String, Array[Option[HistFileStamp]]],
+  paths : Array[(String, String)],
+  chunks_by_path : Map[String, Array[Result[Option[String], String]]],
+  opens : Array[String],
+  vis_calls : Array[Int],
+  vis_fail_at : Int,
+  eof_kinds_by_path : Map[String, Option[Bool]] = Map::new(),
+) -> HistDriver {
+  let next_id = [1]
+  let handle_chunks : Map[Int, Array[Result[Option[String], String]]] = Map::new()
+  let handle_cursor : Map[Int, Int] = Map::new()
+  let handle_lines : Map[Int, Bool] = Map::new()
+  let handle_path : Map[Int, String] = Map::new()
+  let stat_cursor : Map[String, Int] = Map::new()
+  HistDriver::{
+    now_ms: fn() -> Int64 { clock_ms[0] },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-pf")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] {
+      vis_calls[0] = vis_calls[0] + 1
+      if vis_fail_at > 0 && vis_calls[0] == vis_fail_at {
+        Err("the session changed while searching; search again")
+      } else {
+        Ok(())
+      }
+    },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("r1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      paths
+    },
+    text_open: fn(p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      opens.push(p + (if lines { "#lines" } else { "" }))
+      match chunks_by_path.get(p) {
+        Some(cs) => {
+          let id = next_id[0]
+          next_id[0] = id + 1
+          handle_chunks.set(id, cs)
+          handle_cursor.set(id, 0)
+          handle_lines.set(id, lines)
+          handle_path.set(id, p)
+          Ok(Some(base_codec::json_int(id)))
+        }
+        None => Ok(None)
+      }
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad id")
+      }
+      let cs = match handle_chunks.get(id) {
+        Some(a) => a
+        None => []
+      }
+      let cur = match handle_cursor.get(id) {
+        Some(c) => c
+        None => 0
+      }
+      if cur >= cs.length() {
+        return Ok(None)
+      }
+      handle_cursor.set(id, cur + 1)
+      cs[cur]
+    },
+    text_close: fn(hid : base_codec::Json) -> Unit {
+      match hid {
+        base_codec::Json::Num(n, _) => {
+          let _ = handle_path.remove(n.to_int())
+        }
+        _ => ()
+      }
+    },
+    text_stat: Some(fn(p : String) -> Option[HistFileStamp] {
+      match stamps_by_path.get(p) {
+        Some(seq) if seq.length() > 0 => {
+          let cur = match stat_cursor.get(p) {
+            Some(c) => c
+            None => 0
+          }
+          let idx = if cur < seq.length() { cur } else { seq.length() - 1 }
+          stat_cursor.set(p, cur + 1)
+          seq[idx]
+        }
+        _ => None
+      }
+    }),
+    text_clean_eof_kind: Some(fn(hid : base_codec::Json) -> Option[Bool] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => return None
+      }
+      let p = match handle_path.get(id) {
+        Some(v) => v
+        None => return None
+      }
+      match eof_kinds_by_path.get(p) {
+        Some(override_kind) => override_kind
+        None =>
+        match stamps_by_path.get(p) {
+          Some(seq) if seq.length() > 0 =>
+          match seq[0] {
+            Some(st) => Some(st.is_zst)
+            None => None
+          }
+          _ => None
+        }
+      }
+    }),
+    wall_ms: Some(fn() -> Int64 { clock_ms[0] }),
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+fn pf_run_all(stepper : HistoriesStepper, driver : HistDriver, is_cancelled : Bool) -> (HistStepResult, Int) {
+  let mut yields = 0
+  while true {
+    match stepper.step_with(driver, is_cancelled) {
+      HistStepResult::Yielded => {
+        yields = yields + 1
+        pf_expect(yields <= 200, "yield loop")
+      }
+      other => return (other, yields)
+    }
+  }
+  (HistStepResult::Finished(None), yields)
+}
+
+test "bloom adaptive sizing, cross-chunk 3-grams, escapes, CJK, short words, AlwaysTrue, and U+FFFD guard" {
+  // Adaptive sizing (plain and zst * 4, with overflow safety).
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=100L)) == 512, "plain <32KiB -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=32767L)) == 512, "plain 32767 -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=32768L)) == 4096, "plain 32KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=1048575L)) == 4096, "plain <1MiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=1048576L)) == 8192, "plain 1MiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8191L)) == 512, "zst 8191*4 <32KiB -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8192L)) == 4096, "zst 8192*4 ==32KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=262143L)) == 4096, "zst 262143*4 <1MiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=262144L)) == 8192, "zst 262144*4 >=1MiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=9223372036854775807L)) == 8192, "zst huge size no overflow")
+
+  // Cross-chunk 3-grams split at every offset (including empty middle chunk and 1-byte chunks).
+  let bb = BloomBuilder::new(512)
+  bb.feed("a")
+  bb.feed("")
+  bb.feed("B")
+  bb.feed("c")
+  bb.feed("你")
+  bb.feed("好")
+  bb.feed("{\"q\":\"x\\\"y\\nz\\\\w\"}")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("abc")]), "cross 1-byte ASCII-CI hit")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("ABC")]), "cross 1-byte upper hit")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("你好")]), "cross CJK hit")
+  pf_expect(!bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("中")]), "absent 3-byte CJK checked cleanly")
+  pf_expect(!bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("absent_xyz_999")]), "absent ASCII rejected")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("x\"y\nz\\w")]), "JSON escaped form hit")
+
+  // Short words (<3 bytes), empty string, AlwaysTrue, and U+FFFD are never rejected.
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("")]), "empty word unrejectable")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("q")]), "1-byte word unrejectable")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("zz")]), "2-byte word unrejectable")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("cafÉ")]), "AlwaysTrue unrejectable")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("\u{FFFD}")]), "U+FFFD unrejectable")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("zzz\u{FFFD}qqq")]), "contains U+FFFD unrejectable")
+
+  // Surrogate-split tail simulation: `sanitize_str(ms.tail)` produces U+FFFD when tail begins with a low surrogate.
+  let emoji_units = js_json::utf16_units("🚀你好")
+  let split_tail = [emoji_units[1]] // lone low surrogate
+  let sanitized = js_json::sanitize_str(split_tail) + "你好"
+  pf_expect(sanitized == "\u{FFFD}你好", "low surrogate becomes U+FFFD")
+  pf_expect(bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("\u{FFFD}你好")]), "synthetic U+FFFD boundary never falsely rejected")
+
+  // Conjunction: one absent word rejects even if another word is unrejectable.
+  pf_expect(
+    !bloom_may_match_all(bb.bits, bb.bit_mask, [make_word_matcher("ab"), make_word_matcher("definitely_missing_token")]),
+    "missing word rejects conjunction",
+  )
+
+  // OR semantics: AsciiLower / Exact stays true if ANY form has <3 bytes or matches.
+  let quote_bb = BloomBuilder::new(512)
+  quote_bb.feed("only\\\"here")
+  // word "\"" has forms ["\"" (1B), "\\\"" (2B)] -> unrejectable; word "\"a" has forms ["\"a" (2B), "\\\"a" (3B)] -> unrejectable.
+  pf_expect(bloom_may_match_all(quote_bb.bits, quote_bb.bit_mask, [make_word_matcher("\"a")]), "OR form <3B keeps unrejectable")
+}
+
+test "racy-clean guard, stamp invalidation, TOCTOU, non-EOF non-caching, skip visibility, and 64-skip yield" {
+  // Racy-clean guard checks size, mtime, ctime, and clock skew.
+  let now = 20000L
+  pf_expect(hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=18000L, ctime_ms=18000L), now), "exact 2s stable")
+  pf_expect(!hist_stamp_is_stable(pf_stamp(size=0L, mtime_ms=10000L, ctime_ms=10000L), now), "zero size unstable")
+  pf_expect(!hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=18001L, ctime_ms=10000L), now), "mtime <2s unstable")
+  pf_expect(!hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=10000L, ctime_ms=18001L), now), "ctime <2s unstable")
+  pf_expect(!hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=25000L, ctime_ms=10000L), now), "future mtime unstable")
+  pf_expect(!hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=0L, ctime_ms=10000L), now), "zero mtime unstable")
+  pf_expect(hist_stamp_is_stable(pf_stamp(size=1L, mtime_ms=10000L, ctime_ms=0L), now), "zero ctime allowed")
+
+  let clock = [20000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"alpha beta\"}}\n"
+  let body_len = body.length().to_int64()
+
+  // 1. Fresh/racy file (<2s) never cached.
+  let p_racy = "/pf-unit/racy.jsonl"
+  let racy_st = pf_stamp(size=body_len, mtime_ms=19500L, ctime_ms=19500L)
+  let st_racy : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_racy.set(p_racy, [Some(racy_st)])
+  let ch_racy : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_racy.set(p_racy, [Ok(Some(body)), Ok(None)])
+  let opens_racy : Array[String] = []
+  let (r1, _) = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0),
+    false,
+  )
+  pf_expect(r1 is HistStepResult::Finished(None) && opens_racy.length() == 1, "racy pass 1 opened")
+  let (r2, _) = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_racy, [(p_racy, "claude")], ch_racy, opens_racy, [0], 0),
+    false,
+  )
+  pf_expect(r2 is HistStepResult::Finished(None) && opens_racy.length() == 2, "racy pass 2 must NOT skip")
+
+  // 2. TOCTOU: post-EOF stat differs from pre-open stat -> NOT cached.
+  let p_toctou = "/pf-unit/toctou.jsonl"
+  let st0 = pf_stamp(size=body_len, ino=10L, mtime_ms=10000L, ctime_ms=10000L)
+  let st1 = pf_stamp(size=body_len, ino=11L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_toctou : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_toctou.set(p_toctou, [Some(st0), Some(st1), Some(st0)])
+  let ch_toctou : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_toctou.set(p_toctou, [Ok(Some(body)), Ok(None)])
+  let opens_toctou : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0),
+    false,
+  )
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_toctou, [(p_toctou, "claude")], ch_toctou, opens_toctou, [0], 0),
+    false,
+  )
+  pf_expect(opens_toctou.length() == 2, "TOCTOU change must prevent caching")
+
+  // 3. Hit early exit, read Err, and cancel never cache partial blooms.
+  let p_hit = "/pf-unit/hit.jsonl"
+  let st_hit_v = pf_stamp(size=body_len, ino=20L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_hit : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_hit.set(p_hit, [Some(st_hit_v)])
+  let ch_hit : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_hit.set(p_hit, [Ok(Some(body)), Ok(None)])
+  let opens_hit : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["alpha"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_hit, [(p_hit, "claude")], ch_hit, opens_hit, [0], 0),
+    false,
+  )
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_hit, [(p_hit, "claude")], ch_hit, opens_hit, [0], 0),
+    false,
+  )
+  // Pass 1 opens pass-1 + pass-2 = 2; pass 2 must still open pass-1 (total == 3).
+  pf_expect(opens_hit.length() == 3, "hit early exit must not cache; opens=" + opens_hit.length().to_string())
+
+  let p_err = "/pf-unit/err.jsonl"
+  let st_err_v = pf_stamp(size=body_len, ino=30L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_err : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_err.set(p_err, [Some(st_err_v)])
+  let ch_err : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_err.set(p_err, [Ok(Some(body)), Err("EIO")])
+  let opens_err : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_err, [(p_err, "claude")], ch_err, opens_err, [0], 0),
+    false,
+  )
+  ch_err.set(p_err, [Ok(Some(body)), Ok(None)])
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_err, [(p_err, "claude")], ch_err, opens_err, [0], 0),
+    false,
+  )
+  pf_expect(opens_err.length() == 2, "read Err must not cache")
+
+  let p_cancel = "/pf-unit/cancel.jsonl"
+  let st_can_v = pf_stamp(size=body_len, ino=40L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_can : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_can.set(p_cancel, [Some(st_can_v)])
+  let ch_can : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_can.set(p_cancel, [Ok(Some(body)), Ok(None)])
+  let opens_can : Array[String] = []
+  let stp_can = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
+  let drv_can = pf_make_driver(clock, st_can, [(p_cancel, "claude")], ch_can, opens_can, [0], 0)
+  let _ = stp_can.step_with(drv_can, false) // P12
+  let _ = stp_can.step_with(drv_can, false) // reads chunk 1, yields P11
+  let _ = stp_can.step_with(drv_can, true) // cancelled before EOF
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_can, [(p_cancel, "claude")], ch_can, opens_can, [0], 0),
+    false,
+  )
+  pf_expect(opens_can.length() == 2, "cancel before EOF must not cache")
+
+  // Plain file truncated read (bytes_fed < size) must not cache.
+  let p_trunc = "/pf-unit/trunc.jsonl"
+  let st_tr_v = pf_stamp(size=body_len + 50L, ino=45L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_tr : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_tr.set(p_trunc, [Some(st_tr_v)])
+  let ch_tr : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_tr.set(p_trunc, [Ok(Some(body)), Ok(None)])
+  let opens_tr : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0),
+    false,
+  )
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_tr, [(p_trunc, "claude")], ch_tr, opens_tr, [0], 0),
+    false,
+  )
+  pf_expect(opens_tr.length() == 2, "truncated plain read must not cache")
+
+  // 4. Stable file caches on EOF, skips on 2nd search, invalidates on stamp / .zst change,
+  //    still enforces check_visible on skip, and yields every 64 skips.
+  let p_ok = "/pf-unit/ok.jsonl"
+  let st_ok_v = pf_stamp(size=body_len, ino=50L, mtime_ms=10000L, ctime_ms=10000L)
+  let st_ok : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_ok.set(p_ok, [Some(st_ok_v)])
+  let ch_ok : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_ok.set(p_ok, [Ok(Some(body)), Ok(None)])
+  let opens_ok : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0),
+    false,
+  )
+  pf_expect(opens_ok.length() == 1, "ok pass 1 opens once")
+
+  let stp_skip = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
+  let vis_skip = [0]
+  let (skip_res, _) = pf_run_all(
+    stp_skip,
+    pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, vis_skip, 0),
+    false,
+  )
+  pf_expect(skip_res is HistStepResult::Finished(None), "skip finishes None")
+  pf_expect(opens_ok.length() == 1, "ok pass 2 skipped without open")
+  pf_expect(stp_skip.stats().files == 0 && stp_skip.stats().bytes == 0L, "skip stats files==0 && bytes==0")
+  pf_expect(vis_skip[0] == 2, "check_visible ran both at session pause and on skip")
+
+  // Skip-path check_visible failure must abort immediately.
+  let vis_err_calls = [0]
+  let (vis_err_res, _) = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, vis_err_calls, 2),
+    false,
+  )
+  match vis_err_res {
+    HistStepResult::Failed(e) => pf_expect(e.contains("session changed"), "skip visibility error: " + e)
+    _ => panic("expected Failed on skip-path check_visible error")
+  }
+
+  // Replacing plain file with `.zst` (or modifying mtime/ino) invalidates cache.
+  let st_ok_zst = pf_stamp(is_zst=true, size=body_len, ino=50L, mtime_ms=10000L, ctime_ms=10000L)
+  st_ok.set(p_ok, [Some(st_ok_zst)])
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_ok, [(p_ok, "claude")], ch_ok, opens_ok, [0], 0),
+    false,
+  )
+  pf_expect(opens_ok.length() == 2, ".zst switch invalidated cache")
+
+  // 65 consecutive skipped files yield at least once in step_mentions_with (after P12).
+  let many_paths : Array[(String, String)] = []
+  let many_stamps : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  let many_chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  for i in 0..<65 {
+    let mp = "/pf-unit/many-" + i.to_string() + ".jsonl"
+    many_paths.push((mp, "claude"))
+    many_stamps.set(mp, [Some(pf_stamp(size=body_len, ino=1000L + i.to_int64(), mtime_ms=10000L, ctime_ms=10000L))])
+    many_chunks.set(mp, [Ok(Some(body)), Ok(None)])
+  }
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, many_stamps, many_paths, many_chunks, [], [0], 0),
+    false,
+  )
+  let many_opens : Array[String] = []
+  let stp_many = HistoriesStepper::new("/data", "/", ["missing_xyz"], asker, 8, 0, clock[0])
+  let (many_res, many_yields) = pf_run_all(
+    stp_many,
+    pf_make_driver(clock, many_stamps, many_paths, many_chunks, many_opens, [0], 0),
+    false,
+  )
+  pf_expect(many_res is HistStepResult::Finished(None), "65 skips finished")
+  pf_expect(many_opens.length() == 0 && stp_many.stats().files == 0 && stp_many.stats().bytes == 0L, "65 skips opened 0 files")
+  pf_expect(many_yields == 2, "expected P12 yield + 1 skip yield at 64, got " + many_yields.to_string())
+}
+
+test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncation, and plain/zst mismatch" {
+  clear_history_prefilter_cache()
+  let clock = [20000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+
+  // 1. `.zst` mid-stream push failure returns Ok(Some(head)) then Ok(None) with text_clean_eof_kind == None.
+  //    Must NOT cache partial bloom, so a subsequent search for the tail token still finds it.
+  let p_zst_err = "/pf-unit/zst-swallowed-err.jsonl"
+  let head_chunk = "{\"type\":\"assistant\",\"message\":{\"content\":\"head_only_tok\"}}\n"
+  let tail_chunk = "{\"type\":\"assistant\",\"message\":{\"content\":\"tail_secret_tok\"}}\n"
+  let st_zst : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_zst.set(p_zst_err, [Some(pf_stamp(is_zst=true, size=40L, ino=201L, mtime_ms=10000L, ctime_ms=10000L))])
+  let ch_zst : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_zst.set(p_zst_err, [Ok(Some(head_chunk)), Ok(None)])
+  let eof_zst_err : Map[String, Option[Bool]] = Map::new()
+  eof_zst_err.set(p_zst_err, None)
+  let opens_zst : Array[String] = []
+  let (zr1, _) = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["tail_secret_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_zst, [(p_zst_err, "claude")], ch_zst, opens_zst, [0], 0, eof_kinds_by_path=eof_zst_err),
+    false,
+  )
+  pf_expect(zr1 is HistStepResult::Finished(None) && opens_zst.length() == 1, "swallowed zst pass 1 missed")
+  // Restore full stream and search for tail token: cache must NOT have poisoned/skipped it.
+  ch_zst.set(p_zst_err, [Ok(Some(head_chunk + tail_chunk)), Ok(None)])
+  let (zr2, _) = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["tail_secret_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_zst, [(p_zst_err, "claude")], ch_zst, opens_zst, [0], 0),
+    false,
+  )
+  match zr2 {
+    HistStepResult::Finished(Some(g)) => pf_expect(g.contains("tail_secret_tok"), "tail hit after swallowed zst err: " + g)
+    _ => panic("expected tail_secret_tok hit; swallowed zst error poisoned bloom cache")
+  }
+  pf_expect(opens_zst.length() == 3, "swallowed zst pass 2 opened pass-1 and pass-2")
+
+  // 2. Plain file with 40 x U+FFFD (120B > size 90B) simulating lossy inflation masking truncation.
+  //    text_clean_eof_kind == None must prevent caching even though bytes_fed >= st0.size.
+  let p_lossy = "/pf-unit/lossy-truncated.jsonl"
+  let fffd_sb = StringBuilder::new()
+  for _ in 0..<40 {
+    fffd_sb.write_string("\u{FFFD}")
+  }
+  let lossy_chunk = fffd_sb.to_string()
+  pf_expect(lossy_chunk.length() == 120, "40 x U+FFFD is 120 UTF-8 bytes")
+  let st_lossy : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_lossy.set(p_lossy, [Some(pf_stamp(is_zst=false, size=90L, ino=202L, mtime_ms=10000L, ctime_ms=10000L))])
+  let ch_lossy : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_lossy.set(p_lossy, [Ok(Some(lossy_chunk)), Ok(None)])
+  let eof_lossy : Map[String, Option[Bool]] = Map::new()
+  eof_lossy.set(p_lossy, None)
+  let opens_lossy : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_lossy_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
+    false,
+  )
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_lossy_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_lossy, [(p_lossy, "claude")], ch_lossy, opens_lossy, [0], 0, eof_kinds_by_path=eof_lossy),
+    false,
+  )
+  pf_expect(opens_lossy.length() == 2, "lossy-inflated truncation must NOT cache")
+
+  // 3. Plain/.zst mismatch: text_stat reports plain (is_zst=false) while text_clean_eof_kind reports Some(true).
+  let p_mismatch = "/pf-unit/plain-zst-mismatch.jsonl"
+  let body = "{\"type\":\"assistant\",\"message\":{\"content\":\"mismatch_body\"}}\n"
+  let st_mm : Map[String, Array[Option[HistFileStamp]]] = Map::new()
+  st_mm.set(p_mismatch, [Some(pf_stamp(is_zst=false, size=body.length().to_int64(), ino=203L, mtime_ms=10000L, ctime_ms=10000L))])
+  let ch_mm : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  ch_mm.set(p_mismatch, [Ok(Some(body)), Ok(None)])
+  let eof_mm : Map[String, Option[Bool]] = Map::new()
+  eof_mm.set(p_mismatch, Some(true))
+  let opens_mm : Array[String] = []
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_mismatch_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
+    false,
+  )
+  let _ = pf_run_all(
+    HistoriesStepper::new("/data", "/", ["missing_mismatch_tok"], asker, 8, 0, clock[0]),
+    pf_make_driver(clock, st_mm, [(p_mismatch, "claude")], ch_mm, opens_mm, [0], 0, eof_kinds_by_path=eof_mm),
+    false,
+  )
+  pf_expect(opens_mm.length() == 2, "plain/.zst kind mismatch must NOT cache")
+}
+
+test "bounded LRU enforces both byte cap and entry cap with MRU promotion and global 16MiB/4096 limits" {
+  // Small byte cap: 1536B fits 3 x 512B entries; accessing entry 0 promotes it so entry 1 is evicted.
+  let c = BloomCache::new(1536, 10)
+  let bb0 = BloomBuilder::new(512)
+  bb0.feed("zero_token")
+  let bb1 = BloomBuilder::new(512)
+  bb1.feed("one_token")
+  let bb2 = BloomBuilder::new(512)
+  bb2.feed("two_token")
+  let bb3 = BloomBuilder::new(512)
+  bb3.feed("three_token")
+  let st = pf_stamp()
+  c.insert("p0", st, bb0)
+  c.insert("p1", st, bb1)
+  c.insert("p2", st, bb2)
+  pf_expect(c.lookup_skip("p0", st, [make_word_matcher("missing_tok")]) == Some(true), "p0 hit promotes MRU")
+  c.insert("p3", st, bb3)
+  let s1 = c.stats()
+  pf_expect(s1.entries == 3 && s1.bytes == 1536 && s1.evictions == 1L, "byte-cap evicted 1")
+  pf_expect(c.lookup_skip("p1", st, [make_word_matcher("missing_tok")]).is_none(), "p1 was LRU and evicted")
+  pf_expect(c.lookup_skip("p0", st, [make_word_matcher("missing_tok")]) == Some(true), "p0 survived via MRU")
+
+  // Entry cap test with production limits: 4100 x 512B entries capped at 4096 entries.
+  let prod_entries = BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES)
+  let small_bb = BloomBuilder::new(512)
+  small_bb.feed("abc")
+  for i in 0..<4100 {
+    prod_entries.insert("e" + i.to_string(), st, small_bb)
+  }
+  let se = prod_entries.stats()
+  pf_expect(PREFILTER_MAX_ENTRIES == 4096 && se.entries == 4096 && se.evictions == 4L, "entry cap 4096 enforced")
+  pf_expect(se.bytes == 4096 * 512, "bytes exact after entry evictions")
+  pf_expect(prod_entries.lookup_skip("e0", st, [make_word_matcher("xyz")]).is_none(), "e0 evicted")
+  pf_expect(prod_entries.lookup_skip("e4099", st, [make_word_matcher("xyz")]).is_some(), "e4099 retained")
+
+  // Byte cap test with production limits: 2100 x 8KiB entries capped at 16 MiB (2048 entries).
+  let prod_bytes = BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES)
+  let big_bb = BloomBuilder::new(8192)
+  big_bb.feed("abc")
+  for i in 0..<2100 {
+    prod_bytes.insert("b" + i.to_string(), st, big_bb)
+  }
+  let sb = prod_bytes.stats()
+  pf_expect(PREFILTER_MAX_BYTES == 16777216 && sb.bytes == 16777216 && sb.entries == 2048 && sb.evictions == 52L, "byte cap 16MiB enforced")
+}
+
+fn pf_next_rand(state : Array[UInt64]) -> UInt64 {
+  let mut x = state[0]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  state[0] = x
+  x
+}
+
+fn pf_matcher_is_rejectable(m : WordMatcher) -> Bool {
+  match m {
+    WordMatcher::AlwaysTrue => false
+    WordMatcher::AsciiLower(pats) => {
+      for i in 0..<pats.length() {
+        let nb = pats[i].needle
+        if nb.length() < 3 || has_utf8_fffd(nb) {
+          return false
+        }
+      }
+      pats.length() > 0
+    }
+    WordMatcher::Exact(forms) => {
+      for i in 0..<forms.length() {
+        let fb = forms[i].to_bytes()
+        if fb.length() < 3 || has_utf8_fffd(fb) {
+          return false
+        }
+      }
+      forms.length() > 0
+    }
+  }
+}
+
+test "100000 random differential checks confirm zero false negatives and high rejection rate" {
+  let alphabet = [
+    "a", "b", "c", "d", "A", "B", "Z", "0", "9", "_", "-", "\"", "\\", "\n", " ",
+    "中", "你", "好", "世", "界", "🚀", "é", "\u{FFFD}",
+  ]
+  let rng = [0x9E3779B97F4A7C15UL]
+  let mut checks = 0
+  let mut rejected = 0
+  let mut rejectable_misses = 0
+  let mut matched = 0
+
+  for _h in 0..<200 {
+    let chunk_count = 1 + (pf_next_rand(rng) % 5UL).to_int()
+    let full_sb = StringBuilder::new()
+    let bb = BloomBuilder::new(512)
+    for _c in 0..<chunk_count {
+      let tok_count = (pf_next_rand(rng) % 24UL).to_int()
+      let csb = StringBuilder::new()
+      for _t in 0..<tok_count {
+        let idx = (pf_next_rand(rng) % alphabet.length().to_int64().to_uint64()).to_int()
+        csb.write_string(alphabet[idx])
+      }
+      let chunk = csb.to_string()
+      bb.feed(chunk)
+      full_sb.write_string(chunk)
+    }
+    let full = full_sb.to_string()
+    for _q in 0..<500 {
+      let q_len = (pf_next_rand(rng) % 7UL).to_int()
+      let qsb = StringBuilder::new()
+      for _k in 0..<q_len {
+        let idx = (pf_next_rand(rng) % alphabet.length().to_int64().to_uint64()).to_int()
+        qsb.write_string(alphabet[idx])
+      }
+      let word = qsb.to_string()
+      let m = make_word_matcher(word)
+      let real_hit = matcher_matches(m, full)
+      let may_hit = bloom_may_match_all(bb.bits, bb.bit_mask, [m])
+      if real_hit {
+        pf_expect(may_hit, "FALSE NEGATIVE for word='" + word + "'")
+        matched = matched + 1
+      } else {
+        if pf_matcher_is_rejectable(m) {
+          rejectable_misses = rejectable_misses + 1
+        }
+        if !may_hit {
+          rejected = rejected + 1
+        }
+      }
+      checks = checks + 1
+    }
+  }
+  pf_expect(checks == 100000, "expected 100000 checks, got " + checks.to_string())
+  pf_expect(matched > 0, "expected positive hits in differential suite")
+  pf_expect(rejectable_misses > 0, "expected rejectable misses in differential suite")
+  pf_expect(
+    rejected > 15000 && rejected * 10 >= rejectable_misses * 9,
+    "expected >=90% rejection on rejectable misses, got rejected=" +
+    rejected.to_string() +
+    " rejectable_misses=" +
+    rejectable_misses.to_string(),
+  )
+}

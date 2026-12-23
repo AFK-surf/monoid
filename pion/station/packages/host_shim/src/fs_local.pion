@@ -310,9 +310,59 @@ fn sync_local(op : String, json : String) -> String {
   "{\"value\":" + answer + "}"
 }
 
-/// Open a transcript reader directly in-process when a `World` is set, bypassing JSON serialization round-trips.
-/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.open", ...)`.
-pub fn text_open_local(path : String, lines : Bool) -> Option[Result[Option[Int64], String]] {
+let LOCAL_TEXT_OPS : AtomicInt = AtomicInt::new(0)
+
+/// Total in-process `text_open_local` / `text_next_local` / `text_close_local` calls that entered `station_fs_ops`.
+pub fn local_text_ops_count() -> Int {
+  LOCAL_TEXT_OPS.load()
+}
+
+/// Read-only in-process check of whether reader `id` ended cleanly at EOF without swallowed errors.
+/// Returns `None` when `world()` is unset, draining, closed, or failed; does not increment `LOCAL_TEXT_OPS`.
+pub fn text_clean_eof_kind_local(id : Int64) -> Option[Bool] {
+  if world().is_none() {
+    return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return None
+  }
+  let res = station_fs_ops::text_clean_eof_kind(id)
+  settle_local(epoch)
+  res
+}
+
+/// Stat a transcript path (or `.zst` fallback) directly in-process when a `World` is set and not draining.
+/// Returns `None` when `world()` is unset or draining (fail-open; `text_open_local` handles `STOPPED`/fallback).
+pub fn text_stat_local(path : String) -> Option[Option[station_fs_ops::TextFileStamp]] {
+  let w = match world() {
+    Some(v) => v
+    None => return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return None
+  }
+  let stamp = station_fs_ops::text_stat(w, path)
+  settle_local(epoch)
+  Some(stamp)
+}
+
+/// Tuple projection of `text_stat_local` so callers without a direct `station_fs_ops` dependency stay lean:
+/// `(is_zst, size, ino, mtime_ms, mtime_nsec, ctime_ms, ctime_nsec)`.
+pub fn text_stat_stamp_local(path : String) -> Option[Option[(Bool, Int64, Int64, Int64, Int, Int64, Int)]] {
+  match text_stat_local(path) {
+    None => None
+    Some(None) => Some(None)
+    Some(Some(st)) => Some(Some((st.is_zst, st.size, st.ino, st.mtime_ms, st.mtime_nsec, st.ctime_ms, st.ctime_nsec)))
+  }
+}
+
+fn text_open_local_with(
+  path : String,
+  lines : Bool,
+  make_codec : (Epoch) -> station_fs_ops::Codec,
+) -> Option[Result[Option[Int64], String]] {
   let w = match world() {
     Some(v) => v
     None => return None
@@ -321,14 +371,16 @@ pub fn text_open_local(path : String, lines : Bool) -> Option[Result[Option[Int6
     Some(ep) => ep
     None => return Some(Err(station_fs_ops::STOPPED))
   }
-  let res = station_fs_ops::text_open(w, codec(epoch), path, lines)
+  let _ = LOCAL_TEXT_OPS.fetch_add(1)
+  let res = station_fs_ops::text_open(w, make_codec(epoch), path, lines)
   settle_local(epoch)
   Some(res)
 }
 
-/// Read the next chunk from an in-process transcript reader when a `World` is set.
-/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.next", ...)`.
-pub fn text_next_local(id : Int64) -> Option[Result[Option[String], String]] {
+fn text_next_local_with(
+  id : Int64,
+  make_codec : (Epoch) -> station_fs_ops::Codec,
+) -> Option[Result[Option[String], String]] {
   let w = match world() {
     Some(v) => v
     None => return None
@@ -337,15 +389,13 @@ pub fn text_next_local(id : Int64) -> Option[Result[Option[String], String]] {
     Some(ep) => ep
     None => return Some(Err(station_fs_ops::STOPPED))
   }
-  let res = station_fs_ops::text_next(w, codec(epoch), id)
+  let _ = LOCAL_TEXT_OPS.fetch_add(1)
+  let res = station_fs_ops::text_next(w, make_codec(epoch), id)
   settle_local(epoch)
   Some(res)
 }
 
-/// Close an in-process transcript reader when a `World` is set.
-/// Returns `false` when `world()` is unset so callers fall back to `shell_sync_json("text.close", ...)`.
-/// While draining, `quiesce_local` releases every reader via `close_all_texts`, so returning `true` avoids blocking or leaking.
-pub fn text_close_local(id : Int64) -> Bool {
+fn text_close_local_with(id : Int64, make_codec : (Epoch) -> station_fs_ops::Codec) -> Bool {
   let w = match world() {
     Some(v) => v
     None => return false
@@ -354,9 +404,29 @@ pub fn text_close_local(id : Int64) -> Bool {
     Some(ep) => ep
     None => return true
   }
-  station_fs_ops::text_close(w, codec(epoch), id)
+  let _ = LOCAL_TEXT_OPS.fetch_add(1)
+  station_fs_ops::text_close(w, make_codec(epoch), id)
   settle_local(epoch)
   true
+}
+
+/// Open a transcript reader directly in-process when a `World` is set, bypassing JSON serialization round-trips.
+/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.open", ...)`.
+pub fn text_open_local(path : String, lines : Bool) -> Option[Result[Option[Int64], String]] {
+  text_open_local_with(path, lines, codec)
+}
+
+/// Read the next chunk from an in-process transcript reader when a `World` is set.
+/// Returns `None` when `world()` is unset so callers fall back to `shell_sync_json("text.next", ...)`.
+pub fn text_next_local(id : Int64) -> Option[Result[Option[String], String]] {
+  text_next_local_with(id, codec)
+}
+
+/// Close an in-process transcript reader when a `World` is set.
+/// Returns `false` when `world()` is unset so callers fall back to `shell_sync_json("text.close", ...)`.
+/// While draining, `quiesce_local` releases every reader via `close_all_texts`, so returning `true` avoids blocking or leaking.
+pub fn text_close_local(id : Int64) -> Bool {
+  text_close_local_with(id, codec)
 }
 
 fn echo(id : Int64, run : Int) -> Unit {

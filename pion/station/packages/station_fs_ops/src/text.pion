@@ -31,6 +31,8 @@ struct TextReader {
   mut more : Bool
   /// A part would have held more than `most` (its buffer let go then).
   mut too_long : Bool
+  /// A read, decompression, or premature plain-file truncation failed (`text_next` still ends cleanly with `Ok(None)`).
+  mut failed : Bool
   /// The most it holds (`TEXT_MOST`).
   most : Int
   /// Its file closed (by `text.close` or a stop).
@@ -40,10 +42,13 @@ struct TextReader {
 /// A reader in the table: its own lock (`io`), held while it reads, so the table's never waits on a disk or the
 /// shell; `users` reading it now and `removed` once let go (by `text.close` or a stop), both kept under the table's
 /// lock. Whoever leaves it last once removed (the one letting it go, or the last reader) closes it, once.
+/// `clean_eof_kind` mirrors whether the last `text_next` ended cleanly at EOF without locking `io` under `TEXTS`:
+/// 0 = not clean EOF / unknown, 1 = clean plain EOF, 2 = clean `.zst` EOF.
 struct TextSlot {
   io : Mutex[TextReader]
   mut users : Int
   mut removed : Bool
+  clean_eof_kind : AtomicInt
 }
 
 let TEXTS : Mutex[Map[Int64, TextSlot]] = Mutex::new(Map::new())
@@ -104,12 +109,17 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
       }
       match fs::read_into(w, self.file, self.buf, self.end, n) {
         Ok(got) => if got <= 0 {
+          // `self.left > 0L` was checked above, so zero/negative read is premature truncation.
+          self.failed = true
           self.done = true
         } else {
           self.end = self.end + got
           self.left = self.left - got.to_int64()
         }
-        Err(_) => self.done = true
+        Err(_) => {
+          self.failed = true
+          self.done = true
+        }
       }
     } else {
       // (what a piece holds is taken a part at a time, never more than `TEXT_PART` at once)
@@ -119,7 +129,11 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
         let piece = Bytes::new(ZSTD_PIECE)
         let got = match fs::read_into(w, self.file, piece, 0, ZSTD_PIECE) {
           Ok(n) => n
-          Err(_) => 0
+          Err(_) => {
+            self.failed = true
+            self.done = true
+            break
+          }
         }
         if got <= 0 {
           self.done = true
@@ -138,7 +152,10 @@ fn TextReader::fill(self : TextReader, w : World, z : Codec, want : Int) -> Unit
             self.end = self.end + out.length()
           }
         }
-        Err(_) => self.done = true
+        Err(_) => {
+          self.failed = true
+          self.done = true
+        }
       }
     }
   }
@@ -243,8 +260,55 @@ fn new_reader(f : fs::File, left : Int64, zid : Int64, lines : Bool) -> TextRead
     done: false,
     more: false,
     too_long: false,
+    failed: false,
     most: TEXT_MOST_NOW.load(),
     closed: false,
+  }
+}
+
+/// Metadata fingerprint matching `text_open` path resolution (plain file or `.zst` fallback).
+pub struct TextFileStamp {
+  pub is_zst : Bool
+  pub size : Int64
+  pub ino : Int64
+  pub mtime_ms : Int64
+  pub mtime_nsec : Int
+  pub ctime_ms : Int64
+  pub ctime_nsec : Int
+}
+
+pub fn TextFileStamp::eq(self : TextFileStamp, other : TextFileStamp) -> Bool {
+  self.is_zst == other.is_zst &&
+  self.size == other.size &&
+  self.ino == other.ino &&
+  self.mtime_ms == other.mtime_ms &&
+  self.mtime_nsec == other.mtime_nsec &&
+  self.ctime_ms == other.ctime_ms &&
+  self.ctime_nsec == other.ctime_nsec
+}
+
+fn stamp_from_meta(m : fs::Metadata, is_zst : Bool) -> TextFileStamp {
+  TextFileStamp::{
+    is_zst,
+    size: m.size,
+    ino: m.ino,
+    mtime_ms: m.mtime_ms,
+    mtime_nsec: m.mtime_nsec,
+    ctime_ms: m.ctime_ms,
+    ctime_nsec: m.ctime_nsec,
+  }
+}
+
+/// Stat `path` (or `path + ".zst"` if `path` fails to stat), matching `text_open`'s resolution order.
+/// Returns `None` for missing paths, directories, special files, or stat errors.
+pub fn text_stat(w : World, path : String) -> Option[TextFileStamp] {
+  match fs::stat(w, path) {
+    Ok(m) => if m.kind == fs::FileKind::File { Some(stamp_from_meta(m, false)) } else { None }
+    Err(_) =>
+    match fs::stat(w, path + ".zst") {
+      Ok(m) => if m.kind == fs::FileKind::File { Some(stamp_from_meta(m, true)) } else { None }
+      Err(_) => None
+    }
   }
 }
 
@@ -280,7 +344,7 @@ pub fn text_open(w : World, z : Codec, path : String, lines : Bool) -> Result[Op
     if !(z.alive)() {
       return false
     }
-    m.set(id, TextSlot::{ io, users: 0, removed: false })
+    m.set(id, TextSlot::{ io, users: 0, removed: false, clean_eof_kind: AtomicInt::new(0) })
     true
   })
   if !kept {
@@ -326,28 +390,55 @@ fn close_reader(w : World, z : Codec, io : Mutex[TextReader]) -> Unit {
   }
 }
 
+/// In-process read-only check of whether reader `id` reached clean EOF without any swallowed read,
+/// decompression, truncation, or `too_long` failure.
+/// Returns `Some(true)` for `.zst`, `Some(false)` for plain file, or `None` otherwise.
+/// Reads the atomic snapshot under `TEXTS` without ever locking `slot.io`, preventing AB-BA deadlocks
+/// and avoiding FD/zstd leaks if `text_close` races concurrently.
+pub fn text_clean_eof_kind(id : Int64) -> Option[Bool] {
+  TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Bool] {
+    match m.get(id) {
+      Some(slot) if !slot.removed =>
+      match slot.clean_eof_kind.load() {
+        1 => Some(false)
+        2 => Some(true)
+        _ => None
+      }
+      _ => None
+    }
+  })
+}
+
 /// The next part of reader `id`, `Ok(None)` at the end; refused for a line longer than a reader holds.
 pub fn text_next(w : World, z : Codec, id : Int64) -> Result[Option[String], String] {
-  let io = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[Mutex[TextReader]] {
+  let slot_opt = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Option[(Mutex[TextReader], AtomicInt)] {
     match m.get(id) {
       Some(slot) => if slot.removed {
         None
       } else {
         slot.users = slot.users + 1
-        Some(slot.io)
+        Some((slot.io, slot.clean_eof_kind))
       }
       None => None
     }
   })
-  let reader = match io {
-    Some(r) => r
+  let (reader, clean_eof_kind) = match slot_opt {
+    Some(pair) => pair
     None => return Err("no reader " + id.to_string())
   }
   let part = reader.with_lock(fn(r : TextReader) -> Result[Option[String], String] {
     if r.closed {
+      clean_eof_kind.store(0)
       return Err(STOPPED)
     }
-    r.next_part(w, z)
+    let out = r.next_part(w, z)
+    let kind = if r.done && !r.failed && !r.too_long && !r.closed && r.held() == 0 && (r.zid >= 0L || r.left == 0L) {
+      if r.zid >= 0L { 2 } else { 1 }
+    } else {
+      0
+    }
+    clean_eof_kind.store(kind)
+    out
   })
   let last = TEXTS.with_lock(fn(m : Map[Int64, TextSlot]) -> Bool {
     match m.get(id) {

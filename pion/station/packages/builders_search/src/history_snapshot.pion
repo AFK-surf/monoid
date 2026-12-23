@@ -21,6 +21,7 @@ struct AsciiCiPattern {
   needle : Bytes
   len : Int
   last_idx : Int
+  first_byte : Int
   last_byte : Int
   shift : Array[Int]
 }
@@ -55,8 +56,9 @@ fn compile_ascii_ci_pattern(form : String) -> AsciiCiPattern {
     }
   }
   let last_idx = if m > 0 { m - 1 } else { 0 }
+  let first_byte = if m > 0 { needle[0].to_int() & 0xFF } else { 0 }
   let last_byte = if m > 0 { needle[last_idx].to_int() & 0xFF } else { 0 }
-  AsciiCiPattern::{ needle, len: m, last_idx, last_byte, shift }
+  AsciiCiPattern::{ needle, len: m, last_idx, first_byte, last_byte, shift }
 }
 
 /// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over `haystack`.
@@ -80,6 +82,7 @@ fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
     return false
   }
   let last_idx = pat.last_idx
+  let first_byte = pat.first_byte
   let needle = pat.needle
   let shift = pat.shift
   let limit = n - m
@@ -87,17 +90,19 @@ fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {
   while pos <= limit {
     let c = haystack.code_unit_at(pos + last_idx)
     if ascii_lower_byte(c) == last_byte {
-      let mut j = last_idx - 1
-      let mut matched = true
-      while j >= 0 {
-        if ascii_lower_byte(haystack.code_unit_at(pos + j)) != (needle[j].to_int() & 0xFF) {
-          matched = false
-          break
+      if ascii_lower_byte(haystack.code_unit_at(pos)) == first_byte {
+        let mut j = last_idx - 1
+        let mut matched = true
+        while j >= 1 {
+          if ascii_lower_byte(haystack.code_unit_at(pos + j)) != (needle[j].to_int() & 0xFF) {
+            matched = false
+            break
+          }
+          j = j - 1
         }
-        j = j - 1
-      }
-      if matched {
-        return true
+        if matched {
+          return true
+        }
       }
     }
     pos = pos + shift[c]
