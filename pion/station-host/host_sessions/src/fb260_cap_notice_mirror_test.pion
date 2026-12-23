@@ -1,0 +1,368 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn fb260_run_deliver(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  now_ms : Int64,
+) -> Array[String] {
+  let started : Array[String] = []
+  let res = deliver_pending_with(
+    db,
+    owner,
+    None,
+    fn(_p : String, _s : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+    fn(_k : String) -> Bool { true },
+    fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
+    fn(_row : Map[String, base_codec::Json], _key : String, _rt : String, _prof : String, _pinned : Bool) -> Bool {
+      true
+    },
+    fn(_tids : Array[Int64]) -> Unit { () },
+    fn(_b : InputBatch, row : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _nw : String) -> Result[Bool, String] {
+      started.push(key)
+      let p = text_column(row, "profile")
+      owner.active.set(key, nac_fake_running(p, key, 1L))
+      let _ = db.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(key)])
+      let _ = db.run("DELETE FROM letter_deliveries WHERE session=?1", [base_codec::json_str(key)])
+      Ok(true)
+    },
+    now_ms,
+    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt : String, prof : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
+      preturn_prepare_turn(None, db, owner, row, key, rt, prof, pinned, now_ms, mirror_external~, trigger_thread~)
+    }),
+  )
+  debug_assert(res.is_ok(), "deliver_pending_with ok")
+  started
+}
+
+fn fb260_setup(dir : String, cfg_json : String) -> (station_store::Store, sql_db::Db, TurnOwner, Array[String]) {
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes()), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  debug_assert(open_station_said(db).is_ok(), "open_station_said")
+  let owner = wt_test_owner(dir)
+  let told_seen : Array[String] = []
+  owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit {
+    for r in rows {
+      told_seen.push(base_codec::json_stringify(r))
+    }
+  })
+  (store, db, owner, told_seen)
+}
+
+fn fb260_insert_session(db : sql_db::Db, dir : String, key : String, connect : String, prof : String, pinned : Int) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,workspace,token,created_at,last_active_at,ws) VALUES(?1,?2,?1,'claude',?3,?4,?5,?6,1,1,'W1')",
+      [
+        base_codec::json_str(key),
+        base_codec::json_str(connect),
+        base_codec::json_str(prof),
+        base_codec::json_int(pinned),
+        base_codec::json_str(dir),
+        base_codec::json_str("tok-" + key),
+      ],
+    ).is_ok(),
+    "insert session " + key,
+  )
+}
+
+fn fb260_insert_feishu_thread(db : sql_db::Db, tid : Int64, channel : String, thread_ts : String, key : String, connect : String) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'feishu:app_demo',?2,?3,NULL,1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(channel), base_codec::json_str(thread_ts)],
+    ).is_ok(),
+    "insert feishu thread",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,?3,1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str(connect)],
+    ).is_ok(),
+    "insert feishu thread_session",
+  )
+}
+
+fn fb260_insert_letter(db : sql_db::Db, tid : Int64, n : Int64, key : String, text : String, at : Int64) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,?2,?3,'agent','peer/sender',?4,?5,'{\"way\":\"in\"}')",
+      [sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str("l." + n.to_string()), base_codec::json_str(text), sql_db::int64_to_json(at)],
+    ).is_ok(),
+    "insert letter",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO letter_deliveries(session,thread,n,delivered_at) VALUES(?1,?2,?3,NULL)",
+      [base_codec::json_str(key), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
+    ).is_ok(),
+    "insert letter_delivery",
+  )
+}
+
+fn fb260_told_has(told_seen : Array[String], row : base_codec::Json) -> Bool {
+  let target = base_codec::json_stringify(row)
+  for s in told_seen {
+    if s == target { return true }
+  }
+  false
+}
+
+fn fb260_cfg(dir : String) -> String {
+  "{\"language\":\"zh\",\"profiles\":[" +
+  "{\"id\":\"cc\",\"name\":\"Demo Sub\",\"runtime\":\"claude\",\"home\":\"" + dir + "/cc\",\"enabled\":true,\"maxConcurrentSessions\":1,\"newAccountProtection\":true,\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+}
+
+test "fb260(1): feishu handoff session letter hitting concurrency cap or hourly rate cap stays internal without external mirror" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb260-1-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let (store, db, owner, told_seen) = fb260_setup(dir, fb260_cfg(dir))
+  let now_ms = 1_800_000_000_000L
+
+  // 1a) Concurrency / new-account protection cap on handoff: session with session_send letter.
+  fb260_insert_session(db, dir, "s-busy", "chat", "cc", 1)
+  owner.active.set("s-busy", nac_fake_running("cc", "s-busy", 1L))
+  fb260_insert_session(db, dir, "handoff:demo1", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 10L, "oc_demo_1", "om_demo_1", "handoff:demo1", "fs_demo_1")
+  fb260_insert_letter(db, 10L, 1L, "handoff:demo1", "cross-session ping", 100L)
+
+  let started = fb260_run_deliver(db, owner, now_ms)
+  debug_assert(started.length() == 0, "handoff:demo1 must be queued, not started")
+  debug_assert(owner.failover.cap_queue.is_queued("handoff:demo1"), "handoff:demo1 queued")
+  debug_assert(take_station_said(db).length() == 0, "letter-triggered concurrency cap must not mirror to Feishu")
+  match db.first("SELECT detail, about_thread FROM turns WHERE session_key='handoff:demo1' ORDER BY started_at DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "detail") == "other: session_cap" && int_column(r, "about_thread") == 10L, "cap turn recorded in SQLite")
+    _ => panic("missing session_cap turn for handoff:demo1")
+  }
+  match db.first("SELECT notice FROM entries WHERE thread=10 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "notice").contains("station.notice.accountCapProtectionPaused"), "cap notice entry recorded in SQLite")
+    _ => panic("missing cap notice entry for handoff:demo1")
+  }
+  debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:demo1")), "told_rows includes session row")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(10L))), "told_rows includes thread row for App SSE")
+
+  // 1b) Hourly rate cap on handoff: session with session_send letter.
+  told_seen.clear()
+  let _ = owner.active.remove("s-busy")
+  hc_set_policy(db, "W1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":5},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let _ = owner.failover.hourly_calls.enable_and_request(now_ms)
+  let counts : Map[String, Int] = Map::new()
+  let snap = ProfileStatusSnapshot::load(db)
+  let cfg = match base_codec::json_parse(fb260_cfg(dir)) { Ok(j) => j; Err(e) => panic(e) }
+  let acc_key = match parse_profile_config(cfg, owner.data, "cc", "claude") {
+    Ok(pr) => snap.resolve_account_key(pr)
+    Err(e) => panic(e)
+  }
+  counts.set(account_of("claude", acc_key), 5)
+  let _ = owner.failover.hourly_calls.set_ready(now_ms, counts)
+
+  fb260_insert_session(db, dir, "handoff:demo2", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 11L, "oc_demo_1", "om_demo_2", "handoff:demo2", "fs_demo_1")
+  fb260_insert_letter(db, 11L, 1L, "handoff:demo2", "another cross-session ping", 101L)
+
+  let started2 = fb260_run_deliver(db, owner, now_ms + 10L)
+  debug_assert(started2.length() == 0, "handoff:demo2 must be rate-cap paused")
+  debug_assert(take_station_said(db).length() == 0, "letter-triggered hourly rate cap must not mirror to Feishu")
+  match db.first("SELECT detail, about_thread FROM turns WHERE session_key='handoff:demo2' ORDER BY started_at DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "detail") == "other: rate_cap" && int_column(r, "about_thread") == 11L, "rate_cap turn recorded in SQLite")
+    _ => panic("missing rate_cap turn for handoff:demo2")
+  }
+  match db.first("SELECT notice FROM entries WHERE thread=11 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "notice").contains("station.notice.accountRateCapPaused"), "rate_cap notice entry recorded in SQLite")
+    _ => panic("missing rate_cap notice entry for handoff:demo2")
+  }
+  debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:demo2")), "told_rows includes session row for rate cap")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(11L))), "told_rows includes thread row for rate cap")
+
+  // 1c) rate_cap_pause_after_stop: kind='input' stays internal; kind='message' mirrors externally.
+  told_seen.clear()
+  fb260_insert_session(db, dir, "handoff:stop-in", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 12L, "oc_demo_1", "om_demo_12", "handoff:stop-in", "fs_demo_1")
+  debug_assert(
+    db.run("INSERT INTO turns(id,session_key,thread,kind,outcome,started_at) VALUES('t-in','handoff:stop-in',12,'input','running',100)", []).is_ok(),
+    "seed input turn",
+  )
+  rate_cap_pause_after_stop(w, db, owner, "handoff:stop-in", 12L, "cc", 5, 5, now_ms + 20L, turn="t-in")
+  debug_assert(take_station_said(db).length() == 0, "stopped input turn must not mirror to Feishu")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(12L))), "stopped input turn emits thread row")
+
+  fb260_insert_session(db, dir, "handoff:stop-msg", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 13L, "oc_demo_1", "om_demo_13", "handoff:stop-msg", "fs_demo_1")
+  debug_assert(
+    db.run("INSERT INTO turns(id,session_key,thread,kind,outcome,started_at) VALUES('t-msg','handoff:stop-msg',13,'message','running',100)", []).is_ok(),
+    "seed message turn",
+  )
+  rate_cap_pause_after_stop(w, db, owner, "handoff:stop-msg", 13L, "cc", 5, 5, now_ms + 21L, turn="t-msg")
+  debug_assert(take_station_said(db).length() == 1, "stopped human message turn still mirrors to Feishu")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb260(2): feishu session job/cron notice hitting cap stays internal without external mirror" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb260-2-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let (store, db, owner, told_seen) = fb260_setup(dir, fb260_cfg(dir))
+  let now_ms = 1_800_000_000_000L
+
+  fb260_insert_session(db, dir, "s-busy", "chat", "cc", 1)
+  owner.active.set("s-busy", nac_fake_running("cc", "s-busy", 1L))
+  fb260_insert_session(db, dir, "handoff:cron1", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 20L, "oc_demo_1", "om_demo_20", "handoff:cron1", "fs_demo_1")
+  debug_assert(owner.notices.push(db, "handoff:cron1", "cron job finished", now_ms) is Ok(true), "push job notice")
+
+  let started = fb260_run_deliver(db, owner, now_ms + 1L)
+  debug_assert(started.length() == 0, "cron session must be queued")
+  debug_assert(owner.failover.cap_queue.is_queued("handoff:cron1"), "cron session queued")
+  debug_assert(take_station_said(db).length() == 0, "job/cron notice cap pause must not mirror to Feishu")
+  match db.first("SELECT notice FROM entries WHERE thread=20 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "notice").contains("station.notice.accountCapProtectionPaused"), "cron cap notice recorded in SQLite")
+    _ => panic("missing cron cap notice")
+  }
+  debug_assert(fb260_told_has(told_seen, comma_session_row("handoff:cron1")), "told_rows includes cron session row")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(20L))), "told_rows includes cron thread row")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb260(3): admit_auto and pause_for_alternative hitting cap stay internal without external mirror" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb260-3-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let (store, db, owner, told_seen) = fb260_setup(dir, fb260_cfg(dir))
+  let cfg = match base_codec::json_parse(fb260_cfg(dir)) { Ok(j) => j; Err(e) => panic(e) }
+  let now_ms = 1_800_000_000_000L
+
+  fb260_insert_session(db, dir, "s-busy", "chat", "cc", 1)
+  owner.active.set("s-busy", nac_fake_running("cc", "s-busy", 1L))
+
+  fb260_insert_session(db, dir, "handoff:auto1", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 30L, "oc_demo_1", "om_demo_30", "handoff:auto1", "fs_demo_1")
+  let row1 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto1'", []) { Ok(Some(r)) => r; _ => panic("row1") }
+  let ok1 = admit_auto(w, db, owner, cfg, Some("W1"), row1, "handoff:auto1", true, now_ms, QueuedAutoTurn::ResumeWake(30L, "resume", true, None, "t-prev1"))
+  debug_assert(!ok1, "admit_auto must queue when capped")
+  debug_assert(take_station_said(db).length() == 0, "admit_auto must not mirror to Feishu")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(30L))), "admit_auto emits thread row")
+
+  told_seen.clear()
+  fb260_insert_session(db, dir, "handoff:auto2", "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 31L, "oc_demo_1", "om_demo_31", "handoff:auto2", "fs_demo_1")
+  let row2 = match db.first("SELECT * FROM sessions WHERE key='handoff:auto2'", []) { Ok(Some(r)) => r; _ => panic("row2") }
+  pause_for_alternative(Some(w), db, owner, cfg, row2, "handoff:auto2", "cc", now_ms + 1L, QueuedAutoTurn::ResumeWake(31L, "resume", true, None, "t-prev2"))
+  debug_assert(take_station_said(db).length() == 0, "pause_for_alternative must not mirror to Feishu")
+  debug_assert(fb260_told_has(told_seen, comma_thread_row(sql_db::int64_to_json(31L))), "pause_for_alternative emits thread row")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb260(4): real user message in feishu thread hitting cap still mirrors externally with capChoice card" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb260-4-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let (store, db, owner, _told_seen) = fb260_setup(dir, fb260_cfg(dir))
+  let now_ms = 1_800_000_000_000L
+
+  fb260_insert_session(db, dir, "s-busy", "chat", "cc", 1)
+  owner.active.set("s-busy", nac_fake_running("cc", "s-busy", 1L))
+
+  let skey = "fs_demo_1:oc_demo_1:om_demo_40"
+  fb260_insert_session(db, dir, skey, "fs_demo_1", "cc", 1)
+  fb260_insert_feishu_thread(db, 40L, "oc_demo_1", "om_demo_40", skey, "fs_demo_1")
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(40,1,'om_msg_40','message','person','ou_lin_1','hello from feishu',100)",
+      [],
+    ).is_ok(),
+    "insert person entry",
+  )
+  debug_assert(
+    db.run("INSERT INTO deliveries(session,thread,n,delivered_at) VALUES(?1,40,1,NULL)", [base_codec::json_str(skey)]).is_ok(),
+    "insert delivery",
+  )
+
+  let started = fb260_run_deliver(db, owner, now_ms)
+  debug_assert(started.length() == 0, "user feishu session must be queued")
+  let said = take_station_said(db)
+  debug_assert(said.length() == 1 && said[0].0 == 40L && said[0].2 == skey, "human feishu trigger must mirror externally")
+  match station_said_post(db, ss_poster(), ss_sayer(), "W1", said[0].0, said[0].1, said[0].2) {
+    Some(job) => {
+      debug_assert(job.connect_id == "fs_demo_1" && job.channel == "oc_demo_1", "posted to feishu thread")
+      match job.card_raw {
+        Some(raw) => debug_assert(raw.contains("\"type\":\"capChoice\""), "capChoice card preserved for FB-168")
+        None => panic("expected capChoice card on feishu cap notice")
+      }
+    }
+    None => panic("expected station_said_post to produce a Feishu ConnectPostJob")
+  }
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb260(5): mixed batch (feishu letter + in-app chat person message) records cap notice on chat thread and never leaks to feishu" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-fb260-5-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let (store, db, owner, _told_seen) = fb260_setup(dir, fb260_cfg(dir))
+  let now_ms = 1_800_000_000_000L
+
+  fb260_insert_session(db, dir, "s-busy", "chat", "cc", 1)
+  owner.active.set("s-busy", nac_fake_running("cc", "s-busy", 1L))
+
+  let skey = "chat:mix1"
+  fb260_insert_session(db, dir, skey, "chat", "cc", 1)
+  // Thread 50: in-app chat home thread
+  debug_assert(
+    db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(50,'chat','chat',?1,?1,1)", [base_codec::json_str(skey)]).is_ok(),
+    "insert chat thread",
+  )
+  debug_assert(
+    db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(50,?1,'chat',1)", [base_codec::json_str(skey)]).is_ok(),
+    "insert chat thread_session",
+  )
+  // Thread 51: bound Feishu thread
+  fb260_insert_feishu_thread(db, 51L, "oc_demo_1", "om_demo_51", skey, "fs_demo_1")
+
+  // Earlier letter on Feishu thread 51 (at=100) makes batch.session["thread"] == 51 and batch.session["letter"] == 1.
+  fb260_insert_letter(db, 51L, 1L, skey, "letter on feishu thread", 100L)
+  // Later real person message on in-app chat thread 50 (at=200) sets batch.trigger == 50.
+  debug_assert(
+    db.run(
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(50,1,'1700.50','message','person','lin@example.com','hello in app',200)",
+      [],
+    ).is_ok(),
+    "insert in-app person entry",
+  )
+  debug_assert(
+    db.run("INSERT INTO deliveries(session,thread,n,delivered_at) VALUES(?1,50,1,NULL)", [base_codec::json_str(skey)]).is_ok(),
+    "insert in-app delivery",
+  )
+
+  let started = fb260_run_deliver(db, owner, now_ms)
+  debug_assert(started.length() == 0, "mixed batch session must be queued")
+  match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=50 AND author_kind='station'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "c") == 1L, "cap notice must land on in-app chat thread 50")
+    _ => panic("query thread 50")
+  }
+  match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=51 AND author_kind='station'", []) {
+    Ok(Some(r)) => debug_assert(int_column(r, "c") == 0L, "feishu thread 51 must receive zero station notices")
+    _ => panic("query thread 51")
+  }
+  let said = take_station_said(db)
+  for item in said {
+    debug_assert(item.0 == 50L, "any noted entry must be on thread 50, not Feishu thread 51")
+    debug_assert(
+      station_said_post(db, ss_poster(), ss_sayer(), "W1", item.0, item.1, item.2).is_none(),
+      "in-app chat notice must produce None from station_said_post (never leak to Feishu)",
+    )
+  }
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

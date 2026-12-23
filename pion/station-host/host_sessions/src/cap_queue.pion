@@ -243,6 +243,7 @@ fn CapQueue::enqueue_and_notice(
   thread : Int64,
   now_ms : Int64,
   info : CapPausedInfo,
+  mirror~ : Bool = true,
 ) -> Result[Bool, String] {
   if !self.enqueue(key, info) { return Ok(false) }
   // A restart loses the in-memory FIFO, not the pause or its notice. Bind back to
@@ -266,7 +267,7 @@ fn CapQueue::enqueue_and_notice(
     let _ = t.run_outflow_session(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)",
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)], key)?
-    let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
+    let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
     let _ = t.run_outflow_session(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
       [sql_db::int64_to_json(thread), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(turn_id)], key)?
@@ -416,6 +417,36 @@ fn cap_spill(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::J
   }
 }
 
+// Selects the thread where a cap notice is recorded:
+// 1. An explicit human trigger thread (prevents mixed letter + human batches from picking the letter's thread).
+// 2. The session's home thread, if it has one (keeps internal notices on the session's own chat thread).
+// 3. `row["thread"]`, falling back to the earliest active `thread_sessions` entry.
+fn cap_notice_thread(
+  db : sql_db::Db,
+  row : Map[String, base_codec::Json],
+  key : String,
+  trigger_thread : Option[Int64],
+) -> Int64 {
+  match trigger_thread {
+    Some(tid) if tid > 0L => return tid
+    _ => ()
+  }
+  match db.first("SELECT id FROM threads WHERE home=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => {
+      let tid = int_column(r, "id")
+      if tid > 0L { return tid }
+    }
+    _ => ()
+  }
+  match sql_db::row_val(row, "thread") {
+    Num(n, _) if n > 0.0 => n.to_int64()
+    _ => match db.first("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at ASC LIMIT 1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => int_column(r, "thread")
+      _ => 0L
+    }
+  }
+}
+
 /// Top-level production concurrency-cap check called from `preturn_prepare_turn` (`pending_turns.pion`).
 /// Enforces account-level `maxConcurrentSessions` (local + remote across all profiles sharing `accountKey`),
 /// keeps a conversation on its account until an explicit choice, and lets a first turn spill.
@@ -432,8 +463,10 @@ fn cap_check_and_enqueue(
   prof_id : String,
   pinned : Bool,
   now_ms : Int64,
+  mirror_external~ : Bool = true,
+  trigger_thread~ : Option[Int64] = None,
 ) -> Option[String] {
-  let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms)
+  let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms, mirror_external~, trigger_thread~)
   match admitted {
     Some(id) => owner.claim_profile(key, id)
     None => owner.unclaim(key)
@@ -453,8 +486,11 @@ fn cap_decide(
   prof_id : String,
   pinned : Bool,
   now_ms : Int64,
+  mirror_external~ : Bool = true,
+  trigger_thread~ : Option[Int64] = None,
 ) -> Option[String] {
   let queue = owner.failover.cap_queue
+  let eff_mirror = mirror_external && (trigger_thread.is_some() || !(sql_db::row_val(row, "letter") is Num(n, _) && n == 1.0))
   let mut borrowed = false
   for p in values(prop(cfg, "profiles")) {
     if field(p, "id") != prof_id { continue }
@@ -476,23 +512,17 @@ fn cap_decide(
   let ws_eff = optional(text_column(row, "ws")).unwrap_or(home.unwrap_or(""))
   let hourly_cap_res = sched_hourly_cap(db, ws_eff)
   if !forced_once {
-    let thread_id = match sql_db::row_val(row, "thread") {
-      Num(n, _) if n > 0.0 => n.to_int64()
-      _ => match db.first("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at ASC LIMIT 1", [base_codec::json_str(key)]) {
-        Ok(Some(r)) => int_column(r, "thread")
-        _ => 0L
-      }
-    }
+    let thread_id = cap_notice_thread(db, row, key, trigger_thread)
     match hourly_cap_res {
       Err(e) => {
-        rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, 0, e, now_ms)
+        rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, 0, e, now_ms, mirror=eff_mirror)
         return None
       }
       Ok(Some(limit)) => {
         let hsnap = owner.failover.hourly_calls.enable_and_request(now_ms)
         if !hsnap.ready {
           let why = if hsnap.error != "" { hsnap.error } else { "waiting for hourly call count" }
-          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, limit, why, now_ms)
+          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "unavailable", 0, limit, why, now_ms, mirror=eff_mirror)
           return None
         }
         let snap_h = ProfileStatusSnapshot::load(db)
@@ -517,7 +547,7 @@ fn cap_decide(
               _ => ()
             }
           }
-          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "paused", used, limit, "", now_ms)
+          rate_cap_pause_and_notice(db, owner, cfg, key, thread_id, prof_id, profile_label_in_cfg(cfg, prof_id), "paused", used, limit, "", now_ms, mirror=eff_mirror)
           return None
         }
         if queue.rate_cap_kind(key).is_some() { queue.set_rate_cap_kind(key, "") }
@@ -622,19 +652,28 @@ fn cap_decide(
   }
   if queued.is_some() { return None }
   let offered = !pinned && returning && cap_alternative(w_opt, db, owner, cfg, home, row, rt, prof_id, now_ms).is_some()
-  cap_pause(db, owner, cfg, row, key, prof_id, prof_name, active, cap_opt, protection, offered, now_ms)
+  cap_pause(db, owner, cfg, row, key, prof_id, prof_name, active, cap_opt, protection, offered, now_ms, mirror_external=eff_mirror, trigger_thread~)
   None
 }
 
-fn cap_pause(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], key : String, prof_id : String, prof_name : String, active : Int, cap_opt : Option[Int], protection : Bool, offered : Bool, now_ms : Int64) -> Unit {
+fn cap_pause(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  row : Map[String, base_codec::Json],
+  key : String,
+  prof_id : String,
+  prof_name : String,
+  active : Int,
+  cap_opt : Option[Int],
+  protection : Bool,
+  offered : Bool,
+  now_ms : Int64,
+  mirror_external~ : Bool = true,
+  trigger_thread~ : Option[Int64] = None,
+) -> Unit {
   let queue = owner.failover.cap_queue
-  let thread_id = match sql_db::row_val(row, "thread") {
-    Num(n, _) if n > 0.0 => n.to_int64()
-    _ => match db.first("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at ASC LIMIT 1", [base_codec::json_str(key)]) {
-      Ok(Some(r)) => int_column(r, "thread")
-      _ => 0L
-    }
-  }
+  let thread_id = cap_notice_thread(db, row, key, trigger_thread)
   if thread_id > 0L {
     let answer = match owner.borrow.slot_capped.get(key) {
       Some(d) if d.profile == prof_id && now_ms - d.at < SLOT_CAPPED_TTL_MS => d.answer
@@ -655,9 +694,14 @@ fn cap_pause(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : M
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
-    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info) is Ok(true) {
-      // (its notice's thread is told as the station's words are: `say_station_said`)
-      told_rows(owner, [comma_session_row(key)])
+    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) is Ok(true) {
+      if mirror_external {
+        // (its notice's thread is told as the station's words are: `say_station_said`)
+        told_rows(owner, [comma_session_row(key)])
+      } else {
+        // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
+        told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
+      }
     }
   }
 }
@@ -678,7 +722,7 @@ fn pause_for_alternative(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
   let profile = text_column(row, "profile")
   if !owner.failover.cap_queue.is_queued(key) {
     if let Some((_, name, cap, used, protected, _, _)) = cap_account_state(w, ProfileStatusSnapshot::load(db), owner, cfg, alternative, key) {
-      cap_pause(db, owner, cfg, row, key, profile, name, used, cap, protected, false, now)
+      cap_pause(db, owner, cfg, row, key, profile, name, used, cap, protected, false, now, mirror_external=false)
     }
   }
   owner.unclaim(key)
@@ -702,7 +746,7 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
       return false
     }
   }
-  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now).is_some() { return true }
+  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false).is_some() { return true }
   keep_auto(owner, key, text_column(row, "profile"), intent)
   remember_cap_group(owner, row, key)
   false

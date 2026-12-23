@@ -882,6 +882,7 @@ fn deliver_pending_with(
   on_skills~ : Option[(Map[String, base_codec::Json]) -> Array[station_sessions::ResolvedSkill]] = None,
   // (a command asked of the actor to be done; one its mailbox did not take is asked again the next round)
   on_command~ : Option[(String, ThreadCommand, InputMark) -> Unit] = None,
+  on_idle_ready_trigger~ : Option[(Map[String, base_codec::Json], String, String, String, Bool, Bool, Option[Int64]) -> Bool] = None,
 ) -> Result[Unit, String] {
   let batches = cap_order_batches(db, owner, deliver_pending_prepare(db, owner, on_legacy_prep)?)
   let blocked : Map[String, Bool] = Map::new()
@@ -925,7 +926,22 @@ fn deliver_pending_with(
     if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { continue }
     let prof_id = text_column(row, "profile")
     let pinned = sql_db::row_val(row, "profile_pinned") is Num(n, _) && n != 0.0
-    if running.is_none() && !on_idle_ready(row, key, rt, prof_id, pinned) { continue }
+    if running.is_none() {
+      let human_trigger_thread : Option[Int64] = if batch.person.is_some() {
+        match batch.trigger {
+          Num(n, _) if n > 0.0 => Some(n.to_int64())
+          _ => None
+        }
+      } else {
+        None
+      }
+      let mirror_external = human_trigger_thread.is_some()
+      let ready = match on_idle_ready_trigger {
+        Some(f) => f(row, key, rt, prof_id, pinned, mirror_external, human_trigger_thread)
+        None => on_idle_ready(row, key, rt, prof_id, pinned)
+      }
+      if !ready { continue }
+    }
     // (a turn to start on a local Claude login being read is not made: its messages wait for the login, given as it is
     // read, actor.pion `ClaudeHanded`; the login looked at here is the one its start is made with, deliver_pending)
     match (running, on_login) {
@@ -1019,6 +1035,8 @@ fn preturn_prepare_turn(
   prof_in : String,
   pinned : Bool,
   now_ms : Int64,
+  mirror_external~ : Bool = true,
+  trigger_thread~ : Option[Int64] = None,
 ) -> Bool {
   let cfg = match failover_disk_json(w_opt, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let home = failover_home_ws(w_opt, owner.data)
@@ -1054,7 +1072,7 @@ fn preturn_prepare_turn(
     }
     (rt_any, prof_any)
   }
-  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms) { Some(p) => p; None => return false }
+  let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return false }
   match w_opt {
     Some(w) => {
       // (a chat its platform's user began waits a while for whose it is: starter_email.pion)
@@ -1163,6 +1181,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     on_command=Some(fn(key : String, cmd : ThreadCommand, mark : InputMark) -> Unit {
       let at = match (station_store::json_i64(mark.thread), station_store::json_i64(mark.n)) { (Some(t), Some(n)) => (t, n); _ => (0L, 0L) }
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
+    }),
+    on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
+      preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~)
     }),
   )
 }
