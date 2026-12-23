@@ -3,8 +3,8 @@
 // scripts/check.sh on four vCPUs, station-pion-bundle.test.ts began about 155 s in and the step was cut at the job's
 // 5 minutes (a .github change's run of every step, 2026-12-16). Run first, the long files share the start with the
 // short ones and none is left alone at the end. A file named here and gone is skipped; any file not named runs after
-// them, in Node's order. Seconds: each file's own, four at a time, with the compile cache (Linux x64, 2026-12-22); one
-// grown long is added.
+// them, in Node's order. Seconds: concurrent file span with six files on four vCPUs and the compile cache
+// (Linux x64, PR mode, 2026-12-23); one grown long is added.
 import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,32 +13,32 @@ import { run } from "node:test";
 import { spec } from "node:test/reporters";
 
 const LONG = [
-  "test/native-missing-plan.test.ts", // 32
-  "test/station-pion-bundle.test.ts", // PRs and merge groups compare keys with the merge base. This took over 126 s on CI.
-  "test/gen-carried.test.ts", // 20
-  "test/release-deltas.test.ts", // 20
-  "test/g3-gate-plan.test.ts", // 19
-  "test/delta-fast.test.ts", // 10 (parallel variant builds, down from 13)
-  "test/pion-station-main-suites.test.ts", // 9
+  "test/pion-station-main-suites.test.ts", // 22
+  "test/native-missing-plan.test.ts", // 20
+  "test/gen-carried.test.ts", // 18
+  "test/release-deltas.test.ts", // 17
+  "test/g3-gate-plan.test.ts", // 17
+  "test/delta-fast.test.ts", // 15
   "test/deploy-enterprise-sh.test.ts", // 9
-  "test/plan-paths.test.ts", // 8
-  "test/delta.test.ts", // 7
-  "test/delta-apk.test.ts", // 6
-  "test/native-handoff-direct.test.ts", // 6
-  "test/android-release-opt.test.ts", // 6
-  "test/gen-pion-i18n.test.ts", // 5
-  "test/pipeline-gates.test.ts", // 5
+  "test/pipeline-gates.test.ts", // 8
+  "test/native-handoff-direct.test.ts", // 7
+  "test/station-pion-bundle.test.ts", // 5 (PRs and merge groups compare keys with the merge base)
+  "test/stillfail-admin-wrapper.test.ts", // 5
+  "test/app-station.test.ts", // 5 (2.6 solo after shrinking synthetic binaries 4x and overlapping xz)
+  "test/release-station.test.ts", // 5
+  "test/android-release-opt.test.ts", // 5
   "test/admin-bundle.test.ts", // 4
+  "test/delta.test.ts", // 4
+  "test/native-publish-store.test.ts", // 4
   "test/release-mac-handoff.test.ts", // 4
-  "test/app-station.test.ts", // 4
-  "test/release-station.test.ts", // 4
-  "test/ui-stand-page.test.ts", // 3
-  "test/check-parts.test.ts", // 3
+  "test/native-release-fallback.test.ts", // 4
   "test/deploy-beta.test.ts", // 3
-  "test/native-release-fallback.test.ts", // 3
-  "test/native-publish-store.test.ts", // 3
-  "test/native-pion-closure.test.ts", // 2
+  "test/mac-sign-station-tar.test.ts", // 3
+  "test/plan-paths.test.ts", // 3
+  "test/check-parts.test.ts", // 3
+  "test/native-pion-closure.test.ts", // 3
   "test/front-generation.test.ts", // 2
+  "test/ui-stand-page.test.ts", // <=2
 ];
 
 const pattern = process.argv[2] ?? "test/**/*.test.ts";
