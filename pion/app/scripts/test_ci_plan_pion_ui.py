@@ -378,7 +378,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_git_pruner_and_motion_weights_scoping(self) -> None:
         self.assertEqual(
             plan_paths(["pion/app/scripts/prune_pion_git_cache.py"]),
-            {k: (k in ("ui_check", "host_win", "client_core_test")) for k in ALL_KEYS},
+            {k: (k in ("ui_check", "host_win", "client_core_test", "fullstack")) for k in ALL_KEYS},
         )
         for p in (
             "pion/app/scripts/test_prune_pion_git_cache.py",
@@ -671,7 +671,7 @@ class PlanPionUiTest(unittest.TestCase):
             ("pion/app/scripts/link-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
             ("pion/app/scripts/build-stillfail.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host", "web_build"}),
             ("pion/app/scripts/core-init-sym.sh", {"ui_check", "web_build", "host", "host_win"}, {"ui_check", "host"}),
-            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test"}, {"ui_check", "client_core_test"}),
+            ("pion/app/scripts/prune_pion_git_cache.py", {"ui_check", "host_win", "client_core_test", "fullstack"}, {"ui_check", "client_core_test"}),
             ("pion/app/scripts/ios.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-app.sh", {"ui_check"}, {"ui_check"}),
             ("pion/app/scripts/mac-sign-station-tar.sh", {"ui_check"}, {"ui_check"}),

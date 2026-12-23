@@ -487,7 +487,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/pages-test-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/win_git_cache.py": ("ui_check", "host_win"),
     "pion/app/scripts/pion_git_checkouts.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test"),
+    "pion/app/scripts/prune_pion_git_cache.py": ("ui_check", "host_win", "client_core_test", "fullstack"),
     "pion/app/scripts/realsize-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-flows-weights.json": ("ui_check", "ui_suites"),
     "pion/app/scripts/replay-motion-weights.json": ("ui_check", "ui_suites"),
