@@ -132,12 +132,10 @@ test "CoreSimulator capture-end probe, strikes, deadline from probe start, and s
     let e_ok = simulator_view_end(w, stop, sims, sim_kept, at - 100000L, at, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
     debug_assert(e_ok is EndAgain, "quick end after steady " + i.to_string() + " reopens")
   }
-  // 4. Old ended_at (10 s ago) with no explicit by_us still gets a fresh 5 s deadline and runs simctl.
-  let old_at = clock_monotonic_us() - 10000000L
-  let calls_before_old = sim_test_call_count(w, log)
-  let end_old = simulator_view_end(w, stop, sims, sim_kept, old_at - 100000L, old_at)
-  debug_assert(end_old is EndSaid(_) && sim_test_call_count(w, log) == calls_before_old + 1, "old ended_at still runs simctl with deadline from probe start")
-  // 5. Station stopping never confirms gone; shutdown removes entry, cancels stop, notifies views, clears strikes on reboot.
+  let at4 = st + 20000000L
+  let end_after_steady = simulator_view_end(w, stop, sims, sim_kept, at4 - 100000L, at4, by_us=clock_monotonic_us() + SIMULATOR_END_WAIT_US)
+  debug_assert(end_after_steady is EndSaid(_), "4th quick end after steady is said")
+  // 4. Station stopping never confirms gone; shutdown removes entry, cancels stop, notifies views, clears strikes on reboot.
   let stopped = host_runtime::CancelToken::new()
   host_runtime::cancel(stopped)
   sim_test_set_reply(dir, "empty", "")
@@ -151,6 +149,12 @@ test "CoreSimulator capture-end probe, strikes, deadline from probe start, and s
   let sim_new = match sims.lookup(id) { Some(e) => e; None => panic("missing rebooted device") }
   let s_new = sim_new.strikes.lock(); sim_new.strikes.unlock()
   debug_assert(s_new.before == 0 && s_new.ends.length() == 0, "shutdown cleared strikes")
+  // 5. Old ended_at (10 s ago) with no explicit by_us still gets a fresh 5 s deadline from probe start and runs simctl
+  //    (tested on sim_new so synthetic timestamps above are never mixed with clock_monotonic_us() on freshly booted VMs).
+  let old_at = clock_monotonic_us() - 10000000L
+  let calls_before_old = sim_test_call_count(w, log)
+  let end_old = simulator_view_end(w, stop, sims, sim_new, old_at - 100000L, old_at)
+  debug_assert(end_old is EndAgain && sim_test_call_count(w, log) == calls_before_old + 1, "old ended_at still runs simctl with deadline from probe start")
   sim_test_rm_files([simctl, mode, log, dir + "/reply.json"], [dir])
 }
 
