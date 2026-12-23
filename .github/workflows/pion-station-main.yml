@@ -327,6 +327,26 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - name: Start prefetching host test natives in background
+        id: start-natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/prefetch-other.status" "$RUNNER_TEMP/prefetch-other.status.tmp" "$RUNNER_TEMP/prefetch-other.pid"
+          # Prefetch published archives without building; runner, cli, and launcher can compile locally on a miss,
+          # so fallback acquisition and builds stay in the main step after cache restores finish.
+          nohup setsid env -u GITHUB_ENV -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              mkdir -p "$1/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts fetch-many runner:linux-x64 mesh:linux-x64 cli:linux-x64 launcher:linux-x64
+            } > "$1/prefetch-other.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/prefetch-other.status.tmp"
+            mv "$1/prefetch-other.status.tmp" "$1/prefetch-other.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/prefetch-other.pid"
       - uses: ./.github/actions/setup
         with: { node: 'false', pnpm-cache-scope: station }
       - name: Start station pnpm install in background
@@ -446,13 +466,41 @@ jobs:
               return "$rc"
             fi
           }
-          trap 'stop_bg acq-shell; stop_bg pnpm-bg; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} ${p_cli:-} ${p_live:-} ${p_rig:-} ${p_peers:-} ${p_life:-} ${p_sm:-}' EXIT
+          wait_prefetch() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            return "$rc"
+          }
+          trap 'stop_bg acq-shell; stop_bg prefetch-other; stop_bg pnpm-bg; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_shell:-} ${p_other:-} ${p_codec:-} ${p_fmt:-} ${p_test:-} ${p_bin:-} ${p_rss:-} ${p_cli:-} ${p_live:-} ${p_rig:-} ${p_peers:-} ${p_life:-} ${p_sm:-}' EXIT
           # Phase 1 (fmt, codecgen, slab RSS, the workspace unit tests it runs, host_main's build) reads none of
-          # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so they are acquired and
-          # ensured from an inbox of their own beside Phase 1, not before it. native.ts locks each part's directory and
-          # its pruning. (PION_TOKEN goes with it: the CLI and launcher need private pins when built here.)
+          # runner, mesh, cli or launcher: only Phase 3's suites do (given as they start), so start-natives prefetched
+          # published archives before cache restores, and p_other runs fallback acquisition + ensure only on a
+          # prebuild miss (after pion-cas and toolchain restores finished). native.ts locks each part's directory and
+          # its pruning. (PION_TOKEN goes with it: the CLI, launcher, and runner need private pins when built here.)
           (
             set -euo pipefail
+            pf_rc=0
+            wait_prefetch prefetch-other "prefetch-pipeline-natives" "$((JOB_END - 25))" || pf_rc=$?
+            if [ "$pf_rc" -eq 124 ]; then
+              cat "$RUNNER_TEMP/prefetch-other.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ "$pf_rc" -eq 0 ] && STILLFAIL_NATIVE=offline node scripts/native.ts fetch-many runner:linux-x64 mesh:linux-x64 cli:linux-x64 launcher:linux-x64 > /dev/null 2>&1; then
+              exit 0
+            fi
             export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh cli launcher > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
@@ -584,7 +632,7 @@ jobs:
           at "host_main built (ok=$bin_ok)"
           wait_bg pnpm-bg "station pnpm install" "$RUNNER_TEMP/pnpm.log" "$((JOB_END - 25))" || { echo "FAILED: pnpm install rc=$?"; rc=1; bin_ok=0; }
           at "pnpm ready"
-          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
+          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
           STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
@@ -783,10 +831,10 @@ jobs:
           verify_suite station-host:host "$RUNNER_TEMP/host.tap"
           verify_suite station-host:live-peers "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
-      - name: Stop background shell-station and pnpm if skipped
-        if: always() && (steps.start-shell.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.host.outcome != 'success'
+      - name: Stop background shell-station, natives, and pnpm if skipped
+        if: always() && (steps.start-shell.outcome == 'success' || steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.host.outcome != 'success'
         run: |
-          for prefix in acq-shell pnpm-bg; do
+          for prefix in acq-shell prefetch-other pnpm-bg; do
             if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
               spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
               [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
@@ -974,6 +1022,26 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - name: Start prefetching sessions test natives in background
+        id: start-natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/prefetch-other.status" "$RUNNER_TEMP/prefetch-other.status.tmp" "$RUNNER_TEMP/prefetch-other.pid"
+          # Prefetch published archives without building; runner and cli can compile locally on a miss,
+          # so fallback acquisition and builds stay in the main step after cache restores finish.
+          nohup setsid env -u GITHUB_ENV -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              mkdir -p "$1/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts fetch-many runner:linux-x64 cli:linux-x64 archive-rs:linux-x64
+            } > "$1/prefetch-other.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/prefetch-other.status.tmp"
+            mv "$1/prefetch-other.status.tmp" "$1/prefetch-other.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/prefetch-other.pid"
       - uses: ./.github/actions/linux-linker
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -1061,29 +1129,31 @@ jobs:
               [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
             fi
           }
-          trap 'stop_bg acq-shell; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
+          wait_prefetch() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            return "$rc"
+          }
+          trap 'stop_bg acq-shell; stop_bg prefetch-other; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhr:-} ${p_bup:-} ${p_mesh:-} ${p_shards:-} ${p_contracts:-} ${p_up:-}; exec 9>&- 2>/dev/null || true; rm -f "${lane_ev:-}"' EXIT
           # Each lane run_lanes counts says it ended, with its status, on one FIFO the step holds open for reading and
           # writing (fd 9), so a line written before anyone reads stays in it and a read never sees an end of file.
           lane_ev="$RUNNER_TEMP/sessions-lanes-$$.fifo"
           rm -f "$lane_ev"
           mkfifo "$lane_ev"
           exec 9<>"$lane_ev"
-          # (The local CLI build needs PION_TOKEN for its private pins.
-          # That build is a pionc one: run_lanes counts p_other among the two it lets run at once.)
-          (
-            set +e
-            (
-              set -euo pipefail
-              export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
-              bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1
-              mkdir -p "$RUNNER_TEMP/natives-other"
-              STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
-                node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
-            ) 9>&-
-            st=$?
-            printf 'other %d\n' "$st" >&9
-            exit "$st"
-          ) & p_other=$!
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path 9>&-)
@@ -1314,8 +1384,40 @@ jobs:
             ARCHIVE_RS=$(node scripts/native.ts file archive-rs linux-x64)
             export STILLFAIL_RUNNER STILLFAIL_CLI ARCHIVE_RS
           }
+          # If start-natives already fetched every archive before run_lanes, skip the p_other slot so build_hub_rig
+          # and build_upkeep compile together immediately. On a miss (or still-running prefetch), run p_other inside
+          # run_lanes' two-compile budget because local CLI and runner builds invoke pionc.
+          if [ -s "$RUNNER_TEMP/prefetch-other.status" ] && [ "$(cat "$RUNNER_TEMP/prefetch-other.status")" = 0 ] &&
+             STILLFAIL_NATIVE=offline node scripts/native.ts fetch-many runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > /dev/null 2>&1; then
+            natives_ready
+            p_other=""
+          else
+            (
+              set +e
+              (
+                set -euo pipefail
+                pf_rc=0
+                wait_prefetch prefetch-other "prefetch-pipeline-natives" "$((JOB_END - 25))" || pf_rc=$?
+                if [ "$pf_rc" -eq 124 ]; then
+                  cat "$RUNNER_TEMP/prefetch-other.log" 2>/dev/null || true
+                  exit 124
+                fi
+                if [ "$pf_rc" -eq 0 ] && STILLFAIL_NATIVE=offline node scripts/native.ts fetch-many runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > /dev/null 2>&1; then
+                  exit 0
+                fi
+                export GH_TOKEN="$gh_token" PION_TOKEN="$pion_token"
+                bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1
+                mkdir -p "$RUNNER_TEMP/natives-other"
+                STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-other" \
+                  node scripts/native.ts ensure runner:linux-x64 cli:linux-x64 archive-rs:linux-x64 > "$RUNNER_TEMP/natives-other.log" 2>&1
+              ) 9>&-
+              st=$?
+              printf 'other %d\n' "$st" >&9
+              exit "$st"
+            ) & p_other=$!
+          fi
           # >>> run_lanes (test/native-missing-plan.test.ts runs it on stub lanes)
-          # At most two pionc compiles at once on the runner's 4 cores: p_other (a cli built here), hub_rig's and the
+          # At most two pionc compiles at once on the runner's 4 cores: p_other (a cli or runner built here), hub_rig's and the
           # host_upkeep contract's builds, the mesh lane and the contracts lane each hold a slot until they say on fd 9
           # that they ended, taken in that order as slots free; hub_rig's shards and the two Node suites (no compile)
           # start once their build and the natives are there. A build that fails starts nothing of its own; a failed
@@ -1333,8 +1435,11 @@ jobs:
           run_lanes() {
             local name st
             rc=0 hr=building up="" mesh="" contracts="" natives="" shards_on="" suites_on="" slots=0
-            if [ -n "$p_other" ]; then slots=$((slots + 1)); fi
+            if [ -n "$p_other" ]; then slots=$((slots + 1)); else natives=ready; fi
             launch_slot bhr build_hub_rig; p_bhr=$!; slots=$((slots + 1))
+            if [ "$slots" -lt 2 ] && [ -z "$up" ]; then
+              up=building; launch_slot bup build_upkeep; p_bup=$!; slots=$((slots + 1))
+            fi
             while [ "$slots" -gt 0 ]; do
               name="" st=""
               read -r name st <&9 || { echo "run_lanes: the lanes' FIFO closed with $slots running"; exit 1; }
@@ -1342,7 +1447,7 @@ jobs:
               case "$name" in
                 other)
                   wait "$p_other" 2>/dev/null || true; p_other=""
-                  [ "$st" -eq 0 ] || { cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
+                  [ "$st" -eq 0 ] || { cat "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
                   natives_ready
                   natives=ready
                   ;;
@@ -1379,13 +1484,15 @@ jobs:
           rm -f "$hub_rig_bin" "$upkeep_bin"
           at "hub_rig, host_upkeep, vault, runtime, streams, plugins, devices and mesh checks and host_mesh unit tests ended"
           exit "$rc"
-      - name: Stop background shell-station acquire if skipped
-        if: always() && steps.start-shell.outcome == 'success' && steps.sessions.outcome != 'success'
+      - name: Stop background shell-station and natives if skipped
+        if: always() && (steps.start-shell.outcome == 'success' || steps.start-natives.outcome == 'success') && steps.sessions.outcome != 'success'
         run: |
-          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
-            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
-            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
-          fi
+          for prefix in acq-shell prefetch-other; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -2824,19 +2931,29 @@ jobs:
           # a red one is; runs beside the stdio driver build and the station suites)
           source /dev/stdin <<< "$TAP_SUITES"
           load_suite token:rows-compare
-          env ${unit_env[@]+"${unit_env[@]}"} node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/rows-compare.tap" 2>&1 & p_rows=$!
+          (
+            rc_rows=0
+            env ${unit_env[@]+"${unit_env[@]}"} node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/rows-compare.tap" 2>&1 || rc_rows=$?
+            at "rows_parity's comparer self ended (rc=$rc_rows)"
+            exit "$rc_rows"
+          ) & p_rows=$!
           # (each member's overview of their own workspace alone, through the real core's shape: the same host;
           # independent of core_runtime_e2e_stdio so it overlaps the stdio driver build and the core/token suites)
           runner_bin="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
           mesh_node="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
           iroh_dir="$(node scripts/native.ts path iroh-relay linux-x64)"
           load_suite token:workspaces
-          env ${unit_env[@]+"${unit_env[@]}"} \
-            STILLFAIL_MB_STATION_BIN="$host_bin" \
-            STILLFAIL_PION_READER="$reader_bin" \
-            STILLFAIL_RUNNER="$runner_bin" \
-            STILLFAIL_MESH_NATIVE="$mesh_node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=4 "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_workspaces=$!
+          (
+            rc_ws=0
+            env ${unit_env[@]+"${unit_env[@]}"} \
+              STILLFAIL_MB_STATION_BIN="$host_bin" \
+              STILLFAIL_PION_READER="$reader_bin" \
+              STILLFAIL_RUNNER="$runner_bin" \
+              STILLFAIL_MESH_NATIVE="$mesh_node" \
+              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=4 "${suite_args[@]}" > "$RUNNER_TEMP/workspaces.tap" 2>&1 || rc_ws=$?
+            at "workspaces self ended (rc=$rc_ws)"
+            exit "$rc_ws"
+          ) & p_workspaces=$!
           wait_bg core-compile "core E2E stdio compile" "$((JOB_END - 25))" "$RUNNER_TEMP/core-e2e-build.log" || exit $?
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
@@ -2849,25 +2966,33 @@ jobs:
           # (the real client core against this host, from here on beside the checks below: `core-station-harness.ts`
           # `buildCore` reuses the precompiled core objects in `E2E_PION_CORE_OBJS` and links only its two small shims)
           load_suite token:core-station
-          env ${unit_env[@]+"${unit_env[@]}"} \
-            PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-            E2E_PION_CORE_OBJS="$core_objs" \
-            STILLFAIL_IROH_RELAY_DIR="$iroh_dir" \
-            STILLFAIL_MB_STATION_BIN="$host_bin" \
-            STILLFAIL_PION_READER="$reader_bin" \
-            STILLFAIL_RUNNER="$runner_bin" \
-            STILLFAIL_MESH_NATIVE="$mesh_node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 \
-            && at "core and station's own end" & p_core=$!
+          (
+            rc_core=0
+            env ${unit_env[@]+"${unit_env[@]}"} \
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+              E2E_PION_CORE_OBJS="$core_objs" \
+              STILLFAIL_IROH_RELAY_DIR="$iroh_dir" \
+              STILLFAIL_MB_STATION_BIN="$host_bin" \
+              STILLFAIL_PION_READER="$reader_bin" \
+              STILLFAIL_RUNNER="$runner_bin" \
+              STILLFAIL_MESH_NATIVE="$mesh_node" \
+              node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/core-station.tap" 2>&1 || rc_core=$?
+            at "core and station self ended (rc=$rc_core)"
+            exit "$rc_core"
+          ) & p_core=$!
           load_suite token:fb241-e2e
-          env ${unit_env[@]+"${unit_env[@]}"} \
-            PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
-            E2E_PION_CORE_BIN="$E2E_PION_CORE_BIN" \
-            E2E_PION_SHELL_LIB_DIR="$E2E_PION_SHELL_LIB_DIR" \
-            FB241_PION_BRIDGE_BIN="$fb241_bridge" \
-            STILLFAIL_PION_READER="$reader_bin" \
-            node --import ./station/test/setup-env.mjs --test --experimental-strip-types --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/fb241-e2e.tap" 2>&1 \
-            && at "fb241 core-station e2e ended" & p_fb241=$!
+          (
+            rc_fb241=0
+            env ${unit_env[@]+"${unit_env[@]}"} \
+              PIONC="$compiler" PION_RT_DIR="$(dirname "$compiler")/../share/pion/runtime" \
+              E2E_PION_CORE_BIN="$E2E_PION_CORE_BIN" \
+              E2E_PION_SHELL_LIB_DIR="$E2E_PION_SHELL_LIB_DIR" \
+              FB241_PION_BRIDGE_BIN="$fb241_bridge" \
+              STILLFAIL_PION_READER="$reader_bin" \
+              node --import ./station/test/setup-env.mjs --test --experimental-strip-types --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/fb241-e2e.tap" 2>&1 || rc_fb241=$?
+            at "fb241 core-station e2e self ended (rc=$rc_fb241)"
+            exit "$rc_fb241"
+          ) & p_fb241=$!
           # (a short WORK: a runner's socket path is at most 108 bytes)
           wait_bg pnpm-cloud-bg "cloud pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm-cloud.log" || exit $?
           load_suite token:claude-token
@@ -2989,6 +3114,26 @@ jobs:
             mv "$1/acq-shell.status.tmp" "$1/acq-shell.status"
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
+      - name: Start prefetching upkeep test natives in background
+        id: start-natives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/prefetch-other.status" "$RUNNER_TEMP/prefetch-other.status.tmp" "$RUNNER_TEMP/prefetch-other.pid"
+          # Prefetch published archives without building; runner can compile locally on a miss,
+          # so fallback acquisition and builds stay in the main step after cache restores finish.
+          nohup setsid env -u GITHUB_ENV -u PION_TOKEN bash -c '
+            set -uo pipefail
+            rc=0
+            {
+              mkdir -p "$1/natives-other" &&
+              STILLFAIL_NATIVE_INBOX="$1/natives-other" node scripts/native.ts fetch-many runner:linux-x64 archive-rs:linux-x64
+            } > "$1/prefetch-other.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$1/prefetch-other.status.tmp"
+            mv "$1/prefetch-other.status.tmp" "$1/prefetch-other.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/prefetch-other.pid"
       - uses: ./.github/actions/linux-linker
       - name: Ensure X11 screen test tools
         uses: ./.github/actions/apt
@@ -3074,12 +3219,40 @@ jobs:
               [[ "$pid" =~ ^[0-9]+$ ]] && [ "$pid" -gt 1 ] && kill -- "-$pid" 2>/dev/null || true
             fi
           }
-          trap 'stop_bg acq-shell; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-}' EXIT
+          wait_prefetch() {
+            local prefix=$1 label=$2 limit=$3 pid="" rc
+            [ -f "$RUNNER_TEMP/$prefix.pid" ] && pid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+            while [ ! -s "$RUNNER_TEMP/$prefix.status" ]; do
+              if [ "$(date +%s)" -ge "$limit" ]; then
+                echo "::error::$label did not finish before wait deadline"
+                return 124
+              fi
+              if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+                [ ! -s "$RUNNER_TEMP/$prefix.status" ] || break
+                echo "::error::$label exited without status"
+                return 1
+              fi
+              sleep 0.2
+            done
+            rc="$(cat "$RUNNER_TEMP/$prefix.status")"
+            return "$rc"
+          }
+          trap 'stop_bg acq-shell; stop_bg prefetch-other; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_shell:-} ${p_other:-} ${p_bhc:-} ${p_hc:-} ${p_unit:-}' EXIT
           # The host_connects tests' build links shell-station alone: runner and archive-rs are the runs' and the unit
-          # tests' (cold_compat's interop reads ARCHIVE_RS), so they are acquired and ensured from an inbox of their own
-          # beside that build, waited for only before the unit tests and the runs.
+          # tests' (cold_compat's interop reads ARCHIVE_RS). start-natives prefetched published archives before cache
+          # restores, and p_other runs acquire-pipeline-natives.sh + ensure only on a prebuild miss (after pion-cas
+          # and toolchain restores finished).
           (
             set -euo pipefail
+            pf_rc=0
+            wait_prefetch prefetch-other "prefetch-pipeline-natives" "$((JOB_END - 25))" || pf_rc=$?
+            if [ "$pf_rc" -eq 124 ]; then
+              cat "$RUNNER_TEMP/prefetch-other.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ "$pf_rc" -eq 0 ] && STILLFAIL_NATIVE=offline node scripts/native.ts fetch-many runner:linux-x64 archive-rs:linux-x64 > /dev/null 2>&1; then
+              exit 0
+            fi
             export GH_TOKEN="$gh_token"
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1
             mkdir -p "$RUNNER_TEMP/natives-other"
@@ -3143,7 +3316,7 @@ jobs:
             bash scripts/with-timeout.sh "$deadline" env PION_NO_PROVENANCE=1 ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
             at "host_connects tests built"
           ) & p_bhc=$!
-          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
+          wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/prefetch-other.log" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
           export STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner"
@@ -3382,13 +3555,15 @@ jobs:
           rm -f "$hc_bin"
           at "host_upkeep and host_connects unit tests and connects contract ended"
           exit "$rc"
-      - name: Stop background shell-station acquire if skipped
-        if: always() && steps.start-shell.outcome == 'success' && steps.upkeep.outcome != 'success'
+      - name: Stop background shell-station and natives if skipped
+        if: always() && (steps.start-shell.outcome == 'success' || steps.start-natives.outcome == 'success') && steps.upkeep.outcome != 'success'
         run: |
-          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
-            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
-            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
-          fi
+          for prefix in acq-shell prefetch-other; do
+            if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
+              spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
