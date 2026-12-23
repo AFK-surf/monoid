@@ -123,7 +123,7 @@ fn prepare_card_posts_off_actor(
       let mut out : Result[Unit, String] = Err("card lookup preparation did not finish")
       for _ in 0..<4096 {
         if host_runtime::cancelled(tok) { out = Err("cancelled"); break }
-        match builders_core::card_posts_step(db, thread, limit=128) {
+        match builders_core::card_posts_step(db, thread, limit=128, scan_limit=2048) {
           Ok(true) => { out = Ok(()); break }
           Ok(false) => ()
           Err(builders_core::StepError::Sql(e)) => { out = Err(e.message); break }

@@ -345,12 +345,14 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     let d6 = rig.db()
     rig_assert(
       d6.exec(
+        "BEGIN IMMEDIATE;" +
         "DELETE FROM entries WHERE thread=" + tid.to_string() + ";" +
         "WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x < 16499) " +
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT " + tid.to_string() + ", x, 'message', '2000.'||x, 'agent', '" + key + "', 'm', 2000+x FROM seq;" +
         "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(" + tid.to_string() + ",16500,'message','2000.16500','agent','" + key + "','Approve internal?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',30000);" +
         "DROP INDEX IF EXISTS entries_options; DROP INDEX IF EXISTS entries_cards;" +
-        "DELETE FROM card_post_scopes WHERE thread=" + tid + "; DELETE FROM card_posts WHERE thread=" + tid + ";",
+        "DELETE FROM card_post_scopes WHERE thread=" + tid + "; DELETE FROM card_posts WHERE thread=" + tid + ";" +
+        "COMMIT;",
       ).is_ok(),
       "seed 16,500-entry internal CHAT thread without card indexes",
     )
