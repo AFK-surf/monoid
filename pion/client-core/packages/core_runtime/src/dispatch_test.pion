@@ -208,7 +208,7 @@ fn check_call_policy(names : Array[String], topic : Option[String], marks : Bool
     must_hold(policy.defer_prefs_push == (name == "prefs.set" || name == "keys.set"), name + " prefs")
     must_hold(policy.yield_first == (name == "inbox.keep" || name == "prefs.set"), name + " yield")
     let drain = match name {
-      "client.focus" | "chat.send" | "chat.archive" | "notice.bring" => policy.drain_mode is CallDrainMode::FrameAlone
+      "client.focus" | "chat.send" | "chat.archive" | "decision.answer" | "notice.bring" => policy.drain_mode is CallDrainMode::FrameAlone
       "inbox.keep" | "prefs.set" => policy.drain_mode is CallDrainMode::OwnMarkYield
       _ => policy.drain_mode is CallDrainMode::Standard
     }

@@ -1,0 +1,456 @@
+// W207 unit verification suite for `decision.answer` 0-SQL incremental `chat` view patch
+// (`try_patch_chat_send(..., allow_decision_answer=true)`) and `defer_marks_push` forwarding.
+// Every positive case asserts 0 SQL during the patch and byte-for-byte `json_stringify` parity
+// against full `answer_chat_topic`. Zero DDL, zero table-generation calls.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+
+let W207S_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let W207S_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/a"
+let W207S_NOW : Int64 = 1796000040000L
+
+fn w207s_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w207_decision_patch_test failed: " + msg)
+  }
+}
+
+fn w207s_eq(a : String, b : String, label : String) -> Unit {
+  if a == b {
+    return
+  }
+  let mut di = 0
+  while di < a.length() && di < b.length() && a.code_unit_at(di) == b.code_unit_at(di) {
+    di += 1
+  }
+  let lo = if di > 40 { di - 40 } else { 0 }
+  let ha = if di + 80 < a.length() { di + 80 } else { a.length() }
+  let hb = if di + 80 < b.length() { di + 80 } else { b.length() }
+  panic(label + ": mismatch at=" + di.to_string() + " len=" + a.length().to_string() + "/" + b.length().to_string() + "\nA=" + a.slice(lo, ha) + "\nB=" + b.slice(lo, hb))
+}
+
+fn w207s_json(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+fn w207s_with_kv(obj : base_codec::Json, key : String, field_val : base_codec::Json) -> base_codec::Json {
+  match obj {
+    base_codec::Json::Obj(fs) => {
+      let c = fs.copy()
+      base_codec::json_obj_set(c, key, field_val)
+      base_codec::json_obj(c)
+    }
+    _ => obj
+  }
+}
+
+fn w207s_open(name : String) -> (ClientCore, sqlite_shell::SqliteShell, effect::Runtime) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, name)
+  let h = match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("open db: " + e.message)
+  }
+  let core = ClientCore::new(W207S_WS, W207S_ST, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.set_db_account_sub("u-1")
+  let _ = core.membership.bind_station(W207S_WS, W207S_ST)
+  let ws_doc = w207s_json("{\"id\":\"" + W207S_WS + "\",\"name\":\"WS\",\"rev\":1,\"role\":\"owner\",\"members\":[{\"sub\":\"u-1\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"a\",\"name\":\"Station A\"}]}")
+  let me_doc = w207s_json("{\"user\":{\"sub\":\"u-1\",\"email\":\"alice@example.com\",\"name\":\"Alice\"},\"workspaces\":[{\"id\":\"" + W207S_WS + "\",\"name\":\"WS\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":1}]}")
+  w207s_must(core.commit_cloud_me(match parse_cloud_me_strict(me_doc) { Ok(v) => v; Err(e) => panic(e) }, req_seq=core.membership.next_cloud_seq()) is Ok(true), "me")
+  w207s_must(core.commit_cloud_workspace(match parse_cloud_workspace_strict(ws_doc, W207S_WS) { Ok(v) => v; Err(e) => panic(e) }, req_seq=core.membership.next_cloud_seq()) is Ok(true), "workspace")
+  core.viewer_marks = views::ViewerMarks::{ ..core.viewer_marks, me: "alice@example.com" }
+  core.lang = "zh"
+  core.local_outbox.set_online(true)
+  core.note_station_link(W207S_ST, ConnectionState::Connected)
+  core.set_choose_host(fn(_) { true }, fn() { W207S_NOW })
+  (core, s, rt)
+}
+
+fn w207s_host(core : ClientCore, now_ms : Int64) -> TopicHost {
+  let base = core.own_topic_host()
+  TopicHost::{ ..base, now_ms, utc_offset_min: 0, lang: "zh", viewer_email: "alice@example.com" }
+}
+
+fn w207s_topic() -> protocol::Topic {
+  protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(W207S_ST)), ("thread", base_codec::json_int(43))] }
+}
+
+fn w207s_seed_chat(
+  core : ClientCore,
+  agents_json : String,
+  card_json : String,
+  entries : Array[base_codec::Json],
+  row_extra : String = "",
+  with_thread_created_at : Bool = true,
+  sessions_json : String = "[{\"session\":\"chat:c-43\"}]",
+) -> Unit {
+  let ev = core.events
+  let last_n = entries.length()
+  let last_seq = match base_codec::json_get(entries[last_n - 1], "n") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => last_n
+  }
+  let row = w207s_json("{\"id\":\"c-43\",\"session\":\"chat:c-43\",\"thread\":43,\"title\":\"Card\",\"mine\":true,\"lastActiveAt\":" + (W207S_NOW - 10000L).to_string() + ",\"agents\":" + agents_json + ",\"card\":" + card_json + row_extra + "}")
+  w207s_must(ev.apply_snapshot(base_codec::json_arr([row])) is sql::SqlResult::Ok(_), "snapshot")
+  let t_ca = if with_thread_created_at { "\"createdAt\":" + (W207S_NOW - 60000L).to_string() + "," } else { "" }
+  w207s_must(ev.put_thread_one(w207s_json("{\"id\":43,\"surface\":\"ember\",\"title\":\"Card\",\"home\":\"chat:c-43\",\"last\":" + last_seq.to_string() + ",\"read\":" + last_seq.to_string() + "," + t_ca + "\"lastActiveAt\":" + (W207S_NOW - 10000L).to_string() + ",\"sessions\":" + sessions_json + "}")), "thread 43")
+  let payload = base_codec::json_obj([("last", base_codec::json_int(last_seq)), ("entries", base_codec::json_arr(entries))])
+  w207s_must(ev.apply_thread_entries(43, payload) is sql::SqlResult::Ok(_), "entries")
+}
+
+fn w207s_render(core : ClientCore, host : TopicHost, raw_md_bus : Bool = false) -> (base_codec::Json, ChatRenderStamp, Int64) {
+  let topic = w207s_topic()
+  let rendered_val = match core.answer_chat_topic(1L, topic, host, raw_md_bus~) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("expected chat value")
+  }
+  let wg = core.db.write_generation()
+  let stamp = match core.make_chat_render_stamp(topic, rendered_val, host, raw_md_bus, wg, Some((W207S_ST, Some(43)))) {
+    Some(st) => st
+    None => panic("expected render stamp")
+  }
+  (rendered_val, stamp, wg)
+}
+
+fn w207s_answer_msg(core : ClientCore, rt : effect::Runtime, seq : Int, card_ts : String, text : String, ck : String, now_ms : Int64) -> Unit {
+  let quote = base_codec::json_obj([
+    ("author", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("Pick?")),
+    ("comment", base_codec::json_str("")),
+    ("role", base_codec::json_str("agent")),
+    ("ts", base_codec::json_str(card_ts)),
+  ])
+  w207s_must(
+    core.local_outbox.send_message(
+      rt,
+      43,
+      ck,
+      "alice@example.com",
+      text,
+      now_ms,
+      station=Some(W207S_ST),
+      quotes=Some(base_codec::json_arr([quote])),
+      answers=seq,
+    ) is sql::SqlResult::Ok(_),
+    "send answer",
+  )
+}
+
+fn w207s_check_parity(
+  name : String,
+  agents_json : String,
+  multiple : Bool,
+  answer_text : String,
+  old_card : Bool = false,
+  dt_ms : Int64 = 0L,
+  raw_md_bus : Bool = false,
+  expect_statuses : Array[String] = [],
+  row_extra : String = "",
+  expect_prev_state_lead : Option[String] = None,
+  expect_archivable : Option[Bool] = None,
+  sessions_json : String = "[{\"session\":\"chat:c-43\"}]",
+) -> Unit {
+  let (core, s, rt) = w207s_open(name)
+  let mult_s = if multiple { ",\"multiple\":true" } else { "" }
+  let inner_card = "{\"type\":\"options\",\"question\":\"Pick?\"" + mult_s + ",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"},{\"id\":\"b\",\"label\":\"Beta\"},{\"id\":\"c\",\"label\":\"Gamma\"}]}"
+  let card_seq = if old_card { 3 } else { 1 }
+  let card_ts = if old_card { "30" } else { "10" }
+  let entries : Array[base_codec::Json] = []
+  if old_card {
+    entries.push(w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Old?\",\"createdAt\":" + (W207S_NOW - 30000L).to_string() + ",\"card\":{\"type\":\"options\",\"question\":\"Old?\",\"options\":[{\"id\":\"x\",\"label\":\"X\"}]}}"))
+    entries.push(w207s_json("{\"thread\":43,\"n\":2,\"ts\":\"20\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"X\",\"createdAt\":" + (W207S_NOW - 20000L).to_string() + ",\"quotes\":[{\"role\":\"agent\",\"ts\":\"10\",\"author\":\"agent\",\"text\":\"Old?\"}]}"))
+    entries.push(w207s_json("{\"thread\":43,\"n\":3,\"ts\":\"30\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}"))
+  } else {
+    entries.push(w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}"))
+  }
+  let row_card = "{\"seq\":" + card_seq.to_string() + ",\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"" + card_ts + "\"}}"
+  w207s_seed_chat(core, agents_json, row_card, entries, row_extra=row_extra, sessions_json=sessions_json)
+  let h0 = w207s_host(core, W207S_NOW)
+  let (prev_val, stamp, pre_wg) = w207s_render(core, h0, raw_md_bus~)
+  match expect_prev_state_lead {
+    Some(want_lead) => {
+      let prev_s = base_codec::json_stringify(prev_val)
+      w207s_must(base_codec::json_get(prev_val, "stateLead") is Some(base_codec::Json::Str(sl)) && sl == want_lead, name + ": expected prev stateLead=" + want_lead + " in " + prev_s)
+      w207s_must(base_codec::json_get(prev_val, "stateText").is_some() && base_codec::json_get(prev_val, "stateRest").is_some(), name + ": expected prev stateText and stateRest in " + prev_s)
+    }
+    None => ()
+  }
+  let h1 = w207s_host(core, W207S_NOW + dt_ms)
+  w207s_answer_msg(core, rt, card_seq, card_ts, answer_text, "ck-" + name, W207S_NOW + dt_ms)
+  let sql0 = s.ran.length()
+  let patched = match core.try_patch_chat_send(
+    w207s_topic(),
+    prev_val,
+    stamp,
+    W207S_ST,
+    43,
+    "ck-" + name,
+    pre_wg,
+    h1,
+    raw_md_bus,
+    check_moving=false,
+    allow_decision_answer=true,
+  ) {
+    Some((v, _)) => v
+    None => panic(name + ": expected fast decision.answer patch")
+  }
+  w207s_must(s.ran.length() == sql0, name + ": patch must run 0 SQL, got " + (s.ran.length() - sql0).to_string())
+  let full = match core.answer_chat_topic(2L, w207s_topic(), h1, raw_md_bus~) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic(name + ": expected full value")
+  }
+  let patched_s = base_codec::json_stringify(patched)
+  w207s_eq(patched_s, base_codec::json_stringify(full), name)
+  match expect_archivable {
+    Some(true) => {
+      w207s_must(patched_s.contains("\"asks\":[],\"archivable\":true,\"publish\":"), name + ": expected canonical archivable placement in " + patched_s)
+      w207s_must(!base_codec::json_get(prev_val, "archivable").is_some(), name + ": expected prev archivable absent")
+    }
+    Some(false) => w207s_must(!patched_s.contains("\"archivable\""), name + ": expected archivable absent in " + patched_s)
+    None => ()
+  }
+  if expect_prev_state_lead.is_some() {
+    w207s_must(
+      base_codec::json_get(patched, "stateLead").is_none() &&
+      base_codec::json_get(patched, "stateText").is_none() &&
+      base_codec::json_get(patched, "stateRest").is_none() &&
+      base_codec::json_get(patched, "askClear").is_none(),
+      name + ": expected stateLead/stateText/stateRest/askClear cleared in " + patched_s,
+    )
+  }
+  if expect_statuses.length() > 0 {
+    let got_agents = match base_codec::json_get(patched, "agents") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    w207s_must(got_agents.length() == expect_statuses.length(), name + ": agent count")
+    for i in 0..<expect_statuses.length() {
+      let st_str = match base_codec::json_get(got_agents[i], "status") {
+        Some(base_codec::Json::Str(x)) => x
+        _ => ""
+      }
+      w207s_must(st_str == expect_statuses[i], name + ": agent[" + i.to_string() + "] status=" + st_str + " want=" + expect_statuses[i])
+    }
+  }
+  s.dispose()
+}
+
+test "w207 patch parity: single, multi-1, multi-2, old-card, time_moved, raw_md_bus, and agent status flips" {
+  let idle_agent = "[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]"
+  let wait_agent = "[{\"key\":\"chat:c-43\",\"status\":\"wait\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]"
+  let failed_agent = "[{\"key\":\"chat:c-43\",\"status\":\"failed\",\"startFailed\":true,\"pending\":1,\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]"
+  let running_agent = "[{\"key\":\"chat:c-43\",\"process\":\"running\",\"status\":\"running\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":null}}]"
+  let multi_agents = "[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}},{\"key\":\"chat:other\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]"
+
+  w207s_check_parity("single", idle_agent, false, "Alpha", expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("alldone-dismissed", idle_agent, false, "Alpha", expect_statuses=["queued"], row_extra=",\"archiveReminderDismissed\":true", expect_archivable=Some(false))
+  w207s_check_parity("alldone-pinned", idle_agent, false, "Alpha", expect_statuses=["queued"], row_extra=",\"pinned\":1796000000000", expect_archivable=Some(false))
+  let need_help_agent = "[{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"need_help\",\"need\":\"Need your call?\"}}]"
+  w207s_check_parity("need-help", need_help_agent, false, "Alpha", expect_statuses=["queued"], expect_prev_state_lead=Some("need"), expect_archivable=Some(false))
+  w207s_check_parity("multi1", idle_agent, true, "Beta", expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("multi2", idle_agent, true, "- Alpha\n- Gamma", expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("oldcard", idle_agent, false, "Alpha", old_card=true, expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("timemoved", idle_agent, false, "Alpha", dt_ms=10000L, expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("rawmdbus", idle_agent, false, "Alpha", raw_md_bus=true, expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("wait2q", wait_agent, false, "Alpha", expect_statuses=["queued"], expect_archivable=Some(true))
+  w207s_check_parity("runkeep", running_agent, false, "Alpha", expect_statuses=["running"], expect_archivable=Some(false))
+  w207s_check_parity("multiagent", multi_agents, false, "Alpha", expect_statuses=["queued", "final"], expect_archivable=Some(true), sessions_json="[{\"session\":\"chat:c-43\"},{\"session\":\"chat:other\"}]")
+  let w207s_seed_session = fn(core : ClientCore, data : String) -> Unit {
+    match core.events.apply_sse_batch([wire::Event::{ id: Some("w207s.1"), name: "session", data }]) {
+      sql::SqlResult::Err(e) => panic("seed session: " + e.to_string())
+      _ => ()
+    }
+  }
+  // P1 Case A: `row.card.message.author = "chat:c-43"` + `need_help` + person message before card, NO `session` row.
+  // `chat_view` falls back to `row.agents`, so `row_answered` sets `pending = 1`, `badge = "run"`, and `waiting = true`.
+  {
+    let (core, s, rt) = w207s_open("need-help-author-no-session")
+    let inner = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
+    let entries = [
+      w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"5\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"Earlier?\",\"createdAt\":" + (W207S_NOW - 15000L).to_string() + "}"),
+      w207s_json("{\"thread\":43,\"n\":2,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner + "}"),
+    ]
+    let row_card = "{\"seq\":2,\"card\":" + inner + ",\"message\":{\"text\":\"Pick?\",\"author\":\"chat:c-43\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+    w207s_seed_chat(core, need_help_agent, row_card, entries)
+    let h0 = w207s_host(core, W207S_NOW)
+    let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+    w207s_must(stamp.block_asker_row_fallback, "case A: expected block_asker_row_fallback=true")
+    w207s_answer_msg(core, rt, 2, "10", "Alpha", "ck-nh-a", W207S_NOW)
+    w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-nh-a", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "case A: must fail open")
+    let full = match core.answer_chat_topic(2L, w207s_topic(), h0) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("case A: expected full value")
+    }
+    let full_s = base_codec::json_stringify(full)
+    w207s_must(full_s.contains("\"pending\":1") && full_s.contains("\"badge\":\"run\"") && full_s.contains("\"waiting\":true"), "case A: expected pending=1, badge=run, waiting=true in " + full_s)
+    s.dispose()
+  }
+  // P1 Case B: same fixture WITH `session` table summary row (production path).
+  // `set_chat_answer_flags` hits the warm `compact_jobs=false` cache with 0 extra SQL and keeps the 0-SQL fast patch.
+  {
+    let seed_nh_b = fn(name : String) -> (ClientCore, sqlite_shell::SqliteShell, effect::Runtime) {
+      let (core, s, rt) = w207s_open(name)
+      let inner = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
+      let entries = [
+        w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"5\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"Earlier?\",\"createdAt\":" + (W207S_NOW - 15000L).to_string() + "}"),
+        w207s_json("{\"thread\":43,\"n\":2,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner + "}"),
+      ]
+      let row_card = "{\"seq\":2,\"card\":" + inner + ",\"message\":{\"text\":\"Pick?\",\"author\":\"chat:c-43\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+      w207s_seed_chat(core, need_help_agent, row_card, entries)
+      w207s_seed_session(core, "{\"key\":\"chat:c-43\",\"status\":\"idle\",\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"need_help\",\"need\":\"Need your call?\"}}")
+      (core, s, rt)
+    }
+    let count_session_sql = fn(queries : Array[String]) -> Int {
+      let mut n = 0
+      for q in queries {
+        if q.contains("FROM session") { n += 1 }
+      }
+      n
+    }
+    let (core_nosub, s_nosub, _) = seed_nh_b("need-help-author-sess-nosub")
+    let h_ns = w207s_host(core_nosub, W207S_NOW)
+    s_nosub.ran.clear()
+    let _ = core_nosub.answer_chat_topic(1L, w207s_topic(), h_ns, for_sub=false)
+    let nosub_session_sql = count_session_sql(s_nosub.ran)
+    s_nosub.dispose()
+
+    let (core, s, rt) = seed_nh_b("need-help-author-sess-sub")
+    let h0 = w207s_host(core, W207S_NOW)
+    s.ran.clear()
+    let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+    let sub_session_sql = count_session_sql(s.ran)
+    w207s_must(sub_session_sql == nosub_session_sql, "case B: set_chat_answer_flags must add 0 session SQL (sub=" + sub_session_sql.to_string() + " nosub=" + nosub_session_sql.to_string() + ")")
+    w207s_must(!stamp.block_asker_row_fallback, "case B: expected block_asker_row_fallback=false")
+    w207s_must(base_codec::json_get(prev_val, "stateLead") is Some(base_codec::Json::Str("need")), "case B: expected prev stateLead=need")
+    w207s_answer_msg(core, rt, 2, "10", "Alpha", "ck-nh-b", W207S_NOW)
+    let sql0 = s.ran.length()
+    let patched = match core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-nh-b", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
+      Some((v, _)) => v
+      None => panic("case B: expected fast decision.answer patch")
+    }
+    w207s_must(s.ran.length() == sql0, "case B: patch must run 0 SQL")
+    let full = match core.answer_chat_topic(2L, w207s_topic(), h0) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => panic("case B: expected full value")
+    }
+    let patched_s = base_codec::json_stringify(patched)
+    w207s_eq(patched_s, base_codec::json_stringify(full), "need-help-author-sess-sub")
+    w207s_must(!patched_s.contains("\"stateLead\"") && !patched_s.contains("\"archivable\"") && !patched_s.contains("\"waiting\":true"), "case B: clean footer and no waiting/archivable in " + patched_s)
+    s.dispose()
+  }
+  // `startFailed` sets `stateText` with no `stateLead`, so it safely fails open to full refresh.
+  let (f_core, f_s, f_rt) = w207s_open("fail2q-guard")
+  let f_inner = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
+  let f_entry = w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + f_inner + "}")
+  let f_row_card = "{\"seq\":1,\"card\":" + f_inner + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  w207s_seed_chat(f_core, failed_agent, f_row_card, [f_entry])
+  let f_h0 = w207s_host(f_core, W207S_NOW)
+  let (f_prev, f_stamp, f_wg) = w207s_render(f_core, f_h0)
+  w207s_must(base_codec::json_get(f_prev, "stateText").is_some() && base_codec::json_get(f_prev, "stateLead").is_none(), "fail2q has stateText without stateLead")
+  w207s_answer_msg(f_core, f_rt, 1, "10", "Alpha", "ck-fail2q", W207S_NOW)
+  w207s_must(f_core.try_patch_chat_send(w207s_topic(), f_prev, f_stamp, W207S_ST, 43, "ck-fail2q", f_wg, f_h0, false, check_moving=false, allow_decision_answer=true).is_none(), "fail2q fails open")
+  f_s.dispose()
+}
+
+test "w207 patch fail-open guards: chat.send, outbox, system card, asks, window, person-after, raw_chat, dup ck, second call, standalone approval" {
+  // Base pending card fixture
+  let (core, s, rt) = w207s_open("guards")
+  let inner_card = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
+  let entry1 = w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}")
+  let row_card = "{\"seq\":1,\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  w207s_seed_chat(core, "[{\"key\":\"chat:c-43\",\"status\":\"idle\"}]", row_card, [entry1])
+  let h0 = w207s_host(core, W207S_NOW)
+  let (prev_val, stamp, pre_wg) = w207s_render(core, h0)
+  w207s_answer_msg(core, rt, 1, "10", "Alpha", "ck-g1", W207S_NOW)
+
+  // 1. allow_decision_answer=false (`chat.send` must still fail open when card is pending)
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=false).is_none(), "allow_decision_answer=false")
+  // 2. prev_outbox non-empty
+  let with_ob = w207s_with_kv(prev_val, "outbox", base_codec::json_arr([w207s_json("{\"id\":\"old\"}")]))
+  w207s_must(core.try_patch_chat_send(w207s_topic(), with_ob, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "non-empty outbox")
+  // 3. Multi-item asks
+  let two_asks = base_codec::json_arr([w207s_json("{\"seq\":1,\"card\":true}"), w207s_json("{\"seq\":2,\"card\":false}")])
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "asks", two_asks), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "multi asks")
+  // 4. Card missing from prev_msgs window
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", base_codec::json_arr([])), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "card outside window")
+  // 5. Person message after card
+  let msgs_with_person = base_codec::json_arr([
+    match base_codec::json_get(prev_val, "messages") { Some(base_codec::Json::Arr(xs)) => xs[0]; _ => panic("msg") },
+    w207s_json("{\"seq\":2,\"ts\":\"20\",\"authorKind\":\"person\",\"mine\":true,\"text\":\"hi\"}"),
+  ])
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", msgs_with_person), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "person after card")
+  // 6. stamp.raw_chat missing
+  let no_raw = ChatRenderStamp::{ ..stamp, raw_chat: None }
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, no_raw, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "missing raw_chat")
+  // 7. Duplicate clientKey
+  let dup_cks : Map[String, Bool] = Map::new()
+  dup_cks.set("ck-g1", true)
+  let dup_stamp = ChatRenderStamp::{ ..stamp, known_cks: dup_cks }
+  w207s_must(core.try_patch_chat_send(w207s_topic(), prev_val, dup_stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "dup ck")
+  // 8. System card in decision
+  let sys_dec = w207s_json("{\"seq\":1,\"card\":{\"type\":\"login\",\"login\":\"l1\",\"station\":\"" + W207S_ST + "\"},\"options\":[]}")
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "decision", sys_dec), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "system card")
+  // 9. Standalone approval card in prev_msgs
+  let msgs_with_approval = base_codec::json_arr([
+    w207s_json("{\"seq\":0,\"ts\":\"5\",\"authorKind\":\"agent\",\"card\":{\"vaultAsk\":{\"request\":\"v1\",\"status\":\"pending\"}}}"),
+    match base_codec::json_get(prev_val, "messages") { Some(base_codec::Json::Arr(xs)) => xs[0]; _ => panic("msg") },
+  ])
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "messages", msgs_with_approval), stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "standalone approval")
+  // 10. time_moved with non-empty agent attention
+  let prev_agents = match base_codec::json_get(prev_val, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  let att_agent = w207s_with_kv(prev_agents[0], "attention", base_codec::json_arr([w207s_json("{\"kind\":\"quota\",\"text\":\"low\"}")]))
+  let h_moved = w207s_host(core, W207S_NOW + 5000L)
+  w207s_must(core.try_patch_chat_send(w207s_topic(), w207s_with_kv(prev_val, "agents", base_codec::json_arr([att_agent])), stamp, W207S_ST, 43, "ck-g1", pre_wg, h_moved, false, check_moving=false, allow_decision_answer=true).is_none(), "time_moved attention")
+  // 11. Consecutive second call after first patch succeeds fails open
+  let (patched, next_wg) = match core.try_patch_chat_send(w207s_topic(), prev_val, stamp, W207S_ST, 43, "ck-g1", pre_wg, h0, false, check_moving=false, allow_decision_answer=true) {
+    Some(pair) => pair
+    None => panic("first patch must succeed")
+  }
+  let next_cks : Map[String, Bool] = Map::new()
+  next_cks.set("ck-g1", true)
+  let next_stamp = ChatRenderStamp::{ ..stamp, write_gen: next_wg, known_cks: next_cks }
+  w207s_answer_msg(core, rt, 1, "10", "Alpha", "ck-g2", W207S_NOW)
+  w207s_must(core.try_patch_chat_send(w207s_topic(), patched, next_stamp, W207S_ST, 43, "ck-g2", next_wg, h0, false, check_moving=false, allow_decision_answer=true).is_none(), "consecutive second call")
+  s.dispose()
+}
+
+test "w207 call_decision_answer forwards defer_marks_push to inbox_auto_keep_chat" {
+  let run = fn(name : String, defer_marks : Bool) -> Int {
+    let (core, s, _) = w207s_open(name)
+    let inner_card = "{\"type\":\"options\",\"question\":\"Pick?\",\"options\":[{\"id\":\"a\",\"label\":\"Alpha\"}]}"
+    let entry1 = w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}")
+    let row_card = "{\"seq\":1,\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+    w207s_seed_chat(core, "[{\"key\":\"chat:c-43\",\"status\":\"idle\"}]", row_card, [entry1])
+    let prefs_ev = core.handle_request(protocol::CoreRequest::Call(1L, "prefs.set", w207s_json("{\"experimental\":{\"inbox\":true}}"), None))
+    w207s_must(prefs_ev is Some(protocol::CoreEvent::Ok(_, _, _)), "enable inbox")
+    let marks_evals = [0]
+    core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+      if topic.name == "workspaceMarks" {
+        marks_evals[0] = marks_evals[0] + 1
+      }
+      Some(protocol::CoreEvent::Value(id, base_codec::json_obj([("n", base_codec::json_int(marks_evals[0]))]), None))
+    })
+    let _ = core.handle_request(protocol::CoreRequest::Subscribe(99L, protocol::Topic::{ name: "workspaceMarks", params: [] }, false, None, None, protocol::SubGen::none()))
+    marks_evals[0] = 0
+    let params = w207s_json("{\"station\":\"" + W207S_ST + "\",\"thread\":43,\"seq\":1,\"option\":\"Alpha\",\"idem\":\"id-1\"}")
+    let req = protocol::CoreRequest::Call(2L, "decision.answer", params, None)
+    let ev = core.call_decision_answer(req, 2L, "decision.answer", params, defer_marks_push=defer_marks)
+    w207s_must(ev is Some(protocol::CoreEvent::Ok(_, _, _)), "call_decision_answer ok")
+    let got = marks_evals[0]
+    s.dispose()
+    got
+  }
+  w207s_must(run("defer-true", true) == 0, "defer_marks_push=true must suppress immediate workspaceMarks push")
+  w207s_must(run("defer-false", false) == 1, "defer_marks_push=false must push workspaceMarks immediately")
+}
