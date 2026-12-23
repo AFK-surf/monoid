@@ -42,6 +42,26 @@ public final class StillfailApp extends Application {
     }
 
     private static boolean coreStarted;
+    private static int mainStarted = 0;
+    private static final java.util.concurrent.atomic.AtomicInteger hostUiState =
+        new java.util.concurrent.atomic.AtomicInteger(0);
+    private static final java.util.concurrent.ExecutorService focusSync =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "core-focus-sync");
+            t.setDaemon(true);
+            return t;
+        });
+
+    private static void syncHostVisible() {
+        hostUiState.set(1 | (mainStarted > 0 ? 2 : 0));
+        focusSync.execute(() -> {
+            boolean vis = (hostUiState.get() & 2) != 0;
+            try {
+                CoreHost.setHostVisible(vis);
+            } catch (UnsatisfiedLinkError ignored) {
+            }
+        });
+    }
 
     /**
      * The core started on a thread of its own as the process starts for the app's activity, not as the app's MoonBit
@@ -56,7 +76,7 @@ public final class StillfailApp extends Application {
         ActivityManager.RunningAppProcessInfo me = new ActivityManager.RunningAppProcessInfo();
         ActivityManager.getMyMemoryState(me);
         Host.log("process started at importance " + me.importance);
-        if (me.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) startAhead(this);
+        if (me.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) startAheadHidden(this);
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             // (after its onCreate: the environment it sets is there; onActivityCreated is told inside its super.onCreate)
             @Override
@@ -65,17 +85,32 @@ public final class StillfailApp extends Application {
             }
 
             @Override public void onActivityCreated(Activity a, Bundle saved) {}
-            @Override public void onActivityStarted(Activity a) {}
+            @Override public void onActivityStarted(Activity a) {
+                if (a instanceof MainActivity) { mainStarted++; syncHostVisible(); }
+            }
             @Override public void onActivityResumed(Activity a) {}
             @Override public void onActivityPaused(Activity a) {}
-            @Override public void onActivityStopped(Activity a) {}
+            @Override public void onActivityStopped(Activity a) {
+                if (a instanceof MainActivity) { if (mainStarted > 0) mainStarted--; syncHostVisible(); }
+            }
             @Override public void onActivitySaveInstanceState(Activity a, Bundle out) {}
-            @Override public void onActivityDestroyed(Activity a) {}
+            @Override public void onActivityDestroyed(Activity a) {
+                if (a instanceof MainActivity) syncHostVisible();
+            }
         });
     }
 
     /** (also for the chats' grants the phone was lent for as the process went: AdbShare.install) */
     static void startAhead(android.content.Context c) {
+        startAhead(c, false);
+    }
+
+    /** Background core start with no activity shown: queues hidden focus on first start without overriding a live core. */
+    static void startAheadHidden(android.content.Context c) {
+        startAhead(c, true);
+    }
+
+    private static void startAhead(android.content.Context c, boolean hidden) {
         if (coreStarted) return;
         coreStarted = true;
         String cloud = Push.cloud(c);
@@ -84,7 +119,7 @@ public final class StillfailApp extends Application {
             long t = android.os.SystemClock.uptimeMillis();
             boolean on;
             try {
-                on = CoreHost.startAlone(cloud, beta);
+                on = hidden ? CoreHost.startAloneHidden(cloud, beta) : CoreHost.startAlone(cloud, beta);
             } catch (UnsatisfiedLinkError e) {
                 // (a build with no core of its own: sffix's, the made-up chats the measuring runs draw)
                 Host.log("core ahead: none in this build: " + e.getMessage());

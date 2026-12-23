@@ -70,6 +70,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         '    System.loadLibrary("invar_android");\n'
         "  }\n"
         "  static native boolean startAlone(String cloud, boolean beta);\n"
+        "  static native boolean startAloneHidden(String cloud, boolean beta);\n"
+        "  static native void setHostVisible(boolean visible);\n"
         "  static native void stopAlone();\n"
         "  static native long acquireAlone(String cloud, boolean beta);\n"
         "  static native void releaseAlone(long token);\n"
@@ -280,6 +282,8 @@ class CheckAndroidJavaTest(unittest.TestCase):
             self.assertIn("import dev.invar.*;", pion_core)
             self.assertIn('System.loadLibrary("invar_android");', pion_core)
             self.assertIn("static native boolean startAlone(String cloud, boolean beta);", pion_core)
+            self.assertIn("static native boolean startAloneHidden(String cloud, boolean beta);", pion_core)
+            self.assertIn("static native void setHostVisible(boolean visible);", pion_core)
             pion_man = (out_pion / "AndroidManifest.xml").read_text(encoding="utf-8")
             self.assertIn('android:name="dev.mbui.StillfailApp"', pion_man)
             self.assertIn('android:name="dev.invar.MainActivity"', pion_man)
@@ -344,6 +348,33 @@ class CheckAndroidJavaTest(unittest.TestCase):
             )
             with self.assertRaises(MOD.GateError):
                 MOD.stage_via_android_pion(STAGE_SCRIPT, app_dir, invar_dir, root / "stage-bad-delta", "pion", "beta")
+
+    def test_real_android_background_start_ahead_uses_hidden(self) -> None:
+        """Guards StillfailApp IMPORTANCE_FOREGROUND and AdbShare against non-hidden startAhead."""
+        java_dir = Path(__file__).resolve().parent.parent / "android/app/src/main/java/dev/mbui"
+        app_java = (java_dir / "StillfailApp.java").read_text(encoding="utf-8")
+        adb_java = (java_dir / "AdbShare.java").read_text(encoding="utf-8")
+
+        self.assertIn(
+            "if (me.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) startAheadHidden(this);",
+            app_java,
+        )
+        self.assertNotIn("startAhead(this);", app_java)
+        self.assertIn("StillfailApp.startAheadHidden(c);", adb_java)
+        self.assertNotIn("StillfailApp.startAhead(", adb_java)
+
+        # Every non-declaration, non-wrapper call to startAhead( in StillfailApp must be gated on MainActivity.
+        for line in app_java.splitlines():
+            s = line.strip()
+            if "startAhead(" not in s:
+                continue
+            if (
+                s.startswith("static void startAhead(")
+                or s.startswith("private static void startAhead(")
+                or s in ("startAhead(c, false);", "startAhead(c, true);", "if (a instanceof MainActivity) startAhead(a);")
+            ):
+                continue
+            self.fail(f"Unexpected non-hidden startAhead call in StillfailApp.java: {s}")
 
     def test_app_colours_override_the_name_invar_reads(self) -> None:
         """The app's notification colour is given under the name Invar's host reads (R.color.invar_notice), over

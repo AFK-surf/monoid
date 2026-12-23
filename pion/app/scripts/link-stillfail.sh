@@ -565,7 +565,7 @@ case "$PLATFORM" in
       -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
     "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
     # (CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own client)
-    jni="JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
+    jni="JNI_OnLoad Java_dev_invar_Native_start invar_main Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_startAloneHidden Java_dev_mbui_CoreHost_setHostVisible Java_dev_mbui_CoreHost_stopAlone \
 Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
 Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send Java_dev_mbui_SpeechCapture_said"
     for sym in $jni; do

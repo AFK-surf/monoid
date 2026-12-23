@@ -467,6 +467,10 @@ int invar_main(int argc, char **argv) {
 static pthread_mutex_t g_host_core_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_core_running = 0;
 static int g_host_core_alone = 0; /* background holder count for the current core generation */
+static atomic_uint g_host_ui_state = 0; /* bit 0=seen, bit 1=visible; kept across core restarts */
+static atomic_int g_host_core_ui_took_focus = 0; /* 1 once UI attend() sends client.focus for this gen */
+static int g_host_core_focus_sent = 0;
+static int g_host_core_last_visible = 0;
 static uint64_t g_host_core_gen = 0; /* monotonic instance id incremented on each core start */
 static int g_host_core_beta = 0;
 static char *g_host_core_origin = NULL;
@@ -637,14 +641,58 @@ static int host_android_core_live_locked(void) {
   return g_host_core_running && !atomic_load_explicit(&g_host_core_dead, memory_order_acquire);
 }
 
+/* Exact top-level prefix of sfbase::attend's client.focus call (`{"id":<digits>,"call":"client.focus","params":{"visible":`). */
+static int host_android_is_ui_focus_msg(const char *json, size_t len) {
+  static const char p1[] = "{\"id\":";
+  static const char p2[] = ",\"call\":\"client.focus\",\"params\":{\"visible\":";
+  const size_t n1 = sizeof p1 - 1;
+  const size_t n2 = sizeof p2 - 1;
+  if (!json || len <= n1 + n2 || memcmp(json, p1, n1) != 0) return 0;
+  size_t i = n1;
+  while (i < len && json[i] >= '0' && json[i] <= '9') i++;
+  if (i == n1 || len - i < n2) return 0;
+  return memcmp(json + i, p2, n2) == 0;
+}
+
+/* The app's `mb_core_send` (`stillfail_host_glue.c` binds it): hands focus ownership to UI attend() on its first call. */
+void stillfail_host_android_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  if (!atomic_load_explicit(&g_host_core_ui_took_focus, memory_order_acquire) &&
+      host_android_is_ui_focus_msg(json, len)) {
+    pthread_mutex_lock(&g_host_core_lock);
+    atomic_store_explicit(&g_host_core_ui_took_focus, 1, memory_order_release);
+    mb_core_send(json, len, bytes, blen);
+    pthread_mutex_unlock(&g_host_core_lock);
+    return;
+  }
+  mb_core_send(json, len, bytes, blen);
+}
+
+/* (under g_host_core_lock) Native only sends visible with focused:false, and stops once UI attend() takes over. */
+static void host_android_send_visible_locked(int visible) {
+  int v = visible ? 1 : 0;
+  if (!host_android_core_live_locked() || atomic_load_explicit(&g_host_core_ui_took_focus, memory_order_relaxed)) {
+    return;
+  }
+  if (g_host_core_focus_sent && g_host_core_last_visible == v) return;
+  static const char focus_ff[] = "{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false}}";
+  static const char focus_tf[] = "{\"id\":0,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":false}}";
+  const char *msg = v ? focus_tf : focus_ff;
+  mb_core_send(msg, strlen(msg), NULL, 0);
+  g_host_core_focus_sent = 1;
+  g_host_core_last_visible = v;
+}
+
 /* (under g_host_core_lock) Nothing reaches the app after: core_pion.c's stop joins the core's thread. */
 static void host_android_core_stop_locked(void) {
   host_android_adb_bound(JNI_FALSE);
   mb_core_stop();
   host_android_set_app(NULL, NULL);
   atomic_store_explicit(&g_host_core_dead, 0, memory_order_release);
+  atomic_store_explicit(&g_host_core_ui_took_focus, 0, memory_order_release);
   g_host_core_running = 0;
   g_host_core_alone = 0;
+  g_host_core_focus_sent = 0;
+  g_host_core_last_visible = 0;
   free(g_host_core_origin);
   g_host_core_origin = NULL;
 }
@@ -667,13 +715,24 @@ void stillfail_host_android_core_start(const char *data_dir, const char *cloud_o
   if (!g_host_core_running) {
     host_android_set_app(on_message, ctx);
     host_android_core_start_locked(0, data_dir, cloud_origin, beta);
+    unsigned int ui = atomic_load_explicit(&g_host_ui_state, memory_order_acquire);
     /* (one that could not start told the app so itself: core_pion.c's `fatal`, handed on) */
-    if (!g_host_core_running) host_android_set_app(NULL, NULL);
+    if (!g_host_core_running) {
+      host_android_set_app(NULL, NULL);
+    } else if (host_android_core_live_locked() && (ui & 1u)) {
+      host_android_send_visible_locked((ui & 2u) != 0);
+    }
   } else if (!atomic_load_explicit(&g_host_core_app, memory_order_acquire)) {
     /* one started for a push, or ahead of the app: the app's from now on, and asked for its sign-in again, since
      * what it said of it while nobody took it went nowhere */
     host_android_set_app(on_message, ctx);
     g_host_core_alone = 0;
+    unsigned int ui = atomic_load_explicit(&g_host_ui_state, memory_order_acquire);
+    if (ui & 1u) {
+      host_android_send_visible_locked((ui & 2u) != 0);
+    } else if (g_host_core_focus_sent && !g_host_core_last_visible) {
+      host_android_send_visible_locked(1);
+    }
     static const char sync_auth[] = "{\"id\":0,\"call\":\"client.syncAuth\",\"params\":{}}";
     mb_core_send(sync_auth, sizeof sync_auth - 1, NULL, 0);
   }
@@ -691,7 +750,7 @@ void stillfail_host_android_core_stop(void) {
  *   0  -> no live core (start failed)
  *  -1  -> foreground app already owns the live core (do not release/decrement any later background core)
  *  >0  -> monotonic core generation token whose background holder count was incremented */
-static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta, int push_only) {
+static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta, int push_only, int hidden) {
   host_android_pion_core_ready();
   stillfail_host_android_init();
   host_android_bind_adb(env);
@@ -704,7 +763,15 @@ static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolea
     char *origin = host_android_utf8(env, cloud);
     if (dir && origin) {
       host_android_core_start_locked(push_only, dir, origin, beta ? 1 : 0);
+      unsigned int ui = atomic_load_explicit(&g_host_ui_state, memory_order_acquire);
       if (host_android_core_live_locked()) {
+        if (push_only) {
+          host_android_send_visible_locked(0);
+        } else if (hidden) {
+          host_android_send_visible_locked(((ui & 1u) && (ui & 2u)) ? 1 : 0);
+        } else if (ui & 1u) {
+          host_android_send_visible_locked((ui & 2u) != 0);
+        }
         g_host_core_alone = 1;
         token = (jlong)g_host_core_gen;
       } else if (g_host_core_running) {
@@ -716,6 +783,14 @@ static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolea
     if (!atomic_load_explicit(&g_host_core_app, memory_order_acquire)) {
       g_host_core_alone++;
       token = (jlong)g_host_core_gen;
+      if (!push_only && !hidden) {
+        unsigned int ui = atomic_load_explicit(&g_host_ui_state, memory_order_acquire);
+        if (ui & 1u) {
+          host_android_send_visible_locked((ui & 2u) != 0);
+        } else if (g_host_core_focus_sent && !g_host_core_last_visible) {
+          host_android_send_visible_locked(1);
+        }
+      }
     } else {
       token = -1;
     }
@@ -737,7 +812,7 @@ static void host_android_release_alone_impl(jlong token) {
 
 JNIEXPORT jlong JNICALL Java_dev_mbui_CoreHost_acquireAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
   (void)cls;
-  return host_android_acquire_alone_impl(env, cloud, beta, 1);
+  return host_android_acquire_alone_impl(env, cloud, beta, 1, 1);
 }
 
 JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_releaseAlone(JNIEnv *env, jclass cls, jlong token) {
@@ -750,7 +825,28 @@ JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_releaseAlone(JNIEnv *env, jclass c
  * with no app's client yet (its files where the app keeps them, still.fail cloud at `cloud`). True when one runs. */
 JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
   (void)cls;
-  return host_android_acquire_alone_impl(env, cloud, beta, 0) != 0 ? JNI_TRUE : JNI_FALSE;
+  return host_android_acquire_alone_impl(env, cloud, beta, 0, 0) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+/* A background core with no activity shown (StillfailApp.startAheadHidden): starts like startAlone, queueing hidden
+ * client.focus under g_host_core_lock only on first start (unless MainActivity is already visible). */
+JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAloneHidden(JNIEnv *env, jclass cls, jstring cloud,
+                                                                   jboolean beta) {
+  (void)cls;
+  return host_android_acquire_alone_impl(env, cloud, beta, 0, 1) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+/* Record MainActivity visibility without initializing Pion/SQLite; called from a background executor. */
+JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_setHostVisible(JNIEnv *env, jclass cls, jboolean visible) {
+  (void)env;
+  (void)cls;
+  atomic_store_explicit(&g_host_ui_state, 1u | (visible ? 2u : 0u), memory_order_release);
+  pthread_mutex_lock(&g_host_core_lock);
+  unsigned int cur = atomic_load_explicit(&g_host_ui_state, memory_order_acquire);
+  if (host_android_core_live_locked()) {
+    host_android_send_visible_locked((cur & 2u) != 0);
+  }
+  pthread_mutex_unlock(&g_host_core_lock);
 }
 
 /* The push handled: release one background holder; stop the core only when the last holder leaves and no app adopted it. */
@@ -817,6 +913,10 @@ static void stillfail_host_android_test_reset(JNIEnv *env) {
   pthread_mutex_lock(&g_host_core_lock);
   g_host_core_running = 0;
   g_host_core_alone = 0;
+  atomic_store_explicit(&g_host_ui_state, 0u, memory_order_release);
+  atomic_store_explicit(&g_host_core_ui_took_focus, 0, memory_order_release);
+  g_host_core_focus_sent = 0;
+  g_host_core_last_visible = 0;
   g_host_core_gen = 0;
   atomic_store_explicit(&g_host_invar_main_entered, 0, memory_order_release);
   g_host_core_beta = 0;

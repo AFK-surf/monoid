@@ -264,7 +264,7 @@ final class AdbShare {
                     }
                 } catch (Exception ignored) {
                 }
-                StillfailApp.startAhead(c);
+                StillfailApp.startAheadHidden(c);
             }
             followSwitch(c, System.currentTimeMillis() + 60_000);
         }
