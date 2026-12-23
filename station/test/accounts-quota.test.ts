@@ -1803,6 +1803,37 @@ describe("what each window is and whose, beside its label for cores from before"
       usage: { limit: 100, used: 25 },
     });
     assert.deepEqual(windows.map((w) => [w.label, w.kind, w.minutes]), [["5 小时", "rolling", 300], ["限额", "limit", null], ["每周", "weekly", 10_080]]);
+
+    // Monthly-pool plans return `usages.limit_month_total` / `limit_month_code` alongside a dead 0%-used legacy `usage` weekly placeholder.
+    const monthly = kimiWindows({
+      limits: [{ window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" }, detail: { limit: "100", used: "84", remaining: "16", resetTime: "2026-12-23T20:14:00Z" } }],
+      usage: { limit: "100", remaining: "100", resetTime: "2026-12-27T03:00:00Z" },
+      usages: {
+        limit_5h: { used_ratio: 0.84, reset_time: "2026-12-23T20:14:00Z" },
+        limit_month_total: { used_ratio: 0.07, reset_time: "2027-01-20T00:00:00Z" },
+        limit_month_code: { used_ratio: 0.07, reset_time: "2027-01-20T00:00:00Z" },
+      },
+    });
+    assert.deepEqual(
+      monthly.map((w) => [w.label, w.kind, w.group ?? null, w.usedPercent, w.minutes]),
+      [
+        ["5 小时", "rolling", null, 84, 300],
+        ["每月", "monthly", null, 7, 43_200],
+        ["每月 · Code", "monthly", "Code", 7, 43_200],
+      ],
+    );
+
+    // Pure `usages`-only payloads (no `limits` / `usage`) still produce 5h + weekly/monthly windows.
+    const ratioOnly = kimiWindows({
+      usages: {
+        limit_5h: { used_ratio: 0.5, reset_time: "2026-12-23T20:00:00Z" },
+        limit_7d: { used_ratio: 0.2, reset_time: "2026-12-28T00:00:00Z" },
+      },
+    });
+    assert.deepEqual(
+      ratioOnly.map((w) => [w.label, w.kind, w.usedPercent]),
+      [["5 小时", "rolling", 50], ["每周", "weekly", 20]],
+    );
   });
 
   test("Grok's billing period says its kind by its length, else by its type", () => {

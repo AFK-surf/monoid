@@ -320,7 +320,8 @@ fn check_kimi_quota_core(
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => {
         let has_limits = match prop(j, "limits") { Arr(a) => a.length() > 0; _ => false }
-        if (prop(j, "usage") is Null) && !has_limits {
+        let has_usages = match prop(j, "usages") { Obj(fs) => fs.length() > 0; _ => false }
+        if (prop(j, "usage") is Null) && !has_limits && !has_usages {
           return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.kimiNone", [])), now))
         }
         let ws = kimi_windows_of(j)
@@ -344,22 +345,32 @@ pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
       _ => None
     }
   }
-  let one = fn(d : base_codec::Json, mins : Option[Int], fb : String, fb_kind : String) -> Option[base_codec::Json] {
+  let reset_of = fn(d : base_codec::Json) -> Option[Int64] {
+    match quota_at(prop(d, "reset_time")) {
+      Some(t) => Some(t)
+      None => match quota_at(prop(d, "resetTime")) {
+        Some(t) => Some(t)
+        None => match quota_at(prop(d, "reset_at")) { Some(t) => Some(t); None => quota_at(prop(d, "resetAt")) }
+      }
+    }
+  }
+  let one = fn(d : base_codec::Json, mins : Option[Int], fb : String, fb_kind : String) -> Option[(base_codec::Json, Int)] {
     let limit = match num_of(prop(d, "limit")) { Some(l) if l > 0.0 => l; _ => return None }
     let used = match num_of(prop(d, "used")) {
       Some(u) => u
       None => match num_of(prop(d, "remaining")) { Some(r) => limit - r; None => return None }
     }
-    let reset = match quota_at(prop(d, "resetTime")) {
-      Some(t) => Some(t)
-      None => match quota_at(prop(d, "reset_time")) {
-        Some(t) => Some(t)
-        None => match quota_at(prop(d, "resetAt")) { Some(t) => Some(t); None => quota_at(prop(d, "reset_at")) }
-      }
-    }
-    Some(make_window_said(quota_window_label(mins, fb), quota_window_kind(mins, fb_kind), quota_percent(base_codec::json_num(used / limit * 100.0)), reset, mins))
+    let pct = quota_percent(base_codec::json_num(used / limit * 100.0))
+    Some((make_window_said(quota_window_label(mins, fb), quota_window_kind(mins, fb_kind), pct, reset_of(d), mins), pct))
+  }
+  let ratio_win = fn(entry : base_codec::Json, label : String, kind : String, group : String, mins : Int) -> Option[(base_codec::Json, Int)] {
+    guard entry is Obj(_) else { return None }
+    let ratio = match num_of(prop(entry, "used_ratio")) { Some(r) if r >= 0.0 => r; _ => return None }
+    let pct = quota_percent(base_codec::json_num(ratio * 100.0))
+    Some((make_window(label, kind, group, pct, reset_of(entry), Some(mins), ""), pct))
   }
   let out : Array[base_codec::Json] = []
+  let mut has_5h = false
   match prop(body, "limits") {
     Arr(items) => {
       for item in items {
@@ -376,12 +387,45 @@ pub fn kimi_windows_of(body : base_codec::Json) -> Array[base_codec::Json] {
           None => None
         }
         let det = match prop(item, "detail") { Obj(df) => base_codec::json_obj(df); _ => item }
-        match one(det, mins, "限额", "limit") { Some(w) => out.push(w); None => () } // non-ui: wire quota window label
+        match one(det, mins, "限额", "limit") { // non-ui: wire quota window label
+          Some((w, _)) => {
+            if mins == Some(300) { has_5h = true }
+            out.push(w)
+          }
+          None => ()
+        }
       }
     }
     _ => ()
   }
-  match one(prop(body, "usage"), Some(WEEK_MINUTES), "每周", "weekly") { Some(w) => out.push(w); None => () } // non-ui: wire quota window label
+  let usages = prop(body, "usages")
+  if !has_5h {
+    match ratio_win(prop(usages, "limit_5h"), quota_window_label(Some(300), "5h"), "rolling", "", 300) {
+      Some((w, _)) => out.push(w)
+      None => ()
+    }
+  }
+  let monthly_label = quota_window_label(Some(MONTH_MINUTES), "monthly")
+  let month_total = ratio_win(prop(usages, "limit_month_total"), monthly_label, "monthly", "", MONTH_MINUTES)
+  let month_code = ratio_win(prop(usages, "limit_month_code"), monthly_label + " · Code", "monthly", "Code", MONTH_MINUTES)
+  let ratio_week = ratio_win(prop(usages, "limit_7d"), quota_window_label(Some(WEEK_MINUTES), "weekly"), "weekly", "", WEEK_MINUTES)
+  let legacy_week = one(prop(body, "usage"), Some(WEEK_MINUTES), "每周", "weekly") // non-ui: wire quota window label
+  let has_monthly = month_total.is_some() || month_code.is_some()
+  match legacy_week {
+    Some((lw, lpct)) => {
+      if has_monthly && ratio_week.is_none() && lpct == 0 {
+        ()
+      } else {
+        match ratio_week {
+          Some((rw, rpct)) if lpct == 0 && rpct > 0 => out.push(rw)
+          _ => out.push(lw)
+        }
+      }
+    }
+    None => match ratio_week { Some((rw, _)) => out.push(rw); None => () }
+  }
+  match month_total { Some((w, _)) => out.push(w); None => () }
+  match month_code { Some((w, _)) => out.push(w); None => () }
   out
 }
 

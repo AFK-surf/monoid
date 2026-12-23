@@ -49,7 +49,10 @@ pub fn command_code_quota_of(credits_body : base_codec::Json, sub_body : base_co
   let plan_name = match plan_info { Some((name, _)) => name; None => raw_plan_id }
 
   let windows : Array[base_codec::Json] = []
-  let wl = prop(credits_body, "windowLimits")
+  let wl = match prop(credits_body, "windowLimits") {
+    Obj(fs) => base_codec::json_obj(fs)
+    _ => prop(credits, "windowLimits")
+  }
   let wl_ok = match wl {
     Obj(_) => !(prop(wl, "limited") is Bool(false))
     _ => false
@@ -67,7 +70,8 @@ pub fn command_code_quota_of(credits_body : base_codec::Json, sub_body : base_co
     }
   }
 
-  match (field(sub, "status") == "active", plan_info, prop(credits, "monthlyCredits")) {
+  let sub_status = field(sub, "status")
+  match (sub_status == "active" || sub_status == "trialing", plan_info, prop(credits, "monthlyCredits")) {
     (true, Some((_, plan_monthly)), Num(mc, _)) => {
       let rem = if mc > 0.0 { mc } else { 0.0 }
       let total = if plan_monthly > rem { plan_monthly } else { rem }
