@@ -100,8 +100,14 @@ test "memory trend: a line says each field, appends across processes, and is cut
   let first = MemoryTrendLog::new(dir)
   for k in 0..<10 { debug_assert(first.append(short(1, k), mt_append) is Ok(_), "append") }
   // The next process (a hand-over) counts what is there and goes on in the same file.
+  let bulk = StringBuilder()
+  for k in 10..<8630 {
+    bulk.write_string(short(2, k))
+    bulk.write_string("\n")
+  }
+  debug_assert(fast(dir + "/" + TREND_FILE, bulk.to_string()), "append bulk")
   let second = MemoryTrendLog::new(dir)
-  for k in 10..<8640 { debug_assert(second.append(short(2, k), fast) is Ok(_), "append 2") }
+  for k in 8630..<8640 { debug_assert(second.append(short(2, k), fast) is Ok(_), "append 2") }
   debug_assert(read_memory_trend(dir).length() == 8640 && second.lines == 8640, "both kept: " + read_memory_trend(dir).length().to_string())
   debug_assert(second.append(short(2, 8640), mt_append) is Ok(_), "append past the bound")
   let kept = read_memory_trend(dir)
