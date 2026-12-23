@@ -105,7 +105,8 @@ pub fn join_dialog(core : Core, ws : String, station : String, name : String) ->
 /// again only by its recovery words, their tasks-only stations removed and bound again), with 先重试连接旧设备 (`retry`) beside the cancel as the way that costs nothing,
 /// and 确认重置 in red (`run`).
 pub fn restart_own_dialog(run : () -> Unit, retry : () -> Unit, app_hint : String = "") -> Unit {
-  let description = if app_hint == "" { tr("android-misc.personal.restart.confirmLead") } else { app_hint }
+  let lead = tr("android-misc.personal.restart.confirmLead")
+  let description = if app_hint == "" { lead } else { app_hint + "\n" + lead }
   sf::panel_nodes(tr("android-misc.personal.restart.confirmTitle"), from=.Unanchored, description=description, fn(v, _) {
     sf::icon_points_node(v, fn(l) {
       sf::icon_point_row_node(l, "devices", fn() { tr("android-misc.personal.restart.confirmDevices") }, loc="src/sfapp/settings/lock_wait.pion@stillfail")

@@ -42,3 +42,57 @@ test "restart hint points back to monoid and still permits lock.restartOwn after
   st.reply_any(200, "{}")
   if core.person_lock_root() == lw_hash(old) || core.personal_standing() != "member" { panic("restart did not complete") }
 }
+
+test "restart hint is emitted on both lock and adbShare.personal only for cross-brand approvers in none or failed state" {
+  let expected = i18n::tr("zh", "core-misc.lock.restartAppHint", [("old", "monoid"), ("current", "still.fail")])
+  for brand in ["monoid Android · Example", "still.fail Android · Example", "Example still.fail"] {
+    let want_brand = brand == "monoid Android · Example"
+    let keys = pt_keys()
+    let personal_seed = lw_seed(221)
+    let fresh_seed = lw_seed(222)
+    let device = form::Json::Obj([
+      ("key", lw_s(ed25519_key_id(personal_seed))),
+      ("id", lw_s(lw_pub_hex(keys.a1_base))),
+      ("label", lw_s(brand)),
+      ("sign_key", lw_s(ed25519_key_id(keys.a1_sign))),
+    ])
+    let person = lw_entry(personal_seed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
+      ("sub", lw_s("u-alice")),
+      ("device", device),
+    ]))
+    let (w, _, _) = pp_world("restart-hint-topics-" + brand, [person], personal_seed, fresh_seed)
+    w.fresh.lang = "zh"
+    pl_pin(w.fresh, [person])
+    b6b2b_admit_fresh_to_workspace(w, keys)
+    // Before any pairing attempt (`pair == null`), neither topic emits `restartAppHintText`.
+    let lock_idle = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+    let adb_idle = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))[0]
+    lw_must(base_codec::json_get(lock_idle, "restartAppHintText").is_none(), brand + " idle lock")
+    lw_must(base_codec::json_get(adb_idle, "restartAppHintText").is_none(), brand + " idle adbShare")
+    // Start a personal pairing attempt so `personal_pair_state` produces a real `pair` object.
+    pt_call(w.fresh, 1001, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+    pt_settle(w.rt)
+    pp_cloud_says(w, [person])
+    let y = match w.fresh.pair.trying { Some(t) => t; None => panic(brand + " no pairing attempt") }
+    for st in ["none", "failed", "finding", "code", "checking", "done"] {
+      y.state = st
+      y.approved_in = None
+      let lock_me = pt_or_null(base_codec::json_get(pt_topic(w.fresh, "lock", PT_WS), "me"))
+      let adb_p = vj_arr(base_codec::json_get(pt_topic(w.fresh, "adbShare", ""), "personal"))[0]
+      let adb_pair = base_codec::json_get(adb_p, "pair").unwrap_or(base_codec::json_null())
+      if st != "done" {
+        lw_must(proto_str(adb_pair, "state") == Some(st), brand + " adbShare pair state " + st)
+      }
+      let want = want_brand && (st == "none" || st == "failed")
+      let lock_hint = pair_jstr(lock_me, "restartAppHintText")
+      let adb_hint = pair_jstr(adb_p, "restartAppHintText")
+      if want {
+        lw_must(lock_hint == Some(expected), brand + " " + st + " lock hint")
+        lw_must(adb_hint == Some(expected), brand + " " + st + " adbShare hint")
+      } else {
+        lw_must(lock_hint.is_none(), brand + " " + st + " unexpected lock hint")
+        lw_must(adb_hint.is_none(), brand + " " + st + " unexpected adbShare hint")
+      }
+    }
+  }
+}

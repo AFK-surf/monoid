@@ -2016,7 +2016,7 @@ pub fn fixture_page(mode : String) -> String {
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
-    "settings-adb-chats" | "settings-adb-chats-off" | "settings-adb-chats-long" | "settings-adb-desk" | "settings-adb-unsigned" | "settings-adb-gate-none" | "settings-adb-gate-code" | "settings-adb-gate-checking" | "settings-adb-idle" | "settings-adb-lock-member" | "settings-adb-lock-two" | "settings-adb-lock-outside" | "settings-adb-lock-multi" | "settings-adb-lock-multi-replaced" | "settings-adb-lock-multi-member" =>
+    "settings-adb-chats" | "settings-adb-chats-off" | "settings-adb-chats-long" | "settings-adb-desk" | "settings-adb-unsigned" | "settings-adb-gate-none" | "settings-adb-gate-code" | "settings-adb-gate-checking" | "settings-adb-idle" | "settings-adb-lock-member" | "settings-adb-lock-two" | "settings-adb-lock-outside" | "settings-adb-lock-outside-hint" | "settings-adb-lock-multi" | "settings-adb-lock-multi-replaced" | "settings-adb-lock-multi-member" =>
     "adb:"
     // the second station a phone is lent to, its first paired already
     // the second station a phone is lent to, its first paired already
@@ -5026,6 +5026,16 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "adb.personalJoin" if fx_adb.v == "lock-outside-hint" => {
+      fx_adb.v = "lock-finding"
+      fx_changed()
+      Some(Ok(obj([])))
+    }
+    "adb.personalRestart" if fx_adb.v == "lock-outside-hint" => {
+      fx_adb.v = "lock-member"
+      fx_changed()
+      Some(Ok(codec::Json::Null))
+    }
     "adb.personalCode" if fx.vault_own == "outside" => {
       fx_adb.v = "lock-member"
       fx.vault_own = "off"
@@ -5872,6 +5882,7 @@ fn waiting_lock(mode : String) -> codec::Json {
     // offered no more: no try of the device's own approval, which its page must not take it for)
     _ if mode.starts_with("lock-adopt-stale") =>
     obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true)), ("adoptRoot", str(fixture_replaced_root))])
+    _ if own == "restart" && mode.starts_with("lock-restart-hint") => obj([("state", str("none")), ("approvers", personal_lock_approvers(false))])
     _ if own == "restart" => obj([("state", str("none")), ("approvers", waiting_approvers(false))])
     _ if own != "" => codec::Json::Null
     // (the devices it dials, the core's rows; one showing the code, once it does)
@@ -5918,6 +5929,9 @@ fn waiting_lock(mode : String) -> codec::Json {
   }
   match own {
     "restart" => {
+      if mode.starts_with("lock-restart-hint") {
+        me.push(("restartAppHintText", str("换用 still.fail 也要批准，先打开 monoid 确认")))
+      }
       me.push(("restartText", str("我的其它设备都不在了")))
       me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
     }
@@ -6384,6 +6398,8 @@ fn fx_adb_share() -> codec::Json {
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", codec::Json::Array([]))])]))])
     "lock-outside" =>
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false))])]))])
+    "lock-outside-hint" =>
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("none")), ("devices", codec::Json::Number(0.0, Option::None))])), ("restartAppHintText", str("换用 still.fail 也要批准，先打开 monoid 确认"))])]))])
     "lock-finding" =>
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", codec::Json::Number(0.0, Option::None))]))])]))])
     // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
