@@ -6719,7 +6719,18 @@ jobs:
         run: |
           set -eu
           case "$INVAR_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$INVAR_BUILD'"; exit 1 ;; esac
-          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
+          # On Mini1 ride R2 --hand inside mac-unsigned/; on hosted keep symmaps outside mac-unsigned/ so
+          # ci_mac_reuse.py's strict [mac-reuse-manifest.json, bundle.zip] artifact check stays intact, and skip
+          # capturing symbols when STILLFAIL_BUILT=1 reuses an already stripped binary.
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            symmap_dir="$RUNNER_TEMP/mac-unsigned/symmaps"
+          elif [ "${STILLFAIL_BUILT:-}" != 1 ]; then
+            symmap_dir="$RUNNER_TEMP/symmaps"
+          else
+            symmap_dir=""
+          fi
+          [ -z "$symmap_dir" ] || rm -rf "$symmap_dir"
+          STILLFAIL_VARIANT=beta STILLFAIL_SIGN_AFTER_BUILD=1 STILLFAIL_SKIP_BUILD_HERMES_CHECK=1 DESKTOP_MAC_SYMMAP_DIR="$symmap_dir" INVAR_UPDATER_BIN="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-updater-darwin-arm64" \
             bash scripts/with-timeout.sh @$((JOB_END - 40)) bash pion/app/scripts/mac-app.sh build
           exe=pion/app/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
           # (the pure-Pion UI's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
@@ -6799,6 +6810,29 @@ jobs:
         with:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true'
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && runner.environment != 'self-hosted' && steps.mac-reuse.outputs.hit != 'true' && steps.symmap-budget.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
   # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
   # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built by desktop-build and
   # signed and notarized here on GitHub's Mac, monoid's beside it (scripts/release.sh desktop). The beta Windows app is
@@ -6997,6 +7031,29 @@ jobs:
               echo "monoid_key=$monoid_key" >> "$GITHUB_OUTPUT"
             fi
           fi
+      - id: symmap-budget
+        name: Check remaining job budget for symbol map upload
+        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != ''
+        continue-on-error: true
+        run: |
+          left=$(( ${JOB_END:-0} - $(date +%s) ))
+          if [ "$left" -ge 90 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::skipping desktop-mac symbol map upload: only ${left} s left (< 90 s)"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload darwin-arm64 desktop-mac symbol map
+        if: github.ref == 'refs/heads/main' && needs.desktop-build.outputs.hand != '' && steps.symmap-budget.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-mac-symmap-beta-darwin-arm64-${{ github.sha }}
+          path: .ci/mac-unsigned/symmaps
+          if-no-files-found: ignore
+          retention-days: 90
+          compression-level: 0
   # The beta Windows app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place, as the Mac
   # one), on win/beta/latest.json and desktop/stillfail-beta.yml (which moves an installed Electron beta over): built on
   # GitHub's Windows runner as preview.yml's windows job builds it, packed in its installer (pion/app/windows/setup.c)

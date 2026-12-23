@@ -316,6 +316,33 @@ else
   rm -rf "$APPDIR" "$ZIP" "$DMG"
   mkdir -p "$APPDIR/Contents/MacOS" "$APPDIR/Contents/Resources" "$APPDIR/Contents/Frameworks" "$APPDIR/Contents/Helpers"
   cp "$BIN" "$APPDIR/Contents/MacOS/$EXE"
+  if [ -n "${DESKTOP_MAC_SYMMAP_DIR:-}" ]; then
+    symmap="$DESKTOP_MAC_SYMMAP_DIR/desktop-mac-$VARIANT-darwin-arm64.nm.gz"
+    # Chain with && inside the subshell because bash ignores set -e inside `if ! ( ... )`.
+    if ! (
+      set -euo pipefail
+      mkdir -p "$DESKTOP_MAC_SYMMAP_DIR" &&
+        LC_ALL=C nm -n "$BIN" | gzip -n -c > "$symmap.tmp" &&
+        mv -f "$symmap.tmp" "$symmap"
+    ); then
+      rm -f "$symmap.tmp" || true
+      echo "mac-app.sh: warning: failed to generate symbol map $symmap; continuing build" >&2
+    fi
+    uuidfile="$DESKTOP_MAC_SYMMAP_DIR/desktop-mac-$VARIANT-darwin-arm64.uuid"
+    # Keep UUID capture in its own subshell so a missing or failing dwarfdump does not affect the symbol map.
+    # Run dwarfdump on the basename from its directory so the output omits runner absolute paths.
+    if ! (
+      set -euo pipefail
+      mkdir -p "$DESKTOP_MAC_SYMMAP_DIR" &&
+        bin_dir=$(dirname "$BIN") &&
+        bin_base=$(basename "$BIN") &&
+        (cd "$bin_dir" && dwarfdump --uuid "$bin_base") > "$uuidfile.tmp" &&
+        mv -f "$uuidfile.tmp" "$uuidfile"
+    ); then
+      rm -f "$uuidfile.tmp" || true
+      echo "mac-app.sh: warning: failed to capture binary UUID $uuidfile; continuing build" >&2
+    fi
+  fi
   # Only the copies in the app are trimmed, before signing: the build keeps its symbols for diagnostics.
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
   # Bundled crash-safe Pion updater helper (pion/updater -> Contents/Helpers/stillfail-updater), cached by input hash.
