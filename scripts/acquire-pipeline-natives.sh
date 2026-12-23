@@ -285,6 +285,28 @@ if [ "${GITHUB_REF:-}" = refs/heads/main ]; then
   fi
   exit 0
 fi
+# Skip msvc prebuilt parts (shell, shell-tests-win): only prebuild.yml builds them, never pipeline.yml
+# (pipeline.yml's `shell` artifact slot holds shell-station, not client/shell).
+prebuilt_specs=()
+pipe_specs=()
+pipe_assets=()
+for i in "${!missing_specs[@]}"; do
+  spec="${missing_specs[$i]}"
+  a="${assets[$i]}"
+  [ -f "$out/$a" ] && continue
+  case "${spec%%:*}" in
+    shell|shell-tests-win) prebuilt_specs+=("$spec") ;;
+    *) pipe_specs+=("$spec"); pipe_assets+=("$a") ;;
+  esac
+done
+if [ "${#prebuilt_specs[@]}" -gt 0 ]; then
+  echo "${prebuilt_specs[*]}: prebuilt by prebuild.yml (not pipeline.yml); returning immediately for native.ts ensure to report MISSING_PREBUILD"
+fi
+if [ "${#pipe_specs[@]}" -eq 0 ]; then
+  exit 0
+fi
+missing_specs=("${pipe_specs[@]}")
+assets=("${pipe_assets[@]}")
 echo "not published: ${missing_specs[*]}; restoring from the same-SHA pipeline's natives-build artifacts"
 # shellcheck source=/dev/null
 source scripts/wait-shell.sh
