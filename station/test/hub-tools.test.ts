@@ -205,6 +205,7 @@ test("chat_post and chat_history need an explicit thread of this session", async
   await settle();
   const key = sessionKey("cl", "C1", m.threadTs);
   assert.ok(matches(await r.refused(key, "chat_post", { text: "hi" }), ["to is required", "C1/"]));
+  assert.ok(matches(await r.refused(key, "chat_post", { thread: `C1/${m.threadTs}`, text: "hi" }), ['missing required parameter "to"', 'unknown parameter "thread"']));
   assert.ok((await r.refused(key, "chat_post", { to: "C1", text: "hi" })).includes("CHANNEL/THREAD_TS"));
   assert.ok((await r.refused(key, "chat_post", { to: "C9/1.1", text: "hi" })).includes("not a conversation of this session"));
   assert.ok((await r.refused(key, "chat_history", {})).includes("to is required"));

@@ -420,6 +420,7 @@ fn post_state_core(
         let mut post_ws = ""
         let mut post_paths : Array[String] = []
         if post {
+          if to.trim() == "" { return Err(reject("to is required: the thread attribute of the message you are answering")) }
           let slash = to.index_of("/")
           if slash <= 0 || slash + 1 >= to.length() { return Err(reject("unknown chat")) }
           let to_ch = to.slice(0, slash)
