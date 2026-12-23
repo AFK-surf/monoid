@@ -26,6 +26,7 @@ fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id 
   let before = opened_named_gen(b.db)
   let rows : Array[(String, store::ChatNamed)] = []
   let mut statements = 0
+  let mut kept_sess : Option[String] = None
   if keep_id || keep_sess {
     let slim = store::chat_opened_slim_from_json(clean)
     let d = chat_made_cols(merged)
@@ -44,7 +45,13 @@ fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id 
       statements += 1
       match store::rewrite_opened_named_session(b, station, key, cid, d.title, thread, mark, mine, slim) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(n) => if n == 0 || n == 1 { rows.push((key, named)) }
+        sql::SqlResult::Ok(n) if n == 1 => { rows.push((key, named)); kept_sess = Some(key) }
+        sql::SqlResult::Ok(n) if n == 0 => match store::row_typed(b.db, "SELECT 1 FROM chat_opened_named WHERE station=?1 AND req_id=?2 AND id=?3 AND found=1 AND archived=0 AND json IS NOT NULL", [sql::SqlParam::Text(station), sql::SqlParam::Text(key), sql::SqlParam::Text(cid)], fn(_ : sql::SqlRow) -> Int { 1 }) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(Some(_)) => { rows.push((key, named)); kept_sess = Some(key) }
+          sql::SqlResult::Ok(None) => ()
+        }
+        sql::SqlResult::Ok(_) => ()
       }
     }
   }
@@ -54,7 +61,7 @@ fn write_opened_targets(b : sql::Burst, station : String, cid : String, keep_id 
     statements += 1
     if b.run_typed("DELETE FROM chat_opened_named WHERE station = ?1 AND req_id IN (?2, ?3)", params=[sql::SqlParam::Text(station), sql::SqlParam::Text(k1), sql::SqlParam::Text(k2)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
-  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows, kept_id: keep_id, kept_sess: if keep_sess { session } else { None } }))
+  sql::SqlResult::Ok(Some(OpenedWrites::{ before, statements, rows, kept_id: keep_id, kept_sess }))
 }
 
 let FIND_AGENT_KEYS : Array[String] = ["key", "runtime", "model", "effort", "agentText"]

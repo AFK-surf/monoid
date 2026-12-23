@@ -480,7 +480,7 @@ test "targeted chat UPDATE: batch chat_rows_known_in_burst (Window & TagWindow +
   let c_full = ts_core(rt, s_full, "ctu-batch-full", fresh_schema=true)
   // Isolate the two statements. Each sidecar's tests bound the cost of its triggers.
   for c in [c_fast, c_full] {
-    for t in ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_key", "chat_opened_named_drop_del", "chat_marks_row_drop_ins", "chat_marks_row_drop_upd", "chat_marks_row_drop_del"] {
+    for t in ["chat_opened_named_drop_ins", "chat_opened_named_drop_upd", "chat_opened_named_drop_upd_v2", "chat_opened_named_drop_key", "chat_opened_named_drop_del", "chat_marks_row_drop_ins", "chat_marks_row_drop_upd", "chat_marks_row_drop_del"] {
       match c.db.exec("DROP TRIGGER IF EXISTS " + t) {
         sql::SqlResult::Err(e) => panic("drop " + t + ": " + e.message)
         _ => ()

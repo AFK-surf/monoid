@@ -177,7 +177,7 @@ test "chat_opened_named: its triggers drop a target with any write of a row that
     s.ran_steps[at]
   }
   let with_trigger = steps_of("UPDATE chat SET json = json WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-10'")
-  om_run(db, "DROP TRIGGER chat_opened_named_drop_upd")
+  om_run(db, "DROP TRIGGER chat_opened_named_drop_upd_v2")
   let without = steps_of("UPDATE chat SET json = json WHERE station = 'ws/a' AND archived = 0 AND id = 'sub-11'")
   om_must(with_trigger - without <= 40L, "a record's write pays its trigger a few steps: " + with_trigger.to_string() + " vs " + without.to_string())
   // (a trigger let go of, as a rebuild of `chat` would: the table emptied and its triggers made again as it opens)

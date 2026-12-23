@@ -794,6 +794,7 @@ pub fn sql_chat_unmade() -> String {
 }
 
 /// Combined single-row UPDATE writing both SQL-derived `chat_columns` and core-derived `(state, watched, waiting, made)`.
+// Writing made = 8 skips chat_opened_named_drop_upd_v2; any CHAT_MADE bump altering title/archived_mark derivation must invalidate chat_opened_named.
 pub fn sql_chat_derive_row() -> String {
   "UPDATE chat SET " + chat_columns_set("chat.json") + ", state = ?, watched = ?, waiting = ?, made = 8 WHERE rowid = ?"
 }

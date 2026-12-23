@@ -76,17 +76,22 @@ pub fn ensure_chat_find(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
   let table_ok = same("chat_find", table) && same("chat_find_recent", index) &&
   same("chat_find_gram", gram_table) && snapshot.get("kept chat_find") == Some(CHAT_FIND_MAKING)
   let mut bad = false
-  for t in triggers { if !same(t.0, t.1) { bad = true } }
+  let mut trig_only = table_ok
+  for t in triggers {
+    let got = snapshot.get(t.0).unwrap_or("")
+    if got == "" { trig_only = false }
+    if spaced(got) != t.1 { bad = true }
+  }
   if table_ok && !bad { db.verified_tables.set("chat_find", true); return }
   let made = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for t in triggers {
-      if table_ok && same(t.0, t.1) { continue }
+      if trig_only && same(t.0, t.1) { continue }
       match b.exec("DROP TRIGGER IF EXISTS " + t.0) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
-      if table_ok {
+      if trig_only {
         match b.exec(t.1) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
       }
     }
-    if table_ok { return sql::SqlResult::Ok(0) }
+    if trig_only { return sql::SqlResult::Ok(0) }
     for s in ["DROP TABLE IF EXISTS chat_find_gram", "DROP TABLE IF EXISTS chat_find", table, index, gram_table] {
       match b.exec(s) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }

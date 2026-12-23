@@ -306,15 +306,12 @@ pub fn sql_ensure_thread_digest() -> String {
 
 /// DDL for the `chat_opened_named` sidecar (this core's alone, derived from `chat`): what `chat_named_many` finds of
 /// each `(station, req_id)` a chat's opened list asks (`found` 0: no chat; else its first candidate's columns and its
-/// record as the list reads it, `chat_opened_slim_json`), dropped in the very statement of any write by either core of
-/// a row that is or could become one of its candidates: a row whose id or session is `req_id` (its triggers; `ord`,
-/// `unread` and `last_active` alone leave it, so a key is kept only where no place could change which candidate is
-/// first). A row put also drops every target it was kept as first of (`chat_opened_named_id`), so a REPLACE (recursive
-/// triggers off: no delete trigger, and an after-insert trigger sees no old row) drops the session of the row it
-/// replaced too. Made with its triggers where any is missing, whatever it held then let go of: a row is only ever kept
-/// while its triggers stand.
+/// slim JSON). External SQL and downgraded older cores remain trigger-maintained; this core's `made`-flipping paths
+/// update or delete rows in place. Naming the guarded trigger `chat_opened_named_drop_upd_v2` makes older cores
+/// self-clear and reinstall the unguarded trigger on downgrade. A row put also drops every target it was kept as first
+/// of (`chat_opened_named_id`), so a REPLACE drops the session of the row it replaced too.
 pub fn sql_chat_opened_named_drop_upd() -> String {
-  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
+  "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_upd_v2 AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat\n" +
   "  WHEN OLD.made IS NEW.made\n" +
   "BEGIN\n" +
   "  DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id;\n" +
@@ -344,6 +341,7 @@ pub fn sql_ensure_chat_opened_named() -> String {
   "  DELETE FROM chat_opened_named WHERE NEW.session IS NOT NULL AND station = NEW.station AND req_id = NEW.session;\n" +
   "  DELETE FROM chat_opened_named WHERE station = NEW.station AND id = NEW.id;\n" +
   "END;\n" +
+  "DROP TRIGGER IF EXISTS chat_opened_named_drop_upd;\n" +
   sql_chat_opened_named_drop_upd() + "\n" +
   "CREATE TRIGGER IF NOT EXISTS chat_opened_named_drop_key AFTER UPDATE OF station, archived, id, session ON chat\n" +
   "  WHEN NEW.station IS NOT OLD.station OR NEW.archived IS NOT OLD.archived OR NEW.id IS NOT OLD.id OR NEW.session IS NOT OLD.session\n" +

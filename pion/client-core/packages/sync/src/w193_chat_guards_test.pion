@@ -28,7 +28,7 @@ test "w193: ensure_chat_find and schema_open upgrade drifted triggers without re
   // Downgrade both triggers to legacy unguarded SQL.
   om_run(core.db, "DROP TRIGGER chat_find_set")
   om_run(core.db, "CREATE TRIGGER chat_find_set AFTER UPDATE OF station, archived, id, json, last_active, thread ON chat BEGIN UPDATE chat_find SET key = '', last_active = coalesce(old.last_active, 0) WHERE old.archived = 0 AND station = old.station AND id = old.id; INSERT INTO chat_find (station, id, key, last_active) SELECT old.station, old.id, '', coalesce(old.last_active, 0) WHERE old.archived = 0 AND NOT EXISTS (SELECT 1 FROM chat_find WHERE station = old.station AND id = old.id); UPDATE chat_find SET key = '', last_active = coalesce(new.last_active, 0) WHERE new.archived = 0 AND station = new.station AND id = new.id; INSERT INTO chat_find (station, id, key, last_active) SELECT new.station, new.id, '', coalesce(new.last_active, 0) WHERE new.archived = 0 AND NOT EXISTS (SELECT 1 FROM chat_find WHERE station = new.station AND id = new.id); END")
-  om_run(core.db, "DROP TRIGGER chat_opened_named_drop_upd")
+  om_run(core.db, "DROP TRIGGER chat_opened_named_drop_upd_v2")
   om_run(core.db, "CREATE TRIGGER chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat BEGIN DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id; DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session; END")
   let old_find_sql = w193_text(core.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_find_set'")
   let old_upd_sql = w193_text(core.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'")
@@ -44,11 +44,35 @@ test "w193: ensure_chat_find and schema_open upgrade drifted triggers without re
   }
   w193_must(cleared == 0, "must not clear chat_opened_named")
   w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_find_set'").contains("OLD.made IS NEW.made"), "upgraded chat_find_set")
-  w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'").contains("OLD.made IS NEW.made"), "upgraded chat_opened_named_drop_upd")
+  w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'") == "", "legacy chat_opened_named_drop_upd removed")
+  w193_must(w193_text(reopened.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd_v2'").contains("OLD.made IS NEW.made"), "upgraded chat_opened_named_drop_upd_v2")
+  w193_must(om_int(reopened.db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'chat_opened_named_drop_%'") == 4, "exactly 4 drop triggers after upgrade")
   w193_must(w193_text(reopened.db, "SELECT value FROM meta WHERE key='" + store::CHAT_FIND_FILL + "'") == fill_mark, "chat_find_fill preserved")
   w193_must(om_int(reopened.db, "SELECT rowid FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == find_rowid_before, "chat_find rowid preserved")
   w193_must(w193_text(reopened.db, "SELECT key FROM chat_find WHERE station='" + TS_ST + "' AND id='c1'") == find_key_before, "chat_find key preserved")
   w193_must(om_meta_rows(reopened.db) == 1, "chat_opened_named row preserved")
+  // (a) Second reopen must not drop triggers again.
+  let at2 = s.ran.length()
+  let reopened2 = om_core_again(rt, s, name)
+  w193_must(co_ran(s, at2, "DROP TRIGGER") == 0, "second reopen must not drop triggers")
+  w193_must(om_int(reopened2.db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'chat_opened_named_drop_%'") == 4, "still 4 drop triggers on second reopen")
+  // (b) Simulate downgrade to old core (missing drop_upd -> clears table and installs unguarded drop_upd alongside v2),
+  // old core writes, then new core reopens cleanly with only v2 and 4 drop triggers.
+  om_run(reopened2.db, "DELETE FROM chat_opened_named")
+  om_run(reopened2.db, "CREATE TRIGGER chat_opened_named_drop_upd AFTER UPDATE OF json, title, thread, archived_mark, mine ON chat BEGIN DELETE FROM chat_opened_named WHERE station = OLD.station AND req_id = OLD.id; DELETE FROM chat_opened_named WHERE OLD.session IS NOT NULL AND station = OLD.station AND req_id = OLD.session; END")
+  om_run(reopened2.db, "UPDATE chat SET title = 'Old Core Edit' WHERE station='" + TS_ST + "' AND id='c1'")
+  let reopened3 = om_core_again(rt, s, name)
+  w193_must(w193_text(reopened3.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd'") == "", "legacy drop_upd removed after re-upgrade")
+  w193_must(w193_text(reopened3.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_opened_named_drop_upd_v2'").contains("OLD.made IS NEW.made"), "v2 active after re-upgrade")
+  w193_must(om_int(reopened3.db, "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'chat_opened_named_drop_%'") == 4, "exactly 4 drop triggers after re-upgrade")
+  // (c) Missing chat_find_set trigger must take full rebuild/re-mark path, not zero-rebuild.
+  om_run(reopened3.db, "DROP TRIGGER chat_find_set")
+  om_run(reopened3.db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('" + store::CHAT_FIND_FILL + "', '" + fill_mark + "')")
+  let at4 = s.ran.length()
+  let reopened4 = om_core_again(rt, s, name)
+  w193_must(co_ran(s, at4, "DROP TABLE IF EXISTS chat_find") >= 1, "missing chat_find_set must rebuild chat_find")
+  w193_must(w193_text(reopened4.db, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='chat_find_set'").contains("OLD.made IS NEW.made"), "restored chat_find_set")
+  w193_must(w193_text(reopened4.db, "SELECT value FROM meta WHERE key='" + store::CHAT_FIND_FILL + "'") != fill_mark, "chat_find_fill reset on missing trigger")
   s.dispose()
 }
 
@@ -177,5 +201,47 @@ test "w193: keep_sess n==0 no-op keeps session key alive in OpenedNamedLog and o
   log.note_write("c1", w_noop)
   let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
   w193_must(kept.length() == 1 && kept[0].0 == "sess-k", "OpenedNamedLog keeps sess-k across n==0 no-op")
+  s.dispose()
+}
+
+test "w193: keep_sess n==0 conflict clears opened_sess_kept and matches cold read" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-keep-sess-conflict")
+  let make_c1 = fn(sum : String) -> String {
+    "{\"id\":\"c1\",\"mineOf\":[],\"digest\":\"d-1\",\"thread\":101,\"session\":\"s-conf\",\"title\":\"Chat 1\",\"lastActiveAt\":1797200001000,\"summary\":\"" + sum +
+    "\",\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"statusText\":\"t1\"}]}"
+  }
+  let conf = "{\"id\":\"s-conf\",\"mineOf\":[],\"digest\":\"d-2\",\"thread\":202,\"session\":\"s-conf\",\"title\":\"Conflict\",\"lastActiveAt\":1797200002000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  // Burst 1: insert c1 (session="s-conf"), cold-read into chat_opened_named + opened_meta, flush.
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make_c1("s1"))]))
+  let _ = onc_read(core.db, [(TS_ST, "s-conf")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(w193_text(core.db, "SELECT id FROM chat_opened_named WHERE station='" + TS_ST + "' AND req_id='s-conf'") == "c1", "initial target is c1")
+  // Burst 1b: update c1 so hot_chats picks up opened_sess_kept = Some("s-conf").
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make_c1("s1b"))]))
+  guard core.events.rd.hot_chats.rows.get(hot_key(0, "c1")) is Some(h1) && h1.row is Some(r1) else { panic("w193_chat_guards_test: missing c1 after burst 1b") }
+  w193_must(r1.opened_sess_kept == Some("s-conf"), "precondition: hot_chats holds s-conf")
+  // Burst 2: insert conflicting chat with id="s-conf" (drops chat_opened_named row).
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(conf)]))
+  // Direct keep_sess check under conflict: rewrite returns n==0 and PK check sees no row for c1.
+  let doc1 = nr_json(make_c1("s1b"))
+  let w_conf = match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[OpenedWrites]] {
+    write_opened_targets(b, TS_ST, "c1", false, true, doc1, doc1, Some("s-conf"), Some(101L), 0)
+  }) {
+    sql::SqlResult::Ok(Some(w)) => w
+    sql::SqlResult::Ok(None) => panic("w193_chat_guards_test: expected OpenedWrites on conflict")
+    sql::SqlResult::Err(e) => panic("w193_chat_guards_test: conflict write_opened_targets: " + e.message)
+  }
+  w193_must(w_conf.rows.length() == 0 && w_conf.kept_sess.is_none(), "conflict n==0 must not keep s-conf")
+  // Burst 3: update c1 with identical slim fields -> warm read matches cold read and hot_chats clears s-conf.
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(make_c1("s2"))]))
+  let warm = onc_read(core.db, [(TS_ST, "s-conf")], core.opened_meta)
+  let cold = onc_read(core.db, [(TS_ST, "s-conf")], store::OpenedMetaPending::new())
+  w193_must(warm == cold, "warm read matches cold read after conflict")
+  core.flush_all_md_stores()
+  w193_must(w193_text(core.db, "SELECT id FROM chat_opened_named WHERE station='" + TS_ST + "' AND req_id='s-conf'") == "s-conf", "chat_opened_named points to s-conf")
+  guard core.events.rd.hot_chats.rows.get(hot_key(0, "c1")) is Some(h2) && h2.row is Some(r2) else { panic("w193_chat_guards_test: missing c1 after burst 3") }
+  w193_must(r2.opened_sess_kept.is_none(), "hot_chats cleared stale opened_sess_kept")
   s.dispose()
 }

@@ -77,8 +77,10 @@ fn cf_put(core : ClientCore, station : String, n : Int, title_n : Int, doc : Opt
     _ => ()
   }
   if core.db.verified_tables.contains("chat_find") {
-    let ps = [base_codec::json_str(station), base_codec::json_int64(last_active), base_codec::json_str(id)]
-    let _ = core.db.run("UPDATE chat_find SET key = '', last_active = ?2 WHERE station = ?1 AND id = ?3", params=ps)
+    match store::chat_find_mark_one(sql::Burst::in_step(core.db), station, id, last_active) {
+      sql::SqlResult::Err(e) if !e.message.contains("no such table") => panic("chat_find_test: mark: " + e.message)
+      _ => ()
+    }
   }
 }
 
