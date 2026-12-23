@@ -237,6 +237,7 @@ export type SessionDeps = {
   /// `isolatedSessionInstructions` and its `extraInstructions`, never still.fail's chat rules, notes, workspace
   /// `MEMORY.md` or a person's memory. Its workspace's skills are still linked where it runs. False by default.
   hostIsolated?(key: string): boolean;
+  onTurnFrames?(key: string, turnId: string, frameIds: readonly string[]): void;
   /// Full `<cmft-event>` prompt text for a `channel:*` inbound message stored separately from display `entries.text`.
   channelPromptText?(key: string, msgId: string): string | null;
   /// This station's name (what its agents are told they run on); "" where it has none.

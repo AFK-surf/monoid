@@ -11,6 +11,19 @@ import "station_tools"
 // them: `CMFT_MCP_WAKE_TIMEOUT_MS`), and the turns under way (cmft_turns.pion).
 
 let CMFT_MCP_WAKE_MS : Int64 = 5000L
+let CMFT_STAGED_MAX : Int = 128
+let CMFT_META_SOURCE_CAP : Int = 50
+
+// In-memory per-frame token metadata bound to a live `/v1/connect` turn (never persisted to SQLite).
+struct CmftFrameToken {
+  frame_id : String
+  thread : Int64
+  n : Int64
+  metadata : base_codec::Json
+  source_message_id : String
+  cft_url : String
+  cft_headers : Array[(String, String)]
+}
 
 struct CmftServer {
   conn : CmftMcpConn
@@ -50,6 +63,9 @@ struct CmftState {
   // Negative cache for sessions with no persisted `session_mcp` so `/mcp` skips repeated DB reads.
   hydrated_empty : Map[String, Bool]
   reopen_pending : Array[String]
+  // Bounded in-memory inbound frames awaiting confirmation by `acknowledge` (never persisted to SQLite).
+  staged : Map[String, Array[CmftFrameToken]]
+  staged_overflow : Map[String, Bool]
   turns : Map[String, CmftTurn]
   // Finished turns waiting for UsageCounter to flush before emitting `cmft.usage`.
   settling : Array[CmftSettling]
@@ -83,16 +99,84 @@ struct CmftState {
   mut seq : Int64
 }
 
-fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
+fn CmftState::new() -> CmftState { CmftState::{ servers: Map::new(), declared: Map::new(), unreadable: Map::new(), waking: Map::new(), mcp_waiters: [], hydrated_empty: Map::new(), reopen_pending: [], staged: Map::new(), staged_overflow: Map::new(), turns: Map::new(), settling: [], pending_usage: Map::new(), pending_idle: Map::new(), reopen_on_end: Map::new(), stale_marked: Map::new(), reported: Map::new(), reported_buckets: Map::new(), last_delivered: Map::new(), last_used: Map::new(), sweep_at: 0L, pool: None, mcp_pool: None, mcp_call_pool: None, counter: None, station_stop: host_runtime::CancelToken::new(), baseline_retry_mono: 0L, seq: 0L } }
 
 fn CmftState::submit(self : CmftState, conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> Bool {
   let target = match work {
-    Call(_, _, _, _) => match self.mcp_call_pool { Some(p) => Some(p); None => self.pool }
+    Call(_, _, _, _) | CallWith(_) => match self.mcp_call_pool { Some(p) => Some(p); None => self.pool }
     Handshake | Relist | Close => match self.mcp_pool { Some(p) => Some(p); None => self.pool }
   }
   let job = CmftMcpJob::new(conn, work, done)
   // (a job the pool did not take is answered by its caller, never run: its count taken out here)
   match target { Some(p) => { if p.submit(Job::CmftMcp(job)) { true } else { job.uncount(); false } }; None => { job.refuse(); false } }
+}
+
+fn clone_headers(headers : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for h in headers { out.push((h.0, h.1)) }
+  out
+}
+
+fn CmftState::stage_frame(self : CmftState, key : String, frame : CmftFrameToken) -> Unit {
+  let list = match self.staged.get(key) { Some(xs) => xs; None => { let xs : Array[CmftFrameToken] = []; self.staged.set(key, xs); xs } }
+  let keep : Array[CmftFrameToken] = []
+  for item in list { if item.frame_id != frame.frame_id { keep.push(item) } }
+  keep.push(frame)
+  let drop_n = if keep.length() > CMFT_STAGED_MAX { keep.length() - CMFT_STAGED_MAX } else { 0 }
+  if drop_n > 0 {
+    self.staged_overflow.set(key, true)
+    match self.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted => t.overflowed = true; _ => () }
+  }
+  list.clear()
+  for i in drop_n..<keep.length() { list.push(keep[i]) }
+}
+
+fn CmftState::promote_frame(self : CmftState, key : String, t : CmftTurn, frame : CmftFrameToken) -> Unit {
+  let sid = frame.source_message_id
+  if sid != "" {
+    match t.id_counts.get(sid) {
+      Some(c) => {
+        t.id_counts.set(sid, c + 1)
+        let _ = t.first50_tokens.remove(sid)
+      }
+      None => if t.first50_ids.length() < CMFT_META_SOURCE_CAP {
+        t.first50_ids.push(sid)
+        t.id_counts.set(sid, 1)
+        t.first50_tokens.set(sid, frame)
+      } else {
+        t.ids_truncated = true
+      }
+    }
+  }
+  t.last_confirmed = Some(frame)
+  if frame.cft_url != "" && frame.cft_headers.length() > 0 {
+    match self.servers.get(key) {
+      Some(m) => match m.get("cft") {
+        Some(srv) if srv.conn.kind == "http" && srv.conn.url == frame.cft_url && !srv.failed && !srv.conn.is_dead() => srv.conn.set_headers(clone_headers(frame.cft_headers))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+}
+
+fn take_staged_delivery(list : Array[CmftFrameToken], item : InputMark) -> Option[CmftFrameToken] {
+  if item.letter { return None }
+  let th = match item.thread { Num(d, _) => d.to_int64(); _ => -1L }
+  let nn = match item.n { Num(d, _) => d.to_int64(); _ => -1L }
+  for i in 0..<list.length() { if list[i].thread == th && list[i].n == nn { return Some(list.remove(i)) } }
+  None
+}
+
+fn CmftState::confirm_deliveries(self : CmftState, key : String, turn_id : String, deliveries : Array[InputMark]) -> Unit {
+  if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) || turn_id == "" || deliveries.length() == 0 { return }
+  let t = match self.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted && t.turn_id != "" && t.turn_id == turn_id => t; _ => return }
+  let list = match self.staged.get(key) { Some(xs) => xs; None => return }
+  for item in deliveries { match take_staged_delivery(list, item) { Some(f) => self.promote_frame(key, t, f); None => () } }
+  if list.length() == 0 {
+    let _ = self.staged.remove(key)
+    let _ = self.staged_overflow.remove(key)
+  }
 }
 
 fn CmftState::mounted(self : CmftState, key : String) -> Bool { self.servers.contains(key) }
@@ -167,7 +251,11 @@ fn CmftState::mount(self : CmftState, key : String, specs : Array[CmftMcpSpec], 
     let mut owed = false
     match had.get(spec.name) {
       Some(old) if old.conn.kind == spec.kind && old.conn.url == spec.url && !old.failed && !old.conn.is_dead() => {
-        old.conn.set_headers(spec.headers)
+        // Never overwrite an active ordinary-router turn's `cft` HTTP default headers before confirmation.
+        let hold_cft = spec.name == "cft" && spec.kind == "http" && (match self.turns.get(key) { Some(t) => t.ordinary_router && !t.adopted; None => false })
+        if !hold_cft {
+          old.conn.set_headers(spec.headers)
+        }
         match old.conn.sse { Some(s) => s.update_headers(spec.headers); None => () }
         if !old.settled { waits = true }
         next.set(spec.name, old)
@@ -227,6 +315,8 @@ fn CmftState::drop(self : CmftState, key : String) -> Unit {
   let _ = self.unreadable.remove(key)
   let _ = self.waking.remove(key)
   let _ = self.hydrated_empty.remove(key)
+  let _ = self.staged.remove(key)
+  let _ = self.staged_overflow.remove(key)
   let _ = self.turns.remove(key)
   let _ = self.pending_idle.remove(key)
   let _ = self.reopen_on_end.remove(key)
@@ -266,6 +356,9 @@ fn CmftState::stop_all(self : CmftState) -> Unit {
     if !w.done.is_gone() { let _ = w.done.send(reply(503, "{\"error\":\"station stopping\"}")) }
   }
   self.hydrated_empty.clear()
+  self.staged.clear()
+  self.staged_overflow.clear()
+  self.turns.clear()
   self.servers.clear()
   self.last_used.clear()
   self.waking.clear()
@@ -458,15 +551,53 @@ fn cmft_plugins_refused(db : sql_db::Db, key : String) -> Bool {
 /// A turn's messages read for `_meta` a page at a time (`buildCallMeta`), by the deliveries' index in their order.
 let CMFT_META_PAGE : Int = 256
 
-/// A call's `_meta` (`buildCallMeta`): every message of the turn under way (its `source_message_ids` in order, the
-/// last one's metadata), or the session's last message where no turn is under way. A read that fails is the call's
-/// failure, never a guess from one message.
-fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Option[base_codec::Json], String] {
+fn cmft_is_task_create_tool(n : String) -> Bool { n == "im_api.internal.task.create" || n == "im_api__internal__task__create" }
+
+fn cmft_task_create_call(orig : String, args : base_codec::Json) -> Option[Option[String]] {
+  let inner = if cmft_is_task_create_tool(orig) { Some(args) } else if orig == "cft_tool_call" && cmft_is_task_create_tool(field(args, "name").trim()) { Some(prop(args, "arguments")) } else { None }
+  match inner {
+    Some(a) => {
+      let id = field(a, "source_message_id").trim()
+      Some(if id != "" { Some(id) } else { None })
+    }
+    None => None
+  }
+}
+
+fn cmft_session_is_ordinary_router(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let thread_key = match station_connects::cloud_channel_thread_key(key) { Some(t) => t; None => return false }
+  if !thread_key.starts_with("cmft:router:") || thread_key.starts_with("cmft:swarm_request:") { return false }
+  match owner.cmft.turns.get(key) { Some(t) => return t.ordinary_router; None => () }
+  match cmft_session_row(db, key) {
+    Some(cc) => {
+      let meta = match base_codec::json_parse(text_column(cc, "meta_json")) { Ok(m) => m; Err(_) => base_codec::json_obj([]) }
+      let tk = { let s = text_column(cc, "thread_key"); if s != "" { s } else { thread_key } }
+      cmft_is_ordinary_router(meta, tk)
+    }
+    None => true
+  }
+}
+
+/// A call's `_meta` (`buildCallMeta`): when `use_live_tokens` is true (`cft` HTTP on ordinary Router), live non-adopted
+/// turns read strictly from `t.first50_ids` / `t.ids_truncated` / `t.last_confirmed` and idle state returns empty `_meta`;
+/// adopted turns, Workers, `swarm_task_request`, legacy SSE, and non-`cft` servers preserve exact pre-PR SQLite paging.
+fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String, use_live_tokens : Bool) -> Result[Option[base_codec::Json], String] {
   let thread_key = match station_connects::cloud_channel_thread_key(key) { Some(t) => t; None => return Ok(None) }
+  if use_live_tokens {
+    match owner.cmft.turns.get(key) {
+      Some(t) if t.ordinary_router && !t.adopted => {
+        return Ok(Some(match t.last_confirmed {
+          Some(last) => station_connects::build_channel_mcp_meta(thread_key, last.metadata, source_message_ids=t.first50_ids, source_message_ids_truncated=t.ids_truncated || t.overflowed)
+          None => station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]), source_message_ids_truncated=t.ids_truncated || t.overflowed)
+        }))
+      }
+      None => return Ok(Some(station_connects::build_channel_mcp_meta(thread_key, base_codec::json_obj([]))))
+      Some(_) => ()
+    }
+  }
+  let metas : Array[base_codec::Json] = []
   let k = base_codec::json_str(key)
   let join = "SELECT ci.metadata_json, d.delivered_at, d.rowid AS rid FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n JOIN cloud_channel_inbound ci ON ci.id = e.ts AND ci.chat_key = d.session WHERE d.session = ?1 AND d.delivered_at IS NOT NULL"
-  let metas : Array[base_codec::Json] = []
-  let keep = fn(r : Map[String, base_codec::Json]) -> Unit { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
   let mut seen = 0
   match owner.cmft.turns.get(key) {
     Some(t) => {
@@ -477,8 +608,8 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Op
           Ok(p) => p
           Err(e) => return Err("the turn's messages could not be read: " + e.message)
         }
-        for r in page { keep(r) }
         seen = seen + page.length()
+        for r in page { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
         if page.length() < CMFT_META_PAGE { break }
         at = row_int(page[page.length() - 1], "delivered_at")
         rid = row_int(page[page.length() - 1], "rid")
@@ -488,7 +619,10 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Op
   }
   if seen == 0 {
     match db.all(join + " ORDER BY d.delivered_at DESC, d.rowid DESC LIMIT 1", [k]) {
-      Ok(rows) => { if rows.length() == 0 { return Ok(None) }; for r in rows { keep(r) } }
+      Ok(rs) => {
+        if rs.length() == 0 { return Ok(None) }
+        for r in rs { match base_codec::json_parse(text_column(r, "metadata_json")) { Ok(Obj(fs)) => metas.push(base_codec::json_obj(fs)); _ => () } }
+      }
       Err(e) => return Err("the session's last message could not be read: " + e.message)
     }
   }
@@ -498,14 +632,51 @@ fn cmft_call_meta(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[Op
   }))
 }
 
+fn cmft_call_headers(owner : TurnOwner, key : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, use_live_tokens : Bool) -> Result[Option[Array[(String, String)]], String] {
+  if !use_live_tokens { return Ok(None) }
+  match cmft_task_create_call(orig, args) {
+    Some(Some(target_id)) => {
+      let t = match owner.cmft.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted && !t.overflowed => t; _ => return Err("task_source_invalid: no active-turn credentials for source_message_id " + target_id) }
+      if t.id_counts.get(target_id) != Some(1) {
+        return Err("task_source_invalid: source_message_id " + target_id + " is unknown, outside first 50, or ambiguous")
+      }
+      match t.first50_tokens.get(target_id) {
+        Some(f) if f.cft_url == conn.url && f.cft_headers.length() > 0 => Ok(Some(clone_headers(f.cft_headers)))
+        _ => Err("task_source_invalid: source_message_id " + target_id + " has no matching HTTP credentials")
+      }
+    }
+    Some(None) => {
+      let t = match owner.cmft.turns.get(key) { Some(t) if t.ordinary_router && !t.adopted && !t.overflowed => t; _ => return Err("task_source_invalid: no active-turn credentials for unnamed task.create") }
+      match t.last_confirmed {
+        Some(last) if last.cft_url == conn.url && last.cft_headers.length() > 0 => Ok(Some(clone_headers(last.cft_headers)))
+        _ => Err("task_source_invalid: last confirmed frame has no matching HTTP credentials")
+      }
+    }
+    None => match owner.cmft.turns.get(key) {
+      Some(t) if t.ordinary_router && !t.adopted => match t.last_confirmed {
+        Some(last) if last.cft_url == conn.url && last.cft_headers.length() > 0 => Ok(Some(clone_headers(last.cft_headers)))
+        _ => Ok(Some(conn.get_headers()))
+      }
+      _ => Ok(Some(conn.get_headers()))
+    }
+  }
+}
+
 /// A call of session `key`'s server handed to the call pool with its `_meta`, counted as the turn's once it is (None: the
 /// answer is `done`'s), else what to answer now.
-fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Option[base_codec::Json] {
-  let meta = match cmft_call_meta(db, owner, key) {
-    Ok(m) => match m { Some(v) => Some(base_codec::json_stringify(v)); None => None }
+fn cmft_submit_call(db : sql_db::Db, owner : TurnOwner, key : String, server : String, conn : CmftMcpConn, orig : String, args : base_codec::Json, rid : String, done : host_http::Pending) -> Option[base_codec::Json] {
+  let use_live_tokens = server == "cft" && conn.kind == "http" && cmft_session_is_ordinary_router(db, owner, key)
+  let meta_json = match cmft_call_meta(db, owner, key, use_live_tokens) {
+    Ok(m) => m
     Err(e) => return Some(text_result(e + "; try again shortly", true))
   }
-  if !owner.cmft.submit(conn, CmftMcpWork::Call(orig, base_codec::json_stringify(args), meta, rid), Some(done)) { return Some(text_result("the station is busy; try again shortly", true)) }
+  let headers = match cmft_call_headers(owner, key, conn, orig, args, use_live_tokens) {
+    Ok(h) => h
+    Err(e) => return Some(text_result(e, true))
+  }
+  let meta = match meta_json { Some(v) => Some(base_codec::json_stringify(v)); None => None }
+  let headers_json = match headers { Some(hs) => Some(cmft_encode_headers(hs)); None => None }
+  if !owner.cmft.submit(conn, CmftMcpWork::CallWith(CmftMcpCall::{ tool: orig, args: base_codec::json_stringify(args), meta, id: rid, headers_json }), Some(done)) { return Some(text_result("the station is busy; try again shortly", true)) }
   match owner.cmft.turns.get(key) { Some(t) => t.tool_calls = t.tool_calls + 1; None => () }
   None
 }
@@ -525,7 +696,7 @@ fn cmft_call(db : sql_db::Db, owner : TurnOwner, key : String, rid : String, too
     if exported != tool { continue }
     let srv = owner.cmft.servers[key][server]
     if srv.failed || srv.conn.is_dead() { return Some(Some(text_result("MCP server " + server + " is closed", true))) }
-    return Some(cmft_submit_call(db, owner, key, srv.conn, orig, args, rid, done))
+    return Some(cmft_submit_call(db, owner, key, server, srv.conn, orig, args, rid, done))
   }
   None
 }
@@ -538,7 +709,7 @@ fn cmft_call_server(db : sql_db::Db, owner : TurnOwner, key : String, rid : Stri
     if local_name != tool { continue }
     let srv = owner.cmft.servers[key][server]
     if srv.failed || srv.conn.is_dead() { return Some(Some(text_result("MCP server " + server + " is not connected", true))) }
-    return Some(cmft_submit_call(db, owner, key, srv.conn, orig, args, rid, done))
+    return Some(cmft_submit_call(db, owner, key, server, srv.conn, orig, args, rid, done))
   }
   None
 }

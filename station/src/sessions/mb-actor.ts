@@ -662,6 +662,7 @@ export class MbActor {
   #compacting = 0;
   /// What is being read and formatted for it (`pendingAndFormat`): given up at once on a stop or a suspension.
   #formatAbort: AbortController | null = null;
+  #formattedBatches: Array<{ text: string; frames: string[] }> = [];
   /// Its runtime sessions being opened (`open`), by the program's number for the ask: each given up as the program gives
   /// it up (`node.cancelOpen`: a stop, a suspension, a close, its deadline), never here before it has (a stop's failure
   /// read there before its stop, as a start that failed), but for its close (`#closing`) or handover (`beginHandover`).
@@ -707,6 +708,11 @@ export class MbActor {
 
   mirrored(state: Mirror) {
     if (state.seen < this.#readAt) state = { ...state, unread: [] };
+    // Clear stale formatted batches whenever an active turn ends or rotates; preserve a batch formatted while idle
+    // (`this.#mirror.turn === null`) right before `begin_turn_k` mirrors the new turn id and sends `agent.prompt`.
+    if (this.#mirror.turn !== null && state.turn !== this.#mirror.turn) {
+      this.#formattedBatches = [];
+    }
     const prev = this.processState();
     const prevSettled = this.settled();
     this.#mirror = state;
@@ -994,6 +1000,7 @@ export class MbActor {
     this.#adopting = null;
     for (const then of after) then();
     this.#formatAbort?.abort();
+    this.#formattedBatches = [];
     this.#abortOpens();
     this.#program.forget(this.key, this, retainIfIdle);
     this.#onStateChange?.();
@@ -1196,13 +1203,34 @@ export class MbActor {
           this.#unroute(session);
           await session.dispose();
           return null;
-        default:
+        default: {
           if (typeof session[name] !== "function") return null;
           if (name === "send" || name === "compact") {
             const entry = this.#agents.get(handle);
             if (entry) entry.turnStartedAt = this.#turnStartedAt ?? this.#program.now();
           }
+          if (name === "prompt" || name === "steer") {
+            const startTurnId = this.#mirror.turn;
+            const payload = typeof rest[0] === "string" ? rest[0] : "";
+            let batch: { text: string; frames: string[] } | null = null;
+            if (payload !== "") {
+              for (const b of this.#formattedBatches) {
+                if (payload.includes(b.text) && (batch === null || b.text.length > batch.text.length)) batch = b;
+              }
+            }
+            const res = (await session[name](...rest)) ?? null;
+            if (batch && (name === "prompt" || Boolean(res))) {
+              const curIdx = this.#formattedBatches.indexOf(batch);
+              if (curIdx >= 0) this.#formattedBatches.splice(curIdx, 1);
+              // `begin_turn_k` (`actor_run_turn.pion:3838-3859`) mirrors `a.turn = Some(id)` before `agent.prompt` / `agent.steer`.
+              if (startTurnId !== null && startTurnId !== "" && this.#mirror.turn === startTurnId) {
+                deps.onTurnFrames?.(this.key, startTurnId, batch.frames);
+              }
+            }
+            return res;
+          }
           return (await session[name](...rest)) ?? null;
+        }
       }
     }
     if (f === "t") return t(args[0], args[1] ?? undefined);
@@ -1502,6 +1530,11 @@ export class MbActor {
         ts: m.message.ts, thread: m.message.thread, n: m.message.n, apart: m.message.apart === true,
         authorKind: m.message.authorKind, person: m.message.authorKind === "person" ? personRef(m) : null, handed: handedOf(m),
       }));
+      const frames = light.filter((m: Json) => !m.apart && typeof m.ts === "string" && m.ts !== "").map((m: Json) => m.ts as string);
+      if (this.key.startsWith("channel:c:") && frames.length > 0 && text !== "") {
+        this.#formattedBatches.push({ text, frames });
+        if (this.#formattedBatches.length > 32) this.#formattedBatches.shift();
+      }
       return { pending: light, text, widgets };
     } finally { if (this.#formatAbort === abort) this.#formatAbort = null; }
   }

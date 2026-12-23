@@ -667,6 +667,7 @@ export class Hub {
   private extraInstructionsReader: ((key: string) => string) | null = null;
   private hostIsolatedReader: ((key: string) => boolean) | null = null;
   private handoverReopenReader: ((key: string) => boolean) | null = null;
+  private turnFramesHook: ((key: string, turnId: string, frameIds: readonly string[]) => void) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -692,6 +693,10 @@ export class Hub {
   /// listed to it with no tools, `comma/cmft.ts` `handoverReopen`): said `stale` and `restart` in their snapshots.
   setHandoverReopen(reader: ((key: string) => boolean) | null): void {
     this.handoverReopenReader = reader;
+  }
+
+  setTurnFramesHook(hook: ((key: string, turnId: string, frameIds: readonly string[]) => void) | null): void {
+    this.turnFramesHook = hook;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -4538,6 +4543,7 @@ export class Hub {
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
       hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
+      onTurnFrames: (key, turnId, frameIds) => this.turnFramesHook?.(key, turnId, frameIds),
       channelPromptText: (key, msgId) => {
         if (!key.startsWith("channel:") || msgId === "") return null;
         try {

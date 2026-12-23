@@ -224,12 +224,16 @@ fn rpc_error_text(e : base_codec::Json) -> String { match prop(e, "message") { S
 /// One POST: (status, body, head, the session id it sent, that id's generation).
 /// `stop`: what ends this request alone (one call's, beside the connection's); the connection's by default. `sid`: the
 /// session id and generation `McpSession::acquire` gave the request; none: as they stand (an opening's own).
-fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int, want_id : Option[Int64] = None, stop : Option[host_runtime::CancelToken] = None, sid : Option[(String, Int64)] = None) -> Result[(Int, String, String, String, Int64), String] {
+/// `headers_override`: fixed per-call header snapshot so concurrent calls and 404 retries never touch `self.state.headers`.
+fn CmftMcpConn::send(self : CmftMcpConn, w : World, body : String, timeout_ms : Int, want_id : Option[Int64] = None, stop : Option[host_runtime::CancelToken] = None, sid : Option[(String, Int64)] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[(Int, String, String, String, Int64), String] {
   if host_runtime::cancelled(self.station_stop) { host_runtime::cancel(self.stop) }
   let stop = stop.unwrap_or(self.stop)
   if host_runtime::cancelled(self.stop) || host_runtime::cancelled(stop) { return Err("cancelled") }
   let headers : Array[(String, String)] = [("accept", "application/json, text/event-stream"), ("content-type", "application/json")]
-  self.state.with_lock(fn(st) { for h in st.headers { headers.push(h) } })
+  match headers_override {
+    Some(ov) => { for h in ov { headers.push(h) } }
+    None => self.state.with_lock(fn(st) { for h in st.headers { headers.push(h) } })
+  }
   let (sid, gen) = sid.unwrap_or(self.session.current())
   if sid != "" { headers.push(("mcp-session-id", sid)) }
   let (status, text, head) = match want_id {
@@ -294,12 +298,12 @@ fn CmftMcpConn::request_with(self : CmftMcpConn, method : String, params : base_
   match prop(m, "error") { Null => Ok(prop(m, "result")); e => Err(rpc_error_text(e)) }
 }
 
-fn CmftMcpConn::request_once(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, allow_reinit : Bool, stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json, String] {
-  self.request_with(method, params, timeout_ms, fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, stop=stop, sid=sid) }, allow_reinit, open_send=Some(fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, sid=sid) }))
+fn CmftMcpConn::request_once(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, allow_reinit : Bool, stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[base_codec::Json, String] {
+  self.request_with(method, params, timeout_ms, fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, stop=stop, sid=sid, headers_override=headers_override) }, allow_reinit, open_send=Some(fn(b : String, t : Int, wid : Option[Int64], sid : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] { self.send(w, b, t, want_id=wid, sid=sid) }))
 }
 
-fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json, String] {
-  self.request_once(w, method, params, timeout_ms, true, stop=stop)
+fn CmftMcpConn::request(self : CmftMcpConn, w : World, method : String, params : base_codec::Json, timeout_ms : Int, stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> Result[base_codec::Json, String] {
+  self.request_once(w, method, params, timeout_ms, true, stop=stop, headers_override=headers_override)
 }
 
 fn cmft_tools_json_of(tools : Array[host_upkeep::McpTool]) -> base_codec::Json {
@@ -372,7 +376,7 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
 
 /// `callTool`, its reply bounded as every MCP server's (`truncateContent`).
 /// `stop`: the caller's (its request gone ends this call alone, never the connection others share).
-fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None) -> base_codec::Json {
+fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], stop : Option[host_runtime::CancelToken] = None, headers_override : Option[Array[(String, String)]] = None) -> base_codec::Json {
   if self.is_dead() { return text_result("MCP server " + self.name + " is closed", true) }
   match self.sse {
     Some(s) => return match s.call(w, tool, args, meta=meta) { Ok(v) => v; Err(e) => text_result(e, true) }
@@ -380,7 +384,7 @@ fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_c
   }
   let params = [("name", base_codec::json_str(tool)), ("arguments", args)]
   match meta { Some(m) => params.push(("_meta", m)); None => () }
-  match self.request(w, "tools/call", base_codec::json_obj(params), CMFT_MCP_CALL_MS, stop=stop) {
+  match self.request(w, "tools/call", base_codec::json_obj(params), CMFT_MCP_CALL_MS, stop=stop, headers_override=headers_override) {
     Err(e) => text_result(e, true)
     Ok(r) => {
       let items : Array[station_tools::ContentItem] = []
@@ -413,6 +417,14 @@ fn cmft_answer(rid : String, result : base_codec::Json, done : host_http::Pendin
 
 // ── the wait pool's side ──
 
+pub struct CmftMcpCall {
+  pub tool : String
+  pub args : String
+  pub meta : Option[String]
+  pub id : String
+  pub headers_json : Option[String]
+}
+
 enum CmftMcpWork {
   // A server mounted: its handshake, what came of it kept for the actor, which is woken.
   Handshake
@@ -420,6 +432,8 @@ enum CmftMcpWork {
   Relist
   // A tool called: (its name upstream, the arguments, the call's `_meta`, the agent's request id), answered to `done`.
   Call(String, String, Option[String], String)
+  // A tool called with a per-call HTTP header snapshot (`CmftMcpCall` is `pub` for cross-thread `Send`).
+  CallWith(CmftMcpCall)
   Close
 }
 
@@ -435,7 +449,7 @@ struct CmftMcpJob {
 /// A call job counted in its connection's `inflight_calls` (`CmftState::submit`).
 fn CmftMcpJob::new(conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_http::Pending]) -> CmftMcpJob {
   let counted = AtomicInt::new(0)
-  if work is Call(_, _, _, _) {
+  if work is Call(_, _, _, _) || work is CallWith(_) {
     let _ = conn.inflight_calls.fetch_add(1)
     counted.store(1)
   }
@@ -445,6 +459,37 @@ fn CmftMcpJob::new(conn : CmftMcpConn, work : CmftMcpWork, done : Option[host_ht
 /// Takes this call out of its connection's `inflight_calls`, once however often it is said.
 fn CmftMcpJob::uncount(self : CmftMcpJob) -> Unit {
   if self.counted.fetch_add(-1) == 1 { let _ = self.conn.inflight_calls.fetch_add(-1) }
+}
+
+fn cmft_encode_headers(headers : Array[(String, String)]) -> String {
+  let arr : Array[base_codec::Json] = []
+  for h in headers { arr.push(base_codec::json_arr([base_codec::json_str(h.0), base_codec::json_str(h.1)])) }
+  base_codec::json_stringify(base_codec::json_arr(arr))
+}
+
+fn cmft_decode_headers(raw : String) -> Option[Array[(String, String)]] {
+  match base_codec::json_parse(raw) {
+    Ok(Arr(items)) => {
+      let out : Array[(String, String)] = []
+      for item in items {
+        match item { Arr(pair) if pair.length() == 2 => match (pair[0], pair[1]) { (Str(k), Str(v)) => out.push((k, v)); _ => () }; _ => () }
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+fn CmftMcpJob::run_call(self : CmftMcpJob, w : World, tool : String, args : String, meta : Option[String], id : String, headers_json : Option[String]) -> Unit {
+  // (an ask its agent already let go of is not made; one let go of meanwhile ends alone, never the connection)
+  let caller = match self.done { Some(d) => { if d.is_gone() { self.uncount(); return }; d.cancel_token() }; None => None }
+  let stop = match caller { Some(t) => Some(host_runtime::CancelToken::any(self.conn.stop, t)); None => None }
+  let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
+  let h = match headers_json { Some(raw) => cmft_decode_headers(raw); None => None }
+  let result = self.conn.call(w, tool, a, m, stop=stop, headers_override=h)
+  self.uncount()
+  match self.done { Some(d) => cmft_answer(id, result, d); None => () }
 }
 
 fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
@@ -459,16 +504,8 @@ fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
       })
       wake()
     }
-    Call(tool, args, meta, id) => {
-      // (an ask its agent already let go of is not made; one let go of meanwhile ends alone, never the connection)
-      let caller = match self.done { Some(d) => { if d.is_gone() { self.uncount(); return }; d.cancel_token() }; None => None }
-      let stop = match caller { Some(t) => Some(host_runtime::CancelToken::any(self.conn.stop, t)); None => None }
-      let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-      let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
-      let result = self.conn.call(w, tool, a, m, stop=stop)
-      self.uncount()
-      match self.done { Some(d) => cmft_answer(id, result, d); None => () }
-    }
+    Call(tool, args, meta, id) => self.run_call(w, tool, args, meta, id, None)
+    CallWith(c) => self.run_call(w, c.tool, c.args, c.meta, c.id, c.headers_json)
     Close => self.conn.close(w)
   }
 }
@@ -477,6 +514,7 @@ fn CmftMcpJob::refuse(self : CmftMcpJob) -> Unit {
   self.uncount()
   match (self.work, self.done) {
     (Call(_, _, _, id), Some(d)) => cmft_answer(id, text_result("the station is busy or stopping; try again shortly", true), d)
+    (CallWith(c), Some(d)) => cmft_answer(c.id, text_result("the station is busy or stopping; try again shortly", true), d)
     _ => ()
   }
 }

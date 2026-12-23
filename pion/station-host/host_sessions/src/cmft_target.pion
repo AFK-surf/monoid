@@ -49,6 +49,14 @@ fn cmft_is_worker(metadata : base_codec::Json, thread_key : String) -> Bool {
   if role != "" { role == "worker" } else { thread_key.starts_with("cmft:worker:") }
 }
 
+/// Whether a `/v1/connect` dispatch belongs to an ordinary persistent Router (excludes Workers and `swarm_task_request`).
+fn cmft_is_ordinary_router(metadata : base_codec::Json, thread_key : String) -> Bool {
+  !cmft_is_worker(metadata, thread_key) &&
+  thread_key.starts_with("cmft:router:") &&
+  field(metadata, "event_kind").trim() != "swarm_task_request" &&
+  !thread_key.starts_with("cmft:swarm_request:")
+}
+
 /// `connectBindFor`: a Worker's `workerBind` where it has one, else the connect's `bind`.
 fn cmft_connect_bind(cfg : base_codec::Json, connect_id : String, worker : Bool) -> Option[CmftBind] {
   for c in values(prop(cfg, "connects")) {
