@@ -241,3 +241,90 @@ test "search_sidecar: attachment name extraction and representative gram samplin
   }
   expect_bs(pw_total == ug2.length(), "per_word total equals unique_all count")
 }
+
+test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
+  expect_bs(SIDECAR_COLD_STAGE_MAX_GRAMS == 1500000, "cold stage max grams")
+  expect_bs(SIDECAR_COLD_STAGE_MAX_BLOCKS == 65536, "cold stage max blocks")
+  expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER_V1 == "search_sidecar_epoch_entries_delete", "epoch v1 trigger name")
+  expect_bs(SIDECAR_EPOCH_DELETE_TRIGGER == "search_sidecar_epoch_entries_delete_v2", "epoch v2 trigger name")
+
+  for code in ["cold", "incremental", "legacy_said", "low_disk", "mkdir_failed", "epoch_error"] {
+    expect_bs(sidecar_fallback_reason_code(code) == code, "reason code preserved: " + code)
+  }
+
+  let empty_meta = SidecarMeta::{
+    format_version: SIDECAR_FORMAT_VERSION,
+    main_file_id: "f1",
+    main_schema_version: "1",
+    non_append_epoch: "1",
+    has_last_rowid: false,
+    first_rowid: 0L,
+    last_rowid: 0L,
+    last_rowid_thread: "",
+    last_rowid_n: "",
+    last_rowid_at: "",
+    last_att_rev: 0L,
+    ready: false,
+    next_bid: 1L,
+    has_non_int_thread: false,
+    blocks_count: 0L,
+    blocks_xor: 0L,
+    unidx_threads_count: 0L,
+    unidx_threads_xor: 0L,
+    postings_count: 0L,
+    postings_xor: 0L,
+  }
+  let st = SidecarColdStage::new(1, empty_meta)
+  expect_bs(st.skip_block_reads && st.skip_unidx_reads, "empty sidecar skips staging reads")
+  let mk_acc = fn(thread : Int64, block : Int64, bid : Int64) -> BlockAccum {
+    BlockAccum::{
+      meta: BlockMeta::{
+        thread, block, bid, is_new: true, inserted_unidx: 0L,
+        dirty: true, existing_unindexed: false, unindexed: false, existing_count: 0, actual_added: 0,
+      },
+      seen_grams: Map::new(),
+      gram_keys: [],
+    }
+  }
+  let a1 = mk_acc(1L, 0L, 1L)
+  let a2 = mk_acc(2L, 0L, 2L)
+  st.all_blocks.push(a1)
+  st.all_blocks.push(a2)
+  st.bid_to_block.set(1L, a1)
+  st.bid_to_block.set(2L, a2)
+
+  // Interleaved multi-block cross-batch true dedupe: revisiting a1/a2 with duplicate text must not grow staged_unique_grams.
+  stage_entry_into_block(st, a1, Some("abc def"), None)
+  let g_a1 = a1.gram_keys.length()
+  expect_bs(g_a1 > 0 && st.staged_unique_grams == g_a1, "a1 grams counted")
+  stage_entry_into_block(st, a2, Some("abc def"), None)
+  let g_a2 = a2.gram_keys.length()
+  expect_bs(g_a2 == g_a1 && st.staged_unique_grams == g_a1 + g_a2, "a2 grams counted independently")
+  stage_entry_into_block(st, a1, Some("abc def"), None)
+  stage_entry_into_block(st, a2, Some("abc def"), None)
+  expect_bs(st.staged_unique_grams == g_a1 + g_a2, "interleaved duplicate entries truly deduplicated")
+
+  // Cross-batch overflow on a1 rolls back staged_unique_grams to a2's exact count and skips later rows.
+  let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let sb1 = StringBuilder::new()
+  let sb2 = StringBuilder::new()
+  for i in 0..<10000 {
+    sb1.write_byte(alnum[i % 36] as Byte)
+    sb1.write_byte(alnum[(i / 36) % 36] as Byte)
+    sb1.write_byte(alnum[(i / 1296) % 36] as Byte)
+    sb1.write_byte(32 as Byte)
+    let j = i + 10000
+    sb2.write_byte(alnum[j % 36] as Byte)
+    sb2.write_byte(alnum[(j / 36) % 36] as Byte)
+    sb2.write_byte(alnum[(j / 1296) % 36] as Byte)
+    sb2.write_byte(32 as Byte)
+  }
+  stage_entry_into_block(st, a1, Some(sb1.to_string()), None)
+  expect_bs(!a1.meta.unindexed && a1.gram_keys.length() > 10000 && a1.gram_keys.length() < SIDECAR_MAX_GRAMS_PER_BLOCK, "batch 1 stays under cap")
+  expect_bs(st.staged_unique_grams == a1.gram_keys.length() + g_a2, "staged_unique_grams tracks cumulative unique grams")
+  stage_entry_into_block(st, a1, Some(sb2.to_string()), None)
+  expect_bs(a1.meta.unindexed && a1.gram_keys.length() == 0 && a1.seen_grams.length() == 0, "batch 2 overflows and clears a1")
+  expect_bs(st.staged_unique_grams == g_a2, "overflow rolls back a1 prev_len leaving only a2")
+  stage_entry_into_block(st, a1, Some("xyz999 postoverflow"), None)
+  expect_bs(a1.gram_keys.length() == 0 && st.staged_unique_grams == g_a2, "subsequent rows into overflowed block are skipped")
+}

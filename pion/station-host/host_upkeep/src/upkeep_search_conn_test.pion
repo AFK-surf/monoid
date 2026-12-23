@@ -1,0 +1,362 @@
+// Unit tests for P1d `UpkeepWorker` / `UpkeepHandle` `SearchReadConn` + sidecar reuse
+// and `reused_threads == true` -> `idxEligible=false` telemetry accuracy.
+
+import "base_codec"
+import "builders_index"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn usc_summary_records(batches : Array[String]) -> Array[(String, Bool, String)] {
+  let out : Array[(String, Bool, String)] = []
+  for batch in batches {
+    let doc = match base_codec::json_parse(batch) {
+      Ok(v) => v
+      Err(e) => panic("invalid OTLP JSON: " + e)
+    }
+    let rls = match base_codec::json_get(doc, "resourceLogs") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => []
+    }
+    for rl in rls {
+      let sls = match base_codec::json_get(rl, "scopeLogs") {
+        Some(base_codec::Json::Arr(xs)) => xs
+        _ => []
+      }
+      for sl in sls {
+        let recs = match base_codec::json_get(sl, "logRecords") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => []
+        }
+        for rec in recs {
+          let body = match base_codec::json_get(rec, "body") {
+            Some(b) => match base_codec::json_get(b, "stringValue") {
+              Some(base_codec::Json::Str(s)) => s
+              _ => ""
+            }
+            None => ""
+          }
+          if body != "search summary" { continue }
+          let mut src = ""
+          let mut elig = false
+          let mut status = ""
+          match base_codec::json_get(rec, "attributes") {
+            Some(base_codec::Json::Arr(items)) => {
+              for item in items {
+                match (base_codec::json_get(item, "key"), base_codec::json_get(item, "value")) {
+                  (Some(base_codec::Json::Str("log.source")), Some(v)) => {
+                    match base_codec::json_get(v, "stringValue") {
+                      Some(base_codec::Json::Str(s)) => { src = s }
+                      _ => ()
+                    }
+                  }
+                  (Some(base_codec::Json::Str("log.idxEligible")), Some(v)) => {
+                    match base_codec::json_get(v, "boolValue") {
+                      Some(base_codec::Json::Bool(b)) => { elig = b }
+                      _ => ()
+                    }
+                  }
+                  (Some(base_codec::Json::Str("log.idxStatus")), Some(v)) => {
+                    match base_codec::json_get(v, "stringValue") {
+                      Some(base_codec::Json::Str(s)) => { status = s }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          out.push((src, elig, status))
+        }
+      }
+    }
+  }
+  out
+}
+
+fn usc_build_verified_sidecar(db_path : String, main_db : sql_db::Db) -> Unit {
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "install epoch")
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir search-index")
+  let sc_path = builders_search::sidecar_gen_path(sc_dir, 1L)
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let fid = sql_db::file_id_of(db_path)
+  match b.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("expected Done building sidecar")
+  }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "verify sidecar")
+  let meta_crc = match builders_search::read_sidecar_meta_crc(sc_w) { Ok(c) => c; Err(e) => panic(e) }
+  let _ = sc_w.wal_checkpoint_truncate()
+  let sc_fid = sc_w.opened_file_id().unwrap_or("")
+  sc_w.close()
+  debug_assert(sc_fid != "" && sql_db::fsync_file(sc_path), "fsync sidecar")
+  debug_assert(builders_search::write_sidecar_seal(sc_path, sc_fid, meta_crc).is_ok(), "write seal")
+  builders_search::mark_sidecar_verified(sc_path, sc_fid)
+  debug_assert(
+    station_sys::write_file_atomic(builders_search::sidecar_current_path(sc_dir), "v1-1.db".to_bytes(), mode=420, sync=true),
+    "write current pointer",
+  )
+}
+
+test "p1d upkeep worker reuses SearchReadConn, hits verified sidecar, and closes cleanly on stop" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-usc-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/mesh/cloud.json",
+      "{\"provider\":\"stillfail\",\"workspace\":\"ws-t\",\"station\":\"st-usc-test\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes(),
+    ),
+    "write cloud.json",
+  )
+  debug_assert(
+    station_sys::write_file_atomic(dir + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes()),
+    "write config.json",
+  )
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(open_handed(db).is_ok(), "open_handed before sidecar build")
+  let mut scope_turn = 0
+  for _ in 0..<16 {
+    match builders_index::search_scope_step(db, scope_turn) {
+      Ok((true, _)) => break
+      Ok((false, next_turn)) => { scope_turn = next_turn }
+      Err(_) => panic("search_scope_step failed")
+    }
+  }
+  for _ in 0..<16 {
+    match builders_index::session_list_step(db) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("session_list_step failed")
+    }
+  }
+  let _ = builders_index::session_list_audit(db)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-t');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t-usc','sidecar chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','lin@example.com','upkeep_sidecar_needle match text',1);",
+    ).is_ok(),
+    "seed db",
+  )
+  usc_build_verified_sidecar(db_path, db)
+  db.close()
+
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let log_h = new_log_export_handle(dir, "1.0.0", "/home/test", "linux", "x64", "pion", "station")
+  set_station_log(Some(log_h))
+  refresh_station_log_config(dir)
+
+  let viewer = UpkeepViewer::{ workspace: "ws-t", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let raw_ask = "{\"query\":\"upkeep_sidecar_needle\",\"kinds\":[\"message\"],\"limit\":5}"
+  let mut r1_body = ""
+  let mut r2_body = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let h = match UpkeepHandle::start(w, s, UpkeepConfig::{ data: dir, database: db_path }) {
+      Ok(v) => v
+      Err(e) => panic("start upkeep: " + e)
+    }
+    let ch1 = match h.request(UpkeepRequest::Search(viewer, raw_ask)) { Ok(c) => c; Err(e) => panic(e) }
+    r1_body = match ch1.recv().unwrap_or(Err("no reply 1")) { Ok(b) => b; Err(e) => panic(e) }
+    let ch2 = match h.request(UpkeepRequest::Search(viewer, raw_ask)) { Ok(c) => c; Err(e) => panic(e) }
+    r2_body = match ch2.recv().unwrap_or(Err("no reply 2")) { Ok(b) => b; Err(e) => panic(e) }
+    h.stop()
+  })
+  debug_assert(r1_body.contains("upkeep_sidecar_needle match text"), "reply 1 hit: " + r1_body)
+  debug_assert(r2_body.contains("upkeep_sidecar_needle match text"), "reply 2 hit: " + r2_body)
+
+  let captured : Array[String] = []
+  let _ = drain_handle_with(log_h, fn() -> Int64 { 20000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> LogSendResult {
+    captured.push(body)
+    LogSendResult::Sent
+  })
+  set_station_log(None)
+  let recs = usc_summary_records(captured)
+  debug_assert(recs.length() == 2, "expected 2 search summary logs, got " + recs.length().to_string())
+  for rec in recs {
+    let (src, elig, status) = rec
+    debug_assert(src == "tool", "expected source=tool, got " + src)
+    debug_assert(elig, "expected idxEligible=true, got false")
+    debug_assert(status == "hit", "expected idxStatus=hit via UpkeepWorker SearchReadConn, got " + status)
+  }
+
+  // Verify direct `dispatch_upkeep_route` reuses the same SearchReadConn & closes cleanly.
+  let journal_db = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rc = SearchReadConn::new()
+  let mut tok1 = 0
+  let mut tok2 = 0
+  let req = UpkeepRequest::Search(viewer, raw_ask)
+  let _ = dispatch_upkeep_route(journal_db, db_path, req, fn(cur : sql_db::Db, _r : UpkeepRequest) -> Result[String, String] {
+    tok1 = cur.conn_token()
+    debug_assert(rc.acquire_sidecar(dir).is_some(), "sidecar acquired on route 1")
+    Ok("{}")
+  }, read_conn=Some(rc))
+  debug_assert(rc.is_open() && rc.sidecar_db.is_some(), "SearchReadConn stays warm after Ok")
+  let _ = dispatch_upkeep_route(journal_db, db_path, req, fn(cur : sql_db::Db, _r : UpkeepRequest) -> Result[String, String] {
+    tok2 = cur.conn_token()
+    Ok("{}")
+  }, read_conn=Some(rc))
+  debug_assert(tok1 != 0 && tok1 == tok2, "SearchReadConn reused same Db conn_token")
+  let _ = dispatch_upkeep_route(journal_db, db_path, req, fn(_cur : sql_db::Db, _r : UpkeepRequest) -> Result[String, String] {
+    Err("simulated failure")
+  }, read_conn=Some(rc))
+  debug_assert(!rc.is_open() && rc.sidecar_db.is_none(), "SearchReadConn closed on search error")
+  journal_db.close()
+
+  // Verify `reused_threads == true` emits `idxEligible=false` and `idxStatus=disabled`.
+  let db2 = match sql_db::Db::attach(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  // Commit a real change on `threads` (keeping `entries` and `schema_version` untouched) so WAL `-shm`
+  // is initialized on disk for `external_write_token` / `SearchAgainCache`, matching production stations.
+  debug_assert(db2.exec("UPDATE threads SET title = 'sidecar chat 2' WHERE id = 1").is_ok(), "init wal shm")
+  let again_cache = SearchAgainCache::new()
+  let stop = host_runtime::CancelToken::new()
+  let summaries : Array[Array[(String, base_codec::Json)]] = []
+  let log_info = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { summaries.push(fields) }
+  }
+  let no_files = fn(_v : UpkeepViewer, _words : Array[String], _lim : Int, _t : host_runtime::CancelToken, _dl : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let read_none = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let q1 = "{\"query\":\"upkeep_sidecar_needle\",\"kinds\":[\"message\"],\"limit\":5,\"typist\":\"lin@example.com\"}"
+  let q2 = "{\"query\":\"upkeep_sidecar_needle\",\"kinds\":[\"message\",\"file\"],\"limit\":5,\"typist\":\"lin@example.com\",\"again\":true}"
+  let rc2 = SearchReadConn::new()
+  let cdb = match rc2.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let res1 = run_local_search_with(
+    cdb, dir, stop, viewer, q1, read_none, no_files, fn(_m : String) -> Unit {},
+    again_cache=again_cache, source="other", log_info=log_info,
+    clock_ms=fn() -> Int64 { 5000L },
+    conn_verified=rc2.is_verified(), expected_file_id=rc2.verified_file_id(), read_conn=Some(rc2),
+  )
+  let res2 = run_local_search_with(
+    cdb, dir, stop, viewer, q2, read_none, no_files, fn(_m : String) -> Unit {},
+    again_cache=again_cache, source="other", log_info=log_info,
+    clock_ms=fn() -> Int64 { 5001L },
+    conn_verified=rc2.is_verified(), expected_file_id=rc2.verified_file_id(), read_conn=Some(rc2),
+  )
+  debug_assert(res1.is_ok() && res2.is_ok(), "reused_threads queries ok")
+  debug_assert(summaries.length() == 2, "expected 2 summaries for reused_threads test, got " + summaries.length().to_string())
+  let f2 = base_codec::json_obj(summaries[1])
+  let f2s = base_codec::json_stringify(f2)
+  debug_assert(base_codec::json_get(f2, "cacheHit") is Some(Str("partial")), "expected cacheHit=partial, f2=" + f2s)
+  debug_assert(base_codec::json_get(f2, "idxEligible") is Some(Bool(false)), "expected idxEligible=false when message reused from cache, f2=" + f2s)
+  debug_assert(base_codec::json_get(f2, "idxStatus") is Some(Str("disabled")), "expected idxStatus=disabled when message reused from cache, f2=" + f2s)
+
+  rc2.close()
+  db2.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "p1d r2 local_search reports not_verified/main_file_drifted and upkeep idle-closes SearchReadConn after 30s" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-usc-r2-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(open_handed(db).is_ok(), "open_handed")
+  let mut scope_turn = 0
+  for _ in 0..<16 {
+    match builders_index::search_scope_step(db, scope_turn) {
+      Ok((true, _)) => break
+      Ok((false, nt)) => { scope_turn = nt }
+      Err(_) => panic("search_scope_step")
+    }
+  }
+  for _ in 0..<16 {
+    match builders_index::session_list_step(db) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("session_list_step")
+    }
+  }
+  let _ = builders_index::session_list_audit(db)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','t','claude','cc','/w','tok1',1,1,'ws-t');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t-r2','r2 chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','lin@example.com','r2_status_needle text',1);",
+    ).is_ok(),
+    "seed db",
+  )
+
+  let viewer = UpkeepViewer::{ workspace: "ws-t", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let stop = host_runtime::CancelToken::new()
+  let no_files = fn(_v : UpkeepViewer, _words : Array[String], _lim : Int, _t : host_runtime::CancelToken, _dl : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let read_none = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let summaries : Array[Array[(String, base_codec::Json)]] = []
+  let log_info = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    if msg == "search summary" { summaries.push(fields) }
+  }
+  let raw_msg = "{\"query\":\"r2_status_needle\",\"kinds\":[\"message\"],\"limit\":5}"
+
+  // 1. conn_verified=false -> idxEligible=true & idxStatus="fallback:not_verified"
+  let r_unv = run_local_search_with(
+    db, dir, stop, viewer, raw_msg, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(r_unv.is_ok(), "unverified search ok")
+  let s1 = base_codec::json_obj(summaries[0])
+  debug_assert(base_codec::json_get(s1, "idxEligible") is Some(Bool(true)), "unverified idxEligible=true")
+  debug_assert(base_codec::json_get(s1, "idxStatus") is Some(Str("fallback:not_verified")), "unverified status: " + base_codec::json_stringify(s1))
+
+  // 2. conn_verified=true with drifted expected_file_id -> idxEligible=true & idxStatus="fallback:main_file_drifted"
+  let r_drift = run_local_search_with(
+    db, dir, stop, viewer, raw_msg, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=true, expected_file_id=Some("wrong-file-id"),
+  )
+  debug_assert(r_drift.is_ok(), "drifted search ok")
+  let s2 = base_codec::json_obj(summaries[1])
+  debug_assert(base_codec::json_get(s2, "idxEligible") is Some(Bool(true)), "drifted idxEligible=true")
+  debug_assert(base_codec::json_get(s2, "idxStatus") is Some(Str("fallback:main_file_drifted")), "drifted status: " + base_codec::json_stringify(s2))
+
+  // 3. Whitespace-only query is rejected before summary; chat-only query reports idxEligible=false & idxStatus="disabled".
+  let raw_empty_words = "{\"query\":\"   \",\"kinds\":[\"message\"],\"limit\":5}"
+  let r_ew = run_local_search_with(
+    db, dir, stop, viewer, raw_empty_words, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(r_ew is Err("search requires a query"), "whitespace query rejected")
+  let raw_chat_only = "{\"query\":\"r2_status_needle\",\"kinds\":[\"chat\"],\"limit\":5}"
+  let r_co = run_local_search_with(
+    db, dir, stop, viewer, raw_chat_only, read_none, no_files, fn(_m : String) -> Unit {},
+    source="tool", log_info=log_info, conn_verified=false, expected_file_id=None,
+  )
+  debug_assert(r_co.is_ok(), "chat-only search ok")
+  let s3 = base_codec::json_obj(summaries[2])
+  debug_assert(base_codec::json_get(s3, "idxEligible") is Some(Bool(false)), "chat-only idxEligible=false")
+  debug_assert(base_codec::json_get(s3, "idxStatus") is Some(Str("disabled")), "chat-only status: " + base_codec::json_stringify(s3))
+
+  // 4. Idle SearchReadConn eviction even when non-search messages keep arriving (simulated clock, no 30s sleep).
+  let rc = SearchReadConn::new()
+  debug_assert(rc.acquire(db_path).is_ok(), "acquire read conn")
+  debug_assert(!upkeep_search_conn_idle_expired(true, 0L, 100000L), "never expires when last_search_ms == 0")
+  debug_assert(!upkeep_search_conn_idle_expired(false, 1000L, 100000L), "closed conn does not expire")
+  debug_assert(!maybe_close_idle_search_conn(rc, 1000L, 30999L), "stays open before 30s")
+  debug_assert(rc.is_open(), "still open at 29.999s")
+  debug_assert(maybe_close_idle_search_conn(rc, 1000L, 31000L), "closes at 30s")
+  debug_assert(!rc.is_open(), "closed after 30s")
+
+  db.close()
+  let _ = remove_tree_under_root(root, dir)
+}

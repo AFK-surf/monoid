@@ -1,6 +1,8 @@
+import "builders_search"
 import "host_runtime"
 import "host_shim"
 import "sql_db"
+import "sqlite_ffi"
 import "base_codec"
 import "station_common"
 import "station_sys"
@@ -321,7 +323,15 @@ pub enum UpkeepRequest {
   Back(UpkeepViewer,String)
 }
 
-fn UpkeepRoutes::dispatch(self : UpkeepRoutes,w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : String,req : UpkeepRequest) -> Result[String,String] {
+fn UpkeepRoutes::dispatch(
+  self : UpkeepRoutes,
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  req : UpkeepRequest,
+  read_conn~ : Option[SearchReadConn] = None,
+) -> Result[String,String] {
   match req {
     Move(v,read) => Ok(move_view(v.workspace,read,(self.moves)(v,read.to,t)?).to_json())
     Retire(v) => {
@@ -334,7 +344,52 @@ fn UpkeepRoutes::dispatch(self : UpkeepRoutes,w : World,t : host_runtime::Cancel
         Ok(raw) => match search_budget_ms(raw) { Some(b) => Some(host_shim::now_ms()+b); None => None }
         Err(_) => None
       }
-      Ok(search_query(db,data,t,v,upkeep_routes_wire::SearchQuery::from_json(ask)?,self.search,until_ms=until_ms)?.to_json())
+      let parsed_ask = upkeep_routes_wire::SearchQuery::from_json(ask)?
+      let asked = parsed_ask.kinds.unwrap_or([])
+      let want_msg = asked.length() == 0 || asked.contains("message")
+      let words = builders_search::terms(parsed_ask.query)
+      let file_backed = search_is_file_backed(db.path())
+      let mut sidecar_db : Option[sql_db::Db] = None
+      let mut expected_main_file_id : Option[String] = None
+      let mut acq_needs_build = false
+      match read_conn {
+        Some(rc) if want_msg && words.length() > 0 && file_backed && rc.is_verified() => {
+          let cur_fid = sqlite_ffi::file_id(db.path())
+          let ef = rc.verified_file_id()
+          let fid_ok = match (cur_fid, ef) {
+            (Some(cf), Some(expected)) => cf == expected
+            _ => false
+          }
+          if fid_ok {
+            expected_main_file_id = ef
+            sidecar_db = rc.acquire_sidecar(data)
+            acq_needs_build = rc.sidecar_needs_build()
+          }
+        }
+        _ => ()
+      }
+      let (res, _, _, sidecar_telem, _) = search_query_with_meta(
+        db,
+        data,
+        t,
+        v,
+        parsed_ask,
+        self.search,
+        until_ms=until_ms,
+        sidecar_db=sidecar_db,
+        expected_main_file_id=expected_main_file_id,
+      )?
+      let (_, _, _, _, t_needs_build, t_invalidate) = sidecar_telem
+      if t_invalidate {
+        match read_conn {
+          Some(rc) => rc.invalidate_sidecar(evict_verified=true)
+          None => ()
+        }
+      }
+      if t_needs_build || acq_needs_build {
+        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=true, now_ms=host_shim::now_ms())
+      }
+      Ok(res.to_json())
     }
     Login(v,ask) => {
       if !v.manage { return Err("station management required") }

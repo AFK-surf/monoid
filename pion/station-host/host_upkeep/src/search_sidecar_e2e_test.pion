@@ -442,11 +442,19 @@ test "search sidecar e2e: parity across cross-block edit, attachments, CJK, mult
   debug_assert(sse_hit_keys(sse_run_active(db, dir, ["message"], "obsoleteoldword", 10, 0, None, Some(sc_db), fid).0).length() == 0, "old text eliminated")
   debug_assert(sse_hit_keys(sse_run_active(db, dir, ["chat", "message"], "TitleOnlyNeedle", 10, 0, None, Some(sc_db), fid).0) == ["c:2"], "chat-only hit preserved")
 
-  // Verify DELETE bumps epoch -> sidecar fails open with fallback:epoch_changed and retains the reader.
+  // Verify old-row DELETE (< MAX rowid) keeps v2 epoch intact -> sidecar stays hit with exact parity.
   debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 460", []).is_ok(), "delete 460")
+  let (after_old_del_plain, _) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, None, fid)
+  let (after_old_del_sc, old_del_t) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, Some(sc_db), fid)
+  debug_assert(after_old_del_sc == after_old_del_plain, "parity after old-row DELETE")
+  debug_assert(old_del_t.0 == "hit", "expected hit after old-row DELETE under v2, got " + old_del_t.0)
+  debug_assert(!old_del_t.4, "old-row DELETE must not request rebuild")
+
+  // Verify MAX-rowid DELETE bumps epoch -> sidecar fails open with fallback:epoch_changed and retains the reader.
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 3 AND n = 1", []).is_ok(), "delete max rowid")
   let (after_del_plain, _) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, None, fid)
   let (after_del_sc, del_t) = sse_run_active(db, dir, ["message"], "alpha beta", 10, 0, None, Some(sc_db), fid)
-  debug_assert(after_del_sc == after_del_plain, "fail-open parity after DELETE")
+  debug_assert(after_del_sc == after_del_plain, "fail-open parity after MAX DELETE")
   debug_assert(del_t.0 == "fallback:epoch_changed", "expected fallback:epoch_changed got " + del_t.0)
   debug_assert(del_t.4, "epoch_changed requests rebuild")
   debug_assert(!del_t.5, "epoch_changed keeps the reader")

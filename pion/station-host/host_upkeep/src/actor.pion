@@ -1,4 +1,5 @@
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "base_codec"
 import "station_jobs"
@@ -39,6 +40,28 @@ pub struct UpkeepHandle {
 
 let UPKEEP_STARTUP_BUSY_TIMEOUT_MS : Int = 5000
 let UPKEEP_RUNTIME_BUSY_TIMEOUT_MS : Int = 250
+let UPKEEP_SEARCH_IDLE_CLOSE_MS : Int64 = 30000L
+
+fn upkeep_search_conn_idle_expired(
+  is_open : Bool,
+  last_search_ms : Int64,
+  now_ms : Int64,
+) -> Bool {
+  is_open && last_search_ms > 0L && now_ms - last_search_ms >= UPKEEP_SEARCH_IDLE_CLOSE_MS
+}
+
+fn maybe_close_idle_search_conn(
+  read_conn : SearchReadConn,
+  last_search_ms : Int64,
+  now_ms : Int64,
+) -> Bool {
+  if upkeep_search_conn_idle_expired(read_conn.is_open(), last_search_ms, now_ms) {
+    read_conn.close()
+    true
+  } else {
+    false
+  }
+}
 
 fn open_journal(path : String) -> Result[sql_db::Db,String] {
   let db = match sql_db::Db::attach(path, wait_ms=UPKEEP_STARTUP_BUSY_TIMEOUT_MS) { Ok(d) => d; Err(e) => return Err("upkeep journal: " + e.message) }
@@ -62,16 +85,31 @@ fn dispatch_upkeep_route(
   database : String,
   req : UpkeepRequest,
   run : (sql_db::Db, UpkeepRequest) -> Result[String, String],
+  read_conn~ : Option[SearchReadConn] = None,
 ) -> Result[String, String] {
   match req {
-    Search(_, _) => {
-      let search_db = match sql_db::Db::attach(database) {
-        Ok(d) => d
-        Err(e) => return Err(e.message)
+    Search(_, _) => match read_conn {
+      Some(rc) => {
+        let search_db = match rc.acquire(database) {
+          Ok(d) => d
+          Err(e) => {
+            rc.close()
+            return Err(e.message)
+          }
+        }
+        let res = run(search_db, req)
+        rc.after_search(res.is_ok())
+        res
       }
-      let res = run(search_db, req)
-      search_db.close()
-      res
+      None => {
+        let search_db = match sql_db::Db::attach(database) {
+          Ok(d) => d
+          Err(e) => return Err(e.message)
+        }
+        let res = run(search_db, req)
+        search_db.close()
+        res
+      }
     }
     _ => run(db, req)
   }
@@ -97,35 +135,61 @@ pub fn UpkeepWorker::run(worker : UpkeepWorker, routes : Option[UpkeepRoutes]) -
     Err(e) => { let _ = ready.send(Err(e)); return }
   }
   let tracker = BorrowedProfileTracker::new(cfg.data)
+  let read_conn = SearchReadConn::new()
+  let mut last_search_ms : Int64 = 0L
   let _ = ready.send(Ok(()))
   while true {
     let msg = match self.input.recv_timeout(30000L) {
       Ok(Some(m)) => m
       Ok(None) => break
       Err(_) => {
+        read_conn.close()
+        last_search_ms = 0L
         pion_rt_trim_thread()
         continue
       }
     }
     let stopped = host_runtime::cancelled(self.token)
     match msg {
-      Route(req,reply) => { let result = if stopped { Err("upkeep stopped") } else {
-        dispatch_upkeep_route(db, cfg.database, req, fn(cur : sql_db::Db, rreq : UpkeepRequest) -> Result[String, String] {
-          match routes {
-            Some(r) => r.dispatch(w,self.token,cur,cfg.data,rreq)
-            None => match rreq {
-              Search(v,raw) => local_search(w,cur,cfg.data,self.token,v,raw)
-              _ => Err("upkeep routes unavailable")
-            }
+      Route(req,reply) => {
+        if !stopped {
+          match req {
+            Search(_, _) => { last_search_ms = host_shim::now_ms() }
+            _ => ()
           }
-        })
-      }; let _ = reply.send(result) }
+        }
+        let result = if stopped { Err("upkeep stopped") } else {
+          dispatch_upkeep_route(db, cfg.database, req, fn(cur : sql_db::Db, rreq : UpkeepRequest) -> Result[String, String] {
+            match routes {
+              Some(r) => r.dispatch(w, self.token, cur, cfg.data, rreq, read_conn=Some(read_conn))
+              None => match rreq {
+                Search(v,raw) => run_local_search(
+                  w,
+                  cur,
+                  cfg.data,
+                  self.token,
+                  v,
+                  raw,
+                  source="tool",
+                  conn_verified=read_conn.is_verified(),
+                  expected_file_id=read_conn.verified_file_id(),
+                  read_conn=Some(read_conn),
+                )
+                _ => Err("upkeep routes unavailable")
+              }
+            }
+          }, read_conn=Some(read_conn))
+        }; let _ = reply.send(result) }
       Mark(key,id,at,tokens,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(mark_handed(db,key,id,at,tokens.to_array())) }) }
       Confirm(key,id,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(confirm_handed(db,key,id)) }) }
       Borrowed(profiles,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { match routes { Some(r) => tracker.changed(w,db,profiles.to_array(),r.unused); None => Err("move owner unavailable") } }) }
     }
+    if maybe_close_idle_search_conn(read_conn, last_search_ms, host_shim::now_ms()) {
+      last_search_ms = 0L
+    }
     pion_rt_trim_thread()
   }
+  read_conn.close()
   db.close()
 }
 

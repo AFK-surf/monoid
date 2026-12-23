@@ -93,11 +93,11 @@ pub let SIDECAR_QUERY_INTERSECT_LIMIT : Int = 8
 
 pub let SIDECAR_DEFAULT_BATCH_ROWS : Int = 256
 
-pub let SIDECAR_STAGE_MAX_ROWS : Int = 16384
-
-pub let SIDECAR_STAGE_MAX_POSTINGS : Int = 1500000
-
 pub let SIDECAR_STAGE_MAX_BYTES : Int = 12 * 1024 * 1024
+
+pub let SIDECAR_COLD_STAGE_MAX_GRAMS : Int = 1500000
+
+pub let SIDECAR_COLD_STAGE_MAX_BLOCKS : Int = 65536
 
 pub let SIDECAR_BUSY_WAIT_MS : Int = 250
 
@@ -134,9 +134,24 @@ pub enum SidecarStepResult {
   Error(String)
 }
 
-struct SidecarStage {
+struct BlockMeta {
+  thread : Int64
+  block : Int64
+  bid : Int64
+  is_new : Bool
+  mut inserted_unidx : Int64
+  mut dirty : Bool
+  existing_unindexed : Bool
+  mut unindexed : Bool
+  existing_count : Int
+  mut actual_added : Int
+}
+
+struct SidecarColdStage {
   conn_token : Int
   base_meta : SidecarMeta
+  skip_block_reads : Bool
+  skip_unidx_reads : Bool
   mut has_last_rowid : Bool
   mut first_rowid : Int64
   mut last_rowid : Int64
@@ -144,17 +159,26 @@ struct SidecarStage {
   mut last_rowid_n : String
   mut last_rowid_at : String
   mut last_att_rev : Int64
-  entries : Array[ScannedEntry]
-  att_batch : Array[AttDeltaRow]
-  att_entries : Array[ScannedEntry]
-  mut posting_est : Int
-  mut staged_bytes : Int
+  mut has_non_int_thread : Bool
+  mut next_bid : Int64
+  mut blocks_count : Int64
+  mut blocks_by_thread : Map[Int64, Map[Int64, BlockAccum]]
+  mut all_blocks : Array[BlockAccum]
+  mut bid_to_block : Map[Int64, BlockAccum]
+  unidx_cache : Map[Int64, Bool]
+  new_unidx_threads : Array[Int64]
+  mut staged_unique_grams : Int
+  mut staged_entries : Int
+  mut staged_entry_rows : Int
+  mut staged_att_batch_rows : Int
 }
 
-fn SidecarStage::new(conn_token : Int, base_meta : SidecarMeta) -> SidecarStage {
-  SidecarStage::{
+fn SidecarColdStage::new(conn_token : Int, base_meta : SidecarMeta) -> SidecarColdStage {
+  SidecarColdStage::{
     conn_token,
     base_meta,
+    skip_block_reads: base_meta.blocks_count == 0L,
+    skip_unidx_reads: base_meta.unidx_threads_count == 0L,
     has_last_rowid: base_meta.has_last_rowid,
     first_rowid: base_meta.first_rowid,
     last_rowid: base_meta.last_rowid,
@@ -162,15 +186,22 @@ fn SidecarStage::new(conn_token : Int, base_meta : SidecarMeta) -> SidecarStage 
     last_rowid_n: base_meta.last_rowid_n,
     last_rowid_at: base_meta.last_rowid_at,
     last_att_rev: base_meta.last_att_rev,
-    entries: [],
-    att_batch: [],
-    att_entries: [],
-    posting_est: 0,
-    staged_bytes: 0,
+    has_non_int_thread: base_meta.has_non_int_thread,
+    next_bid: base_meta.next_bid,
+    blocks_count: base_meta.blocks_count,
+    blocks_by_thread: Map::new(),
+    all_blocks: [],
+    bid_to_block: Map::new(),
+    unidx_cache: Map::new(),
+    new_unidx_threads: [],
+    staged_unique_grams: 0,
+    staged_entries: 0,
+    staged_entry_rows: 0,
+    staged_att_batch_rows: 0,
   }
 }
 
-fn SidecarStage::anchor_meta(self : SidecarStage) -> SidecarMeta {
+fn SidecarColdStage::anchor_meta(self : SidecarColdStage) -> SidecarMeta {
   SidecarMeta::{
     format_version: self.base_meta.format_version,
     main_file_id: self.base_meta.main_file_id,
@@ -184,9 +215,9 @@ fn SidecarStage::anchor_meta(self : SidecarStage) -> SidecarMeta {
     last_rowid_at: self.last_rowid_at,
     last_att_rev: self.last_att_rev,
     ready: self.base_meta.ready,
-    next_bid: self.base_meta.next_bid,
-    has_non_int_thread: self.base_meta.has_non_int_thread,
-    blocks_count: self.base_meta.blocks_count,
+    next_bid: self.next_bid,
+    has_non_int_thread: self.has_non_int_thread,
+    blocks_count: self.blocks_count,
     blocks_xor: self.base_meta.blocks_xor,
     unidx_threads_count: self.base_meta.unidx_threads_count,
     unidx_threads_xor: self.base_meta.unidx_threads_xor,
@@ -195,37 +226,14 @@ fn SidecarStage::anchor_meta(self : SidecarStage) -> SidecarMeta {
   }
 }
 
-fn SidecarStage::row_count(self : SidecarStage) -> Int {
-  self.entries.length() + self.att_entries.length()
-}
-
-fn estimate_entry_postings(row : ScannedEntry) -> Int {
-  let mut est = match row.text_opt {
-    Some(t) => if t.length() > 2 { t.length() - 2 } else { 0 }
-    None => 0
-  }
-  match row.att_opt {
-    Some(a) if a.length() > 4 => est = est + (a.length() - 2)
-    _ => ()
-  }
-  if est > SIDECAR_MAX_GRAMS_PER_BLOCK { SIDECAR_MAX_GRAMS_PER_BLOCK } else { est }
-}
-
-fn estimate_entry_bytes(row : ScannedEntry) -> Int {
-  let mut b = match row.text_opt {
-    Some(t) => t.to_bytes().length()
-    None => 0
-  }
-  match row.att_opt {
-    Some(a) => b = b + a.to_bytes().length()
-    None => ()
-  }
-  b
+fn SidecarColdStage::estimated_bytes(self : SidecarColdStage) -> Int {
+  // Approximate real heap usage: Pion Map uses 32 B/slot with load factor plus gram_keys array overhead.
+  self.staged_unique_grams * 80 + self.all_blocks.length() * 256
 }
 
 pub struct SidecarIndexBuilder {
   mut verified_conn_token : Option[Int]
-  mut stage : Option[SidecarStage]
+  mut stage : Option[SidecarColdStage]
   pub mut verify_count : Int
   pub mut flush_count : Int
   pub mut stage_peak_rows : Int
@@ -259,7 +267,7 @@ pub fn SidecarIndexBuilder::new() -> SidecarIndexBuilder {
 
 pub fn SidecarIndexBuilder::has_staged(self : SidecarIndexBuilder) -> Bool {
   match self.stage {
-    Some(s) => s.entries.length() > 0 || s.att_batch.length() > 0 || s.att_entries.length() > 0
+    Some(s) => s.staged_entries > 0 || s.staged_att_batch_rows > 0
     None => false
   }
 }
@@ -273,6 +281,7 @@ pub fn SidecarIndexBuilder::reset_metrics(self : SidecarIndexBuilder) -> Unit {
   self.flush_count = 0
   self.stage_peak_rows = 0
   self.stage_peak_postings = 0
+  self.stage_peak_bytes = 0
   self.total_rows_flushed = 0
   self.postings_select_count = 0
   self.postings_insert_count = 0
@@ -1711,18 +1720,9 @@ struct AttDeltaRow {
 }
 
 struct BlockAccum {
-  thread : Int64
-  block : Int64
-  bid : Int64
-  is_new : Bool
-  mut inserted_unidx : Int64
-  mut dirty : Bool
-  existing_unindexed : Bool
-  mut unindexed : Bool
-  existing_count : Int
-  mut actual_added : Int
-  seen_grams : Map[Int, Bool]
-  gram_keys : Array[Int]
+  meta : BlockMeta
+  mut seen_grams : Map[Int, Bool]
+  mut gram_keys : Array[Int]
 }
 
 fn scan_entry_cursor(cur : sql_db::RowCursor) -> ScannedEntry {
@@ -1759,7 +1759,8 @@ fn get_or_alloc_block(
   block : Int64,
   next_bid_ref : Array[Int64],
   blocks_count_ref : Array[Int64],
-) -> Result[BlockAccum, TxAbort] {
+  skip_db_reads~ : Bool = false,
+) -> Result[(BlockAccum, Bool), TxAbort] {
   let tmap = match cache.get(thread) {
     Some(m) => m
     None => {
@@ -1769,31 +1770,33 @@ fn get_or_alloc_block(
     }
   }
   match tmap.get(block) {
-    Some(b) => return Ok(b)
+    Some(b) => return Ok((b, false))
     None => ()
   }
   let mut found : Option[(Int64, Bool, Int)] = None
   let mut bad_bid = false
-  match sidecar_db.each_row_args(
-    "SELECT bid, unindexed, gram_count FROM blocks WHERE thread = ?1 AND block = ?2",
-    [sql_db::SqlArg::I64(thread), sql_db::SqlArg::I64(block)],
-    fn(cur : sql_db::RowCursor) -> Unit {
-      match cur.strict_i64(0) {
-        Some(bid) if bid >= 1L && bid <= SIDECAR_MAX_BID => {
-          found = Some((bid, cur.raw_i64(1) != 0L, cur.raw_i64(2).to_int()))
+  if !skip_db_reads {
+    match sidecar_db.each_row_args(
+      "SELECT bid, unindexed, gram_count FROM blocks WHERE thread = ?1 AND block = ?2",
+      [sql_db::SqlArg::I64(thread), sql_db::SqlArg::I64(block)],
+      fn(cur : sql_db::RowCursor) -> Unit {
+        match cur.strict_i64(0) {
+          Some(bid) if bid >= 1L && bid <= SIDECAR_MAX_BID => {
+            found = Some((bid, cur.raw_i64(1) != 0L, cur.raw_i64(2).to_int()))
+          }
+          _ => bad_bid = true
         }
-        _ => bad_bid = true
-      }
-    },
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(TxAbort::Err(e.message))
+      },
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
   }
   if bad_bid {
     return Err(TxAbort::Rebuild("bid_out_of_range"))
   }
-  let acc = match found {
-    Some((bid, unidx, cnt)) => BlockAccum::{
+  let meta = match found {
+    Some((bid, unidx, cnt)) => BlockMeta::{
       thread,
       block,
       bid,
@@ -1804,8 +1807,6 @@ fn get_or_alloc_block(
       unindexed: unidx,
       existing_count: cnt,
       actual_added: 0,
-      seen_grams: Map::new(),
-      gram_keys: [],
     }
     None => {
       let bid = next_bid_ref[0]
@@ -1814,7 +1815,7 @@ fn get_or_alloc_block(
       }
       next_bid_ref[0] = bid + 1L
       blocks_count_ref[0] = blocks_count_ref[0] + 1L
-      BlockAccum::{
+      BlockMeta::{
         thread,
         block,
         bid,
@@ -1825,13 +1826,16 @@ fn get_or_alloc_block(
         unindexed: false,
         existing_count: 0,
         actual_added: 0,
-        seen_grams: Map::new(),
-        gram_keys: [],
       }
     }
   }
+  let acc = BlockAccum::{
+    meta,
+    seen_grams: Map::new(),
+    gram_keys: [],
+  }
   tmap.set(block, acc)
-  Ok(acc)
+  Ok((acc, true))
 }
 
 /// Collect up to `SIDECAR_MAX_GRAMS_PER_BLOCK` unique grams for THIS batch (passing `existing_count = 0`)
@@ -1841,17 +1845,17 @@ fn index_entry_into_block(
   text_opt : Option[String],
   att_opt : Option[String],
 ) -> Unit {
-  if acc.unindexed {
+  if acc.meta.unindexed {
     return
   }
   match text_opt {
     Some(text) => {
       if text != "" {
         if !add_grams_bounded(text, acc.seen_grams, acc.gram_keys, 0, SIDECAR_MAX_GRAMS_PER_BLOCK) {
-          acc.unindexed = true
-          acc.dirty = true
-          acc.seen_grams.clear()
-          acc.gram_keys.clear()
+          acc.meta.unindexed = true
+          acc.meta.dirty = true
+          acc.seen_grams = Map::new()
+          acc.gram_keys = []
           return
         }
       }
@@ -1861,26 +1865,31 @@ fn index_entry_into_block(
   let names = extract_attachment_names(att_opt)
   for i in 0..<names.length() {
     if !add_grams_bounded(names[i], acc.seen_grams, acc.gram_keys, 0, SIDECAR_MAX_GRAMS_PER_BLOCK) {
-      acc.unindexed = true
-      acc.dirty = true
-      acc.seen_grams.clear()
-      acc.gram_keys.clear()
+      acc.meta.unindexed = true
+      acc.meta.dirty = true
+      acc.seen_grams = Map::new()
+      acc.gram_keys = []
       return
     }
   }
   if acc.gram_keys.length() > 0 {
-    acc.dirty = true
+    acc.meta.dirty = true
   }
 }
 
-fn is_thread_unindexed(
+fn is_thread_unindexed_opt(
   sidecar_db : sql_db::Db,
+  skip_db_reads : Bool,
   cache : Map[Int64, Bool],
   thread : Int64,
 ) -> Result[Bool, TxAbort] {
   match cache.get(thread) {
     Some(v) => return Ok(v)
     None => ()
+  }
+  if skip_db_reads {
+    cache.set(thread, false)
+    return Ok(false)
   }
   let mut unidx = false
   match sidecar_db.each_row_args(
@@ -1895,6 +1904,46 @@ fn is_thread_unindexed(
   Ok(unidx)
 }
 
+fn is_thread_unindexed(
+  sidecar_db : sql_db::Db,
+  cache : Map[Int64, Bool],
+  thread : Int64,
+) -> Result[Bool, TxAbort] {
+  is_thread_unindexed_opt(sidecar_db, false, cache, thread)
+}
+
+fn entry_target_blocks(
+  row : ScannedEntry,
+) -> (Bool, Bool, Array[Int64]) {
+  let is_msg = row.kind == "message"
+  let is_edit = row.kind == "edit"
+  if !is_msg && !is_edit && row.target_is_null {
+    return (false, false, [])
+  }
+  if is_edit && row.target_is_null {
+    return (true, true, [])
+  }
+  let target_blocks : Array[Int64] = []
+  if is_msg {
+    match row.n_opt {
+      Some(n) if n >= 0L => target_blocks.push(n / SIDECAR_BLOCK_SIZE)
+      _ => return (true, true, [])
+    }
+  }
+  if !row.target_is_null {
+    match row.target_opt {
+      Some(tgt) if tgt >= 0L => {
+        let tb = tgt / SIDECAR_BLOCK_SIZE
+        if target_blocks.length() == 0 || target_blocks[0] != tb {
+          target_blocks.push(tb)
+        }
+      }
+      _ => return (true, true, [])
+    }
+  }
+  (true, false, target_blocks)
+}
+
 fn process_entry_for_batch(
   sidecar_db : sql_db::Db,
   row : ScannedEntry,
@@ -1907,9 +1956,8 @@ fn process_entry_for_batch(
   next_bid_ref : Array[Int64],
   blocks_count_ref : Array[Int64],
 ) -> Result[Unit, TxAbort] {
-  let is_msg = row.kind == "message"
-  let is_edit = row.kind == "edit"
-  if !is_msg && !is_edit && row.target_is_null {
+  let (relevant, bad_coord, target_blocks) = entry_target_blocks(row)
+  if !relevant {
     return Ok(())
   }
   let thread = match row.thread_opt {
@@ -1922,47 +1970,89 @@ fn process_entry_for_batch(
   if is_thread_unindexed(sidecar_db, unidx_cache, thread)? {
     return Ok(())
   }
-  let mark_thread_unidx = fn() -> Unit {
+  if bad_coord {
     unidx_cache.set(thread, true)
     new_unidx_threads.push(thread)
-  }
-  if is_edit && row.target_is_null {
-    mark_thread_unidx()
     return Ok(())
-  }
-  let target_blocks : Array[Int64] = []
-  if is_msg {
-    match row.n_opt {
-      Some(n) if n >= 0L => target_blocks.push(n / SIDECAR_BLOCK_SIZE)
-      _ => {
-        mark_thread_unidx()
-        return Ok(())
-      }
-    }
-  }
-  if !row.target_is_null {
-    match row.target_opt {
-      Some(tgt) if tgt >= 0L => {
-        let tb = tgt / SIDECAR_BLOCK_SIZE
-        if target_blocks.length() == 0 || target_blocks[0] != tb {
-          target_blocks.push(tb)
-        }
-      }
-      _ => {
-        mark_thread_unidx()
-        return Ok(())
-      }
-    }
   }
   for i in 0..<target_blocks.length() {
     let blk = target_blocks[i]
-    let acc = get_or_alloc_block(sidecar_db, block_cache, thread, blk, next_bid_ref, blocks_count_ref)?
-    if bid_to_acc.get(acc.bid).is_none() {
-      bid_to_acc.set(acc.bid, acc)
+    let (acc, inserted) = get_or_alloc_block(sidecar_db, block_cache, thread, blk, next_bid_ref, blocks_count_ref)?
+    if inserted {
+      bid_to_acc.set(acc.meta.bid, acc)
       all_blocks.push(acc)
     }
     index_entry_into_block(acc, row.text_opt, row.att_opt)
   }
+  Ok(())
+}
+
+fn stage_entry_into_block(
+  st : SidecarColdStage,
+  acc : BlockAccum,
+  text_opt : Option[String],
+  att_opt : Option[String],
+) -> Unit {
+  if acc.meta.unindexed {
+    return
+  }
+  let prev_len = acc.gram_keys.length()
+  index_entry_into_block(acc, text_opt, att_opt)
+  if acc.meta.unindexed {
+    st.staged_unique_grams = st.staged_unique_grams - prev_len
+  } else {
+    st.staged_unique_grams = st.staged_unique_grams + (acc.gram_keys.length() - prev_len)
+  }
+}
+
+fn process_entry_for_cold_stage(
+  sidecar_db : sql_db::Db,
+  st : SidecarColdStage,
+  row : ScannedEntry,
+) -> Result[Unit, TxAbort] {
+  let (relevant, bad_coord, target_blocks) = entry_target_blocks(row)
+  if !relevant {
+    return Ok(())
+  }
+  let thread = match row.thread_opt {
+    Some(t) => t
+    None => {
+      st.has_non_int_thread = true
+      return Ok(())
+    }
+  }
+  if is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, thread)? {
+    return Ok(())
+  }
+  if bad_coord {
+    st.unidx_cache.set(thread, true)
+    st.new_unidx_threads.push(thread)
+    return Ok(())
+  }
+  let next_bid_ref : Array[Int64] = [st.next_bid]
+  let blocks_count_ref : Array[Int64] = [st.blocks_count]
+  for i in 0..<target_blocks.length() {
+    let blk_idx = target_blocks[i]
+    let (acc, inserted) = get_or_alloc_block(
+      sidecar_db,
+      st.blocks_by_thread,
+      thread,
+      blk_idx,
+      next_bid_ref,
+      blocks_count_ref,
+      skip_db_reads=st.skip_block_reads,
+    )?
+    if inserted {
+      st.bid_to_block.set(acc.meta.bid, acc)
+      st.all_blocks.push(acc)
+    }
+    if acc.meta.unindexed {
+      continue
+    }
+    stage_entry_into_block(st, acc, row.text_opt, row.att_opt)
+  }
+  st.next_bid = next_bid_ref[0]
+  st.blocks_count = blocks_count_ref[0]
   Ok(())
 }
 
@@ -2312,7 +2402,7 @@ pub fn SidecarIndexBuilder::step(
 
   // Read one consistent snapshot batch from `main_db`, validating legacy, schema_version, snapshot-local
   // `read_epoch`, file identity, `first_rowid` lower bound, and `last_rowid` anchor BEFORE scanning `entries`.
-  let mut active_stage : Option[SidecarStage] = match self.stage {
+  let mut active_stage : Option[SidecarColdStage] = match self.stage {
     Some(st) => {
       if !pre_meta.ready && st.conn_token == sidecar_db.conn_token() && meta_cas_equal(st.base_meta, pre_meta) {
         Some(st)
@@ -2466,19 +2556,34 @@ pub fn SidecarIndexBuilder::step(
   let batch_entries_n = entries_batch.length()
   let batch_att_n = att_batch.length()
 
-  // For unpublished builds (`ready == 0`), aggregate across multiple 256-row `main_db` snapshots
-  // in bounded memory so postings are sorted and flushed in a minimal number of write transactions.
+  // For unpublished builds (`ready == 0`), immediately extract and deduplicate 3-grams per
+  // block into `SidecarColdStage` (reusing `BlockAccum`), dropping raw `ScannedEntry` strings right away.
   if !pre_meta.ready {
     let st = match active_stage {
       Some(s) => s
       None => {
-        let s = SidecarStage::new(sidecar_db.conn_token(), pre_meta)
+        let s = SidecarColdStage::new(sidecar_db.conn_token(), pre_meta)
         self.stage = Some(s)
         s
       }
     }
     for i in 0..<entries_batch.length() {
       let row = entries_batch[i]
+      match process_entry_for_cold_stage(sidecar_db, st, row) {
+        Ok(()) => ()
+        Err(TxAbort::Rebuild(r)) => {
+          self.stage = None
+          return SidecarStepResult::NeedsRebuild(r)
+        }
+        Err(TxAbort::Conflict(r)) => {
+          self.stage = None
+          return SidecarStepResult::Conflict(r)
+        }
+        Err(TxAbort::Err(e)) => {
+          self.stage = None
+          return SidecarStepResult::Error(e)
+        }
+      }
       if !st.has_last_rowid {
         st.has_last_rowid = true
         st.first_rowid = row.rowid
@@ -2487,32 +2592,73 @@ pub fn SidecarIndexBuilder::step(
       st.last_rowid_thread = row.thread_repr
       st.last_rowid_n = row.n_repr
       st.last_rowid_at = row.at_repr
-      st.posting_est = st.posting_est + estimate_entry_postings(row)
-      st.staged_bytes = st.staged_bytes + estimate_entry_bytes(row)
-      st.entries.push(row)
+      st.staged_entries = st.staged_entries + 1
+      st.staged_entry_rows = st.staged_entry_rows + 1
     }
     for i in 0..<att_batch.length() {
-      st.last_att_rev = att_batch[i].rev
-      st.att_batch.push(att_batch[i])
+      let ar = att_batch[i]
+      st.last_att_rev = ar.rev
+      st.staged_att_batch_rows = st.staged_att_batch_rows + 1
+      match (ar.thread_opt, ar.n_opt) {
+        (Some(t), None) => {
+          match is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, t) {
+            Ok(false) => {
+              st.unidx_cache.set(t, true)
+              st.new_unidx_threads.push(t)
+            }
+            Ok(true) => ()
+            Err(TxAbort::Rebuild(r)) => {
+              self.stage = None
+              return SidecarStepResult::NeedsRebuild(r)
+            }
+            Err(TxAbort::Conflict(r)) => {
+              self.stage = None
+              return SidecarStepResult::Conflict(r)
+            }
+            Err(TxAbort::Err(e)) => {
+              self.stage = None
+              return SidecarStepResult::Error(e)
+            }
+          }
+        }
+        (None, _) => st.has_non_int_thread = true
+        _ => ()
+      }
     }
     for i in 0..<att_entries.length() {
-      st.posting_est = st.posting_est + estimate_entry_postings(att_entries[i])
-      st.staged_bytes = st.staged_bytes + estimate_entry_bytes(att_entries[i])
-      st.att_entries.push(att_entries[i])
+      match process_entry_for_cold_stage(sidecar_db, st, att_entries[i]) {
+        Ok(()) => ()
+        Err(TxAbort::Rebuild(r)) => {
+          self.stage = None
+          return SidecarStepResult::NeedsRebuild(r)
+        }
+        Err(TxAbort::Conflict(r)) => {
+          self.stage = None
+          return SidecarStepResult::Conflict(r)
+        }
+        Err(TxAbort::Err(e)) => {
+          self.stage = None
+          return SidecarStepResult::Error(e)
+        }
+      }
+      st.staged_entries = st.staged_entries + 1
     }
-    let staged_rows = st.row_count()
+    let staged_rows = st.staged_entries
+    let staged_bytes = st.estimated_bytes()
     if staged_rows > self.stage_peak_rows { self.stage_peak_rows = staged_rows }
-    if st.posting_est > self.stage_peak_postings { self.stage_peak_postings = st.posting_est }
-    if st.staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = st.staged_bytes }
-    let should_flush = reached_end || staged_rows >= SIDECAR_STAGE_MAX_ROWS || st.posting_est >= SIDECAR_STAGE_MAX_POSTINGS || st.staged_bytes >= SIDECAR_STAGE_MAX_BYTES
+    if st.staged_unique_grams > self.stage_peak_postings { self.stage_peak_postings = st.staged_unique_grams }
+    if staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = staged_bytes }
+    let should_flush = reached_end ||
+    st.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
+    st.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS
     if !should_flush {
       return SidecarStepResult::Progress(batch_entries_n, batch_att_n)
     }
     self.stage = None
-    if st.entries.length() == 0 && st.att_batch.length() == 0 {
+    if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
       return self.mark_ready_empty(sidecar_db, pre_meta)
     }
-    return self.flush_batch_tx(sidecar_db, pre_meta, st.entries, st.att_batch, st.att_entries, reached_end)
+    return self.flush_cold_stage_tx(sidecar_db, st, reached_end)
   }
 
   if entries_batch.length() == 0 && att_batch.length() == 0 {
@@ -2534,13 +2680,13 @@ pub fn SidecarIndexBuilder::flush_staged(
     }
     None => return SidecarStepResult::Progress(0, 0)
   }
-  if st.entries.length() == 0 && st.att_batch.length() == 0 {
+  if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
     return SidecarStepResult::Progress(0, 0)
   }
   if st.conn_token != sidecar_db.conn_token() {
     return SidecarStepResult::NeedsRebuild("sidecar_conn_changed")
   }
-  self.flush_batch_tx(sidecar_db, st.base_meta, st.entries, st.att_batch, st.att_entries, false)
+  self.flush_cold_stage_tx(sidecar_db, st, false)
 }
 
 fn SidecarIndexBuilder::mark_ready_empty(
@@ -2597,6 +2743,387 @@ fn SidecarIndexBuilder::mark_ready_empty(
   }
 }
 
+fn commit_sidecar_state_tx(
+  tx : sql_db::Db,
+  cur_meta : SidecarMeta,
+  has_last_rowid : Bool,
+  first_rowid : Int64,
+  last_rowid : Int64,
+  last_rowid_thread : String,
+  last_rowid_n : String,
+  last_rowid_at : String,
+  last_att_rev : Int64,
+  has_non_int_thread : Bool,
+  next_bid : Int64,
+  blocks_count : Int64,
+  new_unidx_threads : Array[Int64],
+  all_blocks : Array[BlockMeta],
+  bid_to_block : Map[Int64, BlockMeta],
+  postings_batch : Map[Int64, Array[Int]],
+  posting_keys : Array[Int64],
+  reached_end : Bool,
+) -> Result[(Int, Int, Int), TxAbort] {
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
+  let mut blocks_xor = cur_meta.blocks_xor
+  let mut unidx_threads_count = cur_meta.unidx_threads_count
+  let mut unidx_threads_xor = cur_meta.unidx_threads_xor
+  let mut postings_count = cur_meta.postings_count
+  let mut postings_xor = cur_meta.postings_xor
+
+  // 1. Persist newly unindexed threads and maintain exact count/XOR digest.
+  for i in 0..<new_unidx_threads.length() {
+    let changed = match tx.run_args(
+      "INSERT OR IGNORE INTO unindexed_threads(thread) VALUES(?1)",
+      [sql_db::SqlArg::I64(new_unidx_threads[i])],
+    ) {
+      Ok(c) => c
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    if changed == 1 {
+      unidx_threads_count = unidx_threads_count + 1L
+      unidx_threads_xor = unidx_threads_xor ^ unidx_thread_hash64(new_unidx_threads[i])
+    }
+  }
+
+  // 2. Insert new blocks strictly with INSERT (never INSERT OR REPLACE).
+  for i in 0..<all_blocks.length() {
+    let acc = all_blocks[i]
+    if acc.is_new {
+      let init_unidx = if acc.unindexed { 1L } else { 0L }
+      acc.inserted_unidx = init_unidx
+      match tx.run_args(
+        "INSERT INTO blocks(thread, block, bid, unindexed, gram_count) VALUES(?1, ?2, ?3, ?4, 0)",
+        [
+          sql_db::SqlArg::I64(acc.thread),
+          sql_db::SqlArg::I64(acc.block),
+          sql_db::SqlArg::I64(acc.bid),
+          sql_db::SqlArg::I64(init_unidx),
+        ],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Conflict("block_insert_conflict:" + e.message))
+      }
+    }
+  }
+
+  // 3. Sort posting keys in ascending `(gram, chunk)` order matching `PRIMARY KEY (gram, chunk)`
+  //    for sequential B-tree writes (avoid signed-bit ordering surprises on packed Int64).
+  //    Skip `SELECT` entirely when `postings` is empty at flush start.
+  sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
+    let ga = unpack_gram(a)
+    let gb = unpack_gram(b)
+    if ga < gb { -1 } else if ga > gb { 1 } else {
+      let ca = unpack_chunk(a)
+      let cb = unpack_chunk(b)
+      if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
+    }
+  })
+  let empty_postings = cur_meta.postings_count == 0L
+  for i in 0..<posting_keys.length() {
+    let pk = posting_keys[i]
+    let gram = unpack_gram(pk)
+    let chunk = unpack_chunk(pk)
+    let locals_raw = match postings_batch.get(pk) {
+      Some(xs) => xs
+      None => continue
+    }
+    sort_ints(locals_raw)
+    let locals = dedupe_sorted_ints(locals_raw)
+    let mut existing : Option[Bytes] = None
+    if !empty_postings {
+      tx_selects = tx_selects + 1
+      match tx.each_row_args(
+        "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
+        [sql_db::SqlArg::I64(gram.to_int64()), sql_db::SqlArg::I64(chunk)],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          existing = Some(cur.blob(0))
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(TxAbort::Err(e.message))
+      }
+    }
+    let base_bid = chunk << SIDECAR_CHUNK_SHIFT
+    match existing {
+      None => {
+        let allowed_locals : Array[Int] = []
+        for li in 0..<locals.length() {
+          let loc = locals[li]
+          match bid_to_block.get(base_bid | loc.to_int64()) {
+            Some(acc) => {
+              if acc.unindexed { continue }
+              if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
+                acc.unindexed = true
+                continue
+              }
+              acc.actual_added = acc.actual_added + 1
+              allowed_locals.push(loc)
+            }
+            None => ()
+          }
+        }
+        if allowed_locals.length() == 0 {
+          continue
+        }
+        let (encoded, crc) = posting_encode(gram, chunk, allowed_locals)
+        match tx.run_args(
+          "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+          [
+            sql_db::SqlArg::I64(gram.to_int64()),
+            sql_db::SqlArg::I64(chunk),
+            sql_db::SqlArg::Blob(encoded),
+          ],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        tx_inserts = tx_inserts + 1
+        postings_count = postings_count + 1L
+        postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, crc)
+      }
+      Some(old_blob) => {
+        let old_p = match posting_decode(gram, chunk, old_blob) {
+          Ok(p) => p
+          Err(e) => return Err(TxAbort::Rebuild(e))
+        }
+        let allowed_new_locals : Array[Int] = []
+        for li in 0..<locals.length() {
+          let loc = locals[li]
+          if posting_has_local(old_p, loc) {
+            continue
+          }
+          match bid_to_block.get(base_bid | loc.to_int64()) {
+            Some(acc) => {
+              if acc.unindexed { continue }
+              if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
+                acc.unindexed = true
+                continue
+              }
+              acc.actual_added = acc.actual_added + 1
+              allowed_new_locals.push(loc)
+            }
+            None => ()
+          }
+        }
+        if allowed_new_locals.length() == 0 {
+          continue
+        }
+        let merged = match posting_merge_into(gram, chunk, old_blob, allowed_new_locals) {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Rebuild(e))
+        }
+        match merged {
+          None => ()
+          Some((new_blob, _newly_added, old_crc, new_crc)) => {
+            match tx.run_args(
+              "UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3",
+              [
+                sql_db::SqlArg::Blob(new_blob),
+                sql_db::SqlArg::I64(gram.to_int64()),
+                sql_db::SqlArg::I64(chunk),
+              ],
+            ) {
+              Ok(_) => ()
+              Err(e) => return Err(TxAbort::Err(e.message))
+            }
+            tx_updates = tx_updates + 1
+            postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Persist final `unindexed` / exact `gram_count` using guarded UPDATE (never REPLACE)
+  //    and maintain exact `blocks_xor`.
+  for i in 0..<all_blocks.length() {
+    let acc = all_blocks[i]
+    let final_unidx_i = if acc.unindexed { 1L } else { 0L }
+    let final_count = (acc.existing_count + acc.actual_added).to_int64()
+    if acc.is_new {
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
+      if final_unidx_i == acc.inserted_unidx && final_count == 0L {
+        continue
+      }
+    } else {
+      let old_unidx_i = if acc.existing_unindexed { 1L } else { 0L }
+      let old_count = acc.existing_count.to_int64()
+      if final_unidx_i == old_unidx_i && final_count == old_count {
+        continue
+      }
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, old_unidx_i, old_count)
+      blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
+    }
+    let updated = match tx.run_args(
+      "UPDATE blocks SET unindexed = ?1, gram_count = ?2 WHERE thread = ?3 AND block = ?4 AND bid = ?5",
+      [
+        sql_db::SqlArg::I64(final_unidx_i),
+        sql_db::SqlArg::I64(final_count),
+        sql_db::SqlArg::I64(acc.thread),
+        sql_db::SqlArg::I64(acc.block),
+        sql_db::SqlArg::I64(acc.bid),
+      ],
+    ) {
+      Ok(c) => c
+      Err(e) => return Err(TxAbort::Err(e.message))
+    }
+    if updated != 1 {
+      return Err(TxAbort::Conflict("block_update_mismatch"))
+    }
+  }
+
+  // 5. Advance sidecar metadata atomically.
+  let hlr_s = if has_last_rowid { "1" } else { "0" }
+  match meta_put(tx, "has_last_rowid", hlr_s) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "first_rowid", first_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid", last_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_thread", last_rowid_thread) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_n", last_rowid_n) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_rowid_at", last_rowid_at) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "last_att_rev", last_att_rev.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "next_bid", next_bid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "blocks_count", blocks_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "blocks_xor", blocks_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "unidx_threads_count", unidx_threads_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "unidx_threads_xor", unidx_threads_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "postings_count", postings_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  match meta_put(tx, "postings_xor", postings_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  let next_ready = cur_meta.ready || reached_end
+  let next_has_non_int = cur_meta.has_non_int_thread || has_non_int_thread
+  let next_meta = SidecarMeta::{
+    format_version: cur_meta.format_version,
+    main_file_id: cur_meta.main_file_id,
+    main_schema_version: cur_meta.main_schema_version,
+    non_append_epoch: cur_meta.non_append_epoch,
+    has_last_rowid,
+    first_rowid,
+    last_rowid,
+    last_rowid_thread,
+    last_rowid_n,
+    last_rowid_at,
+    last_att_rev,
+    ready: next_ready,
+    next_bid,
+    has_non_int_thread: next_has_non_int,
+    blocks_count,
+    blocks_xor,
+    unidx_threads_count,
+    unidx_threads_xor,
+    postings_count,
+    postings_xor,
+  }
+  let next_crc = compute_meta_crc(next_meta).to_string()
+  if has_non_int_thread {
+    match meta_put(tx, "has_non_int_thread", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  }
+  if reached_end {
+    match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  }
+  match meta_put(tx, "meta_crc", next_crc) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+  Ok((tx_selects, tx_inserts, tx_updates))
+}
+
+fn SidecarIndexBuilder::flush_cold_stage_tx(
+  self : SidecarIndexBuilder,
+  sidecar_db : sql_db::Db,
+  st : SidecarColdStage,
+  reached_end : Bool,
+) -> SidecarStepResult {
+  let mut tx_selects = 0
+  let mut tx_inserts = 0
+  let mut tx_updates = 0
+  let tx_res = sidecar_db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+      tx_selects = 0
+      tx_inserts = 0
+      tx_updates = 0
+      match verify_db_file_id(tx, None, "sidecar_file_drifted") {
+        Ok(_) => ()
+        Err(r) => return Err(TxAbort::Err(r))
+      }
+      let cur_raw = match meta_get_all(tx) { Ok(m) => m; Err(e) => return Err(TxAbort::Err(e)) }
+      let cur_meta = match parse_sidecar_meta(cur_raw) { Ok(m) => m; Err(r) => return Err(TxAbort::Rebuild(r)) }
+      if !meta_cas_equal(st.base_meta, cur_meta) {
+        return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let all_block_metas : Array[BlockMeta] = []
+      let bid_to_meta : Map[Int64, BlockMeta] = Map::new()
+      let postings_batch : Map[Int64, Array[Int]] = Map::new()
+      let posting_keys : Array[Int64] = []
+      for i in 0..<st.all_blocks.length() {
+        let acc = st.all_blocks[i]
+        all_block_metas.push(acc.meta)
+        bid_to_meta.set(acc.meta.bid, acc.meta)
+        if !acc.meta.unindexed && acc.gram_keys.length() > 0 {
+          let chunk = acc.meta.bid >> SIDECAR_CHUNK_SHIFT
+          let local = (acc.meta.bid & SIDECAR_CHUNK_MASK).to_int()
+          for gi in 0..<acc.gram_keys.length() {
+            let pk = pack_gram_chunk(acc.gram_keys[gi], chunk)
+            match postings_batch.get(pk) {
+              Some(xs) => xs.push(local)
+              None => {
+                postings_batch.set(pk, [local])
+                posting_keys.push(pk)
+              }
+            }
+          }
+        }
+        acc.seen_grams = Map::new()
+        acc.gram_keys = []
+      }
+      st.blocks_by_thread = Map::new()
+      st.bid_to_block = Map::new()
+      st.all_blocks = []
+      st.staged_unique_grams = 0
+      let (s, ins, upd) = commit_sidecar_state_tx(
+        tx,
+        cur_meta,
+        st.has_last_rowid,
+        st.first_rowid,
+        st.last_rowid,
+        st.last_rowid_thread,
+        st.last_rowid_n,
+        st.last_rowid_at,
+        st.last_att_rev,
+        st.has_non_int_thread,
+        st.next_bid,
+        st.blocks_count,
+        st.new_unidx_threads,
+        all_block_metas,
+        bid_to_meta,
+        postings_batch,
+        posting_keys,
+        reached_end,
+      )?
+      tx_selects = s
+      tx_inserts = ins
+      tx_updates = upd
+      Ok(())
+    },
+    tx_abort_sql,
+  )
+  match tx_res {
+    Ok(_) => {
+      self.postings_select_count = self.postings_select_count + tx_selects
+      self.postings_insert_count = self.postings_insert_count + tx_inserts
+      self.postings_update_count = self.postings_update_count + tx_updates
+      self.flush_count = self.flush_count + 1
+      self.commit_count = self.commit_count + 1
+      self.total_rows_flushed = self.total_rows_flushed + st.staged_entries
+      if reached_end {
+        SidecarStepResult::Done(st.staged_entry_rows, st.staged_att_batch_rows)
+      } else {
+        SidecarStepResult::Progress(st.staged_entry_rows, st.staged_att_batch_rows)
+      }
+    }
+    Err(TxAbort::Conflict(r)) => SidecarStepResult::Conflict(r)
+    Err(TxAbort::Rebuild(r)) => SidecarStepResult::NeedsRebuild(r)
+    Err(TxAbort::Err(e)) => SidecarStepResult::Error(e)
+  }
+}
+
 fn SidecarIndexBuilder::flush_batch_tx(
   self : SidecarIndexBuilder,
   sidecar_db : sql_db::Db,
@@ -2635,11 +3162,6 @@ fn SidecarIndexBuilder::flush_batch_tx(
       let has_non_int_thread : Array[Bool] = [cur_meta.has_non_int_thread]
       let next_bid_ref : Array[Int64] = [cur_meta.next_bid]
       let blocks_count_ref : Array[Int64] = [cur_meta.blocks_count]
-      let mut blocks_xor = cur_meta.blocks_xor
-      let mut unidx_threads_count = cur_meta.unidx_threads_count
-      let mut unidx_threads_xor = cur_meta.unidx_threads_xor
-      let mut postings_count = cur_meta.postings_count
-      let mut postings_xor = cur_meta.postings_xor
 
       let block_cache : Map[Int64, Map[Int64, BlockAccum]] = Map::new()
       let all_blocks : Array[BlockAccum] = []
@@ -2683,47 +3205,19 @@ fn SidecarIndexBuilder::flush_batch_tx(
         )?
       }
 
-      // 1. Persist newly unindexed threads and maintain exact count/XOR digest.
-      for i in 0..<new_unidx_threads.length() {
-        let changed = match tx.run_args(
-          "INSERT OR IGNORE INTO unindexed_threads(thread) VALUES(?1)",
-          [sql_db::SqlArg::I64(new_unidx_threads[i])],
-        ) {
-          Ok(c) => c
-          Err(e) => return Err(TxAbort::Err(e.message))
-        }
-        if changed == 1 {
-          unidx_threads_count = unidx_threads_count + 1L
-          unidx_threads_xor = unidx_threads_xor ^ unidx_thread_hash64(new_unidx_threads[i])
-        }
-      }
-
-      // 2. Insert new blocks strictly with INSERT (never INSERT OR REPLACE) and collect candidate postings.
+      let all_block_metas : Array[BlockMeta] = []
+      let bid_to_meta : Map[Int64, BlockMeta] = Map::new()
       let postings_batch : Map[Int64, Array[Int]] = Map::new()
       let posting_keys : Array[Int64] = []
       for i in 0..<all_blocks.length() {
         let acc = all_blocks[i]
-        if acc.is_new {
-          let init_unidx = if acc.unindexed { 1L } else { 0L }
-          acc.inserted_unidx = init_unidx
-          match tx.run_args(
-            "INSERT INTO blocks(thread, block, bid, unindexed, gram_count) VALUES(?1, ?2, ?3, ?4, 0)",
-            [
-              sql_db::SqlArg::I64(acc.thread),
-              sql_db::SqlArg::I64(acc.block),
-              sql_db::SqlArg::I64(acc.bid),
-              sql_db::SqlArg::I64(init_unidx),
-            ],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(TxAbort::Conflict("block_insert_conflict:" + e.message))
-          }
-        }
-        if !acc.dirty || acc.unindexed {
+        all_block_metas.push(acc.meta)
+        bid_to_meta.set(acc.meta.bid, acc.meta)
+        if !acc.meta.dirty || acc.meta.unindexed {
           continue
         }
-        let chunk = acc.bid >> SIDECAR_CHUNK_SHIFT
-        let local = (acc.bid & SIDECAR_CHUNK_MASK).to_int()
+        let chunk = acc.meta.bid >> SIDECAR_CHUNK_SHIFT
+        let local = (acc.meta.bid & SIDECAR_CHUNK_MASK).to_int()
         for gi in 0..<acc.gram_keys.length() {
           let g = acc.gram_keys[gi]
           let pk = pack_gram_chunk(g, chunk)
@@ -2737,195 +3231,9 @@ fn SidecarIndexBuilder::flush_batch_tx(
         }
       }
 
-      // 3. Sort posting keys in ascending `(gram, chunk)` order matching `PRIMARY KEY (gram, chunk)`
-      //    for sequential B-tree writes (avoid signed-bit ordering surprises on packed Int64).
-      //    Skip `SELECT` entirely when `postings` is empty at flush start.
-      sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
-        let ga = unpack_gram(a)
-        let gb = unpack_gram(b)
-        if ga < gb { -1 } else if ga > gb { 1 } else {
-          let ca = unpack_chunk(a)
-          let cb = unpack_chunk(b)
-          if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
-        }
-      })
-      let empty_postings = cur_meta.postings_count == 0L
-      for i in 0..<posting_keys.length() {
-        let pk = posting_keys[i]
-        let gram = unpack_gram(pk)
-        let chunk = unpack_chunk(pk)
-        let locals_raw = match postings_batch.get(pk) {
-          Some(xs) => xs
-          None => continue
-        }
-        sort_ints(locals_raw)
-        let locals = dedupe_sorted_ints(locals_raw)
-        let mut existing : Option[Bytes] = None
-        if !empty_postings {
-          tx_selects = tx_selects + 1
-          match tx.each_row_args(
-            "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
-            [sql_db::SqlArg::I64(gram.to_int64()), sql_db::SqlArg::I64(chunk)],
-            fn(cur : sql_db::RowCursor) -> Unit {
-              existing = Some(cur.blob(0))
-            },
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(TxAbort::Err(e.message))
-          }
-        }
-        let base_bid = chunk << SIDECAR_CHUNK_SHIFT
-        match existing {
-          None => {
-            let allowed_locals : Array[Int] = []
-            for li in 0..<locals.length() {
-              let loc = locals[li]
-              match bid_to_acc.get(base_bid | loc.to_int64()) {
-                Some(acc) => {
-                  if acc.unindexed { continue }
-                  if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
-                    acc.unindexed = true
-                    continue
-                  }
-                  acc.actual_added = acc.actual_added + 1
-                  allowed_locals.push(loc)
-                }
-                None => ()
-              }
-            }
-            if allowed_locals.length() == 0 {
-              continue
-            }
-            let (encoded, crc) = posting_encode(gram, chunk, allowed_locals)
-            match tx.run_args(
-              "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
-              [
-                sql_db::SqlArg::I64(gram.to_int64()),
-                sql_db::SqlArg::I64(chunk),
-                sql_db::SqlArg::Blob(encoded),
-              ],
-            ) {
-              Ok(_) => ()
-              Err(e) => return Err(TxAbort::Err(e.message))
-            }
-            tx_inserts = tx_inserts + 1
-            postings_count = postings_count + 1L
-            postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, crc)
-          }
-          Some(old_blob) => {
-            let old_p = match posting_decode(gram, chunk, old_blob) {
-              Ok(p) => p
-              Err(e) => return Err(TxAbort::Rebuild(e))
-            }
-            let allowed_new_locals : Array[Int] = []
-            for li in 0..<locals.length() {
-              let loc = locals[li]
-              if posting_has_local(old_p, loc) {
-                continue
-              }
-              match bid_to_acc.get(base_bid | loc.to_int64()) {
-                Some(acc) => {
-                  if acc.unindexed { continue }
-                  if acc.existing_count + acc.actual_added + 1 > SIDECAR_MAX_GRAMS_PER_BLOCK {
-                    acc.unindexed = true
-                    continue
-                  }
-                  acc.actual_added = acc.actual_added + 1
-                  allowed_new_locals.push(loc)
-                }
-                None => ()
-              }
-            }
-            if allowed_new_locals.length() == 0 {
-              continue
-            }
-            let merged = match posting_merge_into(gram, chunk, old_blob, allowed_new_locals) {
-              Ok(v) => v
-              Err(e) => return Err(TxAbort::Rebuild(e))
-            }
-            match merged {
-              None => ()
-              Some((new_blob, _newly_added, old_crc, new_crc)) => {
-                match tx.run_args(
-                  "UPDATE postings SET data = ?1 WHERE gram = ?2 AND chunk = ?3",
-                  [
-                    sql_db::SqlArg::Blob(new_blob),
-                    sql_db::SqlArg::I64(gram.to_int64()),
-                    sql_db::SqlArg::I64(chunk),
-                  ],
-                ) {
-                  Ok(_) => ()
-                  Err(e) => return Err(TxAbort::Err(e.message))
-                }
-                tx_updates = tx_updates + 1
-                postings_xor = postings_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
-              }
-            }
-          }
-        }
-      }
-
-      // 4. Persist final `unindexed` / exact `gram_count` using guarded UPDATE (never REPLACE)
-      //    and maintain exact `blocks_xor`.
-      for i in 0..<all_blocks.length() {
-        let acc = all_blocks[i]
-        let final_unidx_i = if acc.unindexed { 1L } else { 0L }
-        let final_count = (acc.existing_count + acc.actual_added).to_int64()
-        if acc.is_new {
-          blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
-          if final_unidx_i == acc.inserted_unidx && final_count == 0L {
-            continue
-          }
-        } else {
-          let old_unidx_i = if acc.existing_unindexed { 1L } else { 0L }
-          let old_count = acc.existing_count.to_int64()
-          if final_unidx_i == old_unidx_i && final_count == old_count {
-            continue
-          }
-          blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, old_unidx_i, old_count)
-          blocks_xor = blocks_xor ^ block_row_hash64(acc.thread, acc.block, acc.bid, final_unidx_i, final_count)
-        }
-        let updated = match tx.run_args(
-          "UPDATE blocks SET unindexed = ?1, gram_count = ?2 WHERE thread = ?3 AND block = ?4 AND bid = ?5",
-          [
-            sql_db::SqlArg::I64(final_unidx_i),
-            sql_db::SqlArg::I64(final_count),
-            sql_db::SqlArg::I64(acc.thread),
-            sql_db::SqlArg::I64(acc.block),
-            sql_db::SqlArg::I64(acc.bid),
-          ],
-        ) {
-          Ok(c) => c
-          Err(e) => return Err(TxAbort::Err(e.message))
-        }
-        if updated != 1 {
-          return Err(TxAbort::Conflict("block_update_mismatch"))
-        }
-      }
-
-      // 5. Advance sidecar metadata atomically.
-      let hlr_s = if has_last_rowid { "1" } else { "0" }
-      match meta_put(tx, "has_last_rowid", hlr_s) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "first_rowid", first_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "last_rowid", last_rowid.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "last_rowid_thread", last_rowid_thread) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "last_rowid_n", last_rowid_n) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "last_rowid_at", last_rowid_at) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "last_att_rev", last_att_rev.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "next_bid", next_bid_ref[0].to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "blocks_count", blocks_count_ref[0].to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "blocks_xor", blocks_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "unidx_threads_count", unidx_threads_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "unidx_threads_xor", unidx_threads_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "postings_count", postings_count.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      match meta_put(tx, "postings_xor", postings_xor.to_string()) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      let next_ready = cur_meta.ready || reached_end
-      let next_has_non_int = cur_meta.has_non_int_thread || has_non_int_thread[0]
-      let next_meta = SidecarMeta::{
-        format_version: cur_meta.format_version,
-        main_file_id: cur_meta.main_file_id,
-        main_schema_version: cur_meta.main_schema_version,
-        non_append_epoch: cur_meta.non_append_epoch,
+      let (s, ins, upd) = commit_sidecar_state_tx(
+        tx,
+        cur_meta,
         has_last_rowid,
         first_rowid,
         last_rowid,
@@ -2933,24 +3241,19 @@ fn SidecarIndexBuilder::flush_batch_tx(
         last_rowid_n,
         last_rowid_at,
         last_att_rev,
-        ready: next_ready,
-        next_bid: next_bid_ref[0],
-        has_non_int_thread: next_has_non_int,
-        blocks_count: blocks_count_ref[0],
-        blocks_xor,
-        unidx_threads_count,
-        unidx_threads_xor,
-        postings_count,
-        postings_xor,
-      }
-      let next_crc = compute_meta_crc(next_meta).to_string()
-      if has_non_int_thread[0] {
-        match meta_put(tx, "has_non_int_thread", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      }
-      if reached_end {
-        match meta_put(tx, "ready", "1") { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
-      }
-      match meta_put(tx, "meta_crc", next_crc) { Ok(_) => (); Err(e) => return Err(TxAbort::Err(e)) }
+        has_non_int_thread[0],
+        next_bid_ref[0],
+        blocks_count_ref[0],
+        new_unidx_threads,
+        all_block_metas,
+        bid_to_meta,
+        postings_batch,
+        posting_keys,
+        reached_end,
+      )?
+      tx_selects = s
+      tx_inserts = ins
+      tx_updates = upd
       Ok(())
     },
     tx_abort_sql,

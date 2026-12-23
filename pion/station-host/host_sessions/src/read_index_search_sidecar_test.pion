@@ -104,11 +104,11 @@ test "sidecar builder: builds v1-1.db, switches current, rebuilds v1-2.db on DEL
   }
   r1.close()
 
-  // Trigger epoch bump via DELETE FROM entries; old v1-1.db must stay readable during rebuild.
+  // Trigger epoch bump via DELETE of MAX rowid; old v1-1.db must stay readable during rebuild.
   let ep_before = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 5", []).is_ok(), "delete entry")
+  debug_assert(db.run("DELETE FROM entries WHERE thread = 1 AND n = 320", []).is_ok(), "delete max entry")
   let ep_after = match builders_search::read_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
-  debug_assert(ep_after == ep_before + 1L, "DELETE bumps search_sidecar_epoch")
+  debug_assert(ep_after == ep_before + 1L, "DELETE max rowid bumps search_sidecar_epoch")
 
   let mut saw_v1_kept = false
   let mut completed = false
@@ -506,9 +506,9 @@ test "sidecar builder p1c: fg_writes interruption verifies once, steady-state +1
   rss_cleanup(dir)
 }
 
-test "sidecar builder: byte cap flushes large unpublished messages before row cap" (w : World) {
+test "sidecar builder: cold stage deduplicates large repeating unpublished messages without raw byte flush" (w : World) {
   station_sys::set_world(w)
-  let dir = rss_tmp("byte-cap")
+  let dir = rss_tmp("cold-dedupe")
   let db_path = dir + "/stillfail.db"
   let main_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(main_db, 1).is_ok(), "init_schema")
@@ -522,7 +522,8 @@ test "sidecar builder: byte cap flushes large unpublished messages before row ca
     ).is_ok(),
     "seed thread",
   )
-  // Build ~60 KB payload; 256 rows => ~15 MiB (> 12 MiB SIDECAR_STAGE_MAX_BYTES), while well below 16,384 rows.
+  // Build ~60 KB repeating payload; 256 rows => ~15 MiB raw (> 12 MiB legacy byte cap),
+  // which deduplicates in `SidecarColdStage` with raw strings dropped immediately.
   let mut big = ""
   for _ in 0..<2400 { big = big + "abcdefghij0123456789xyz! " }
   debug_assert(big.to_bytes().length() > 55000, "payload > 55 KB")
@@ -549,12 +550,121 @@ test "sidecar builder: byte cap flushes large unpublished messages before row ca
     builders_search::SidecarStepResult::Progress(_, _) => ()
     _ => panic("expected Progress after first 256-row big-text batch")
   }
-  debug_assert(builder.stage_peak_bytes >= builders_search::SIDECAR_STAGE_MAX_BYTES, "stage_peak_bytes hit byte cap")
-  debug_assert(builder.flush_count == 1, "expected immediate flush on byte cap, got " + builder.flush_count.to_string())
-  debug_assert(!builder.has_staged(), "stage cleared after byte-cap flush")
+  debug_assert(builder.flush_count == 0, "cold stage must not flush on repeating raw bytes, got " + builder.flush_count.to_string())
+  debug_assert(builder.has_staged(), "stage retained across batch")
+  debug_assert(builder.stage_peak_rows == 256, "stage_peak_rows tracks processed entries")
+  debug_assert(builder.stage_peak_bytes < builders_search::SIDECAR_STAGE_MAX_BYTES, "raw bytes dropped, stage bytes tiny")
+
+  // Explicit flush_staged commits cleanly with 0 posting SELECTs and leaves ready=0.
+  match builder.flush_staged(sc_db) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("expected Progress from flush_staged")
+  }
+  debug_assert(builder.flush_count == 1, "flush_staged performed 1 flush")
+  debug_assert(builder.postings_select_count == 0, "first cold flush performed 0 posting SELECTs")
+  debug_assert(!builder.has_staged(), "stage cleared after flush_staged")
+  match sc_db.first("SELECT value FROM meta WHERE key='ready'", []) {
+    Ok(Some(row)) => debug_assert(row.get("value") is Some(Str("0")), "flush_staged must leave ready=0")
+    _ => panic("missing ready meta")
+  }
+
+  // Finish remaining rows and verify integrity.
+  match builder.step(main_db, sc_db, builders_search::SIDECAR_DEFAULT_BATCH_ROWS, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("expected Done on final batch")
+  }
+  debug_assert(builders_search::verify_sidecar_integrity(sc_db) is Ok(true), "cold-staged sidecar passes full integrity verify")
 
   sc_db.close()
   main_db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder: silent skip logs zero-PII canonical codes once without spam" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("skip-logs")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(db, 4)
+
+  // 1. low_disk logs once per backoff window (never spams inside 30s backoff).
+  let low_logs : Array[String] = []
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_low = SearchSidecarWorkerState::new()
+  let low_disk = fn(_p : String) -> Option[Int64] { Some(1024L) }
+  let log_low = fn(msg : String) -> Unit { low_logs.push(msg) }
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 1000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk 1")
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 15000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk backoff")
+  debug_assert(low_logs.length() == 1, "low_disk must log once inside backoff window, got " + low_logs.length().to_string())
+  debug_assert(
+    low_logs[0] == "sidecar index build outcome=skipped reason=low_disk gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected low_disk log: " + low_logs[0],
+  )
+  debug_assert(b.step_search_sidecar(db, st_low, now_ms=fn() { 32000L }, disk_free_fn=low_disk, log_fn=Some(log_low)) is Ok(true), "low_disk after backoff")
+  debug_assert(low_logs.length() == 2, "low_disk logs again after backoff expires, got " + low_logs.length().to_string())
+
+  // 2. mkdir_failed logs zero-PII skipped/mkdir_failed.
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::write_file_mode(sc_dir, "blocker".to_bytes(), 420, false), "create file blocking mkdir")
+  let mk_logs : Array[String] = []
+  let st_mk = SearchSidecarWorkerState::new()
+  debug_assert(b.step_search_sidecar(db, st_mk, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { mk_logs.push(m) })) is Ok(true), "mkdir_failed")
+  debug_assert(mk_logs.length() == 1, "mkdir_failed logs once")
+  debug_assert(
+    mk_logs[0] == "sidecar index build outcome=skipped reason=mkdir_failed gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected mkdir_failed log: " + mk_logs[0],
+  )
+  let _ = station_sys::unlink(sc_dir)
+
+  // 3. legacy_said logs once per main_file_id (no repeat spam).
+  let leg_dir = rss_tmp("skip-legacy")
+  let leg_path = leg_dir + "/stillfail.db"
+  let leg_db = match sql_db::Db::create(leg_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(leg_db, 4)
+  debug_assert(
+    leg_db.exec(
+      "CREATE TABLE legacy_said_meta(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,scanned INTEGER NOT NULL) WITHOUT ROWID;" +
+      "INSERT INTO legacy_said_meta(id,version,scanned) VALUES(1,1,0);" +
+      "CREATE VIEW legacy_said AS SELECT thread,n,author_kind,author FROM entries WHERE kind='message';",
+    ).is_ok(),
+    "seed legacy_said",
+  )
+  let leg_logs : Array[String] = []
+  let b_leg = ReadIndexBuilder::new(leg_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_leg = SearchSidecarWorkerState::new()
+  debug_assert(b_leg.step_search_sidecar(leg_db, st_leg, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { leg_logs.push(m) })) is Ok(true), "legacy 1")
+  debug_assert(b_leg.step_search_sidecar(leg_db, st_leg, now_ms=fn() { 2000L }, log_fn=Some(fn(m : String) { leg_logs.push(m) })) is Ok(true), "legacy 2")
+  debug_assert(leg_logs.length() == 1, "legacy_said must log once per main_file_id, got " + leg_logs.length().to_string())
+  debug_assert(
+    leg_logs[0] == "sidecar index build outcome=skipped reason=legacy_said gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected legacy_said log: " + leg_logs[0],
+  )
+  debug_assert(!leg_logs[0].contains(leg_path) && !leg_logs[0].contains("lin@example.com"), "zero PII in skip log")
+
+  // 4. epoch_error logs zero-PII skipped/epoch_error.
+  let ep_dir = rss_tmp("skip-epoch")
+  let ep_path = ep_dir + "/stillfail.db"
+  let ep_db = match sql_db::Db::create(ep_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  rss_seed_db(ep_db, 4)
+  debug_assert(ep_db.exec("CREATE VIEW search_sidecar_epoch AS SELECT 1 AS id, 1 AS epoch;").is_ok(), "break epoch table with view")
+  let ep_logs : Array[String] = []
+  let b_ep = ReadIndexBuilder::new(ep_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st_ep = SearchSidecarWorkerState::new()
+  debug_assert(b_ep.step_search_sidecar(ep_db, st_ep, now_ms=fn() { 1000L }, log_fn=Some(fn(m : String) { ep_logs.push(m) })) is Ok(true), "epoch_error")
+  debug_assert(ep_logs.length() == 1, "epoch_error logs once")
+  debug_assert(
+    ep_logs[0] == "sidecar index build outcome=skipped reason=epoch_error gen=0 rows=0 flushes=0 ms=0 verifyMs=0",
+    "unexpected epoch_error log: " + ep_logs[0],
+  )
+
+  b_ep.stop()
+  ep_db.close()
+  rss_cleanup(ep_dir)
+  b_leg.stop()
+  leg_db.close()
+  rss_cleanup(leg_dir)
+  b.stop()
+  db.close()
   rss_cleanup(dir)
 }
 
@@ -629,5 +739,162 @@ test "sidecar builder r3: suspect eviction removes seal, blocks re-seal on activ
 
   b.stop()
   db.close()
+  rss_cleanup(dir)
+}
+
+test "sidecar builder r2: interleaved multi-block dedupe, high-entropy cross-batch truncation, and multi-flush parity" (w : World) {
+  station_sys::set_world(w)
+  let dir = rss_tmp("r2-interleaved-entropy")
+  let db_path = dir + "/stillfail.db"
+  let main_db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(main_db, 1).is_ok(), "init_schema")
+  debug_assert(read_indexes(main_db).is_ok(), "read_indexes")
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','Main',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'s1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','','2','T2',1,'s1');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(3,'chat','','3','T3',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);",
+    ).is_ok(),
+    "seed threads",
+  )
+
+  let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let make_tokens = fn(start : Int, count : Int) -> String {
+    let sb = StringBuilder::new()
+    for i in start..<(start + count) {
+      sb.write_byte(alnum[i % 36] as Byte)
+      sb.write_byte(alnum[(i / 36) % 36] as Byte)
+      sb.write_byte(alnum[(i / 1296) % 36] as Byte)
+      sb.write_byte(32 as Byte)
+    }
+    sb.to_string()
+  }
+  let ent1 = make_tokens(0, 10000)
+  let ent2 = make_tokens(10000, 10000)
+  let ent3 = make_tokens(20000, 5000)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      // Interleave threads 1 & 2 across small batches with repeating tokens (dedupe across batches),
+      // while thread 3 receives disjoint high-entropy chunks crossing 16,384 across separate batches.
+      for r in 0..<24 {
+        let tid = if (r % 2) == 0 { 1L } else { 2L }
+        let txt = "interleaved_tok_alpha interleaved_tok_beta row_" + (r % 4).to_string()
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,?2,'message','person','lin@example.com',?3,'[]',?4)",
+          [sql_db::int64_to_json(tid), sql_db::int64_to_json(r.to_int64()), base_codec::json_str(txt), sql_db::int64_to_json((100 + r).to_int64())],
+        )?
+      }
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,0,'message','person','lin@example.com',?1,'[]',200)",
+        [base_codec::json_str(ent1)],
+      )?
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,1,'message','person','lin@example.com',?1,'[]',201)",
+        [base_codec::json_str(ent2)],
+      )?
+      let _ = tx.run(
+        "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(3,2,'message','person','lin@example.com',?1,'[]',202)",
+        [base_codec::json_str(ent3 + " entropy_tail_needle")],
+      )?
+      Ok(())
+    }).is_ok(),
+    "seed interleaved + entropy",
+  )
+
+  let sc_dir = builders_search::sidecar_dir_for_db(db_path)
+  debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
+  let fid = sql_db::file_id_of(db_path)
+
+  // Single-flush cold build.
+  let sc1_path = sc_dir + "/v1-1.db"
+  let sc1 = match builders_search::open_sidecar_writer(sc1_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b1 = builders_search::SidecarIndexBuilder::new()
+  match b1.step(main_db, sc1, 256, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("single-flush expected Done")
+  }
+  debug_assert(b1.flush_count == 1, "single-flush count == 1")
+  debug_assert(builders_search::verify_sidecar_integrity(sc1) is Ok(true), "sc1 integrity ok")
+
+  // High-entropy thread 3 block 0 overflowed during staging -> 0 posting bloat for that block.
+  let mut t3_unidx = -1L
+  let mut t3_gc = -1L
+  debug_assert(
+    sc1.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 3 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      t3_unidx = c.raw_i64(0)
+      t3_gc = c.raw_i64(1)
+    }).is_ok(),
+    "read t3 block",
+  )
+  debug_assert(t3_unidx == 1L && t3_gc == 0L, "single-flush truncated overflowed block before write: unidx=" + t3_unidx.to_string() + " gc=" + t3_gc.to_string())
+
+  // Multi-flush cold build (batch=4, flush_staged after every 2 batches).
+  let sc2_path = sc_dir + "/v1-2.db"
+  let sc2 = match builders_search::open_sidecar_writer(sc2_path, db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::SidecarIndexBuilder::new()
+  let mut step_n = 0
+  while true {
+    step_n = step_n + 1
+    match b2.step(main_db, sc2, 4, builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
+      builders_search::SidecarStepResult::Progress(_, _) => {
+        if (step_n % 2) == 0 {
+          match b2.flush_staged(sc2) {
+            builders_search::SidecarStepResult::Progress(_, _) => ()
+            _ => panic("multi-flush flush_staged expected Progress")
+          }
+        }
+      }
+      builders_search::SidecarStepResult::Done(_, _) => break
+      _ => panic("multi-flush unexpected step result")
+    }
+  }
+  debug_assert(b2.flush_count >= 3, "expected multi-flush >= 3, got " + b2.flush_count.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc2) is Ok(true), "sc2 integrity ok")
+
+  // Interleaved threads 1 & 2 must have identical block metadata between single-flush and multi-flush.
+  let dump_blocks = fn(db : sql_db::Db) -> Array[String] {
+    let out : Array[String] = []
+    debug_assert(
+      db.each_row_args("SELECT thread, block, unindexed, gram_count FROM blocks WHERE thread IN (1, 2) ORDER BY thread, block", [], fn(c : sql_db::RowCursor) -> Unit {
+        out.push(c.raw_i64(0).to_string() + ":" + c.raw_i64(1).to_string() + ":" + c.raw_i64(2).to_string() + ":" + c.raw_i64(3).to_string())
+      }).is_ok(),
+      "dump blocks",
+    )
+    out
+  }
+  let db1 = dump_blocks(sc1)
+  let db2 = dump_blocks(sc2)
+  debug_assert(db1.length() == db2.length(), "block row count match")
+  for i in 0..<db1.length() {
+    debug_assert(db1[i] == db2[i], "block meta mismatch at " + i.to_string() + ": " + db1[i] + " vs " + db2[i])
+  }
+  let mut t3_unidx2 = -1L
+  debug_assert(
+    sc2.each_row_args("SELECT unindexed FROM blocks WHERE thread = 3 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit {
+      t3_unidx2 = c.raw_i64(0)
+    }).is_ok(),
+    "read t3 block sc2",
+  )
+  debug_assert(t3_unidx2 == 1L, "multi-flush also marks thread 3 block 0 unindexed=1")
+
+  // Both single-flush and multi-flush return exact same candidate hits with 0 false negatives.
+  for q in ["interleaved_tok_alpha", "entropy_tail_needle"] {
+    let ws = builders_search::terms(q)
+    let c1 = builders_search::query_sidecar_candidates(main_db, sc1, ws, builders_search::read_sidecar_epoch, expected_main_file_id=fid)
+    let c2 = builders_search::query_sidecar_candidates(main_db, sc2, ws, builders_search::read_sidecar_epoch, expected_main_file_id=fid)
+    match (c1, c2) {
+      (builders_search::SidecarLookup::Candidates(x1), builders_search::SidecarLookup::Candidates(x2)) => {
+        debug_assert(x1.cand_threads == x2.cand_threads && x1.cand_blocks == x2.cand_blocks, "candidate match for " + q)
+      }
+      _ => panic("expected Candidates for " + q)
+    }
+  }
+
+  sc2.close()
+  sc1.close()
+  main_db.close()
   rss_cleanup(dir)
 }
