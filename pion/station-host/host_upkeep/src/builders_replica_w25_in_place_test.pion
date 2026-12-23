@@ -29,7 +29,7 @@ test "W25 builders-replica: a transcript packed or unpacked where it lies folds 
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  let _ = rw3_insert_chat(db, data, "chat:a", None, 2400)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 600)
   let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w25")
   let brain = note.slice(0, note.length() - "/notes.md".length())
   let plain = brain + "/.system_generated/logs/transcript.jsonl"
@@ -42,7 +42,7 @@ test "W25 builders-replica: a transcript packed or unpacked where it lies folds 
   rw20_write(undelivered, "undelivered", 1700000000.0)
   let client = builders_core::ShellClient::new()
   let rep = data + "/replica"
-  let exp = rw20_exporter(client, db_path, rep, data)
+  let exp = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
   let first = rw3_drain(exp, rw3_nothing_told())
   debug_assert(rw3_jarr(rw7_head(first, RW3_HOME), "batches").length() > 4, "a history of batches")
   let history = rw20_first_batch(first)
@@ -115,7 +115,7 @@ test "W25 builders-replica: a transcript packed or unpacked where it lies folds 
     "an old row",
   )
   st.close()
-  let exp2 = rw20_exporter(client, db_path, rep, data)
+  let exp2 = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
   let _ = rw3_drain(exp2, rw20_whole())
   debug_assert(rw20_rows(rep, undelivered) == 0, "the old row let go of")
   debug_assert(rw20_rows(rep, delivered) == 1, "a delivered message kept")

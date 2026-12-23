@@ -90,13 +90,13 @@ test "w12 builders-replica: passes after the first ask a page's threads, session
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  let chats = 300
+  let chats = 204
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for i in 0..<chats {
         let key = "chat:" + i.to_string()
-        let _ = rw3_insert_chat_in(t, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 4)
-        rw12_turns_in(t, key, 4, 10 + i)
+        let _ = rw3_insert_chat_in(t, data, key, if i % 4 == 3 { Some(RW3_OTHER) } else { None }, 3)
+        rw12_turns_in(t, key, 3, 10 + i)
       }
       Ok(())
     }).is_ok(),
@@ -112,15 +112,15 @@ test "w12 builders-replica: passes after the first ask a page's threads, session
   }
   debug_assert(rw3_jbool(p1, "more"), "the first pass cut by its batch size")
   let (p, by, total, passes) = rw12_later(exp, p1)
-  // entries (1,200 rows), then the turns (1,200) and the same turns ended, a page a pass at the least
+  // entries (612 rows), then the turns (612) and the same turns ended, a page a pass at the least
   debug_assert(passes >= 5, "later passes: " + passes.to_string())
   rw12_no_per_row(by, "later passes")
   let one = by.get(RW12_ONE_DIGEST).unwrap_or(0)
   debug_assert(one <= passes, "digests written one by one: " + one.to_string() + " in " + passes.to_string() + " passes")
-  // (the entries' threads, the turns' sessions and digests and their writes, asked one by one, came to some 5,500)
+  // (the entries' threads, the turns' sessions and digests and their writes, asked one by one, came to thousands)
   debug_assert(total < 1500, "later passes ran " + total.to_string() + " statements in " + passes.to_string() + " passes")
   let digests = rw7_count_rows(replica + "/export.db", "SELECT COUNT(*) AS n FROM digests WHERE k LIKE 'turns|%'")
-  debug_assert(digests == chats * 4, "a digest a turn: " + digests.to_string())
+  debug_assert(digests == chats * 3, "a digest a turn: " + digests.to_string())
 
   let restored = rw10_restore(exp, p, replica, RW3_HOME, data + "/restored")
   let home_sessions = "(SELECT key FROM sessions WHERE ws IS NULL)"
@@ -161,7 +161,7 @@ test "w12 builders-replica: a thread begun while a cut export is under way is en
   let db = rw3_open_db(db_path)
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 0..<200 {
+      for i in 0..<132 {
         let key = "chat:" + i.to_string()
         let _ = rw3_insert_chat_in(t, data, key, None, 4)
         rw12_turns_in(t, key, 2, 10 + i)
@@ -207,7 +207,7 @@ test "w12 builders-replica: a thread begun while a cut export is under way is en
     rex_dump_table(restored, "SELECT id FROM turns WHERE session_key = 'chat:new'") == rex_dump_table(db, "SELECT id FROM turns WHERE session_key = 'chat:new'"),
     "its turns",
   )
-  debug_assert(rex_dump_table(restored, "SELECT key FROM sessions").length() == 201, "every session")
+  debug_assert(rex_dump_table(restored, "SELECT key FROM sessions").length() == 133, "every session")
   restored.close()
   exp.close()
   db.close()

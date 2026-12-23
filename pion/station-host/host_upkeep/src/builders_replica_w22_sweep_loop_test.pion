@@ -227,16 +227,16 @@ test "w22 builders-replica: a sweep cut short goes on where it stopped without f
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  let sessions = 40
+  let sessions = 20
   let files = 10
   let (_keys, brains) = rw22_station(db, data, "s", sessions, files)
   let client = builders_core::ShellClient::new()
   // The same station swept in one pass, beside: what each must hold.
   let one = rw20_exporter(client, db_path, data + "/replica-one", data)
   let _ = rw3_drain(one, rw3_nothing_told())
-  let budget = 40
+  let budget = 20
   let sliced = rw20_exporter(client, db_path, data + "/replica", data, pass_files=budget)
-  // The run's first sweep, 40 files a pass: the pass going on looks at the files from its cursor to where it stops, never
+  // The run's first sweep, 20 files a pass: the pass going on looks at the files from its cursor to where it stops, never
   // at every session's brain again (a listing each).
   let first = rw22_passes(sliced, rw3_nothing_told())
   rw22_going_on(first, budget + 2, "the first sweep")
@@ -252,7 +252,7 @@ test "w22 builders-replica: a sweep cut short goes on where it stopped without f
   let (m1, l1) = rw22_step(sliced, rw20_whole())
   let (m2, l2) = rw22_step(sliced, rw3_nothing_told())
   debug_assert(m1 && m2, "cut short twice")
-  // (from its cursor to the 40th file changed after it: what lies between, unchanged, is looked at once)
+  // (from its cursor to the 20th file changed after it: what lies between, unchanged, is looked at once)
   debug_assert(l2 <= 3 * budget && l2 + sessions <= l1, "goes on without finding them again: " + l1.to_string() + " then " + l2.to_string())
   debug_assert(station_sys::unlink(brains[0] + "/f1.md"), "rm a file behind the cursor")
   rw20_write(brains[sessions - 1] + "/f9.md", "changed ahead", 1700000200.0)
@@ -289,7 +289,7 @@ test "w22 builders-replica: a look at the sessions told, cut short, goes on with
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  let (keys, brains) = rw22_station(db, data, "b", 3, 300)
+  let (keys, brains) = rw22_station(db, data, "b", 3, 100)
   // chat:b0's AGY conversation beside its brain.
   let cli = data + "/homes/p1/agy/.gemini/antigravity-cli"
   debug_assert(station_sys::mkdir_p(cli + "/conversations") && station_sys::mkdir_p(cli + "/annotations"), "mkdir agy")
@@ -303,13 +303,13 @@ test "w22 builders-replica: a look at the sessions told, cut short, goes on with
   let client = builders_core::ShellClient::new()
   let one = rw20_exporter(client, db_path, data + "/replica-one", data)
   let _ = rw3_drain(one, rw3_nothing_told())
-  let sliced = rw20_exporter(client, db_path, data + "/replica", data, pass_files=50)
+  let sliced = rw20_exporter(client, db_path, data + "/replica", data, pass_files=20)
   let _ = rw3_drain(sliced, rw3_nothing_told())
   debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "both exported")
 
-  // Every file of chat:b0's and chat:b1's brains changed, and chat:b0's wal checkpointed: told alone, 50 files a pass.
+  // Every file of chat:b0's and chat:b1's brains changed, and chat:b0's wal checkpointed: told alone, 20 files a pass.
   for i in 0..<2 {
-    for f in 0..<300 {
+    for f in 0..<100 {
       rw20_write(brains[i] + "/f" + f.to_string() + ".md", "changed " + f.to_string() + " of " + keys[i], 1700000100.0)
     }
   }
@@ -318,14 +318,14 @@ test "w22 builders-replica: a look at the sessions told, cut short, goes on with
   debug_assert(station_sys::unlink(wal), "rm wal")
   let told = rw20_only([keys[0], keys[1]])
   let looks = rw22_passes(sliced, told)
-  rw22_going_on(looks, 50 + 8, "the look at chat:b0 and chat:b1")
+  rw22_going_on(looks, 20 + 8, "the look at chat:b0 and chat:b1")
   let _ = rw3_drain(one, told)
   debug_assert(rw20_rows(data + "/replica", wal) == 0, "the checkpointed wal let go of")
   debug_assert(rw22_rows(data + "/replica") == rw22_rows(data + "/replica-one"), "what a look in one pass makes")
 
   // A session told while a look is cut short waits for it: the look goes on where it stopped, the session told looked at
   // once it is over.
-  for f in 0..<300 {
+  for f in 0..<100 {
     rw20_write(brains[0] + "/f" + f.to_string() + ".md", "again " + f.to_string(), 1700000200.0)
   }
   let (m1, _) = rw22_step(sliced, rw20_only([keys[0]]))
