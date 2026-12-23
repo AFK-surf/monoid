@@ -1,0 +1,509 @@
+// macOS Android emulator gRPC + Helper VideoToolbox capture (`android.view`).
+// Non-`peek` emulators enable loopback gRPC during the session (`emu grpc 0`, open until the emulator exits)
+// and pass only `discoveryPath` to Helper; Pion never reads the discovery file or handles gRPC tokens.
+// Keeps input and UI orientation (`display_info=true`, `TYPE_DISPLAY_INFO=3`) on scrcpy's control socket,
+// drained single-threaded inside `pipe.next` and `pipe.input` with `ScreenCapture.desktop = None` so every
+// frame/prefetch runs through `pipe.next` and `wake` watches the Helper socket directly.
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "proc"
+import "station_common"
+import "station_sys"
+
+// Keep a shorter budget for the gRPC attempt so scrcpy fallback always has enough time inside `open_by`.
+let ANDROID_GRPC_BUDGET_US : Int64 = 12000000L
+let ANDROID_SCRCPY_RESERVE_US : Int64 = 8000000L
+let ANDROID_HELPER_NOT_RUNNING : String = "still.fail Helper is not running"
+
+struct AndroidGrpcState {
+  unsupported_turn : Int
+  fallback_turn : Int
+  port : Int
+  discovery_path : String
+  cached_turn : Int
+}
+
+fn android_grpc_state_new() -> AndroidGrpcState {
+  AndroidGrpcState::{ unsupported_turn: -1, fallback_turn: -1, port: 0, discovery_path: "", cached_turn: -1 }
+}
+
+fn AndroidScreen::grpc_blocked(self : AndroidScreen, turn : Int) -> Bool {
+  let st = self.grpc.lock()
+  self.grpc.unlock()
+  st.unsupported_turn == turn || st.fallback_turn == turn
+}
+
+fn AndroidScreen::grpc_mark_unsupported(self : AndroidScreen, turn : Int) -> Unit {
+  let st = self.grpc.lock()
+  if turn > st.unsupported_turn {
+    let clear = turn >= st.cached_turn
+    self.grpc.set(AndroidGrpcState::{
+      ..st,
+      unsupported_turn: turn,
+      cached_turn: if clear { -1 } else { st.cached_turn },
+      port: if clear { 0 } else { st.port },
+      discovery_path: if clear { "" } else { st.discovery_path },
+    })
+  }
+  self.grpc.unlock()
+}
+
+fn AndroidScreen::grpc_mark_fallback(self : AndroidScreen, turn : Int) -> Unit {
+  let st = self.grpc.lock()
+  if turn > st.fallback_turn {
+    self.grpc.set(AndroidGrpcState::{ ..st, fallback_turn: turn })
+  }
+  self.grpc.unlock()
+}
+
+fn android_grpc_eligible(serial : String, options : DesktopVideoOptions) -> Bool {
+  station_sys::os_name() == "darwin" && !options.peek && serial.starts_with("emulator-") && options.codecs.contains("h264")
+}
+
+fn android_grpc_deadline(open_by : Int64) -> Int64 {
+  android_sooner(ANDROID_GRPC_BUDGET_US, open_by - ANDROID_SCRCPY_RESERVE_US)
+}
+
+fn android_grpc_side(options : DesktopVideoOptions) -> Int {
+  let requested = if options.width > options.height { options.width } else { options.height }
+  let min_side = if requested < 1280 { 1280 } else { requested }
+  (if min_side > 2560 { 2560 } else { min_side }) & -8
+}
+
+fn android_parse_grpc_port(raw : String) -> Option[Int] {
+  let line = raw.split("\n")[0].trim()
+  if line == "" || line.starts_with("KO:") { return None }
+  match base_codec::parse_int64_str(line) {
+    Some(p) if p >= 1L && p <= 65535L => Some(p.to_int())
+    _ => None
+  }
+}
+
+enum AndroidHelperCheck {
+  Ready
+  Old
+  Unavailable
+}
+
+/// Checks an already-running Helper for the `"android"` capability without starting or installing it.
+fn android_helper_check(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, grpc_by : Int64) -> AndroidHelperCheck {
+  let left = android_left_ms(1500, grpc_by)
+  if left < 1 { return AndroidHelperCheck::Unavailable }
+  let hello = match helper.request_ready(w, stop, [("op", base_codec::json_str("hello"))], timeout=left) {
+    Ok(h) => h
+    Err(_) => return AndroidHelperCheck::Unavailable
+  }
+  if let Some(Arr(caps)) = base_codec::json_get(hello, "capabilities") {
+    for c in caps {
+      if c is Str("android") { return AndroidHelperCheck::Ready }
+    }
+  }
+  AndroidHelperCheck::Old
+}
+
+fn android_helper_has_android(w : World, stop : host_runtime::CancelToken, helper : DesktopHelper, grpc_by : Int64 = 0L) -> Bool {
+  let until = if grpc_by > 0L { grpc_by } else { clock_monotonic_us() + 1500000L }
+  android_helper_check(w, stop, helper, until) is Ready
+}
+
+/// Probes/enables loopback gRPC on an emulator and caches `(port, discovery_path)` per presence turn.
+/// Never reads or logs the discovery file contents.
+fn android_grpc_probe(
+  w : World,
+  stop : host_runtime::CancelToken,
+  device : AndroidScreen,
+  turn : Int,
+  serial : String,
+  grpc_by : Int64,
+) -> Result[(Int, String), String] {
+  let st = device.grpc.lock()
+  device.grpc.unlock()
+  if st.unsupported_turn == turn { return Err("emulator gRPC is unavailable") }
+  if st.fallback_turn == turn { return Err("emulator gRPC fell back to scrcpy") }
+  if st.cached_turn == turn && st.port > 0 && st.discovery_path != "" {
+    if fs_exists(w, st.discovery_path) { return Ok((st.port, st.discovery_path)) }
+  }
+  let left = fn(cap : Int64) -> Result[Int64, String] {
+    let rem = (grpc_by - clock_monotonic_us()) / 1000L
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(device.stop) { return Err("the view ended while it opened") }
+    if rem < 1L { return Err(ANDROID_LATE) }
+    if device.presence.load() != turn { return Err(ANDROID_LEFT) }
+    Ok(if rem < cap { rem } else { cap })
+  }
+  let ask_probe = fn(args : Array[String]) -> Result[String, String] {
+    let to = AtomicInt::new(0)
+    match android_adb_output(w, stop, device.adb, serial, args, timeout=left(2000L)?, timed_out=Some(to)) {
+      Ok(said) => Ok(said)
+      Err(e) => Err(if to.load() > 0 || clock_monotonic_us() >= grpc_by { ANDROID_LATE } else { e })
+    }
+  }
+  let first_out = ask_probe(["emu", "avd", "grpc"])?
+  let mut port = match android_parse_grpc_port(first_out) {
+    Some(p) => p
+    None => {
+      if first_out.contains("unknown command") || first_out.contains("Unknown command") || first_out.contains("not found") {
+        device.grpc_mark_unsupported(turn)
+        return Err("emulator does not support gRPC")
+      }
+      if clock_monotonic_us() >= grpc_by { return Err(ANDROID_LATE) }
+      let enabled = ask_probe(["emu", "grpc", "0"])?
+      let enabled_line = enabled.split("\n")[0].trim()
+      if enabled_line.starts_with("KO:") {
+        device.grpc_mark_unsupported(turn)
+        return Err("emulator refused to enable gRPC")
+      }
+      let second_out = ask_probe(["emu", "avd", "grpc"])?
+      match android_parse_grpc_port(second_out) {
+        Some(p) => p
+        None => {
+          device.grpc_mark_unsupported(turn)
+          return Err("emulator did not report a valid gRPC port")
+        }
+      }
+    }
+  }
+  let disc_out = ask_probe(["emu", "avd", "discoverypath"])?
+  let disc = disc_out.split("\n")[0].trim()
+  if disc == "" || disc.starts_with("KO:") || !fs_exists(w, disc) {
+    device.grpc_mark_unsupported(turn)
+    return Err("emulator gRPC discovery file is unavailable")
+  }
+  let cur = device.grpc.lock()
+  if turn >= cur.cached_turn {
+    device.grpc.set(AndroidGrpcState::{ ..cur, port, discovery_path: disc, cached_turn: turn })
+  }
+  device.grpc.unlock()
+  Ok((port, disc))
+}
+
+fn android_read_u32be(raw : Bytes, at : Int) -> Int64 {
+  (raw[at].to_int().to_int64() << 24) | (raw[at + 1].to_int().to_int64() << 16)
+  | (raw[at + 2].to_int().to_int64() << 8) | raw[at + 3].to_int().to_int64()
+}
+
+struct AndroidControlState {
+  mut carry : Bytes
+  mut ui_w : Int
+  mut ui_h : Int
+  mut ui_rot : Int
+}
+
+fn android_control_state_new(ui_w : Int, ui_h : Int, ui_rot : Int) -> AndroidControlState {
+  AndroidControlState::{ carry: Bytes::new(0), ui_w, ui_h, ui_rot }
+}
+
+/// Parses scrcpy `DeviceMessage` records out of `self.carry`.
+/// Returns `Ok(Some((w, h, rot)))` for the latest `TYPE_DISPLAY_INFO=3` update found.
+fn AndroidControlState::parse(self : AndroidControlState) -> Result[Option[(Int, Int, Int)], String] {
+  let mut pos = 0
+  let total = self.carry.length()
+  let mut latest : Option[(Int, Int, Int)] = None
+  while pos < total {
+    let kind = self.carry[pos].to_int()
+    if kind == 0 {
+      // TYPE_CLIPBOARD: [type:1][len:4][utf8:len]
+      if total - pos < 5 { break }
+      let len = android_read_u32be(self.carry, pos + 1)
+      if len < 0L || len > 262144L { return Err("invalid Android clipboard message") }
+      if (total - pos - 5).to_int64() < len { break }
+      pos += 5 + len.to_int()
+    } else if kind == 1 {
+      // TYPE_ACK_CLIPBOARD: [type:1][seq:8]
+      if total - pos < 9 { break }
+      pos += 9
+    } else if kind == 2 {
+      // TYPE_UHID_OUTPUT: [type:1][id:2][len:2][data:len]
+      if total - pos < 5 { break }
+      let len = (self.carry[pos + 3].to_int() << 8) | self.carry[pos + 4].to_int()
+      if total - pos - 5 < len { break }
+      pos += 5 + len
+    } else if kind == 3 {
+      // TYPE_DISPLAY_INFO: [type:1][width:4][height:4][rotation:1]
+      if total - pos < 10 { break }
+      let w = android_read_u32be(self.carry, pos + 1).to_int()
+      let h = android_read_u32be(self.carry, pos + 5).to_int()
+      let r = self.carry[pos + 9].to_int() & 3
+      if w > 0 && h > 0 {
+        self.ui_w = w
+        self.ui_h = h
+        self.ui_rot = r
+        latest = Some((w, h, r))
+      }
+      pos += 10
+    } else {
+      return Err("unknown Android control message")
+    }
+  }
+  if pos > 0 {
+    self.carry = if pos >= total { Bytes::new(0) } else { self.carry.slice(pos, total) }
+  }
+  Ok(latest)
+}
+
+fn AndroidControlState::drain(
+  self : AndroidControlState,
+  w : World,
+  control : SocketStream,
+  device : AndroidScreen,
+  views : ScreenViews,
+  helper_write : (String) -> Result[Unit, String],
+) -> Result[Unit, String] {
+  control.try_read_nb(w)?
+  if control.received != "" {
+    let chunk = control.received.to_bytes()
+    control.received = ""
+    self.carry = if self.carry.length() == 0 { chunk } else { station_common::bytes_concat_all([self.carry, chunk]) }
+  }
+  if let Some((ui_w, ui_h, ui_rot)) = self.parse()? {
+    let meta = base_codec::json_stringify(base_codec::json_obj([
+      input_int("rotation", ui_rot),
+      input_int("width", ui_w),
+      input_int("height", ui_h),
+    ]))
+    helper_write(screen_packet(10, meta))?
+    device.size_changed(views, ui_w, ui_h)
+  }
+  if control.eof { return Err("the Android control channel closed") }
+  Ok(())
+}
+
+/// Reads scrcpy's initial dummy byte `0x00` and first `TYPE_DISPLAY_INFO=3` message before `grpc_by`.
+fn android_control_handshake(w : World, control : SocketStream, grpc_by : Int64, device_stop : Option[host_runtime::CancelToken] = None) -> Result[AndroidControlState, String] {
+  let ctrl = android_control_state_new(0, 0, 0)
+  let mut got_dummy = false
+  while clock_monotonic_us() < grpc_by && !host_runtime::cancelled(control.stop) {
+    if let Some(ds) = device_stop {
+      if host_runtime::cancelled(ds) { return Err("the Android screen disconnected") }
+    }
+    let left = android_left_ms(100, grpc_by)
+    control.wait_input(w, left)?
+    if let Some(ds) = device_stop {
+      if host_runtime::cancelled(ds) { return Err("the Android screen disconnected") }
+    }
+    if control.received != "" {
+      let chunk = control.received.to_bytes()
+      control.received = ""
+      if !got_dummy {
+        if chunk[0].to_int() != 0 { return Err("unexpected scrcpy control header") }
+        got_dummy = true
+        if chunk.length() > 1 { ctrl.carry = chunk.slice(1, chunk.length()) }
+      } else {
+        ctrl.carry = if ctrl.carry.length() == 0 { chunk } else { station_common::bytes_concat_all([ctrl.carry, chunk]) }
+      }
+      if got_dummy {
+        if let Some(_) = ctrl.parse()? {
+          if ctrl.ui_w > 0 && ctrl.ui_h > 0 { return Ok(ctrl) }
+        }
+      }
+    }
+    if control.eof { return Err("the Android control channel closed before display info") }
+  }
+  Err(if clock_monotonic_us() >= grpc_by { ANDROID_LATE } else { "scrcpy control channel did not send display info in time" })
+}
+
+/// Builds a `ScreenCapture` over an existing Helper socket (`desktop: None`, preserving `rate` and `wake`)
+/// paired with a control-only scrcpy socket drained single-threaded in `pipe.next` and `pipe.input`.
+fn android_grpc_wire_capture(
+  w : World,
+  stop : host_runtime::CancelToken,
+  helper_fd : Int,
+  control : SocketStream,
+  ctrl : AndroidControlState,
+  device : AndroidScreen,
+  views : ScreenViews,
+  options : DesktopVideoOptions,
+  handshake : String,
+  trace : AndroidTrace,
+  use : (ScreenCapture) -> Result[Unit, String],
+  drain_child : () -> Unit = fn() -> Unit { () },
+  first_by_us : Int64 = 0L,
+) -> Result[Unit, String] {
+  device.size_changed(views, ctrl.ui_w, ctrl.ui_h)
+  let input = AndroidInput::{ finger: false }
+  let fail = fn(reason : String) -> String {
+    if !host_runtime::cancelled(stop) && !host_runtime::cancelled(device.stop) { trace.fail(reason) }
+    reason
+  }
+  with_helper_socket_wire(w, stop, helper_fd, options, "h264", AndroidEmulator, fn(pipe : DesktopFrames) -> Result[Unit, String] {
+    let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo], String] {
+      if host_runtime::cancelled(stop) || host_runtime::cancelled(device.stop) {
+        return Err("the Android screen disconnected")
+      }
+      drain_child()
+      match ctrl.drain(w, control, device, views, pipe.write) {
+        Ok(_) => ()
+        Err(e) => return Err(fail(e))
+      }
+      match pipe.video(first, force, first_by_us=first_by_us, device_stop=Some(device.stop)) {
+        Ok(None) if first && first_by_us > 0L && clock_monotonic_us() >= first_by_us => Err(fail(ANDROID_LATE))
+        Ok(frame) => Ok(frame)
+        Err(e) => Err(fail(e))
+      }
+    }
+    let send = fn(doc : base_codec::Json) -> Result[Unit, String] {
+      if host_runtime::cancelled(device.stop) { return Err("the Android screen disconnected") }
+      ctrl.drain(w, control, device, views, pipe.write)?
+      if tab_string(doc, "t") == "device" && tab_string(doc, "name") == "rotate" {
+        device.rotate(w, stop)
+        return Ok(())
+      }
+      for message in input.messages(doc, ctrl.ui_w, ctrl.ui_h) {
+        control.write(w, message.to_string())?
+      }
+      Ok(())
+    }
+    let capture = ScreenCapture::{
+      next,
+      input: fn(_mac : base_codec::Json, _linux : base_codec::Json, doc : base_codec::Json) -> Result[Unit, String] {
+        match send(doc) {
+          Ok(_) => Ok(())
+          Err(e) => Err(fail(e))
+        }
+      },
+      volume: Some(fn(level : Option[Int]) -> Option[base_codec::Json] { device.media_volume(w, stop, level) }),
+      desktop: None,
+      browser_clip: None,
+      browser_mic: None,
+      browser_login: None,
+      browser_passkeys: None,
+      rate: Some(fn(bps : Int) -> Unit {
+        let rate = Bytes::new(4)
+        for i in 0..<4 { rate[i] = ((bps >> ((3 - i) * 8)) & 255).to_byte() }
+        let _ = pipe.write(screen_packet(7, rate.to_string()))
+      }),
+      screen: device.id,
+      title: device.title,
+      address: "",
+      owner: "",
+      farview: false,
+      meta: None,
+      gone: None,
+      wake: if pipe.source_fd >= 0 {
+        Some(ScreenSourceWake::{
+          fd: pipe.source_fd,
+          can_watch: fn() -> Bool { pipe.can_watch() && !control.eof },
+          has_buffered: fn() -> Bool { pipe.has_ready_buffered() || control.eof },
+        })
+      } else { None },
+    }
+    use(capture)
+  }, handshake=handshake)
+}
+
+fn android_grpc_capture(
+  w : World,
+  s : Scope,
+  stop : host_runtime::CancelToken,
+  helper : DesktopHelper,
+  device : AndroidScreen,
+  views : ScreenViews,
+  assets : String,
+  options : DesktopVideoOptions,
+  trace : AndroidTrace,
+  grpc_by : Int64,
+  use : (ScreenCapture) -> Result[Unit, String],
+  expected_turn : Int = -1,
+) -> Result[Unit, String] {
+  let file = assets + "/scrcpy-server"
+  if !fs_exists(w, file) { return Err("the bundled scrcpy server is not installed") }
+  let (serial, turn) = match device.here() { Some(here) => here; None => return Err(ANDROID_LEFT) }
+  if expected_turn >= 0 && turn != expected_turn { return Err(ANDROID_LEFT) }
+  if !android_grpc_eligible(serial, options) || device.grpc_blocked(turn) {
+    return Err("emulator gRPC is not eligible")
+  }
+  if clock_monotonic_us() >= grpc_by { return Err(ANDROID_LATE) }
+  match android_helper_check(w, stop, helper, grpc_by) {
+    Ready => ()
+    Old => {
+      device.grpc_mark_fallback(turn)
+      return Err("still.fail Helper does not support Android gRPC views")
+    }
+    Unavailable => return Err(if clock_monotonic_us() >= grpc_by { ANDROID_LATE } else { ANDROID_HELPER_NOT_RUNNING })
+  }
+  let (grpc_port, disc_path) = android_grpc_probe(w, stop, device, turn, serial, grpc_by)?
+  let token = helper_token(helper.data)?
+  let time = fn(cap : Int64) -> Result[Int64, String] {
+    let left = (grpc_by - clock_monotonic_us()) / 1000L
+    if host_runtime::cancelled(stop) || host_runtime::cancelled(device.stop) { return Err("the view ended while it opened") }
+    if left < 1L { return Err(ANDROID_LATE) }
+    if device.presence.load() != turn { return Err(ANDROID_LEFT) }
+    Ok(if left < cap { left } else { cap })
+  }
+  let adb = device.adb
+  let ask = fn(args : Array[String]) -> Result[String, String] {
+    let to = AtomicInt::new(0)
+    match android_adb_output(w, stop, adb, serial, args, timeout=time(5000L)?, timed_out=Some(to)) {
+      Ok(said) => Ok(said)
+      Err(e) => Err(if to.load() > 0 || clock_monotonic_us() >= grpc_by { ANDROID_LATE } else { e })
+    }
+  }
+  let scid = "1" + station_sys::random_hex(4)?.slice(0, 7)
+  let jar = "/data/local/tmp/stillfail-scrcpy-" + scid + ".jar"
+  let name = "localabstract:scrcpy_" + scid
+  let mut tunnelled = false
+  let mut tunnel : Option[Int] = None
+  let mut program : Option[proc::Child] = None
+  let run = fn() -> Result[Unit, String] {
+    let _ = ask(["push", file, jar])?
+    tunnelled = true
+    let fwd_port = base_codec::parse_int64_str(ask(["forward", "tcp:0", name])?.trim()).unwrap_or(0L)
+    if fwd_port < 1L || fwd_port > 65535L { return Err("adb did not give a port for the Android control channel") }
+    tunnel = Some(fwd_port.to_int())
+    let _ = time(5000L)?
+    let shell = [
+      "CLASSPATH=" + jar, "app_process", "/", "com.genymobile.scrcpy.Server", ANDROID_SCRCPY_VERSION,
+      "scid=" + scid, "log_level=warn", "video=false", "audio=false", "control=true",
+      "tunnel_forward=true", "cleanup=false", "send_device_meta=false", "display_info=true",
+    ]
+    let child = proc::child_spawn(w, [adb, "-s", serial, "shell", shell.join(" ")], android_adb_options())?
+    program = Some(child)
+    proc::child_close_stdin(w, child)
+    let drain_child = fn() -> Unit { android_drain(w, child, trace, 0, true) }
+    while clock_monotonic_us() < grpc_by && !host_runtime::cancelled(stop) && !host_runtime::cancelled(device.stop) {
+      let mut connected = false
+      let result = android_socket(w, stop, fwd_port.to_int(), fn(control : SocketStream) -> Result[Unit, String] {
+        let ctrl = android_control_handshake(w, control, grpc_by, device_stop=Some(device.stop))?
+        connected = true
+        let left_ms = android_left_ms(5000, grpc_by)
+        if left_ms < 1 { return Err(ANDROID_LATE) }
+        let helper_fd = helper.dial(w)
+        if helper_fd < 0 { return Err(ANDROID_HELPER_NOT_RUNNING) }
+        let fields = [
+          ("token", base_codec::json_str(token)),
+          ("op", base_codec::json_str("android.view")),
+          ("port", base_codec::json_int(grpc_port)),
+          ("discoveryPath", base_codec::json_str(disc_path)),
+          ("side", base_codec::json_int(android_grpc_side(options))),
+          ("uiWidth", base_codec::json_int(ctrl.ui_w)),
+          ("uiHeight", base_codec::json_int(ctrl.ui_h)),
+          ("uiRotation", base_codec::json_int(ctrl.ui_rot)),
+          ("firstFrameTimeoutMs", base_codec::json_int(left_ms)),
+        ]
+        if options.fps > 0 { fields.push(("fps", base_codec::json_int(options.fps))) }
+        if options.bitrate > 0 { fields.push(("bitrate", base_codec::json_int(options.bitrate))) }
+        let handshake = base_codec::json_stringify(base_codec::json_obj(fields)) + "\n"
+        android_grpc_wire_capture(w, stop, helper_fd, control, ctrl, device, views, options, handshake, trace, use, drain_child=drain_child, first_by_us=grpc_by)
+      })
+      android_drain(w, child, trace, 50, true)
+      if connected { return result }
+      if proc::child_try_wait(w, child)? is Some(_) { break }
+      // timer: adb forwards accept before scrcpy's server listens on the device.
+      let _ = sleep_ms(w, android_left_ms(100, grpc_by))
+    }
+    Err(if clock_monotonic_us() >= grpc_by { ANDROID_LATE } else { "scrcpy control channel did not open" })
+  }
+  let outcome = run()
+  let (asked, port, child) = (tunnelled, tunnel, program)
+  spawn(s, fn() -> Unit {
+    if let Some(running) = child {
+      let _ = proc::child_kill_tree(w, running)
+      let _ = proc::child_wait(w, running)
+      proc::child_close(w, running)
+    }
+    if asked { android_untunnel(w, adb, serial, port, name) }
+    let _ = android_adb_output(w, host_runtime::CancelToken::new(), adb, serial, ["shell", "rm", "-f", jar], timeout=2000L)
+  })
+  outcome
+}

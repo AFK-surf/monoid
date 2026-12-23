@@ -1,0 +1,394 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_ops"
+import "station_sys"
+
+fn android_grpc_test_screen(adb : String, serial : String) -> AndroidScreen {
+  AndroidScreen::{
+    id: "android:" + serial,
+    adb,
+    serial: Mutex::new(serial),
+    title: "Android " + serial,
+    model: "sdk",
+    panels: [],
+    size: Mutex::new((1080, 2400)),
+    since: 0L,
+    stop: host_runtime::CancelToken::new(),
+    presence: AtomicInt::new(1),
+    strikes: Mutex::new(android_strikes_new()),
+    grpc: Mutex::new(android_grpc_state_new()),
+  }
+}
+
+fn android_display_info_msg(width : Int, height : Int, rot : Int) -> Bytes {
+  let b = Bytes::new(10)
+  b[0] = 3.to_byte()
+  screen_put_be(b, 1, 4, width.to_int64())
+  screen_put_be(b, 5, 4, height.to_int64())
+  b[9] = (rot & 3).to_byte()
+  b
+}
+
+fn android_read_exact(w : World, fd : Int, n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  let mut off = 0
+  while off < n {
+    let chunk = tcp_read(w, fd, n - off)
+    if chunk == "" { break }
+    let cb = chunk.to_bytes()
+    cb.blit_to(out, 0, off, cb.length())
+    off += cb.length()
+  }
+  out.slice(0, off)
+}
+
+fn android_read_helper_packet(w : World, fd : Int) -> (Int, Bytes) {
+  let head = android_read_exact(w, fd, 5)
+  if head.length() < 5 { return (-1, Bytes::new(0)) }
+  let kind = head[0].to_int()
+  let len = screen_u32(head, 1).to_int()
+  let payload = if len > 0 { android_read_exact(w, fd, len) } else { Bytes::new(0) }
+  (kind, payload)
+}
+
+fn android_read_line(w : World, fd : Int) -> String {
+  let sb = StringBuilder()
+  while true {
+    let ch = tcp_read(w, fd, 1)
+    if ch == "" || ch == "\n" { break }
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn android_write_file(w : World, path : String, text : String) -> Unit {
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["sh", "-c", "printf '%s' \"$2\" > \"$1\"", "sh", path, text], 5000)
+}
+
+// 1. android_grpc_probe_states: reuse existing, enable via `emu grpc 0`, unknown command cached, missing discovery file cached.
+test "android_grpc_probe_states" (w : World) {
+  station_sys::set_world(w)
+  let stop = host_runtime::CancelToken::new()
+  let far = clock_monotonic_us() + 60000000L
+
+  // 1a. Already running port reused directly without `emu grpc 0`.
+  let adb_reuse = android_asked_adb(w, "case \"$1 $2 $3\" in 'emu avd grpc') echo 8554 ;; 'emu avd discoverypath') echo \"$dir/disc.ini\" ;; esac")
+  let disc_path = adb_reuse.dir + "/disc.ini"
+  android_write_file(w, disc_path, "grpc.token=SUPER_SECRET_NEVER_READ\n")
+  let dev_reuse = android_grpc_test_screen(adb_reuse.bin, "emulator-5592")
+  match android_grpc_probe(w, stop, dev_reuse, 1, "emulator-5592", far) {
+    Ok((port, disc)) => debug_assert(port == 8554 && disc == disc_path, "reused port & discovery path")
+    Err(e) => panic("expected reuse success: " + e)
+  }
+  for line in adb_reuse.log(w) {
+    debug_assert(!line.contains("emu grpc 0"), "must not call emu grpc 0 when already open: " + line)
+  }
+  // Second call hits per-turn cache (no extra adb calls).
+  let calls_before = adb_reuse.log(w).length()
+  debug_assert(android_grpc_probe(w, stop, dev_reuse, 1, "emulator-5592", far) is Ok((8554, _)), "cached probe succeeds")
+  debug_assert(adb_reuse.log(w).length() == calls_before, "cached probe invokes no adb")
+
+  // 1b. `KO: No active` triggers `emu grpc 0`, then second `emu avd grpc` yields port.
+  let adb_enable = android_asked_adb(w, "case \"$1 $2 $3\" in 'emu avd grpc') if [ -e \"$dir/on\" ]; then echo 8566; else echo 'KO: No active gRPC'; fi ;; 'emu grpc 0') echo > \"$dir/on\"; echo 'OK' ;; 'emu avd discoverypath') echo \"$dir/disc.ini\" ;; esac")
+  android_write_file(w, adb_enable.dir + "/disc.ini", "grpc.token=SHOULD_NOT_APPEAR\n")
+  let dev_enable = android_grpc_test_screen(adb_enable.bin, "emulator-5594")
+  match android_grpc_probe(w, stop, dev_enable, 1, "emulator-5594", far) {
+    Ok((port, disc)) => debug_assert(port == 8566 && disc == adb_enable.dir + "/disc.ini", "enabled gRPC port")
+    Err(e) => panic("expected enable success: " + e)
+  }
+
+  // 1c. `KO: unknown command` caches unsupported_turn for the current turn.
+  let adb_unk = android_asked_adb(w, "echo 'KO: unknown command'")
+  let dev_unk = android_grpc_test_screen(adb_unk.bin, "emulator-5596")
+  match android_grpc_probe(w, stop, dev_unk, 1, "emulator-5596", far) {
+    Ok(_) => panic("expected unsupported error")
+    Err(e) => debug_assert(!e.contains("SHOULD_NOT_APPEAR"), "error omits secret")
+  }
+  debug_assert(dev_unk.grpc_blocked(1), "unsupported cached for turn 1")
+  debug_assert(!dev_unk.grpc_blocked(3), "new presence turn clears unsupported")
+
+  // 1d. Missing discovery file caches unsupported_turn.
+  let adb_nodisc = android_asked_adb(w, "case \"$1 $2 $3\" in 'emu avd grpc') echo 8570 ;; 'emu avd discoverypath') echo \"$dir/missing.ini\" ;; esac")
+  let dev_nodisc = android_grpc_test_screen(adb_nodisc.bin, "emulator-5598")
+  debug_assert(android_grpc_probe(w, stop, dev_nodisc, 1, "emulator-5598", far) is Err(_), "missing discovery file fails")
+  debug_assert(dev_nodisc.grpc_blocked(1), "missing discovery caches unsupported")
+
+  // 1e. A4: Stale turn never overwrites newer turn in fallback_turn / unsupported_turn, and expected_turn mismatch returns ANDROID_LEFT.
+  let dev_turn = android_grpc_test_screen(adb_reuse.bin, "emulator-5592")
+  dev_turn.grpc_mark_fallback(3)
+  dev_turn.grpc_mark_fallback(1)
+  debug_assert(dev_turn.grpc_blocked(3) && !dev_turn.grpc_blocked(1), "stale turn must not overwrite fallback_turn")
+  dev_turn.grpc_mark_unsupported(5)
+  dev_turn.grpc_mark_unsupported(2)
+  debug_assert(dev_turn.grpc_blocked(5) && !dev_turn.grpc_blocked(2), "stale turn must not overwrite unsupported_turn")
+  // R2 item 3: an older turn's unsupported mark must not clear a newer turn's cached endpoint.
+  let dev_cache = android_grpc_test_screen(adb_reuse.bin, "emulator-5592")
+  let cur_c = dev_cache.grpc.lock()
+  dev_cache.grpc.set(AndroidGrpcState::{ ..cur_c, cached_turn: 5, port: 8590, discovery_path: "/tmp/x.ini" })
+  dev_cache.grpc.unlock()
+  dev_cache.grpc_mark_unsupported(3)
+  let after_c = dev_cache.grpc.lock()
+  dev_cache.grpc.unlock()
+  debug_assert(after_c.unsupported_turn == 3 && after_c.cached_turn == 5 && after_c.port == 8590 && after_c.discovery_path == "/tmp/x.ini", "older unsupported turn must not clear newer cache")
+  let _ = dev_turn.presence.fetch_add(2)
+  let assets_dir = android_looks_assets(w, adb_reuse)
+  let dummy_helper = DesktopHelper::with_hooks(adb_reuse.dir, adb_reuse.dir, test_port=1)
+  let mut mismatch_res : Result[Unit, String] = Ok(())
+  scope(w, fn(s : Scope) -> Unit {
+    mismatch_res = android_grpc_capture(
+      w,
+      s,
+      stop,
+      dummy_helper,
+      dev_turn,
+      ScreenViews::new(),
+      assets_dir,
+      desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))])),
+      AndroidTrace::new(),
+      far,
+      fn(_ : ScreenCapture) -> Result[Unit, String] { Ok(()) },
+      expected_turn=1,
+    )
+  })
+  match mismatch_res {
+    Err(e) => debug_assert(e == ANDROID_LEFT, "turn mismatch must return ANDROID_LEFT, got: " + e)
+    Ok(_) => panic("turn mismatch must fail")
+  }
+}
+
+// 2. android_fallback_old_helper_peek_and_open_err: eligibility guards + fake Helper capability/open fallback.
+test "android_fallback_old_helper_peek_and_open_err" (w : World) {
+  station_sys::set_world(w)
+  let opts_live = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let opts_peek = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")])), ("peek", base_codec::json_bool(true))]))
+
+  debug_assert(!android_grpc_eligible("emulator-5592", opts_peek), "peek must use scrcpy")
+  debug_assert(!android_grpc_eligible("R5CT123456", opts_live), "real device must use scrcpy")
+  if station_sys::os_name() == "darwin" {
+    debug_assert(android_grpc_eligible("emulator-5592", opts_live), "macOS emulator non-peek is eligible")
+  }
+
+  // Test `android_helper_has_android` with old Helper (missing "android") vs new Helper (has "android").
+  let data_dir = station_sys::tmpdir() + "/android-grpc-h-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(data_dir + "/helper")
+  android_write_file(w, data_dir + "/helper/token", "test-helper-token")
+  let stop = host_runtime::CancelToken::new()
+
+  let serve_hello = fn(caps_json : String) -> AndroidHelperCheck {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    let port = tcp_local_port(w, listener)
+    let helper = DesktopHelper::with_hooks(data_dir, data_dir, test_port=port)
+    helper.installed.with_lock(fn(inst) { inst[0] = data_dir })
+    let mut res = AndroidHelperCheck::Unavailable
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        // `request_ready` skips `ensure()` and opens exactly one connection.
+        let fd = tcp_accept(w, listener)
+        if fd >= 0 {
+          let _ = android_read_line(w, fd)
+          let _ = tcp_write(w, fd, "{\"ok\":true,\"v\":1,\"capabilities\":" + caps_json + "}\n")
+          tcp_close(w, fd)
+        }
+      })
+      res = android_helper_check(w, stop, helper, clock_monotonic_us() + 5000000L)
+    })
+    tcp_close(w, listener)
+    res
+  }
+  debug_assert(serve_hello("[\"screen\",\"simulator\"]") is Old, "old Helper lacks android capability")
+  debug_assert(serve_hello("[\"screen\",\"simulator\",\"android\"]") is Ready, "new Helper has android capability")
+  let dead_l = tcp_listen(w, "127.0.0.1", 0)
+  let dead_port = tcp_local_port(w, dead_l)
+  tcp_close(w, dead_l)
+  let dead_helper = DesktopHelper::with_hooks(data_dir, data_dir, test_port=dead_port)
+  dead_helper.installed.with_lock(fn(inst) { inst[0] = data_dir })
+  debug_assert(android_helper_check(w, stop, dead_helper, clock_monotonic_us() + 5000000L) is Unavailable, "absent Helper returns Unavailable")
+  debug_assert(!android_helper_has_android(w, stop, dead_helper), "absent Helper has no android capability")
+}
+
+// 3. android_grpc_wire_folded_stop_propagates: mid-stream kind 4 `stopped` surfaces error to caller.
+// (End-to-end latching & skipping through `serve_android_screen` is tested in `android_grpc_e2e_test.pion`.)
+test "android_fallback_midstream_and_single_fold" (w : World) {
+  station_sys::set_world(w)
+  let dev = android_grpc_test_screen("adb", "emulator-5592")
+  let stop = host_runtime::CancelToken::new()
+  let (h_srv, h_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let (c_srv, c_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, h_cli, true)
+  let _ = tcp_set_nonblock(w, c_cli, true)
+  let views = ScreenViews::new()
+  let trace = AndroidTrace::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let ctrl = android_control_state_new(1768, 2208, 0)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let control_stream = SocketStream::{ fd: c_cli, reactor, stream: host_runtime::Stream::new(c_cli), stop, received: "", eof: false }
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Wait for the client's frame request (op 1; op 2 keyframe precedes it) before closing so write() never races EOF.
+      while true {
+        let (k, _) = android_read_helper_packet(w, h_srv)
+        if k < 0 || k == 1 { break }
+      }
+      let _ = tcp_write(w, h_srv, screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+      let _ = tcp_write(w, h_srv, screen_packet(4, "{\"stopped\":\"folded display geometry does not match UI\",\"code\":\"android_folded\"}"))
+      tcp_close(w, h_srv)
+    })
+    let res = android_grpc_wire_capture(w, stop, h_cli, control_stream, ctrl, dev, views, opts, "", trace, fn(cap : ScreenCapture) -> Result[Unit, String] {
+      match (cap.next)(true, true) {
+        Ok(_) => Err("expected folded stop error")
+        Err(e) => {
+          debug_assert(e.contains("folded"), "propagates folded stop reason: " + e)
+          Ok(())
+        }
+      }
+    })
+    debug_assert(res is Ok(()), "midstream folded stop handled cleanly")
+  })
+  reactor.close(w)
+  tcp_close(w, c_srv)
+  tcp_close(w, c_cli)
+}
+
+// 4. android_single_thread_control_drain_and_eof: TYPE_DISPLAY_INFO updates op 10 + touch coords; EOF errors on next.
+test "android_single_thread_control_drain_and_eof" (w : World) {
+  station_sys::set_world(w)
+  let dev = android_grpc_test_screen("adb", "emulator-5592")
+  let stop = host_runtime::CancelToken::new()
+  let (h_srv, h_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let (c_srv, c_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, h_cli, true)
+  let _ = tcp_set_nonblock(w, c_cli, true)
+  let views = ScreenViews::new()
+  let trace = AndroidTrace::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let ctrl = android_control_state_new(1080, 2400, 0)
+  let drained = AtomicInt::new(0)
+  let drain_fn = fn() -> Unit { let _ = drained.fetch_add(1) }
+  let _ = dev.size.lock()
+  dev.size.set((0, 0))
+  dev.size.unlock()
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let control_stream = SocketStream::{ fd: c_cli, reactor, stream: host_runtime::Stream::new(c_cli), stop, received: "", eof: false }
+
+  let _ = android_grpc_wire_capture(w, stop, h_cli, control_stream, ctrl, dev, views, opts, "", trace, fn(cap : ScreenCapture) -> Result[Unit, String] {
+    debug_assert(cap.desktop is None, "Android gRPC capture must set desktop=None")
+    debug_assert(cap.wake is Some(_), "Android gRPC capture must set wake=Some(helper_fd)")
+    // A11: initial handshake size synced on entry before any op 10 update.
+    let (init_w, init_h) = dev.size.lock()
+    dev.size.unlock()
+    debug_assert(init_w == 1080 && init_h == 2400, "initial ui size synced on entry: " + init_w.to_string() + "x" + init_h.to_string())
+
+    // 4a. Push display info update -> drained by `pipe.next` -> sends op 10 to Helper.
+    let _ = tcp_write(w, c_srv, android_display_info_msg(2400, 1080, 1).to_string())
+    let _ = (cap.next)(false, false)
+    // A6: child output drained on every pipe.next poll.
+    debug_assert(drained.load() >= 1, "pipe.next must call drain_child")
+    let (k1, p1) = android_read_helper_packet(w, h_srv)
+    debug_assert(k1 == 10, "expected op 10 packet, got " + k1.to_string())
+    let s1 = p1.to_string()
+    debug_assert(s1.contains("\"rotation\":1") && s1.contains("\"width\":2400") && s1.contains("\"height\":1080"), "op 10 content: " + s1)
+    // Drain the `op 1` frame request emitted by `pipe.video(false, false)` above.
+    let (k_req, _) = android_read_helper_packet(w, h_srv)
+    debug_assert(k_req == 1, "expected op 1 frame request, got " + k_req.to_string())
+
+    // 4b. Push new display info right before touch -> drained by `pipe.input` so touch uses NEW (1080, 2400).
+    let _ = tcp_write(w, c_srv, android_display_info_msg(1080, 2400, 2).to_string())
+    let touch_doc = base_codec::json_obj([
+      ("t", base_codec::json_str("pointer")),
+      ("kind", base_codec::json_str("down")),
+      ("buttons", base_codec::json_int(1)),
+      ("x", base_codec::json_num(0.5)),
+      ("y", base_codec::json_num(0.5)),
+    ])
+    cap.send(touch_doc, touch_doc, touch_doc)?
+    // Check touch packet FIRST so removing `ctrl.drain` from `pipe.input` fails immediately on stale dimensions instead of blocking on `h_srv`.
+    let touch_msg = android_read_exact(w, c_srv, 32)
+    debug_assert(touch_msg.length() == 32 && touch_msg[0].to_int() == 2, "touch packet sent to scrcpy control")
+    // Verify touch screenWidth/screenHeight at bytes 18..22 are (1080, 2400), NOT stale (2400, 1080).
+    let tw = (touch_msg[18].to_int() << 8) | touch_msg[19].to_int()
+    let th = (touch_msg[20].to_int() << 8) | touch_msg[21].to_int()
+    debug_assert(tw == 1080 && th == 2400, "touch used updated uiW/uiH: " + tw.to_string() + "x" + th.to_string())
+    let (k2, p2) = android_read_helper_packet(w, h_srv)
+    debug_assert(k2 == 10 && p2.to_string().contains("\"rotation\":2"), "pipe.input drained control first")
+
+    // 4c. Control socket EOF -> next returns Err.
+    tcp_close(w, c_srv)
+    let eof_res = (cap.next)(false, false)
+    debug_assert(eof_res is Err(_), "control EOF must fail next")
+    Ok(())
+  }, drain_child=drain_fn)
+  reactor.close(w)
+  tcp_close(w, h_srv)
+  tcp_close(w, c_cli)
+}
+
+// 5. android_plan_loop_wake_coexistence: desktop=None + wake=Some(helper_fd) wakes immediately on Helper frame and drains control.
+test "android_plan_loop_wake_coexistence" (w : World) {
+  station_sys::set_world(w)
+  let dev = android_grpc_test_screen("adb", "emulator-5592")
+  let stop = host_runtime::CancelToken::new()
+  let (h_srv, h_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let (c_srv, c_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let (l_srv, l_cli) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let _ = tcp_set_nonblock(w, h_cli, true)
+  let _ = tcp_set_nonblock(w, c_cli, true)
+  let _ = tcp_set_nonblock(w, l_cli, true)
+  let views = ScreenViews::new()
+  let trace = AndroidTrace::new()
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let ctrl = android_control_state_new(1080, 2400, 0)
+  let obs = ScreenStreamStats::new()
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+
+  let opened_ctrl : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let r_ctrl = match opened_ctrl { Ok(r) => r; Err(e) => panic(e) }
+  let control_stream = SocketStream::{ fd: c_cli, reactor: r_ctrl, stream: host_runtime::Stream::new(c_cli), stop, received: "", eof: false }
+
+  let opened_link : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
+  let r_link = match opened_link { Ok(r) => r; Err(e) => panic(e) }
+  let _ = r_link.add(w, l_cli, 0, net::EV_READ)
+  let link = SocketStream::{ fd: l_cli, reactor: r_link, stream: host_runtime::Stream::new(l_cli), stop, received: "", eof: false }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let wait_ch = obs.arm_wait_signal()
+    spawn(s, fn() -> Unit {
+      let _ = wait_ch.recv()
+      let _ = tcp_write(w, c_srv, android_display_info_msg(2400, 1080, 1).to_string())
+      let _ = tcp_write(w, h_srv, screen_packet(3, "\x00\x00\x00\x00\x00\x00\x00\x00\x02frame2"))
+      // Wait for op 10 sent by `pipe.next` when woken by `helper_fd`!
+      let mut got_op10 = false
+      while !got_op10 {
+        let (k, p) = android_read_helper_packet(w, h_srv)
+        if k < 0 { break }
+        if k == 10 && p.to_string().contains("\"rotation\":1") { got_op10 = true }
+      }
+      debug_assert(got_op10, "woken pipe.next drained control socket and sent op 10")
+      host_runtime::cancel(stop)
+      tcp_close(w, l_srv)
+    })
+    let first = ScreenVideo::{ config: screen_video_config("h264", 1080, 2400, Bytes::new(4)), payload: "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1" }
+    let _ = android_grpc_wire_capture(w, stop, h_cli, control_stream, ctrl, dev, views, opts, "", trace, fn(cap : ScreenCapture) -> Result[Unit, String] {
+      debug_assert(cap.desktop is None, "desktop must be None")
+      match cap.wake {
+        Some(sw) => debug_assert(sw.fd == h_cli, "wake fd must be Helper socket"),
+        None => panic("expected wake Some"),
+      }
+      // A long fallback, so only the Helper socket can wake the loop (as in tests/src/screen_wake_e2e.pion).
+      run_screen_stream(w, link, views, None, cap, first, opts, 10000, words, ScreenLinkStats::new(None), stats_obs=Some(obs))
+    })
+    debug_assert(obs.source_wakes.load() >= 1, "Helper socket frame must wake the screen stream loop")
+    debug_assert(obs.timeouts.load() == 0, "the fallback timer must not wake the loop")
+  })
+  r_link.close(w)
+  r_ctrl.close(w)
+  tcp_close(w, h_srv)
+  tcp_close(w, c_srv)
+  tcp_close(w, c_cli)
+  tcp_close(w, l_cli)
+}

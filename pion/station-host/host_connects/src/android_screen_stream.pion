@@ -74,6 +74,7 @@ pub fn with_android_socket_capture(w : World, video : SocketStream, control : So
     id: "android:test", adb: "", serial: Mutex::new("test"), title: "Android Test", model: "Test",
     panels: [], size: Mutex::new((0, 0)), since: 0L, stop: video.stop,
     presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+    grpc: Mutex::new(android_grpc_state_new()),
   }
   android_frames_with_drain(w,video,control,device,views,AndroidTrace::new(),clock_monotonic_us()+8000000L,fn() -> Unit { () },use)
 }
@@ -342,6 +343,7 @@ pub fn ConnectsHandle::serve_android_screen(self : ConnectsHandle, w : World, st
 struct AndroidTried {
   result : Result[Unit,String]
   end : Option[AndroidEnd]
+  why : String
 }
 
 fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, s : Scope, link : SocketStream, assets : String, id : String, reader : ScreenReader, ask : String, read_only : Bool, datagrams : Int64, paths : Option[host_mesh::MemberScreenPaths], open_by : Int64) -> Result[Unit,String] {
@@ -361,22 +363,69 @@ fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, s : Sco
   let views = self.screen_views
   let control = !read_only && !options.peek && station_common::json_bool_field(doc,"control").unwrap_or(false)
   let taken = station_common::json_bool_field(doc,"taken").unwrap_or(false)
+  let run_stream = fn(screen : AndroidScreen, trace : AndroidTrace, capture : ScreenCapture, is_grpc : Bool, turn : Int, replied : AtomicInt, reply_failed : AtomicInt) -> (Result[Unit,String],Option[AndroidEnd]) {
+    let first = match capture.first_picture() { Ok(f) => f; Err(e) => return (Err(e),None) }
+    if let Err(e) = screen_reply(link,w,datagrams) { reply_failed.store(1); return (Err(e),None) }
+    replied.store(1)
+    let opened_at = clock_monotonic_us()
+    let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
+    let writer_failed = AtomicInt::new(0)
+    let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths),writer_failed=Some(writer_failed))
+    // The client's link outranks what the capture or its device did: its writer failed, it closed, or the station stops.
+    let broken = host_runtime::cancelled(link.stop) || link.eof || writer_failed.load() > 0
+    let end = if result.is_ok() { AndroidEnd::Quiet }
+    else if is_grpc && !broken && !host_runtime::cancelled(screen.stop) && trace.failed.load() > 0 {
+      screen.grpc_mark_fallback(turn)
+      AndroidEnd::Again
+    }
+    else { screen.view_over(trace,broken,opened_at) }
+    if let Some(v) = view { views.leave(v.id) }
+    let final_res = if end is Again && is_grpc { Err("emulator gRPC ended; reconnecting with scrcpy") } else { result }
+    (final_res,Some(end))
+  }
   let attempt = fn(screen : AndroidScreen, trace : AndroidTrace) -> AndroidTried {
     let mut end : Option[AndroidEnd] = None
+    let turn = screen.presence.load()
+    if let Some(helper) = self.shared_helper() {
+      let serial = screen.serial_now()
+      let grpc_by = android_grpc_deadline(open_by)
+      if android_grpc_eligible(serial,options) && !screen.grpc_blocked(turn) && grpc_by > clock_monotonic_us() {
+        let replied = AtomicInt::new(0)
+        let reply_failed = AtomicInt::new(0)
+        let grpc_trace = AndroidTrace::new()
+        let grpc_res = android_grpc_capture(w,s,link.stop,helper,screen,views,assets,options,grpc_trace,grpc_by,fn(capture : ScreenCapture) -> Result[Unit,String] {
+          let (r,ended) = run_stream(screen,grpc_trace,capture,true,turn,replied,reply_failed)
+          end = ended
+          r
+        },expected_turn=turn)
+        if replied.load() > 0 || grpc_res.is_ok() {
+          return AndroidTried::{result:grpc_res,end,why:grpc_trace.reason()}
+        }
+        // Check for a peer close before falling back to scrcpy (preserves any buffered input bytes).
+        if !link.eof { let _ = link.try_read_nb(w) }
+        // Client already left (e.g. screen_reply failed or link dropped): do not open scrcpy or latch fallback.
+        if reply_failed.load() > 0 || host_runtime::cancelled(link.stop) || link.eof {
+          return AndroidTried::{result:grpc_res,end:Some(AndroidEnd::Quiet),why:grpc_trace.reason()}
+        }
+        // Failed before 200: latch emulator/Helper failures for this turn (never client/device/budget/absent-Helper),
+        // then fall back to scrcpy in the same request.
+        if let Err(why) = grpc_res {
+          let device_gone = host_runtime::cancelled(screen.stop) || screen.presence.load() != turn
+          if !device_gone && why != ANDROID_LATE && why != ANDROID_LEFT && why != ANDROID_HELPER_NOT_RUNNING {
+            screen.grpc_mark_fallback(turn)
+          }
+          host_upkeep::station_log_info(w,"screens","emulator gRPC unavailable; falling back to scrcpy",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(why))])
+        }
+      }
+    }
+    let replied = AtomicInt::new(0)
+    let reply_failed = AtomicInt::new(0)
     let result = android_capture(w,s,link.stop,screen,views,assets,options,trace,open_by,fn(capture : ScreenCapture) -> Result[Unit,String] {
-      let first = capture.first_picture()?
-      screen_reply(link,w,datagrams)?
-      let opened_at = clock_monotonic_us()
-      let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
-      let writer_failed = AtomicInt::new(0)
-      let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths),writer_failed=Some(writer_failed))
-      // The client's link outranks what the capture or its device did: its writer failed, it closed, or the station stops.
-      let broken = host_runtime::cancelled(link.stop) || link.eof || writer_failed.load() > 0
-      end = Some(if result.is_ok() { AndroidEnd::Quiet } else { screen.view_over(trace,broken,opened_at) })
-      if let Some(v) = view { views.leave(v.id) }
-      result
+      let (r,ended) = run_stream(screen,trace,capture,false,turn,replied,reply_failed)
+      end = ended
+      r
     })
-    AndroidTried::{result,end}
+    AndroidTried::{result,end,why:trace.reason()}
   }
   let mut trace = AndroidTrace::new()
   let turn = device.presence.load()
@@ -392,16 +441,17 @@ fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, s : Sco
   if options.peek { let _ = android.previews.fetch_add(-1) }
   let e = match tried.result { Ok(_) => return Ok(()); Err(e) => e }
   let broken = host_runtime::cancelled(link.stop) || link.eof
+  let why = if tried.why != "" { tried.why } else { trace.reason() }
   match tried.end.unwrap_or(android_link_end(false,broken,false,false,true,android.away_since(id).is_some())) {
     Quiet => Err(e)
     Gone => link.write(w,screen_ended("gone"))
     Again => {
-      host_upkeep::station_log_info(w,"screens","an Android view's capture ended; the client opens it again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(trace.reason()))])
+      host_upkeep::station_log_info(w,"screens","an Android view's capture ended; the client opens it again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(why))])
       Ok(())
     }
     Said => {
-      host_upkeep::station_log_warn(w,"screens","an Android view's capture ended again and again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(trace.reason()))])
-      link.write(w,screen_ended(words.tr("station.screen.failed",[("said",trace.reason())])))
+      host_upkeep::station_log_warn(w,"screens","an Android view's capture ended again and again",[("screen",base_codec::json_str(id)),("why",base_codec::json_str(why))])
+      link.write(w,screen_ended(words.tr("station.screen.failed",[("said",why)])))
     }
     Refuse | Retry => {
       let said = if trace.words() == "" { e } else { e+": "+trace.words() }

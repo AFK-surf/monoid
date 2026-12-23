@@ -90,6 +90,10 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   var pool: CVPixelBufferPool?
   var poolSize = (0, 0)
   var poolFormat: OSType = 0
+  var rotation: VTPixelRotationSession?
+  var rotationTurn = 0
+  var rotationPool: CVPixelBufferPool?
+  var rotationSize = (0, 0)
   /// The most frames a second (the view's 帧率, `fps`: 1…120; none asked, 60): what ScreenCaptureKit captures at most
   /// (`minimumFrameInterval`); the encoder's rate control expects no more than 60 of them (`ExpectedFrameRate`: fewer
   /// than 90 or 120 are often encoded, and each picture's bits would be sized for that many). A display that draws
@@ -355,6 +359,8 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
             pick(.window(id))
           } else if b["window"] is NSNull {
             pick(.window(nil))
+          } else {
+            meta(b)
           }
         }
       case 11: microphone.watch(payload.first == 1)
@@ -431,6 +437,9 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     input.post(op)
   }
 
+  /// Additional message-10 metadata handled by subclasses (e.g. Android UI orientation updates).
+  func meta(_ info: [String: Any]) {}
+
   /// The source's size fitted into the view's bounds, never larger, in even pixels (what 4:2:0 encodes).
   func fitted(_ width: Int, _ height: Int) -> (Int, Int) {
     let scale = min(1.0, Double(maxWidth) / Double(width), Double(maxHeight) / Double(height))
@@ -506,6 +515,40 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     defer { if crop != nil { CVBufferRemoveAttachment(source, kCVImageBufferCleanApertureKey) } }
     guard VTPixelTransferSessionTransferImage(transfer, from: source, to: picture) == noErr else { return nil }
     return picture
+  }
+
+  /// `picture` turned `turn` quarter turns clockwise, in a buffer of the view's own.
+  func rotated(_ picture: CVPixelBuffer, _ turn: Int) -> CVPixelBuffer? {
+    transferring.lock()
+    defer { transferring.unlock() }
+    if rotation == nil || rotationTurn != turn {
+      if let rotation { VTPixelRotationSessionInvalidate(rotation) }
+      rotation = nil
+      VTPixelRotationSessionCreate(nil, &rotation)
+      guard let rotation else { return nil }
+      let angle = turn == 1 ? kVTRotation_CW90 : turn == 2 ? kVTRotation_180 : kVTRotation_CCW90
+      VTSessionSetProperty(rotation, key: kVTPixelRotationPropertyKey_Rotation, value: angle)
+      rotationTurn = turn
+    }
+    let w = CVPixelBufferGetWidth(picture), h = CVPixelBufferGetHeight(picture)
+    let size = turn % 2 == 1 ? (h, w) : (w, h)
+    if rotationPool == nil || rotationSize != size {
+      let attributes: [CFString: Any] = [
+        kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(picture),
+        kCVPixelBufferWidthKey: size.0,
+        kCVPixelBufferHeightKey: size.1,
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
+      ]
+      rotationPool = nil
+      CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rotationPool)
+      rotationSize = size
+    }
+    guard let rotation, let rotationPool else { return nil }
+    var made: CVPixelBuffer?
+    guard CVPixelBufferPoolCreatePixelBuffer(nil, rotationPool, &made) == kCVReturnSuccess, let turned = made,
+      VTPixelRotationSessionRotateImage(rotation, picture, turned) == noErr
+    else { return nil }
+    return turned
   }
 
   typealias Framing = (size: (Int, Int), part: [Double]?, crop: CGRect?)
@@ -706,6 +749,11 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       session = nil
       latest = nil
     }
+    transferring.lock()
+    if let rotation { VTPixelRotationSessionInvalidate(rotation) }
+    rotation = nil
+    rotationPool = nil
+    transferring.unlock()
     if let stream {
       let done = DispatchSemaphore(value: 0)
       stream.stopCapture { _ in done.signal() }

@@ -139,7 +139,7 @@ final class Daemon {
     }
     switch request["op"] as? String {
     case "hello":
-      channel.line(["ok": true, "v": 1, "pid": Int(getpid()), "app": Bundle.main.bundlePath, "capabilities": ["screen", "files", "simulator", "ui", "resolution", "encode", "curtain"]])
+      channel.line(["ok": true, "v": 1, "pid": Int(getpid()), "app": Bundle.main.bundlePath, "capabilities": ["screen", "files", "simulator", "android", "ui", "resolution", "encode", "curtain"]])
     case "status":
       var status = Status.fresh() ?? Status.now()
       // (the display a view captures: still.fail's own where there is one, which a new process knows nothing of)
@@ -228,6 +228,14 @@ final class Daemon {
         return
       }
       SimulatorView(channel: channel, options: request, udid: udid).run()
+    case "android.view":
+      guard let rawPort = (request["port"] as? NSNumber)?.intValue, (1...65535).contains(rawPort),
+        let discoveryPath = request["discoveryPath"] as? String, !discoveryPath.isEmpty
+      else {
+        channel.sendJSON(1, ["error": "invalid android.view request", "code": "android"])
+        return
+      }
+      AndroidView(channel: channel, options: request, port: UInt16(rawPort), discoveryPath: discoveryPath).run()
     case "frames.encode":
       // Pure JPEG -> H.264 hardware encoder (FrameEncoder.swift): no Screen Recording permission needed.
       FrameEncoder(channel: channel, options: request).run()

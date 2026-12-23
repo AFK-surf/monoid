@@ -23,6 +23,8 @@ struct AndroidScreen {
   presence : AtomicInt
   // The ends of its views' captures, counted for the device, not for each view (`android_strike`).
   strikes : Mutex[AndroidStrikes]
+  // Loopback gRPC probe cache and per-presence-turn fallback latch (`android_grpc.pion`).
+  grpc : Mutex[AndroidGrpcState]
 }
 
 fn AndroidScreen::serial_now(self : AndroidScreen) -> String {
@@ -517,8 +519,11 @@ fn android_adb_options() -> proc::SpawnOptions {
   proc::SpawnOptions::{..proc::spawn_options(),env_set:env}
 }
 
-fn android_adb_output(w : World, stop : host_runtime::CancelToken, adb : String, serial : String, args : Array[String], timeout : Int64 = 10000L) -> Result[String,String] {
-  if timeout <= 0L { return Err("adb was not asked: no time is left") }
+fn android_adb_output(w : World, stop : host_runtime::CancelToken, adb : String, serial : String, args : Array[String], timeout : Int64 = 10000L, timed_out : Option[AtomicInt] = None) -> Result[String,String] {
+  if timeout <= 0L {
+    if let Some(t) = timed_out { t.store(1) }
+    return Err("adb was not asked: no time is left")
+  }
   let argv = [adb,"-s",serial]
   for arg in args { argv.push(arg) }
   let parts : Array[Bytes] = []
@@ -544,6 +549,9 @@ fn android_adb_output(w : World, stop : host_runtime::CancelToken, adb : String,
           return Err("adb command did not succeed")
         }
       }
+    }
+    if !host_runtime::cancelled(stop) {
+      if let Some(t) = timed_out { t.store(1) }
     }
     Err("adb command timed out or the screen closed")
   })?
@@ -574,7 +582,7 @@ fn android_screen_info(w : World, stop : host_runtime::CancelToken, adb : String
   let id = if emulator { "android:"+serial } else { android_screen_id("android:"+serialno).unwrap_or("android:"+serial) }
   let display = android_adb_output(w,stop,adb,serial,["shell","dumpsys","display"],timeout=android_look_left(until,2000L)).unwrap_or("")
   let since = if emulator { android_emulator_since(w,stop,serial,android_look_left(until,3000L).to_int()) } else { 0L }
-  Ok(AndroidScreen::{id,adb,serial:Mutex::new(serial),title,model,panels:android_panels(display).to_imm(),size:Mutex::new(android_screen_size(rows)),since,stop:host_runtime::CancelToken::new(),presence:AtomicInt::new(1),strikes:Mutex::new(android_strikes_new())})
+  Ok(AndroidScreen::{id,adb,serial:Mutex::new(serial),title,model,panels:android_panels(display).to_imm(),size:Mutex::new(android_screen_size(rows)),since,stop:host_runtime::CancelToken::new(),presence:AtomicInt::new(1),strikes:Mutex::new(android_strikes_new()),grpc:Mutex::new(android_grpc_state_new())})
 }
 
 fn android_emulator_since(w : World, stop : host_runtime::CancelToken, serial : String, ms : Int) -> Int64 {

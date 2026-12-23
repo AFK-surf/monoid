@@ -38,10 +38,6 @@ final class SimulatorView: ScreenView {
   var turn = 0
   /// As the station was last told (message 10): a client draws the device's case turned with its picture.
   var toldTurn: Int?
-  var rotation: VTPixelRotationSession?
-  var rotationTurn = 0
-  var rotationPool: CVPixelBufferPool?
-  var rotationSize = (0, 0)
   /// When a button of the device last went down (`hid`), until it comes up.
   var buttonDown: ContinuousClock.Instant?
   /// The ops posted, one after another.
@@ -167,7 +163,6 @@ final class SimulatorView: ScreenView {
     panels?.terminate()
     if bootLog?.isRunning == true { bootLog?.terminate() }
     followed?.finish()
-    if let rotation { VTPixelRotationSessionInvalidate(rotation) }
     ops?.finish()
     super.stop()
     let done = DispatchSemaphore(value: 0)
@@ -222,40 +217,6 @@ final class SimulatorView: ScreenView {
     guard turn != 0 else { return (picture, cut?.1) }
     guard let turned = rotated(picture, turn) else { return nil }
     return (turned, cut.map { Self.turned($0.1, turn) })
-  }
-
-  /// `picture` turned `turn` quarter turns clockwise, in a buffer of the view's own.
-  func rotated(_ picture: CVPixelBuffer, _ turn: Int) -> CVPixelBuffer? {
-    transferring.lock()
-    defer { transferring.unlock() }
-    if rotation == nil || rotationTurn != turn {
-      if let rotation { VTPixelRotationSessionInvalidate(rotation) }
-      rotation = nil
-      VTPixelRotationSessionCreate(nil, &rotation)
-      guard let rotation else { return nil }
-      let angle = turn == 1 ? kVTRotation_CW90 : turn == 2 ? kVTRotation_180 : kVTRotation_CCW90
-      VTSessionSetProperty(rotation, key: kVTPixelRotationPropertyKey_Rotation, value: angle)
-      rotationTurn = turn
-    }
-    let w = CVPixelBufferGetWidth(picture), h = CVPixelBufferGetHeight(picture)
-    let size = turn % 2 == 1 ? (h, w) : (w, h)
-    if rotationPool == nil || rotationSize != size {
-      let attributes: [CFString: Any] = [
-        kCVPixelBufferPixelFormatTypeKey: CVPixelBufferGetPixelFormatType(picture),
-        kCVPixelBufferWidthKey: size.0,
-        kCVPixelBufferHeightKey: size.1,
-        kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
-      ]
-      rotationPool = nil
-      CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &rotationPool)
-      rotationSize = size
-    }
-    guard let rotation, let rotationPool else { return nil }
-    var made: CVPixelBuffer?
-    guard CVPixelBufferPoolCreatePixelBuffer(nil, rotationPool, &made) == kCVReturnSuccess, let turned = made,
-      VTPixelRotationSessionRotateImage(rotation, picture, turned) == noErr
-    else { return nil }
-    return turned
   }
 
   /// A point of the picture as shown, as a point of the device's framebuffer.

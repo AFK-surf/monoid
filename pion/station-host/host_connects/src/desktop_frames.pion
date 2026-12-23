@@ -13,7 +13,7 @@ pub struct DesktopPicture {
   pub jpeg : Bytes
 }
 
-enum DesktopWire { Helper; Simulator(SimulatorInput); LinuxNative; LinuxPortal; WinNative(WinInputState) }
+enum DesktopWire { Helper; Simulator(SimulatorInput); AndroidEmulator; LinuxNative; LinuxPortal; WinNative(WinInputState) }
 
 pub struct DesktopFrames {
   wire : DesktopWire
@@ -216,7 +216,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
   Ok(())
 }
 
-fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
+fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true, first_by_us : Int64 = 0L, device_stop : Option[host_runtime::CancelToken] = None) -> Result[Option[ScreenVideo],String] {
   if self.wire is LinuxPortal {
     if !first && force && self.last_jpeg.length() > 0 && self.config != "" {
       let now = clock_monotonic_us()
@@ -239,10 +239,24 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
     }
     if let Some(audio) = self.audio { audio.request(self.write) }
   }
-  let until = clock_monotonic_us()+if first { if self.wire is Simulator(_) { 30000000L } else { 10000000L } } else { 1000L }
+  let until = if first && first_by_us > 0L { first_by_us }
+  else { clock_monotonic_us()+if first { if self.wire is Simulator(_) { 30000000L } else { 10000000L } } else { 1000L } }
   let nonblock = !first && self.nonblock_read
   while !host_runtime::cancelled(self.stop) {
-    let (kind,data) = match self.record(until,nonblock=nonblock)? { Some(frame) => frame; None => return Ok(None) }
+    if let Some(ds) = device_stop {
+      if host_runtime::cancelled(ds) { return Err("the Android screen disconnected") }
+    }
+    let step_until = if first && device_stop.is_some() {
+      let cap = clock_monotonic_us() + 50000L
+      if cap < until { cap } else { until }
+    } else { until }
+    let (kind,data) = match self.record(step_until,nonblock=nonblock)? {
+      Some(frame) => frame
+      None => {
+        if first && device_stop.is_some() && clock_monotonic_us() < until { continue }
+        return Ok(None)
+      }
+    }
     match self.wire {
       LinuxPortal => {
         if kind == 1 { self.metadata(data)? }
@@ -262,6 +276,11 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
         if kind == 13 && self.wire is Helper && !self.options.peek { self.viewport.preview(data) }
         self.cursor.receive(kind,data)
         if let Some(mic) = self.mic { mic.receive(kind,data) }
+        if self.wire is AndroidEmulator && kind == 4 && data.length() <= 65536 {
+          if let Ok(doc) = desktop_meta(data) {
+            if let Some(stopped) = station_common::json_str_field(doc,"stopped") { return Err(stopped) }
+          }
+        }
         self.pointer_event(kind,data)
         if kind == 7 && self.viewport.regions && data.length() <= 65536 {
           if let Ok(doc) = desktop_meta(data) { self.viewport.region = screen_region(base_codec::json_get(doc,"region").unwrap_or(base_codec::json_null())) }
@@ -387,6 +406,7 @@ fn linux_portal_events(held : Map[Int,Bool], portal : base_codec::Json) -> Array
 pub fn DesktopFrames::input(self : DesktopFrames, mac : base_codec::Json, linux : base_codec::Json, portal : base_codec::Json) -> Result[Unit,String] {
   match self.wire {
     Helper => self.write(screen_packet(3,base_codec::json_stringify(mac)))
+    AndroidEmulator => Ok(())
     Simulator(input) => {
       for op in input.convert(portal) { self.write(screen_packet(3,base_codec::json_stringify(op)))? }
       Ok(())

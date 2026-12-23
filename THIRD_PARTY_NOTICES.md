@@ -29,7 +29,7 @@ The Android app builds in [JZlib](https://github.com/ymnk/jzlib) 1.1.3 (Copyrigh
 
 ## scrcpy's server in the station's release
 
-The station puts [scrcpy](https://github.com/Genymobile/scrcpy)'s server, the unmodified `scrcpy-server-v5.0.1` of its release (Genymobile and contributors, Apache-2.0), on an Android device for as long as a person views it (`station/assets/screens/scrcpy-server`).
+The station puts a patched build of [scrcpy](https://github.com/Genymobile/scrcpy)'s server `v5.0.1` (Genymobile and contributors, Apache-2.0) on an Android device for as long as a person views it (`station/assets/screens/scrcpy-server`). Local changes in `station/src/screens/scrcpy-server.patch` add `VIRTUAL_DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED` on Android 15+ virtual displays and an optional `display_info` control-channel message (`TYPE_DISPLAY_INFO=3`) driven by `DisplayMonitor`. To reproduce the build from tag `v5.0.1`, apply `station/src/screens/scrcpy-server.patch`, create `server/build_manual`, and run `cd server && ANDROID_HOME=<sdk> ANDROID_PLATFORM=36 ANDROID_BUILD_TOOLS=36.0.0 bash ./build_without_gradle.sh` with OpenJDK `21.0.1` (build `21.0.1+12-29`). Built artifact SHA-256: `scrcpy-server` `7420a4742ff394cfdf76a25683aebdeb984db6619f8dc680329dda0d836d164a`, `classes.dex` `c31447537ff4b2f8f66f3dbc5c946a0c6d4d7455f5ac30f563269c1a305baea0` (reproduced identically in a clean directory).
 
 ## agent-desktop in the station's release
 

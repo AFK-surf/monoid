@@ -1,3 +1,184 @@
+diff --git a/server/src/main/java/com/genymobile/scrcpy/Options.java b/server/src/main/java/com/genymobile/scrcpy/Options.java
+index 26a6ba9..97b9262 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/Options.java
++++ b/server/src/main/java/com/genymobile/scrcpy/Options.java
+@@ -86,6 +86,7 @@ public class Options {
+     private boolean sendFrameMeta = true; // send PTS so that the client may record properly
+     private boolean sendDummyByte = true; // write a byte on start to detect connection issues
+     private boolean sendStreamMeta = true; // write the stream metadata (codec and session)
++    private boolean displayInfo; // still.fail: push TYPE_DISPLAY_INFO on connect and DisplayMonitor changes
+ 
+     public Ln.Level getLogLevel() {
+         return logLevel;
+@@ -319,6 +320,10 @@ public class Options {
+         return sendStreamMeta;
+     }
+ 
++    public boolean getDisplayInfo() {
++        return displayInfo;
++    }
++
+     @SuppressWarnings("MethodLength")
+     public static Options parse(String... args) {
+         if (args.length < 1) {
+@@ -559,6 +564,9 @@ public class Options {
+                 case "send_stream_meta":
+                     options.sendStreamMeta = Boolean.parseBoolean(value);
+                     break;
++                case "display_info":
++                    options.displayInfo = Boolean.parseBoolean(value);
++                    break;
+                 case "raw_stream":
+                     boolean rawStream = Boolean.parseBoolean(value);
+                     if (rawStream) {
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/Controller.java b/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
+index 55d6e11..3f17e53 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
+@@ -6,6 +6,8 @@ import com.genymobile.scrcpy.CleanUp;
+ import com.genymobile.scrcpy.Options;
+ import com.genymobile.scrcpy.device.Device;
+ import com.genymobile.scrcpy.display.DisplayInfo;
++import com.genymobile.scrcpy.display.DisplayMonitor;
++import com.genymobile.scrcpy.display.DisplayProperties;
+ import com.genymobile.scrcpy.model.DeviceApp;
+ import com.genymobile.scrcpy.model.Point;
+ import com.genymobile.scrcpy.model.Position;
+@@ -94,6 +96,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+     private final boolean clipboardAutosync;
+     private final boolean powerOn;
+     private final boolean keepActive;
++    private final boolean sendDisplayInfo;
++    private DisplayMonitor displayMonitor;
+ 
+     private final KeyCharacterMap charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+ 
+@@ -125,6 +129,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+             this.clipboardAutosync = false;
+             this.powerOn = false;
+             this.keepActive = false;
++            this.sendDisplayInfo = false;
+             return;
+         }
+ 
+@@ -133,6 +138,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+         this.clipboardAutosync = options.getClipboardAutosync();
+         this.powerOn = options.getPowerOn();
+         this.keepActive = options.getKeepActive();
++        this.sendDisplayInfo = options.getDisplayInfo() && !options.getVideo();
+         initPointers();
+         sender = new DeviceMessageSender(controlChannel);
+ 
+@@ -293,10 +299,39 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+         if (sender != null) {
+             sender.start();
+         }
++        if (sendDisplayInfo && sender != null) {
++            startDisplayInfo();
++        }
++    }
++
++    private void startDisplayInfo() {
++        displayMonitor = new DisplayMonitor();
++        DisplayInfo di = ServiceManager.getDisplayManager().getDisplayInfo(displayId);
++        if (di != null) {
++            DisplayProperties initial = new DisplayProperties(di.getSize(), di.getRotation());
++            displayMonitor.setSessionDisplayProperties(initial);
++            sender.send(DeviceMessage.createDisplayInfo(initial.getSize().getWidth(), initial.getSize().getHeight(), initial.getRotation()));
++        }
++        displayMonitor.start(displayId, props -> {
++            if (props != null && props.getSize() != null) {
++                sender.send(DeviceMessage.createDisplayInfo(props.getSize().getWidth(), props.getSize().getHeight(), props.getRotation()));
++            }
++        });
++        DisplayInfo after = ServiceManager.getDisplayManager().getDisplayInfo(displayId);
++        if (after != null && after.getSize() != null) {
++            DisplayProperties latest = new DisplayProperties(after.getSize(), after.getRotation());
++            if (di == null || !latest.getSize().equals(di.getSize()) || latest.getRotation() != di.getRotation()) {
++                displayMonitor.setSessionDisplayProperties(latest);
++                sender.send(DeviceMessage.createDisplayInfo(latest.getSize().getWidth(), latest.getSize().getHeight(), latest.getRotation()));
++            }
++        }
+     }
+ 
+     @Override
+     public void stop() {
++        if (displayMonitor != null) {
++            displayMonitor.stopAndRelease();
++        }
+         if (keepActiveThread != null) {
+             keepActiveThread.interrupt();
+         }
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessage.java b/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessage.java
+index 079a7a0..578aa28 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessage.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessage.java
+@@ -5,12 +5,16 @@ public final class DeviceMessage {
+     public static final int TYPE_CLIPBOARD = 0;
+     public static final int TYPE_ACK_CLIPBOARD = 1;
+     public static final int TYPE_UHID_OUTPUT = 2;
++    public static final int TYPE_DISPLAY_INFO = 3;
+ 
+     private int type;
+     private String text;
+     private long sequence;
+     private int id;
+     private byte[] data;
++    private int width;
++    private int height;
++    private int rotation;
+ 
+     private DeviceMessage() {
+     }
+@@ -37,6 +41,15 @@ public final class DeviceMessage {
+         return event;
+     }
+ 
++    public static DeviceMessage createDisplayInfo(int width, int height, int rotation) {
++        DeviceMessage event = new DeviceMessage();
++        event.type = TYPE_DISPLAY_INFO;
++        event.width = width;
++        event.height = height;
++        event.rotation = rotation;
++        return event;
++    }
++
+     public int getType() {
+         return type;
+     }
+@@ -56,4 +69,16 @@ public final class DeviceMessage {
+     public byte[] getData() {
+         return data;
+     }
++
++    public int getWidth() {
++        return width;
++    }
++
++    public int getHeight() {
++        return height;
++    }
++
++    public int getRotation() {
++        return rotation;
++    }
+ }
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessageWriter.java b/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessageWriter.java
+index a18a2e5..8d0e851 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessageWriter.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/DeviceMessageWriter.java
+@@ -39,6 +39,11 @@ public class DeviceMessageWriter {
+                 dos.writeShort(data.length);
+                 dos.write(data);
+                 break;
++            case DeviceMessage.TYPE_DISPLAY_INFO:
++                dos.writeInt(msg.getWidth());
++                dos.writeInt(msg.getHeight());
++                dos.writeByte(msg.getRotation());
++                break;
+             default:
+                 throw new ControlProtocolException("Unknown event type: " + type);
+         }
 diff --git a/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java b/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java
 index 5ed4c73..7a2707d 100644
 --- a/server/src/main/java/com/genymobile/scrcpy/video/NewDisplayCapture.java

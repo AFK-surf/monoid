@@ -127,7 +127,7 @@ fn android_screen_kept(screen : AndroidScreen, kept : AndroidScreen) -> AndroidS
     kept.size.set((width,height))
     kept.size.unlock()
   }
-  AndroidScreen::{..screen,serial:kept.serial,stop:kept.stop,size:kept.size,presence:kept.presence,strikes:kept.strikes}
+  AndroidScreen::{..screen,serial:kept.serial,stop:kept.stop,size:kept.size,presence:kept.presence,strikes:kept.strikes,grpc:kept.grpc}
 }
 
 // The roster without `id` (an emulator closed): at once, not when adb says so.

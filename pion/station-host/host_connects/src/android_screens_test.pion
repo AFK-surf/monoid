@@ -112,6 +112,7 @@ test "parity(android-screen): asked/interested stays idle before first ask, rele
     since: 0L,
     stop: host_runtime::CancelToken::new(),
     presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+    grpc: Mutex::new(android_grpc_state_new()),
   }
   screens.publish([live])
   debug_assert(screens.interested(), "stays interested while a device is shown")
@@ -129,6 +130,7 @@ fn android_test_screen(id : String, serial : String) -> AndroidScreen {
   AndroidScreen::{
     id, adb: "adb", serial: Mutex::new(serial), title: id, model: "", panels: [], size: Mutex::new((1080,2400)), since: 0L,
     stop: host_runtime::CancelToken::new(), presence: AtomicInt::new(1), strikes: Mutex::new(android_strikes_new()),
+    grpc: Mutex::new(android_grpc_state_new()),
   }
 }
 

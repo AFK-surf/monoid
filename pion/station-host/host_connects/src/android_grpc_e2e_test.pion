@@ -1,0 +1,945 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_sys"
+
+// End-to-end tests exercising the real `ConnectsHandle::serve_android_screen` path (fake adb + fake Helper
+// via `test_port` + fake scrcpy TCP listeners) to prove I5, A1-A5, and B1-B5.
+
+// Minimal valid H.264 SPS + PPS Annex B sequence for `AndroidVideo` so `first_picture()` succeeds.
+fn android_e2e_h264_config() -> Bytes {
+  let raw : Array[Int] = [
+    0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x1e, 0x8d, 0x68, 0x05, 0x00, 0x5b, 0xa1, 0x00, 0x00,
+    0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+  ]
+  let b = Bytes::new(raw.length())
+  for i in 0..<raw.length() { b[i] = raw[i].to_byte() }
+  b
+}
+
+fn android_e2e_scrcpy_packet(flags : Int, pts : Int64, payload : Bytes) -> Bytes {
+  let out = Bytes::new(12 + payload.length())
+  for i in 0..<8 { out[i] = ((pts >> ((7 - i) * 8)) & 255L).to_int().to_byte() }
+  out[0] = flags.to_byte()
+  screen_put_be(out, 8, 4, payload.length().to_int64())
+  payload.blit_to(out, 0, 12, payload.length())
+  out
+}
+
+fn android_e2e_handle(w : World, screens : AndroidScreens, helper : Option[DesktopHelper], use : (ConnectsHandle) -> Unit) -> Unit {
+  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
+  let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
+  let data = match helper { Some(h) => h.data; None => station_sys::tmpdir() + "/android-e2e-" + getpid().to_string() + "-" + clock_monotonic_us().to_string() }
+  let _ = station_sys::mkdir_p(data)
+  let wake_res : Result[host_runtime::Mailbox[Unit], String] = host_runtime::Mailbox::new(1)
+  let wake = match wake_res { Ok(m) => m; Err(e) => panic(e) }
+  let watch = match helper {
+    Some(h) => Some(PermissionWatch::{
+      helper: h,
+      helper_files: None,
+      views: screens.views,
+      wake,
+      snapshot: Mutex::new(PermissionSnapshot::{ checked: 0L, json: "" }),
+    })
+    None => None
+  }
+  let simulator_types = Mutex::new(Map::new())
+  use(ConnectsHandle::{
+    box,
+    browser,
+    browser_archives: Mutex::new(Map::new()),
+    running_browsers: Mutex::new([]),
+    data_dir: data,
+    next_term_id: AtomicInt::new(1),
+    hub_cmds: Channel::new(4),
+    drive: DriveHttpState::open(data, 0L),
+    screen_views: screens.views,
+    simulator_debug: None,
+    simulators: SimulatorScreens::new(screens.views, None, simulator_types),
+    simulator_types,
+    simulator_chrome_cache: Mutex::new(Map::new()),
+    android_screens: Some(screens),
+    user_screens: UserBrowserScreens::load(data, false),
+    open_terminals: AtomicInt::new(0),
+    screen_service: None,
+    desktop_clipboard: false,
+    permission_watch: Mutex::new(watch),
+    watches: None,
+    people: PeopleNames::new(),
+  })
+  wake.stop()
+  wake.release(w)
+  box.stop()
+  browser.stop()
+}
+
+fn android_e2e_make_helper(w : World, port : Int) -> (DesktopHelper, String) {
+  let dir = station_sys::tmpdir() + "/android-e2e-h-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir + "/helper")
+  android_write_file(w, dir + "/helper/token", "test-tok")
+  let helper = DesktopHelper::with_hooks(dir, dir, test_port=port)
+  helper.installed.with_lock(fn(inst) { inst[0] = dir })
+  (helper, dir)
+}
+
+fn android_e2e_unused_port(w : World) -> Int {
+  let l = tcp_listen(w, "127.0.0.1", 0)
+  let p = tcp_local_port(w, l)
+  tcp_close(w, l)
+  p
+}
+
+// Serves one full scrcpy connection pair (video + control) that delivers config + IDR frame #1 and closes cleanly.
+fn android_e2e_serve_scrcpy_video(w : World, listener : Int) -> Unit {
+  let vid = tcp_accept(w, listener)
+  if vid < 0 { return }
+  let name = Bytes::new(64)
+  let _ = tcp_write(w, vid, "\x00" + name.to_string() + "h264")
+  let ctl = tcp_accept(w, listener)
+  let cfg = android_e2e_h264_config()
+  let meta = Bytes::new(12)
+  meta[0] = 128.to_byte()
+  screen_put_be(meta, 4, 4, 1080L)
+  screen_put_be(meta, 8, 4, 2400L)
+  let _ = tcp_write(w, vid, meta.to_string())
+  let _ = tcp_write(w, vid, android_e2e_scrcpy_packet(64, 0L, cfg).to_string())
+  let idr = Bytes::new(8)
+  idr[3] = 1.to_byte()
+  idr[4] = 0x65.to_byte()
+  let _ = tcp_write(w, vid, android_e2e_scrcpy_packet(32, 1L, idr).to_string())
+  // Half-close video so the client reads all frames before EOF, and keep control open until the client closes video.
+  let _ = host_runtime::shutdown_write(vid)
+  while tcp_read(w, vid, 64) != "" {}
+  if ctl >= 0 { tcp_close(w, ctl) }
+  tcp_close(w, vid)
+}
+
+// Serves one control-only scrcpy socket sending dummy byte 0x00 + initial TYPE_DISPLAY_INFO(1080, 2400, 0).
+fn android_e2e_serve_scrcpy_ctrl(w : World, listener : Int, hold_open : Channel[Unit]) -> Unit {
+  let ctl = tcp_accept(w, listener)
+  if ctl < 0 { return }
+  let _ = tcp_write(w, ctl, "\x00" + android_display_info_msg(1080, 2400, 0).to_string())
+  let _ = hold_open.recv()
+  tcp_close(w, ctl)
+}
+
+// Calls `serve_android_screen` and reads the entire response stream up to EOF (or optional `on_200` hook).
+fn android_e2e_call(
+  w : World,
+  handle : ConnectsHandle,
+  assets : String,
+  id : String,
+  ask : String,
+  asked_at : Int64,
+  on_200 : () -> Unit,
+  cancel_before_200 : Bool = false,
+) -> String {
+  let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let reader = ScreenReader::{ name: "Alice", device: "dev", client: "", app: "", self_id: "" }
+  let said = StringBuilder()
+  let mut fired = false
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      handle.serve_android_screen(w, stop, theirs, assets, id, reader, ask, false, asked_at=asked_at)
+    })
+    if cancel_before_200 {
+      host_runtime::cancel(stop)
+    }
+    while true {
+      let chunk = tcp_read(w, mine, 65536)
+      if chunk == "" { break }
+      said.write_string(chunk)
+      if !fired && said.to_string().contains("\"status\":200") {
+        fired = true
+        on_200()
+      }
+    }
+  })
+  tcp_close(w, mine)
+  said.to_string()
+}
+
+fn android_e2e_setup_emu(w : World, serial : String, script : String) -> (AndroidAsked, AndroidScreens, AndroidScreen) {
+  let adb = android_asked_adb(w, script)
+  let _ = setenv("STILLFAIL_ADB".as_cstr(), adb.bin.as_cstr(), 1)
+  let screens = android_follow_screens()
+  let dev = android_grpc_test_screen(adb.bin, serial)
+  screens.publish([dev])
+  screens.change(fn(s : AndroidState) -> AndroidState { AndroidState::{ ..s, on: true, settled: true } })
+  (adb, screens, dev)
+}
+
+fn android_e2e_wake_port(w : World, port : Int) -> Unit {
+  let wake = tcp_connect(w, "127.0.0.1", port)
+  if wake >= 0 { tcp_close(w, wake) }
+}
+
+// B1 + A3: Helper `android.view` open error -> same-request scrcpy returns 200 AND latches fallback_turn.
+test "serve_android_screen_b1_open_err_falls_back_and_latches" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+  let ctl_port = tcp_local_port(w, scrcpy_ctl)
+  let scrcpy_vid = tcp_listen(w, "127.0.0.1", 0)
+  let vid_port = tcp_local_port(w, scrcpy_vid)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+  "'forward tcp:0 '*) if [ -e \"$dir/ctl_next\" ]; then rm -f \"$dir/ctl_next\"; echo " + ctl_port.to_string() + "; else echo " + vid_port.to_string() + "; fi ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec sleep 30 ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+  android_write_file(w, adb.dir + "/ctl_next", "1")
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+  let release_ctl : Channel[Unit] = Channel::new(1)
+  let view_calls = AtomicInt::new(0)
+  let b1_done = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // Conn 1: hello
+      let h1 = tcp_accept(w, helper_l)
+      if h1 >= 0 && b1_done.load() == 0 {
+        let _ = android_read_line(w, h1)
+        let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+        tcp_close(w, h1)
+      } else if h1 >= 0 {
+        tcp_close(w, h1)
+      }
+      if b1_done.load() != 0 { return }
+      // Conn 2: android.view waits for op 1 before returning open error (B1 race-free).
+      let h2 = tcp_accept(w, helper_l)
+      if h2 >= 0 && b1_done.load() == 0 {
+        let _ = android_read_line(w, h2)
+        let _ = view_calls.fetch_add(1)
+        while true {
+          let (k, _) = android_read_helper_packet(w, h2)
+          if k < 0 || k == 1 { break }
+        }
+        let _ = tcp_write(w, h2, screen_packet(1, "{\"error\":\"grpc boom\",\"code\":\"android_grpc\"}"))
+        tcp_close(w, h2)
+      } else if h2 >= 0 {
+        tcp_close(w, h2)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl)
+    })
+    spawn(s, fn() -> Unit {
+      android_e2e_serve_scrcpy_video(w, scrcpy_vid)
+    })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+      let _ = release_ctl.send(())
+      b1_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+      android_e2e_wake_port(w, helper_port)
+      android_e2e_wake_port(w, ctl_port)
+      debug_assert(said.contains("\"status\":200"), "same-request fallback must return 200: " + said)
+    })
+  })
+  debug_assert(view_calls.load() == 1, "android.view was tried once")
+  debug_assert(dev.grpc_blocked(1), "pre-200 Helper open error must latch fallback_turn")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_ctl)
+  tcp_close(w, scrcpy_vid)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// B2 + A1: gRPC exhausts its own budget -> scrcpy fallback STILL has reserved time and returns 200.
+test "serve_android_screen_b2_grpc_budget_leaves_scrcpy_time" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_vid = tcp_listen(w, "127.0.0.1", 0)
+  let vid_port = tcp_local_port(w, scrcpy_vid)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') read -r _ < \"$dir/gate\" ;; " +
+  "'forward tcp:0 '*) echo " + vid_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec cat \"$dir/never\" ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", adb.dir + "/gate", adb.dir + "/never"], 5000)
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+
+  let b2_done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while b2_done.load() == 0 {
+        let h1 = tcp_accept(w, helper_l)
+        if h1 < 0 { break }
+        if b2_done.load() != 0 {
+          tcp_close(w, h1)
+          break
+        }
+        let _ = android_read_line(w, h1)
+        let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+        tcp_close(w, h1)
+      }
+    })
+    spawn(s, fn() -> Unit {
+      android_e2e_serve_scrcpy_video(w, scrcpy_vid)
+    })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      // Leave 1 s (< 2 s single-command cap) for gRPC budget while preserving ANDROID_SCRCPY_RESERVE_US (8 s) for scrcpy.
+      // Kept as a real 1 s window because `android_grpc_deadline` reads `clock_monotonic_us()` directly (no injectable clock).
+      let asked_at = clock_monotonic_us() - (ANDROID_OPEN_WAIT_US - ANDROID_SCRCPY_RESERVE_US - 1000000L)
+      let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", asked_at, fn() -> Unit { () })
+      b2_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+      debug_assert(said.contains("\"status\":200"), "scrcpy must still succeed after gRPC budget expires: " + said)
+    })
+  })
+  let mut saw_probe = false
+  for line in adb.log(w) {
+    if line.contains("emu avd grpc") { saw_probe = true }
+  }
+  debug_assert(saw_probe, "B2 must actually run emu avd grpc probe before budget expiry")
+  debug_assert(!dev.grpc_blocked(1), "budget timeout must not latch fallback_turn")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_vid)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// A13: Single adb command times out (real 2 s cap in ask_probe, kept because probe deadline is hardcoded at 2 s)
+// while grpc_by still has plenty of time -> must NOT latch fallback_turn.
+test "serve_android_screen_a13_adb_timeout_no_latch" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_vid = tcp_listen(w, "127.0.0.1", 0)
+  let vid_port = tcp_local_port(w, scrcpy_vid)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') exec cat \"$dir/gate\" ;; " +
+  "'forward tcp:0 '*) echo " + vid_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec cat \"$dir/never\" ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", adb.dir + "/gate", adb.dir + "/never"], 5000)
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+  let a13_done = AtomicInt::new(0)
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while a13_done.load() == 0 {
+        let h1 = tcp_accept(w, helper_l)
+        if h1 < 0 { break }
+        if a13_done.load() != 0 {
+          tcp_close(w, h1)
+          break
+        }
+        let _ = android_read_line(w, h1)
+        let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+        tcp_close(w, h1)
+      }
+    })
+    spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      // Fresh open: grpc_by is +12 s, far past the 2 s single-command probe timeout!
+      let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+      a13_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+      debug_assert(said.contains("\"status\":200"), "scrcpy must succeed after single adb probe timeout: " + said)
+    })
+  })
+  let mut saw_probe = false
+  for line in adb.log(w) {
+    if line.contains("emu avd grpc") { saw_probe = true }
+  }
+  debug_assert(saw_probe, "A13 must actually run emu avd grpc probe")
+  debug_assert(!dev.grpc_blocked(1), "single adb command timeout must not latch fallback_turn")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_vid)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// B3: 200 after Helper disconnects -> Again (no ended), zero strikes, latched, next request skips gRPC completely.
+test "serve_android_screen_b3_midstream_disconnect_latches_and_skips_grpc" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+  let ctl_port = tcp_local_port(w, scrcpy_ctl)
+  let scrcpy_vid = tcp_listen(w, "127.0.0.1", 0)
+  let vid_port = tcp_local_port(w, scrcpy_vid)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+  "'forward tcp:0 '*) if [ -e \"$dir/ctl_next\" ]; then rm -f \"$dir/ctl_next\"; echo " + ctl_port.to_string() + "; else echo " + vid_port.to_string() + "; fi ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec sleep 30 ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+  android_write_file(w, adb.dir + "/ctl_next", "1")
+  let (helper, helper_dir) = android_e2e_make_helper(w, helper_port)
+  let _ = station_sys::mkdir_p(helper_dir + "/mesh")
+  let _ = station_sys::write_file_atomic(helper_dir + "/mesh/secret.key", "0123456789abcdef0123456789abcdef".to_bytes())
+  let _ = station_sys::write_file_atomic(helper_dir + "/mesh/cloud.json", "{\"provider\":\"stillfail\",\"station\":\"st-android-e2e\",\"origin\":\"http://127.0.0.1:4318\"}".to_bytes())
+  let _ = station_sys::write_file_atomic(helper_dir + "/config.json", "{\"telemetry\":{\"logs\":true}}".to_bytes())
+  let logs = host_upkeep::new_log_export_handle(helper_dir, "0.1.9999", "/home/test", "darwin", "arm64", "pion", "station")
+  host_upkeep::set_station_log(Some(logs))
+  let assets = android_looks_assets(w, adb)
+  let release_ctl : Channel[Unit] = Channel::new(1)
+  let drop_helper : Channel[Unit] = Channel::new(1)
+  let helper_conns = AtomicInt::new(0)
+
+  let helper_closed = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // B3: Keep accepting and counting until listener closes so a stray reconnect attempt is caught.
+      while helper_closed.load() == 0 {
+        let fd = tcp_accept(w, helper_l)
+        if fd < 0 { break }
+        let n = helper_conns.fetch_add(1) + 1
+        let _ = android_read_line(w, fd)
+        if n == 1 {
+          let _ = tcp_write(w, fd, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+          tcp_close(w, fd)
+        } else if n == 2 {
+          let _ = tcp_write(w, fd, screen_packet(1, "{\"width\":1080,\"height\":2400,\"codec\":\"h264\",\"encoder\":\"vt\"}"))
+          let _ = tcp_write(w, fd, screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+          let _ = tcp_write(w, fd, screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1"))
+          let _ = drop_helper.recv()
+          tcp_close(w, fd)
+        } else {
+          tcp_close(w, fd)
+        }
+      }
+    })
+    spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl) })
+    spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      let said1 = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit {
+        let _ = drop_helper.send(())
+      })
+      let _ = release_ctl.send(())
+      debug_assert(said1.contains("\"status\":200") && !said1.contains("ended"), "midstream drop must return 200 then Again: " + said1)
+      debug_assert(dev.grpc_blocked(1), "midstream drop must latch fallback_turn")
+      let st = dev.strikes.lock()
+      dev.strikes.unlock()
+      debug_assert(st.ends.length() == 0 && st.before == 0, "gRPC fallback consumes no AndroidStrikes")
+
+      let conns_before = helper_conns.load()
+      let said2 = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+      debug_assert(said2.contains("\"status\":200"), "reconnect must succeed via scrcpy: " + said2)
+      debug_assert(helper_conns.load() == conns_before, "reconnect on latched turn must not touch Helper")
+    })
+    helper_closed.store(1)
+    let wake_h = tcp_connect(w, "127.0.0.1", helper_port)
+    if wake_h >= 0 { tcp_close(w, wake_h) }
+  })
+  let sent : Array[String] = []
+  let drained = host_upkeep::drain_handle_with(logs, fn() -> Int64 { 1700000000000L }, 0L, fn(body : String, _now : Int64, _tms : Int) -> host_upkeep::LogSendResult {
+    sent.push(body)
+    host_upkeep::LogSendResult::Sent
+  })
+  host_upkeep::set_station_log(None)
+  debug_assert(drained && sent.length() > 0, "expected drained station log batch")
+  let joined = sent.join("\n")
+  debug_assert(joined.contains("an Android view's capture ended; the client opens it again"), "expected Again log entry: " + joined)
+  debug_assert(!joined.contains("\"key\":\"log.why\",\"value\":{\"stringValue\":\"\"}"), "Again log why must not be empty: " + joined)
+  debug_assert(joined.contains("\"key\":\"log.why\",\"value\":{\"stringValue\":\""), "Again log must include why field: " + joined)
+  debug_assert(!joined.contains("secret"), "Again log must not leak discovery token: " + joined)
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_ctl)
+  tcp_close(w, scrcpy_vid)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// Serves one Helper hello + android.view stream delivering 1 frame, then waits on `drop`.
+fn android_e2e_serve_one_helper_view(w : World, helper_l : Int, view_calls : AtomicInt, drop : Channel[Unit]) -> Unit {
+  let hh = tcp_accept(w, helper_l)
+  if hh >= 0 {
+    let _ = android_read_line(w, hh)
+    let _ = tcp_write(w, hh, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+    tcp_close(w, hh)
+  }
+  let hv = tcp_accept(w, helper_l)
+  if hv >= 0 {
+    let _ = view_calls.fetch_add(1)
+    let _ = android_read_line(w, hv)
+    let _ = tcp_write(w, hv, screen_packet(1, "{\"width\":1080,\"height\":2400,\"codec\":\"h264\",\"encoder\":\"vt\"}"))
+    let _ = tcp_write(w, hv, screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+    let _ = tcp_write(w, hv, screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1"))
+    let _ = drop.recv()
+    tcp_close(w, hv)
+  }
+}
+
+// B4 + A4: 200 after device leaves permanently -> Gone; temporary leave (turn 1 -> 3) -> Again, retries gRPC on turn 3.
+test "serve_android_screen_b4_device_leave_gone_and_temp_retry" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+  let ctl_port = tcp_local_port(w, scrcpy_ctl)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+  "'forward tcp:0 '*) echo " + ctl_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec sleep 30 ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+  let release_ctl1 : Channel[Unit] = Channel::new(1)
+  let release_ctl2 : Channel[Unit] = Channel::new(1)
+  let drop1 : Channel[Unit] = Channel::new(1)
+  let drop2 : Channel[Unit] = Channel::new(1)
+  let view_calls = AtomicInt::new(0)
+
+  // 4a. Temporary leave (presence 1 -> 2 -> 3): ends as Again; turn 3 still tries gRPC!
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      android_e2e_serve_one_helper_view(w, helper_l, view_calls, drop1)
+      android_e2e_serve_one_helper_view(w, helper_l, view_calls, drop2)
+    })
+    spawn(s, fn() -> Unit {
+      android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl1)
+      android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl2)
+    })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      let said1 = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit {
+        let _ = dev.presence.fetch_add(2)
+        let _ = drop1.send(())
+      })
+      let _ = release_ctl1.send(())
+      debug_assert(said1.contains("\"status\":200") && !said1.contains("\"gone\""), "temp leave ends as Again: " + said1)
+      debug_assert(!dev.grpc_blocked(3), "new presence turn 3 is not blocked")
+
+      // B4 + A1: Cancel ONLY dev.stop while Helper and control stay open; stream must end as gone before we release either.
+      let said2 = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit {
+        host_runtime::cancel(dev.stop)
+      })
+      let _ = drop2.send(())
+      let _ = release_ctl2.send(())
+      debug_assert(said2.contains("\"gone\""), "cancelled device.stop alone must end as gone: " + said2)
+    })
+  })
+  debug_assert(view_calls.load() == 2, "turn 3 retried gRPC android.view after temporary leave")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_ctl)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// B5 + A2: Old Helper, Helper not running, peek, real device -> zero android.view / zero emu grpc calls.
+test "serve_android_screen_b5_old_absent_peek_and_real_device" (w : World) {
+  station_sys::set_world(w)
+  let scrcpy_vid = tcp_listen(w, "127.0.0.1", 0)
+  let vid_port = tcp_local_port(w, scrcpy_vid)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+  let dead_port = android_e2e_unused_port(w)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu grpc '*) echo 'SHOULD_NOT_ENABLE' >> \"$dir/emu_log\" ;; " +
+  "'forward tcp:0 '*) echo " + vid_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec sleep 30 ;; " +
+  "esac"
+  let (adb, screens, dev_emu) = android_e2e_setup_emu(w, "emulator-5592", script)
+  let (helper_old, _) = android_e2e_make_helper(w, helper_port)
+  let (helper_dead, _) = android_e2e_make_helper(w, dead_port)
+  let assets = android_looks_assets(w, adb)
+
+  let b5_done = AtomicInt::new(0)
+  let view_calls = AtomicInt::new(0)
+  let helper_conns = AtomicInt::new(0)
+  if station_sys::os_name() == "darwin" {
+    // 5a. Old Helper lacks "android" -> 0 android.view, 0 emu grpc, scrcpy 200, latched.
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while b5_done.load() == 0 {
+          let h1 = tcp_accept(w, helper_l)
+          if h1 < 0 { break }
+          if b5_done.load() != 0 {
+            tcp_close(w, h1)
+            break
+          }
+          let _ = helper_conns.fetch_add(1)
+          let line = android_read_line(w, h1)
+          if line.contains("android.view") { let _ = view_calls.fetch_add(1) }
+          if line != "" {
+            let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"screen\"]}\n")
+          }
+          tcp_close(w, h1)
+        }
+      })
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+      android_e2e_handle(w, screens, Some(helper_old), fn(handle : ConnectsHandle) -> Unit {
+        let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+        debug_assert(said.contains("\"status\":200"), "old Helper falls back to scrcpy 200")
+      })
+      debug_assert(dev_emu.grpc_blocked(1), "old Helper latched fallback_turn")
+
+      // 5b. Helper not running (fresh turn 3) -> request_ready fails fast, does NOT latch, scrcpy 200.
+      let _ = dev_emu.presence.fetch_add(2)
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+      android_e2e_handle(w, screens, Some(helper_dead), fn(handle : ConnectsHandle) -> Unit {
+        let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+        debug_assert(said.contains("\"status\":200"), "absent Helper falls back to scrcpy 200")
+      })
+      debug_assert(!dev_emu.grpc_blocked(3), "absent Helper does not latch fallback_turn")
+
+      // 5c. peek=true -> zero Helper/gRPC, scrcpy 200.
+      let conns_before_5c = helper_conns.load()
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+      android_e2e_handle(w, screens, Some(helper_old), fn(handle : ConnectsHandle) -> Unit {
+        let said = android_e2e_call(w, handle, assets, "android:emulator-5592", "{\"codecs\":[\"h264\"],\"peek\":true}", 0L, fn() -> Unit { () })
+        debug_assert(said.contains("\"status\":200"), "peek uses scrcpy 200")
+      })
+      debug_assert(helper_conns.load() == conns_before_5c, "peek must not connect to Helper")
+
+      // 5d. Real device (USB serial) -> zero Helper/gRPC, scrcpy 200 (kept inside accept scope and checked by helper_conns).
+      let dev_real = android_grpc_test_screen(adb.bin, "R5CT123456")
+      screens.publish([dev_real])
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+      android_e2e_handle(w, screens, Some(helper_old), fn(handle : ConnectsHandle) -> Unit {
+        let said = android_e2e_call(w, handle, assets, "android:R5CT123456", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+        debug_assert(said.contains("\"status\":200"), "real device uses scrcpy 200")
+      })
+      debug_assert(helper_conns.load() == conns_before_5c, "real device must not connect to Helper")
+      b5_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+    })
+  } else {
+    // Non-darwin: still verify real device uses scrcpy 200.
+    let dev_real = android_grpc_test_screen(adb.bin, "R5CT123456")
+    screens.publish([dev_real])
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_video(w, scrcpy_vid) })
+      android_e2e_handle(w, screens, Some(helper_old), fn(handle : ConnectsHandle) -> Unit {
+        let said = android_e2e_call(w, handle, assets, "android:R5CT123456", "{\"codecs\":[\"h264\"]}", 0L, fn() -> Unit { () })
+        debug_assert(said.contains("\"status\":200"), "real device uses scrcpy 200")
+      })
+    })
+  }
+  debug_assert(view_calls.load() == 0, "none of B5 cases may send android.view")
+  for line in adb.log(w) {
+    debug_assert(!line.contains("emu grpc") && !line.contains("emu avd grpc"), "none of B5 cases may invoke emu grpc: " + line)
+  }
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_vid)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// A5: Client closes socket so `screen_reply` fails (without cancelling `stop`) -> does NOT fall back to scrcpy or latch.
+test "serve_android_screen_a5_client_gone_skips_scrcpy" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+  let ctl_port = tcp_local_port(w, scrcpy_ctl)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+  "'forward tcp:0 '*) echo " + ctl_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec sleep 30 ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+  let release_ctl : Channel[Unit] = Channel::new(1)
+  let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let reader = ScreenReader::{ name: "Alice", device: "dev", client: "", app: "", self_id: "" }
+  // Close client socket before `serve_android_screen` calls `screen_reply`, while leaving `stop` uncancelled.
+  tcp_close(w, mine)
+
+  let a5_done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let h1 = tcp_accept(w, helper_l)
+      if h1 >= 0 && a5_done.load() == 0 {
+        let _ = android_read_line(w, h1)
+        let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+        tcp_close(w, h1)
+      } else if h1 >= 0 {
+        tcp_close(w, h1)
+      }
+      if a5_done.load() != 0 { return }
+      let h2 = tcp_accept(w, helper_l)
+      if h2 >= 0 && a5_done.load() == 0 {
+        let _ = android_read_line(w, h2)
+        // Wait for op 1 before writing and closing so write() never races EOF (B1).
+        while true {
+          let (k, _) = android_read_helper_packet(w, h2)
+          if k < 0 || k == 1 { break }
+        }
+        // Deliver a valid first frame so `screen_reply` runs and fails with broken pipe.
+        let _ = tcp_write(w, h2, screen_packet(1, "{\"width\":1080,\"height\":2400,\"codec\":\"h264\",\"encoder\":\"vt\"}"))
+        let _ = tcp_write(w, h2, screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+        let _ = tcp_write(w, h2, screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1"))
+        tcp_close(w, h2)
+      } else if h2 >= 0 {
+        tcp_close(w, h2)
+      }
+    })
+    spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl) })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      handle.serve_android_screen(w, stop, theirs, assets, "android:emulator-5592", reader, "{\"codecs\":[\"h264\"]}", false)
+      a5_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+      android_e2e_wake_port(w, helper_port)
+      let _ = release_ctl.send(())
+      android_e2e_wake_port(w, ctl_port)
+    })
+  })
+  let mut forwards = 0
+  for line in adb.log(w) {
+    if line.contains("forward tcp:0") { forwards += 1 }
+  }
+  debug_assert(forwards == 1, "only gRPC control forward allowed; scrcpy must not open after screen_reply failed, got " + forwards.to_string())
+  debug_assert(!dev.grpc_blocked(1), "client disconnect during screen_reply must not latch fallback_turn")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_ctl)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// A2: Oversized client input on an open gRPC view (trace.failed == 0) must NOT latch fallback_turn.
+test "serve_android_screen_a2_client_err_does_not_latch" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+  let ctl_port = tcp_local_port(w, scrcpy_ctl)
+  let helper_l = tcp_listen(w, "127.0.0.1", 0)
+  let helper_port = tcp_local_port(w, helper_l)
+
+  let script =
+  "case \"$1 $2 $3\" in " +
+  "'emu avd grpc') echo 8554 ;; " +
+  "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+  "'forward tcp:0 '*) echo " + ctl_port.to_string() + " ;; " +
+  "'shell rm '*) ;; " +
+  "'shell CLASSPATH='*) exec cat \"$dir/never\" ;; " +
+  "esac"
+  let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+  let _ = host_upkeep::command(w, host_runtime::CancelToken::new(), ["mkfifo", adb.dir + "/never"], 5000)
+  android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+  let (helper, _) = android_e2e_make_helper(w, helper_port)
+  let assets = android_looks_assets(w, adb)
+  let release_ctl : Channel[Unit] = Channel::new(1)
+  let drop_helper : Channel[Unit] = Channel::new(1)
+  let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+  let stop = host_runtime::CancelToken::new()
+  let reader = ScreenReader::{ name: "Alice", device: "dev", client: "", app: "", self_id: "" }
+
+  let a2_done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let h1 = tcp_accept(w, helper_l)
+      if h1 >= 0 && a2_done.load() == 0 {
+        let _ = android_read_line(w, h1)
+        let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+        tcp_close(w, h1)
+      } else if h1 >= 0 {
+        tcp_close(w, h1)
+      }
+      if a2_done.load() != 0 { return }
+      let h2 = tcp_accept(w, helper_l)
+      if h2 >= 0 && a2_done.load() == 0 {
+        let _ = android_read_line(w, h2)
+        let _ = tcp_write(w, h2, screen_packet(1, "{\"width\":1080,\"height\":2400,\"codec\":\"h264\",\"encoder\":\"vt\"}"))
+        let _ = tcp_write(w, h2, screen_packet(2, "\x00\x00\x00\x20\x00\x00\x00\x10cfg"))
+        let _ = tcp_write(w, h2, screen_packet(3, "\x01\x00\x00\x00\x00\x00\x00\x00\x01frame1"))
+        let _ = drop_helper.recv()
+        tcp_close(w, h2)
+      } else if h2 >= 0 {
+        tcp_close(w, h2)
+      }
+    })
+    spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl) })
+    android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+      let mut sent_bad = false
+      let said = StringBuilder()
+      scope(w, fn(s2 : Scope) -> Unit {
+        spawn(s2, fn() -> Unit {
+          handle.serve_android_screen(w, stop, theirs, assets, "android:emulator-5592", reader, "{\"codecs\":[\"h264\"]}", false)
+        })
+        while true {
+          let chunk = tcp_read(w, mine, 65536)
+          if chunk == "" { break }
+          said.write_string(chunk)
+          if !sent_bad && said.to_string().contains("\"status\":200") {
+            sent_bad = true
+            // Send oversized input header (kind 16, length 70000 > 65536) to trigger a client error with trace.failed == 0.
+            let hdr = Bytes::new(5)
+            hdr[0] = 16.to_byte()
+            screen_put_be(hdr, 1, 4, 70000L)
+            let _ = tcp_write(w, mine, hdr.to_string())
+          }
+        }
+      })
+      a2_done.store(1)
+      android_e2e_wake_port(w, helper_port)
+      android_e2e_wake_port(w, helper_port)
+      let _ = drop_helper.send(())
+      let _ = release_ctl.send(())
+      android_e2e_wake_port(w, ctl_port)
+      debug_assert(said.to_string().contains("\"status\":200"), "view opened before client error")
+    })
+  })
+  tcp_close(w, mine)
+  debug_assert(!dev.grpc_blocked(1), "oversized client input must not latch fallback_turn")
+  tcp_close(w, helper_l)
+  tcp_close(w, scrcpy_ctl)
+  let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+  android_follow_close(screens)
+}
+
+// A3 (R2 item 6): Client closes before HTTP 200 (directly, and after sending input) while Helper fails pre-200
+// so `screen_reply` never runs -> `try_read_nb` must detect EOF and skip scrcpy fallback and latching.
+test "serve_android_screen_a3_peer_close_before_200_no_fallback" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() != "darwin" { return }
+  let cases = [false, true]
+  for send_input_first in cases {
+    let scrcpy_ctl = tcp_listen(w, "127.0.0.1", 0)
+    let ctl_port = tcp_local_port(w, scrcpy_ctl)
+    let helper_l = tcp_listen(w, "127.0.0.1", 0)
+    let helper_port = tcp_local_port(w, helper_l)
+    let script =
+    "case \"$1 $2 $3\" in " +
+    "'emu avd grpc') echo 8554 ;; " +
+    "'emu avd discoverypath') echo \"$dir/disc.ini\" ;; " +
+    "'forward tcp:0 '*) echo " + ctl_port.to_string() + " ;; " +
+    "'shell rm '*) ;; " +
+    "'shell CLASSPATH='*) exec sleep 30 ;; " +
+    "esac"
+    let (adb, screens, dev) = android_e2e_setup_emu(w, "emulator-5592", script)
+    android_write_file(w, adb.dir + "/disc.ini", "grpc.token=secret\n")
+    let (helper, _) = android_e2e_make_helper(w, helper_port)
+    let assets = android_looks_assets(w, adb)
+    let release_ctl : Channel[Unit] = Channel::new(1)
+    let go_fail : Channel[Unit] = Channel::new(2)
+    // Capacity 4 so both the Helper reader (1 = op 1, 0 = EOF) and `serve_android_screen` (0 = returned) never block.
+    let op1_seen : Channel[Int] = Channel::new(4)
+    let view_calls = AtomicInt::new(0)
+    let got_op1 = AtomicInt::new(0)
+    let a3_done = AtomicInt::new(0)
+    let (mine, theirs) = match host_mesh::open_duplex_socketpair() { Ok(p) => p; Err(e) => panic(e) }
+    let stop = host_runtime::CancelToken::new()
+    let reader = ScreenReader::{ name: "Alice", device: "dev", client: "", app: "", self_id: "" }
+
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let h1 = tcp_accept(w, helper_l)
+        if h1 >= 0 && a3_done.load() == 0 {
+          let _ = android_read_line(w, h1)
+          let _ = tcp_write(w, h1, "{\"ok\":true,\"v\":1,\"capabilities\":[\"android\"]}\n")
+          tcp_close(w, h1)
+        } else if h1 >= 0 {
+          tcp_close(w, h1)
+        }
+        if a3_done.load() != 0 { return }
+        let h2 = tcp_accept(w, helper_l)
+        if h2 >= 0 && a3_done.load() == 0 {
+          let line = android_read_line(w, h2)
+          if line.contains("android.view") { let _ = view_calls.fetch_add(1) }
+          let mut saw_op1 = false
+          while true {
+            let (k, _) = android_read_helper_packet(w, h2)
+            if k == 1 {
+              saw_op1 = true
+              break
+            }
+            if k < 0 { break }
+          }
+          if saw_op1 {
+            got_op1.store(1)
+            let _ = op1_seen.send(1)
+            let _ = go_fail.recv()
+            let _ = tcp_write(w, h2, screen_packet(1, "{\"error\":\"boom\",\"code\":\"android_grpc\"}"))
+          } else {
+            let _ = op1_seen.send(0)
+          }
+          tcp_close(w, h2)
+        } else if h2 >= 0 {
+          tcp_close(w, h2)
+        }
+      })
+      spawn(s, fn() -> Unit { android_e2e_serve_scrcpy_ctrl(w, scrcpy_ctl, release_ctl) })
+      android_e2e_handle(w, screens, Some(helper), fn(handle : ConnectsHandle) -> Unit {
+        scope(w, fn(s2 : Scope) -> Unit {
+          spawn(s2, fn() -> Unit {
+            handle.serve_android_screen(w, stop, theirs, assets, "android:emulator-5592", reader, "{\"codecs\":[\"h264\"]}", false)
+            let _ = op1_seen.send(0)
+          })
+          let ev = op1_seen.recv()
+          if ev is Some(1) && got_op1.load() == 1 && send_input_first {
+            let body = "{\"t\":\"key\",\"kind\":\"up\",\"code\":\"KeyA\",\"mods\":0}"
+            let pkt = Bytes::new(5 + body.length())
+            pkt[0] = 16.to_byte()
+            screen_put_be(pkt, 1, 4, body.length().to_int64())
+            body.to_bytes().blit_to(pkt, 0, 5, body.length())
+            let _ = tcp_write(w, mine, pkt.to_string())
+          }
+          tcp_close(w, mine)
+          let _ = go_fail.send(())
+        })
+        a3_done.store(1)
+        android_e2e_wake_port(w, helper_port)
+        android_e2e_wake_port(w, helper_port)
+        let _ = release_ctl.send(())
+        android_e2e_wake_port(w, ctl_port)
+      })
+    })
+    let mut forwards = 0
+    for line in adb.log(w) {
+      if line.contains("forward tcp:0") { forwards += 1 }
+    }
+    tcp_close(w, helper_l)
+    tcp_close(w, scrcpy_ctl)
+    let _ = unsetenv("STILLFAIL_ADB".as_cstr())
+    android_follow_close(screens)
+    debug_assert(view_calls.load() == 1, "A3 (input=" + send_input_first.to_string() + "): android.view must be called once, got " + view_calls.load().to_string())
+    debug_assert(got_op1.load() == 1, "A3 (input=" + send_input_first.to_string() + "): fake Helper must receive op 1")
+    debug_assert(forwards == 1, "A3 (input=" + send_input_first.to_string() + "): must not open scrcpy after peer closed before 200, forwards=" + forwards.to_string())
+    debug_assert(!dev.grpc_blocked(1), "A3 (input=" + send_input_first.to_string() + "): must not latch fallback_turn")
+  }
+}
