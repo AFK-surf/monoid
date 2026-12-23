@@ -268,6 +268,11 @@ export class MarSession extends OwnProcessSession<Turn> {
     return super.exited(said, "");
   }
 
+  protected override onTakenOver() {
+    this.stopRenewal?.();
+    super.onTakenOver();
+  }
+
   async dispose() {
     this.stopRenewal?.();
     if (!this.turn.closed) await this.rpc("shutdown", { grace_ms: 0 }, 5000).catch(() => {});

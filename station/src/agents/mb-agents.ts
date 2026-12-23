@@ -13,7 +13,7 @@ import { SessionsProgram, sessionsBinaryAvailable, type ProgramUser } from "./mb
 import { platform } from "../platform/index.ts";
 import { describeExit, endRunner, groupAlive } from "./process.ts";
 import { pidAlive } from "../ops/group.ts";
-import { leave, startRunner, type RunnerInfo } from "./runner.ts";
+import { leave, listeningSoon, startRunner, type RunnerInfo } from "./runner.ts";
 
 type Json = any;
 
@@ -152,17 +152,18 @@ export class AgentsHost {
     // timer: a retry after a failure, with a backoff (one that keeps ending is started again each second at most)
     wall.after(1_000, () => {
       if (this.#closed) return;
-      for (const p of again) if (!p.gone && !p.detaching) this.attach(p);
+      for (const p of again) if (!p.gone && !p.detaching && !(p.hasExited?.() ?? false)) this.attach(p);
       // (what a handover holds stays held: its answer, the states, was given already)
-      const held = again.filter((p) => !p.gone && !p.detaching && this.#held.has(p));
+      const held = again.filter((p) => !p.gone && !p.detaching && !(p.hasExited?.() ?? false) && this.#held.has(p));
       if (held.length > 0) this.post({ freeze: this.number(), only: held.map((p) => p.n) });
     });
   }
 
   #said(said: Json) {
-    // (said only to a host that asked `confirmAttach`, as the Pion station does to hold `Ready` until the socket is
-    // read; this host never asks it, so one that comes is nothing to it)
-    if (typeof said?.attached === "number") return;
+    if (typeof said?.attached === "number") {
+      this.#sessions.get(said.attached)?.confirmed_?.();
+      return;
+    }
     if (typeof said?.ownReplayed === "number") {
       const r = this.#ownReplays.get(said.ownReplayed);
       this.#ownReplays.delete(said.ownReplayed);
@@ -202,7 +203,10 @@ export class AgentsHost {
       if (Array.isArray(said.threads)) heard.threads = said.threads;
       p.heard(heard);
     } else if (said.exit !== undefined) p.inTurn(() => p.exited_(said.code ?? null, said.signal ?? null, typeof said.stderr === "string" ? said.stderr : ""));
-    else if (said.closed !== undefined) p.inTurn(() => p.closed_(typeof said.stderr === "string" ? said.stderr : ""));
+    else if (said.closed !== undefined) {
+      const epoch = p.attachEpoch;
+      p.inTurn(() => p.closed_(typeof said.stderr === "string" ? said.stderr : "", epoch));
+    }
     // (its socket closed once it was read to its end: nothing more of it to read)
     else if (said.ended !== undefined) p.inTurn(() => this.forget(p));
     else p.inTurn(() => p.left_());
@@ -216,7 +220,7 @@ export class AgentsHost {
   attach(p: HostedProcess) {
     this.#ensure().hold(this.#user, true);
     this.#sessions.set(p.n, p);
-    this.post({ attach: p.n, socket: p.info.socket, turn: p.turnNow(), live: p.liveNow(), kind: p.kind, ...p.flavor, ...(p.orphans ? { orphans: true } : {}), ...(p.routed ? { routed: true } : {}) });
+    this.post({ attach: p.n, socket: p.info.socket, turn: p.turnNow(), live: p.liveNow(), kind: p.kind, confirmAttach: true, ...p.flavor, ...(p.orphans ? { orphans: true } : {}), ...(p.routed ? { routed: true } : {}) });
     p.attached();
   }
 
@@ -348,6 +352,8 @@ export class HostedProcess {
   readonly #host: AgentsHost;
   readonly #options: HostedOptions;
   #frozen = false;
+  #attached = false;
+  #attachEpoch = 0;
   gone = false;
   #killing = false;
   #said: string | null = null;
@@ -483,8 +489,18 @@ export class HostedProcess {
     return this.#orphans;
   }
 
+  get attachEpoch() {
+    return this.#attachEpoch;
+  }
+
   attached() {
+    this.#attachEpoch++;
+    this.#attached = false;
     this.#options.attached?.();
+  }
+
+  confirmed_() {
+    this.#attached = true;
   }
 
   get routed() {
@@ -521,6 +537,7 @@ export class HostedProcess {
   /// its session took it, or said taken by its actor, which the program acknowledges then. One its session began to
   /// take before it was let go or held is acknowledged all the same once taken.
   heard(heard: Heard) {
+    this.#attached = true;
     this.inTurn(() => this.#take(heard));
   }
 
@@ -587,13 +604,33 @@ export class HostedProcess {
   }
 
   /// Its socket closed with no end told (`stderr`: the last lines its process wrote there).
-  closed_(stderr = ""): void | Promise<void> {
-    if (this.gone || this.#said !== null) return;
+  closed_(stderr = "", epoch = this.#attachEpoch): void | Promise<void> {
+    if (this.gone || this.#said !== null || epoch !== this.#attachEpoch) return;
+    if (this.#detaching) {
+      this.gone = true;
+      this.#host.forget(this);
+      this.#leftNow();
+      return;
+    }
     // (the program keeps it till what it told before is taken: what was, was said before this on its stdin, and the
     // rest, held or let go here, is let go there with it)
     // (being killed, `kill`: its socket closing before `exit` while the runner is still exiting is its end, not a
-    // takeover)
-    if (!this.#killing && pidAlive(this.info.runner)) {
+    // takeover; nor is a socket that never attached or is no longer there)
+    if (!this.#killing && this.#attached && pidAlive(this.info.runner)) {
+      return listeningSoon(this.info).then((listening) => this.#finishClosed(listening && !this.#killing && pidAlive(this.info.runner), stderr, epoch));
+    }
+    return this.#finishClosed(false, stderr, epoch);
+  }
+
+  #finishClosed(takenOver: boolean, stderr: string, epoch: number): void | Promise<void> {
+    if (this.gone || this.#said !== null || epoch !== this.#attachEpoch) return;
+    if (this.#detaching) {
+      this.gone = true;
+      this.#host.forget(this);
+      this.#leftNow();
+      return;
+    }
+    if (takenOver) {
       log.warn("agents::process", "another station took the runner over; letting go", { label: this.#options.label });
       this.#options.handed?.();
       this.#frozen = true;
@@ -603,6 +640,7 @@ export class HostedProcess {
       this.#leftNow();
     } else {
       this.#said = "runner gone";
+      this.gone = true;
       this.#resolveExit(this.#said);
       const told = this.#frozen ? undefined : this.#options.exit(this.#said, stderr);
       this.done();

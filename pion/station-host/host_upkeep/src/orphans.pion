@@ -77,6 +77,123 @@ pub fn live_runner_info(_id : String, pid : Int, started_at : Int64) -> Bool {
   is_runner_alive_for_sweep(true, started_at, station_sys::proc_start_time_ms(pid))
 }
 
+// Process-local per-`(dir, id)` coordination between runner spawns and periodic sweeps:
+// a sweep skips any runner currently being started, and a start waits for an in-flight
+// sweep removal of the same runner to finish before spawning.
+struct RunnerCoordState {
+  starting : Map[String, Int]
+  sweeping : Map[String, Array[Channel[Bool]]]
+}
+
+let RUNNER_COORD : Mutex[RunnerCoordState] = Mutex::new(RunnerCoordState::{
+  starting: Map::new(),
+  sweeping: Map::new(),
+})
+
+fn runner_coord_key(dir : String, id : String) -> String {
+  let mut norm = dir.replace("\\", "/")
+  while norm.contains("//") {
+    norm = norm.replace("//", "/")
+  }
+  while norm.length() > 1 && norm.ends_with("/") {
+    norm = norm.slice(0, norm.length() - 1)
+  }
+  norm + "\n" + id
+}
+
+/// Marks `(dir, id)` as starting and waits for any in-flight sweep removal of the same runner to finish.
+/// Pair every call with `runner_start_end` using the returned key.
+pub fn runner_start_begin(dir : String, id : String, on_wait : Option[() -> Unit] = None) -> String {
+  let key = runner_coord_key(dir, id)
+  let wait : Option[Channel[Bool]] = RUNNER_COORD.with_lock(fn(st) -> Option[Channel[Bool]] {
+    let n = st.starting.get(key).unwrap_or(0)
+    st.starting.set(key, n + 1)
+    match st.sweeping.get(key) {
+      Some(waiters) => {
+        let ch : Channel[Bool] = Channel::new(1)
+        waiters.push(ch)
+        Some(ch)
+      }
+      None => None
+    }
+  })
+  match wait {
+    Some(ch) => {
+      match on_wait { Some(f) => f(); None => () }
+      let _ = ch.recv()
+    }
+    None => ()
+  }
+  key
+}
+
+/// Releases a `runner_start_begin` reservation for `key`.
+pub fn runner_start_end(key : String) -> Unit {
+  RUNNER_COORD.with_lock(fn(st) {
+    let n = st.starting.get(key).unwrap_or(0)
+    if n <= 1 {
+      let _ = st.starting.remove(key)
+    } else {
+      st.starting.set(key, n - 1)
+    }
+  })
+}
+
+fn runner_is_starting(dir : String, id : String) -> Bool {
+  let key = runner_coord_key(dir, id)
+  RUNNER_COORD.with_lock(fn(st) -> Bool {
+    st.starting.get(key).unwrap_or(0) > 0
+  })
+}
+
+fn runner_sweep_try_begin(dir : String, id : String) -> Option[String] {
+  let key = runner_coord_key(dir, id)
+  let acquired = RUNNER_COORD.with_lock(fn(st) -> Bool {
+    if st.starting.get(key).unwrap_or(0) > 0 || st.sweeping.contains(key) {
+      false
+    } else {
+      let empty : Array[Channel[Bool]] = []
+      st.sweeping.set(key, empty)
+      true
+    }
+  })
+  if acquired { Some(key) } else { None }
+}
+
+fn runner_sweep_end(key : String) -> Unit {
+  let waiters = RUNNER_COORD.with_lock(fn(st) -> Array[Channel[Bool]] {
+    let out : Array[Channel[Bool]] = []
+    match st.sweeping.get(key) {
+      Some(ws) => {
+        for ch in ws { out.push(ch) }
+      }
+      None => ()
+    }
+    let _ = st.sweeping.remove(key)
+    out
+  })
+  for ch in waiters {
+    let _ = ch.send(true)
+  }
+}
+
+fn read_runner_identity(path : String) -> Option[(Int, Int64)] {
+  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return None }
+  let doc = match base_codec::json_parse(raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+  let pid = match base_codec::json_get(doc, "runner") {
+    Some(Num(n, _)) if n > 1.0 && n.to_int().to_double() == n => n.to_int()
+    _ => 0
+  }
+  let started_at = match base_codec::json_get(doc, "startedAt") {
+    Some(Num(d, _)) if d > 0.0 => d.to_int64()
+    _ => match base_codec::json_get(doc, "started_at") {
+      Some(Num(d, _)) if d > 0.0 => d.to_int64()
+      _ => 0L
+    }
+  }
+  Some((pid, started_at))
+}
+
 // Periodic runner directory sweep (`station/src/agents/runner.ts` `sweepRunners`):
 // removes files of dead or PID-reused runners, and orphan `.out`/`.err`/`.sock`/`.tmp` files
 // older than `RUNNER_LEFT_MS` that have no `.json`. Never deletes untrusted `info.socket` targets:
@@ -86,6 +203,9 @@ pub fn sweep_runners(
   now_ms : Int64,
   stop : Option[host_runtime::CancelToken] = None,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_owned : Option[(String) -> Bool] = None,
+  before_remove : Option[(String) -> Unit] = None,
+  during_remove : Option[(String) -> Unit] = None,
 ) -> Array[String] {
   let cancelled_now = fn() -> Bool {
     match stop {
@@ -93,8 +213,14 @@ pub fn sweep_runners(
       None => false
     }
   }
+  let owned_now = fn(id : String) -> Bool {
+    match is_owned {
+      Some(f) => f(id)
+      None => false
+    }
+  }
   if cancelled_now() { return [] }
-  let dir = data + "/run/runners"
+  let dir = station_drivers::runners_dir(data, "/")
   let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return [] }
   let has_json : Map[String, Bool] = Map::new()
   let json_ids : Array[String] = []
@@ -121,37 +247,54 @@ pub fn sweep_runners(
   let gone : Array[String] = []
   for id in json_ids {
     if cancelled_now() { return gone }
+    if owned_now(id) || runner_is_starting(dir, id) { continue }
     let info_path = dir + "/" + id + ".json"
-    let raw = match station_sys::read_file_strict(info_path) { Ok(b) => b.to_string(); Err(_) => continue }
-    let doc = match base_codec::json_parse(raw) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => continue }
-    let pid = match base_codec::json_get(doc, "runner") {
-      Some(Num(n, _)) if n > 1.0 && n.to_int().to_double() == n => n.to_int()
-      _ => 0
-    }
-    let started_at = match base_codec::json_get(doc, "startedAt") {
-      Some(Num(d, _)) if d > 0.0 => d.to_int64()
-      _ => match base_codec::json_get(doc, "started_at") {
-        Some(Num(d, _)) if d > 0.0 => d.to_int64()
-        _ => 0L
-      }
-    }
+    let (pid, started_at) = match read_runner_identity(info_path) { Some(v) => v; None => continue }
     if !live_runner_info(id, pid, started_at) {
-      let _ = station_sys::unlink(dir + "/" + id + ".out")
-      let _ = station_sys::unlink(dir + "/" + id + ".err")
-      let _ = station_sys::unlink(dir + "/" + id + ".sock")
-      unlink_derived_short_socket_upkeep(dir, id)
-      let _ = station_sys::unlink(info_path)
-      let _ = station_sys::unlink(dir + "/" + id + ".who")
-      gone.push(id)
-    } else if let Some(end_orphan) = end_live_orphan {
-      if end_orphan(dir, id, started_at, now_ms) {
+      match before_remove { Some(f) => f(id); None => () }
+      let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
+      let still_same = !owned_now(id) && match read_runner_identity(info_path) {
+        Some((cur_pid, cur_started)) => cur_pid == pid && cur_started == started_at
+        None => false
+      }
+      if still_same {
+        match during_remove { Some(f) => f(id); None => () }
+        let _ = station_sys::unlink(dir + "/" + id + ".out")
+        let _ = station_sys::unlink(dir + "/" + id + ".err")
+        let _ = station_sys::unlink(dir + "/" + id + ".sock")
+        unlink_derived_short_socket_upkeep(dir, id)
+        let _ = station_sys::unlink(dir + "/" + id + ".who")
+        let _ = station_sys::unlink(dir + "/" + id + ".scope")
+        let _ = station_sys::unlink(info_path)
         gone.push(id)
       }
+      runner_sweep_end(sweep_key)
+    } else if let Some(end_orphan) = end_live_orphan {
+      if owned_now(id) || runner_is_starting(dir, id) { continue }
+      match before_remove { Some(f) => f(id); None => () }
+      let sweep_key = match runner_sweep_try_begin(dir, id) { Some(k) => k; None => continue }
+      let still_same = !owned_now(id) && match read_runner_identity(info_path) {
+        Some((cur_pid, cur_started)) => cur_pid == pid && cur_started == started_at
+        None => false
+      }
+      if still_same {
+        match during_remove { Some(f) => f(id); None => () }
+        if end_orphan(dir, id, started_at, now_ms) {
+          gone.push(id)
+        }
+      }
+      runner_sweep_end(sweep_key)
     }
   }
   for base in orphan_keys {
     if cancelled_now() { return gone }
-    if has_json.contains(base) { continue }
+    let runner_id = if base.ends_with(".json") && base.length() > 5 {
+      base.slice(0, base.length() - 5)
+    } else {
+      base
+    }
+    if has_json.contains(base) || has_json.contains(runner_id) { continue }
+    if owned_now(runner_id) || runner_is_starting(dir, runner_id) { continue }
     let files = orphan_files[base]
     let mut all_old = files.length() > 0
     for f in files {
@@ -160,11 +303,25 @@ pub fn sweep_runners(
         _ => { all_old = false; break }
       }
     }
-    if all_old {
+    if !all_old { continue }
+    match before_remove { Some(f) => f(runner_id); None => () }
+    let sweep_key = match runner_sweep_try_begin(dir, runner_id) { Some(k) => k; None => continue }
+    let mut still_ok = !owned_now(runner_id) && station_sys::lstat_raw(dir + "/" + runner_id + ".json").is_none()
+    if still_ok {
+      for f in files {
+        match runner_file_mtime_ms(dir + "/" + f) {
+          Some(mt) if now_ms - mt >= station_drivers::RUNNER_LEFT_MS => ()
+          _ => { still_ok = false; break }
+        }
+      }
+    }
+    if still_ok {
+      match during_remove { Some(f) => f(runner_id); None => () }
       for f in files { let _ = station_sys::unlink(dir + "/" + f) }
-      unlink_derived_short_socket_upkeep(dir, base)
+      unlink_derived_short_socket_upkeep(dir, runner_id)
       gone.push(base)
     }
+    runner_sweep_end(sweep_key)
   }
   gone
 }
@@ -175,6 +332,9 @@ pub fn patrol_runner_sweep(
   now_ms : Int64,
   t : host_runtime::CancelToken,
   end_live_orphan : Option[(String, String, Int64, Int64) -> Bool] = None,
+  is_owned : Option[(String) -> Bool] = None,
+  before_remove : Option[(String) -> Unit] = None,
+  during_remove : Option[(String) -> Unit] = None,
 ) -> Array[String] {
-  sweep_runners(data, now_ms, stop=Some(t), end_live_orphan=end_live_orphan)
+  sweep_runners(data, now_ms, stop=Some(t), end_live_orphan=end_live_orphan, is_owned=is_owned, before_remove=before_remove, during_remove=during_remove)
 }

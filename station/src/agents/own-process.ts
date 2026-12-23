@@ -418,7 +418,22 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
   /// What its process's lines are read with by the program (mb-agents.ts).
   hostedOptions(label: string): HostedOptions {
     const hosting = this.driver.hosting();
-    return { label, ...hosting, heard: (heard: Heard) => this.heardHosted(heard), attached: () => this.attached(), exit: (said: string, stderr: string) => this.exited(said, stderr) };
+    return {
+      label,
+      ...hosting,
+      heard: (heard: Heard) => this.heardHosted(heard),
+      attached: () => this.attached(),
+      handed: () => this.onTakenOver(),
+      exit: (said: string, stderr: string) => this.exited(said, stderr),
+    };
+  }
+
+  /// Another station took its runner over: stop local timers and fail pending replies without ending the remote turn.
+  protected onTakenOver() {
+    this.turn.closed = true;
+    this.#stopOver();
+    this.waiting.failAll(new Error(`${this.kind} process was handed over`));
+    this.driver.forget(this);
   }
 
   /// Its process attached in the program (again, after the program started again: what it has of it is the turn and
