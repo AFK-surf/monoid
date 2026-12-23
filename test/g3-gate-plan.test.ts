@@ -1035,7 +1035,7 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
   assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
   assert.match(warmer, /^  schedule:\n(?:    #.*\n)*    - cron: '23 \* \* \* \*'$/m);
   const lookupBlocks = warmer.split("\n      - ").filter((step) => step.startsWith("id: hit-"));
-  assert.equal(lookupBlocks.length, 6, "expected 6 lookup-only cache probes in check job");
+  assert.equal(lookupBlocks.length, 7, "expected 7 lookup-only cache probes in check job");
   const expectedLookupPaths: Record<string, string> = {
     "hit-git": "~/.cache/pion/git",
     "hit-tc": "~/.cache/pion-station-toolchain",
@@ -1043,28 +1043,40 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     "hit-sessions": "~/.cache/pion/cas",
     "hit-build": "~/.cache/pion/cas",
     "hit-reach": "~/.cache/pion-reach/host-sessions-darwin-arm64",
+    "hit-reach-macos": "~/.cache/pion-reach/station-host-macos-darwin-arm64",
   };
   for (const blk of lookupBlocks) {
-    const id = blk.match(/id: (hit-[a-z]+)/)?.[1] ?? "";
+    const id = blk.match(/id: (hit-[a-z-]+)/)?.[1] ?? "";
     const path = blk.match(/path: ([^\n]+)/)?.[1]?.trim() ?? "";
     assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
     assert.match(blk, /^          lookup-only: true$/m);
   }
-  assert.match(warmer, /id: hit-reach[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_prefix \}\}-/);
+  assert.match(warmer, /id: hit-reach[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_prefix \}\}\n/);
+  assert.match(warmer, /id: hit-reach-macos[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_macos_prefix \}\}\n/);
+  assert.match(warmer, /sparse-checkout: &station-host-paths \|[\s\S]*?\n {12}client\n/, "macos-pion-cache.yml sparse-checkout must include client/Cargo.toml and client/Cargo.lock");
+  const checkJob = warmer.slice(warmer.indexOf("\n  check:\n"), warmer.indexOf("\n  warm:\n"));
+  assert.match(checkJob, /- uses: \.\/\.github\/actions\/node/, "check job must use pinned Node 24 for scripts/native.ts");
   const keysStep = warmer.match(/id: keys[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
   assert.ok(keysStep, "keys step script present in macos-pion-cache.yml");
   const keysScript = keysStep.split("\n").map((l) => l.slice(10)).join("\n");
   const reachTmp = mkdtempSync(join(tmpdir(), "w488-reach-keys-"));
   try {
     const rev = "a".repeat(40);
+    const shellKey = "b".repeat(24);
     mkdirSync(join(reachTmp, "pion/station-host"), { recursive: true });
     mkdirSync(join(reachTmp, "pion/station"), { recursive: true });
+    mkdirSync(join(reachTmp, "bin"), { recursive: true });
     writeFileSync(join(reachTmp, "pion/station-host/pion.lock"), `[[package]]\nname = "net"\nrev = "${rev}"\n`);
     writeFileSync(join(reachTmp, "pion/station/TOOLCHAIN"), `${rev}\n`);
+    writeFileSync(
+      join(reachTmp, "bin/node"),
+      `#!/bin/sh\n[ "$1" = "scripts/native.ts" ] && [ "$2" = "key" ] && [ "$3" = "shell-apple-station" ] && [ "$4" = "darwin-arm64" ] || exit 1\necho ${shellKey}\n`,
+      { mode: 0o755 },
+    );
     const outPath = join(reachTmp, "gh.out");
     const runKeys = spawnSync("bash", ["-c", keysScript], {
       cwd: reachTmp,
-      env: { ...process.env, TOOLCHAIN: "hash_not_rev", HOST_SOURCES: "srcs", HOST_GIT_LOCKS: "locks", LOCK_HASH: "lockh", GITHUB_OUTPUT: outPath },
+      env: { ...process.env, PATH: `${join(reachTmp, "bin")}:${process.env.PATH ?? ""}`, TOOLCHAIN: "hash_not_rev", HOST_SOURCES: "srcs", HOST_GIT_LOCKS: "locks", LOCK_HASH: "lockh", GITHUB_OUTPUT: outPath },
       encoding: "utf8",
     });
     assert.equal(runKeys.status, 0, runKeys.stderr);
@@ -1073,7 +1085,8 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
       return [l.slice(0, i), l.slice(i + 1)];
     }));
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
-    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v1-${rev}`, "reach_prefix must use 40-char git rev matching warm/pipeline, not hashFiles TOOLCHAIN");
+    assert.equal(kv.reach_prefix, `pion-station-reach-host-sessions-darwin-arm64-v2-${rev}-${shellKey}`, "reach_prefix must use 40-char git rev and 24-char shell_key");
+    assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
     rmSync(reachTmp, { recursive: true, force: true });
   }
@@ -1087,14 +1100,15 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
       HIT_MACOS: "true",
       HIT_SESSIONS: "true",
       HIT_BUILD: "true",
-      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v1-tc-sha-1-1",
+      HIT_REACH: "pion-station-reach-host-sessions-darwin-arm64-v2-tc-sha-1-1",
+      HIT_REACH_MACOS: "pion-station-reach-station-host-macos-darwin-arm64-v2-tc-sha-1-1",
     },
     encoding: "utf8",
   });
   assert.equal(hits.status, 0, hits.stderr);
-  assert.deepEqual(JSON.parse(hits.stdout), [], "six cache hits must leave no macOS jobs");
+  assert.deepEqual(JSON.parse(hits.stdout), [], "seven cache hits must leave no macOS jobs");
   const reachMiss = spawnSync(process.execPath, ["-e", planner], {
-    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "" },
+    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "", HIT_REACH_MACOS: "hit" },
     encoding: "utf8",
   });
   assert.equal(reachMiss.status, 0, reachMiss.stderr);
@@ -1105,7 +1119,20 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
       seed: "pipeline-station-host-macos",
       refresh_reach: true,
     },
-  ], "reach miss alone must schedule macos-sessions with refresh_reach");
+  ], "host_sessions reach miss alone must schedule macos-sessions with refresh_reach");
+  const macosReachMiss = spawnSync(process.execPath, ["-e", planner], {
+    env: { HIT_GIT: "true", HIT_TC: "true", HIT_MACOS: "true", HIT_SESSIONS: "true", HIT_BUILD: "true", HIT_REACH: "hit", HIT_REACH_MACOS: "" },
+    encoding: "utf8",
+  });
+  assert.equal(macosReachMiss.status, 0, macosReachMiss.stderr);
+  assert.deepEqual(JSON.parse(macosReachMiss.stdout), [
+    {
+      name: "macos",
+      slot: "pipeline-station-host-macos",
+      seed: "pipeline-station-host-macos-build",
+      refresh_reach: true,
+    },
+  ], "station-host-macos reach miss alone must schedule macos with refresh_reach");
   assert.match(warmer, /matrix\.refresh_reach == true/, "install step must run when refresh_reach is set");
   assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
 
@@ -1157,21 +1184,33 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     assert.equal(names.filter((name) => name.includes(filter!)).length, 1, pkg);
   }
 
-  // Keep macOS host_sessions ext_now fixture list in lockstep between pipeline.yml and macos-pion-cache.yml.
+  // Keep macOS host_sessions and station-host-macos ext_now fixture lists in lockstep between pipeline.yml and macos-pion-cache.yml.
   const extractExtList = (src: string) => {
     const m = /ext_now=\$\(\s*find \\\n([\s\S]*?)^\s*-type f -print0/m.exec(src);
     assert.ok(m, "missing ext_now find block");
     return m[1]!.split("\n").map((l) => l.replace(/\\\s*$/, "").trim()).filter(Boolean);
   };
+  const macUnitJobStart = pipeline.indexOf("\n  station-host-macos:\n");
+  assert.ok(macUnitJobStart >= 0, "pipeline.yml has station-host-macos");
+  const macUnitJobEnd = pipeline.slice(macUnitJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
+  const macUnitJob = pipeline.slice(macUnitJobStart, macUnitJobEnd < 0 ? undefined : macUnitJobStart + 1 + macUnitJobEnd);
+  const warmerMacosBlock = warmer.slice(warmer.indexOf("            macos)\n"), warmer.indexOf("            macos-sessions)\n"));
+  const warmerSessionsBlock = warmer.slice(warmer.indexOf("            macos-sessions)\n"), warmer.indexOf("            macos-build)\n"));
+  assert.deepEqual(extractExtList(warmerMacosBlock), extractExtList(macUnitJob), "station-host-macos ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+  assert.match(warmerMacosBlock, /--exclude host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 station-host-macos reach snapshot on main");
+  assert.match(macUnitJob, /--affected-from "\$reach_in"/, "station-host-macos must consume darwin-arm64 reach snapshot");
+  assert.match(warmerMacosBlock, /pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(macUnitJob, /pion-station-reach-station-host-macos-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
+
   const macSessionsJobStart = pipeline.indexOf("\n  station-host-macos-sessions:\n");
   assert.ok(macSessionsJobStart >= 0, "pipeline.yml has station-host-macos-sessions");
   const macSessionsJobEnd = pipeline.slice(macSessionsJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
-  assert.deepEqual(extractExtList(warmer), extractExtList(macSessionsJob), "ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
-  assert.match(warmer, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
+  assert.deepEqual(extractExtList(warmerSessionsBlock), extractExtList(macSessionsJob), "host_sessions ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+  assert.match(warmerSessionsBlock, /--write-reach "\$reach_out"/, "macos-pion-cache.yml must publish darwin-arm64 host_sessions reach snapshot on main");
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
-  assert.match(warmer, /pion-station-reach-host-sessions-darwin-arm64-v1-\$\{tc_sha\}-\$\{pionc_sha\}/);
-  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v1-\$\{toolchain_rev\}-\$\{pionc_sha\}/);
+  assert.match(warmerSessionsBlock, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{tc_sha\}-\$\{shell_key\}\$\{pionc_sha\}/);
+  assert.match(macSessionsJob, /pion-station-reach-host-sessions-darwin-arm64-v2-\$\{toolchain_rev\}-\$\{shell_key\}\$\{pionc_sha\}/);
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");
