@@ -115,6 +115,25 @@ pub fn sidecar_gen_path(dir : String, gen : Int64) -> String {
   dir + "/" + sidecar_gen_filename(gen)
 }
 
+/// Generation clean-shutdown seal filename for `gen` (`>= 1`): `v1-<gen>.seal`.
+pub fn sidecar_seal_filename(gen : Int64) -> String {
+  "v1-" + gen.to_string() + ".seal"
+}
+
+/// Full path to a generation clean-shutdown seal inside `dir`.
+pub fn sidecar_seal_path(dir : String, gen : Int64) -> String {
+  dir + "/" + sidecar_seal_filename(gen)
+}
+
+/// Seal path beside a `v1-<gen>.db` database path (`v1-<gen>.seal`).
+pub fn sidecar_seal_path_for_db(db_path : String) -> String {
+  if db_path.ends_with(".db") {
+    db_path.slice(0, db_path.length() - 3) + ".seal"
+  } else {
+    db_path + ".seal"
+  }
+}
+
 /// Strictly parses `^v1-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL).
 pub fn parse_sidecar_gen_filename(name : String) -> Option[Int64] {
   if !name.starts_with("v1-") || !name.ends_with(".db") || name.length() <= 6 {
@@ -144,10 +163,27 @@ pub fn is_valid_sidecar_gen_filename(name : String) -> Bool {
   parse_sidecar_gen_filename(name).is_some()
 }
 
-/// Parses `v1-<gen>.db`, `v1-<gen>.db-wal`, or `v1-<gen>.db-shm` strictly and returns `<gen>`.
+/// Parses `v1-<gen>.db`, `v1-<gen>.db-wal`, `v1-<gen>.db-shm`, `v1-<gen>.seal`, or
+/// `v1-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
 pub fn parse_sidecar_gen_artifact(name : String) -> Option[Int64] {
   if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
     return parse_sidecar_gen_filename(name.slice(0, name.length() - 4))
+  }
+  if name.ends_with(".seal") && name.length() > 8 {
+    return parse_sidecar_gen_filename(name.slice(0, name.length() - 5) + ".db")
+  }
+  if name.starts_with("v1-") && name.contains(".seal.tmp.") {
+    let mut dot = -1
+    for i in 3..<name.length() {
+      if i + 10 <= name.length() && name.slice(i, i + 10) == ".seal.tmp." {
+        dot = i
+        break
+      }
+    }
+    if dot > 3 && dot + 10 < name.length() {
+      return parse_sidecar_gen_filename(name.slice(0, dot) + ".db")
+    }
+    return None
   }
   parse_sidecar_gen_filename(name)
 }
@@ -254,6 +290,10 @@ pub fn sidecar_reason_invalidates_reader(reason : String) -> Bool {
 // A worker may trust only the file identity checked by the background builder.
 let VERIFIED_SIDECARS : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
+// Suspect sidecars have experienced an integrity failure on the reader or builder side;
+// they must not trust clean-shutdown seals or be re-sealed without a fresh full integrity check.
+let SUSPECT_SIDECARS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
 pub fn mark_sidecar_verified(path : String, file_id : String) -> Unit {
   if file_id == "" { return }
   VERIFIED_SIDECARS.with_lock(fn(m) {
@@ -271,4 +311,37 @@ pub fn is_sidecar_verified(path : String, file_id : String) -> Bool {
 
 pub fn unmark_sidecar_verified(path : String) -> Unit {
   VERIFIED_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+pub fn mark_sidecar_suspect(path : String, file_id : String) -> Unit {
+  if path == "" { return }
+  unmark_sidecar_verified(path)
+  let tag = if file_id == "" { "*" } else { file_id }
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    if !m.contains(path) {
+      let keys = m.keys()
+      if keys.length() >= 64 { m.remove(keys[0]) }
+    }
+    m.set(path, tag)
+  })
+  let _ = sql_db::unlink_file(sidecar_seal_path_for_db(path))
+}
+
+pub fn is_sidecar_suspect(path : String, file_id : String) -> Bool {
+  SUSPECT_SIDECARS.with_lock(fn(m) {
+    match m.get(path) {
+      Some("*") => true
+      Some(tag) => file_id == "" || tag == file_id
+      None => false
+    }
+  })
+}
+
+pub fn clear_sidecar_suspect(path : String) -> Unit {
+  SUSPECT_SIDECARS.with_lock(fn(m) { m.remove(path) })
+}
+
+/// Clears the process-wide verified sidecar identity cache (for restart simulation tests).
+pub fn clear_verified_sidecars_for_test() -> Unit {
+  VERIFIED_SIDECARS.with_lock(fn(m) { m.clear() })
 }

@@ -1008,6 +1008,12 @@ pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
+/// Checkpoints and truncates the WAL file (`SQLITE_CHECKPOINT_TRUNCATE`).
+pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
+  let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  (res.rc, res.log_frames, res.checkpointed_frames)
+}
+
 /// Open an existing SQLite database (no OPEN_CREATE; missing file returns raw SQLite errstr).
 pub fn Db::attach(path : String, wait_ms : Int = 250) -> Result[Db, SqlError] {
   open_db(path, 0, wait_ms)
@@ -1045,6 +1051,31 @@ pub fn Db::is_isolated_shared_writes(self : Db) -> Bool { self.isolated_shared_w
 /// File identity (`"file:<dev>:<ino>"`) from `stat`, or `None` when missing/inaccessible.
 pub fn file_id_of(path : String) -> Option[String] {
   sqlite_ffi::file_id(path)
+}
+
+/// File metadata `(file_id, file_size, mtime_ns)` for a regular file, or `None` if missing/inaccessible.
+pub fn file_stat_of(path : String) -> Option[(String, Int64, Int64)] {
+  sqlite_ffi::file_stat(path)
+}
+
+/// Unlinks a file if present; returns `true` when deleted or already absent.
+pub fn unlink_file(path : String) -> Bool {
+  sqlite_ffi::unlink_file(path)
+}
+
+/// Flushes a file's contents and metadata to durable storage.
+pub fn fsync_file(path : String) -> Bool {
+  sqlite_ffi::fsync_file(path)
+}
+
+/// Reads a small regular file up to `max_bytes`.
+pub fn read_small_file(path : String, max_bytes : Int) -> Option[String] {
+  sqlite_ffi::read_small_file(path, max_bytes)
+}
+
+/// Atomically writes UTF-8 text via temp file + fsync + rename.
+pub fn write_file_atomic(path : String, content : String) -> Bool {
+  sqlite_ffi::write_file_atomic(path, content)
 }
 
 /// Pure-Pion sentinel `Db` handle for unit tests that inject a custom `close_db` transport
@@ -1874,6 +1905,11 @@ pub fn Db::set_query_only(self : Db, on : Bool) -> Result[Unit, SqlError] {
   self.conn_pragmas(if on { "PRAGMA query_only = ON" } else { "PRAGMA query_only = OFF" })?
   self.query_only = on
   Ok(())
+}
+
+/// Disables fsync during unpublished scratch builds (`PRAGMA synchronous = OFF`), moving no write generation.
+pub fn Db::set_synchronous_off(self : Db) -> Result[Unit, SqlError] {
+  self.conn_pragmas("PRAGMA synchronous = OFF")
 }
 
 /// Syncs at a WAL checkpoint, not every commit (`PRAGMA synchronous = NORMAL`), moving no write generation.

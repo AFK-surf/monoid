@@ -544,13 +544,22 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
     builders_search::SidecarStepResult::Progress(1, 0) => ()
     _ => panic("expected initial Progress(1, 0)")
   }
+  match b1.flush_staged(cc_w1) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected initial flush Progress(1, 0)")
+  }
   let mut injected = false
   cc_m1.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
     if !injected && sql.contains("WHERE rowid > ?1") {
       injected = true
       let b2 = builders_search::SidecarIndexBuilder::new()
       match b2.step(cc_m2, cc_w2, 1, sc_const_epoch(0L)) {
-        builders_search::SidecarStepResult::Progress(1, 0) => ()
+        builders_search::SidecarStepResult::Progress(1, 0) => {
+          match b2.flush_staged(cc_w2) {
+            builders_search::SidecarStepResult::Progress(1, 0) => ()
+            _ => panic("expected concurrent b2 flush advance")
+          }
+        }
         builders_search::SidecarStepResult::Done(1, 0) => ()
         _ => panic("expected concurrent b2 advance")
       }
@@ -558,6 +567,12 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   }))
   match b1.step(cc_m1, cc_w1, 1, sc_const_epoch(0L)) {
     builders_search::SidecarStepResult::Conflict(_) => ()
+    builders_search::SidecarStepResult::Progress(_, _) => {
+      match b1.flush_staged(cc_w1) {
+        builders_search::SidecarStepResult::Conflict(_) => ()
+        _ => panic("expected Conflict on concurrent meta advance")
+      }
+    }
     _ => panic("expected Conflict on concurrent meta advance")
   }
   fw_assert(injected, "observer injected concurrent step")
@@ -806,6 +821,10 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   match r4p1_b.step(r4p1_m, r4p1_w, 1, sc_const_epoch(0L)) {
     builders_search::SidecarStepResult::Progress(1, 0) => ()
     _ => panic("expected Progress(1, 0) stopping at ready=0")
+  }
+  match r4p1_b.flush_staged(r4p1_w) {
+    builders_search::SidecarStepResult::Progress(1, 0) => ()
+    _ => panic("expected flush Progress(1, 0) stopping at ready=0")
   }
   let mut r4p1_ready = ""
   sc_ok_db(r4p1_w.each_row_args("SELECT value FROM meta WHERE key = 'ready'", [], fn(c : sql_db::RowCursor) -> Unit { r4p1_ready = c.str(0) }), "r4p1 ready")

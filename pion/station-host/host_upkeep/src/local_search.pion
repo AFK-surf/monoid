@@ -557,6 +557,7 @@ pub fn run_local_search_with(
     asked_raw
   }
   let kinds_csv = log_kinds_csv(resolved_kinds)
+  let idx_eligible = resolved_kinds.contains("message") && search_is_file_backed(db.path())
   let emit_summary = fn(
     cache_hit : String,
     preempted : Bool,
@@ -566,7 +567,15 @@ pub fn run_local_search_with(
     idx_cand_threads : Int,
     idx_cand_blocks : Int,
     idx_delta_rows : Int,
+    deadline_truncated : Bool,
+    more_hits : Bool,
+    kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
+    idx_eligible_override : Option[Bool],
   ) -> Unit {
+    let eff_eligible = match idx_eligible_override {
+      Some(v) => v
+      None => idx_eligible
+    }
     log_info(
       "search summary",
       search_summary_fields(
@@ -584,6 +593,10 @@ pub fn run_local_search_with(
         idx_cand_threads~,
         idx_cand_blocks~,
         idx_delta_rows~,
+        deadline_truncated~,
+        more_hits~,
+        idx_eligible=eff_eligible,
+        kind_ms~,
       ),
     )
   }
@@ -597,7 +610,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0)
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -684,7 +697,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0)
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -745,12 +758,12 @@ pub fn run_local_search_with(
     expected_main_file_id=expected_file_id,
   )
   match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
-  let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem) = match search_res {
+  let (found, trunc_threads_meta, trunc_jobs_meta, sidecar_telem, q_obs) = match search_res {
     Ok(v) => v
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0)
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), Some(false))
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -794,6 +807,10 @@ pub fn run_local_search_with(
       t_cand_threads,
       t_cand_blocks,
       t_delta_rows,
+      q_obs.deadline_truncated,
+      q_obs.more_hits,
+      (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
+      None,
     )
   }
   if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, now_ms=now_ms) {
