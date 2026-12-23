@@ -133,3 +133,6 @@ station_common = { path = "../station-main/packages/station_common" }
 station_sys = { path = "../station-main/packages/station_sys" }
 station_ops = { path = "../station-main/packages/station_ops" }
 station_store = { path = "../station-main/packages/station_store" }
+
+[native]
+allow_deps = ["crypto_accel", "fs", "halt", "hostapi", "ioerr", "os", "proc", "rand"]

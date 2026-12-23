@@ -39,3 +39,6 @@ frameworks = ["Foundation", "Security", "LocalAuthentication", "CoreFoundation",
 
 [link.test]
 c_sources = ["test/core_test_host.c"]
+
+[native]
+allow_deps = ["halt", "hostapi"]

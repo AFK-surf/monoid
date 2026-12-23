@@ -21,3 +21,6 @@ c_sources = ["native/platform_posix.c"]
 
 [link.macos]
 c_sources = ["native/platform_posix.c"]
+
+[native]
+allow_deps = ["halt", "hostapi", "tty"]

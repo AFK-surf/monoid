@@ -509,6 +509,9 @@ libs = ["pthread", "sqlite3"]
 
 [link.macos]
 libs = ["pthread", "sqlite3"]
+
+[native]
+allow_deps = ["crypto_accel", "fs", "os", "proc", "rand"]
 `);
   fs.copyFileSync(path.join(repoRoot, "pion/station-host/host_vault/tests/pion.lock"), path.join(bridgeDir, "pion.lock"));
   fs.writeFileSync(path.join(bridgeDir, "src/main.pion"), BRIDGE_MAIN_PION.trimStart());
