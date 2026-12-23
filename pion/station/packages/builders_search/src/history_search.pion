@@ -62,6 +62,27 @@ pub enum HistStepResult {
   Failed(String)
 }
 
+/// Zero-PII numeric breakdown of mutually exclusive `HistoriesStepper` stages and work counts.
+/// `files`, `bytes`, and `open_read_ms` cover the first-pass `step_mentions_with` scan; `bytes`
+/// counts decoded UTF-8 text byte length (not compressed on-disk size).
+pub struct HistStats {
+  pub init_ms : Int64
+  pub enum_ms : Int64
+  pub open_read_ms : Int64
+  pub match_ms : Int64
+  pub vis_ms : Int64
+  pub collect_ms : Int64
+  pub sessions : Int
+  pub total_sessions : Int
+  pub files : Int
+  pub bytes : Int64
+}
+
+fn add_elapsed_us(cur : Int64, t0 : Int64, t1 : Int64) -> Int64 {
+  let dt = t1 - t0
+  if dt > 0L { cur + dt } else { cur }
+}
+
 pub struct HistoriesStepper {
   data : String
   sep : String
@@ -85,6 +106,15 @@ pub struct HistoriesStepper {
   mut phase : HistPhase
   /// Explicit active `text.open` handle id; guaranteed closed EXACTLY ONCE on every exit path.
   mut open_text_id : Option[base_codec::Json]
+  mut init_us : Int64
+  mut enum_us : Int64
+  mut open_read_us : Int64
+  mut match_us : Int64
+  mut vis_us : Int64
+  mut collect_us : Int64
+  mut sessions_inspected : Int
+  mut files : Int
+  mut bytes : Int64
 }
 
 pub fn HistoriesStepper::new(
@@ -121,6 +151,30 @@ pub fn HistoriesStepper::new(
     looked: 0,
     phase: HistPhase::HistInit,
     open_text_id: None,
+    init_us: 0L,
+    enum_us: 0L,
+    open_read_us: 0L,
+    match_us: 0L,
+    vis_us: 0L,
+    collect_us: 0L,
+    sessions_inspected: 0,
+    files: 0,
+    bytes: 0L,
+  }
+}
+
+pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
+  HistStats::{
+    init_ms: self.init_us / 1000L,
+    enum_ms: self.enum_us / 1000L,
+    open_read_ms: self.open_read_us / 1000L,
+    match_ms: self.match_us / 1000L,
+    vis_ms: self.vis_us / 1000L,
+    collect_ms: self.collect_us / 1000L,
+    sessions: self.sessions_inspected,
+    total_sessions: self.total_sessions,
+    files: self.files,
+    bytes: self.bytes,
   }
 }
 
@@ -129,6 +183,7 @@ pub fn HistoriesStepper::new(
 /// deterministically with controllable clocks and recording `text.open`/`text.next`/`text.close` handles.
 struct HistDriver {
   now_ms : () -> Int64
+  now_us : () -> Int64
   init_sessions : () -> Result[Array[Map[String, base_codec::Json]], String]
   next_sessions_page : () -> Result[Array[Map[String, base_codec::Json]], String]
   close_snapshot : () -> Unit
@@ -157,6 +212,66 @@ fn HistoriesStepper::close_text_handle_with(self : HistoriesStepper, text_close 
       text_close(id)
     }
     None => ()
+  }
+}
+
+fn HistoriesStepper::close_text_handle_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  match self.open_text_id {
+    Some(id) => {
+      self.open_text_id = None
+      let t0 = (driver.now_us)()
+      (driver.text_close)(id)
+      self.open_read_us = add_elapsed_us(self.open_read_us, t0, (driver.now_us)())
+    }
+    None => ()
+  }
+}
+
+fn HistoriesStepper::close_sources_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  let t0 = (driver.now_us)()
+  (driver.close_sources)()
+  self.enum_us = add_elapsed_us(self.enum_us, t0, (driver.now_us)())
+}
+
+fn HistoriesStepper::close_snapshot_timed_with(self : HistoriesStepper, driver : HistDriver) -> Unit {
+  let t0 = (driver.now_us)()
+  (driver.close_snapshot)()
+  self.init_us = add_elapsed_us(self.init_us, t0, (driver.now_us)())
+}
+
+fn HistoriesStepper::check_visible_timed_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  key : base_codec::Json,
+) -> Result[Unit, String] {
+  let t0 = (driver.now_us)()
+  let res = (driver.check_visible)(key)
+  self.vis_us = add_elapsed_us(self.vis_us, t0, (driver.now_us)())
+  res
+}
+
+fn HistoriesStepper::recheck_hits_timed_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  hit_sessions : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  let t0 = (driver.now_us)()
+  let res = (driver.recheck_hits)(hit_sessions)
+  self.vis_us = add_elapsed_us(self.vis_us, t0, (driver.now_us)())
+  res
+}
+
+fn HistoriesStepper::add_collect_net_us(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  col_t0 : Int64,
+  other0 : Int64,
+) -> Unit {
+  let col_t1 = (driver.now_us)()
+  let other_dt = (self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us) - other0
+  let net = (col_t1 - col_t0) - other_dt
+  if net > 0L {
+    self.collect_us = self.collect_us + net
   }
 }
 
@@ -219,9 +334,9 @@ fn HistoriesStepper::fail_with(
   driver : HistDriver,
   msg : String,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   HistStepResult::Failed(msg)
 }
@@ -266,12 +381,12 @@ fn HistoriesStepper::finish_group_with(
   more : Bool,
   left : Int,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   if self.hit_sessions.length() > 0 {
-    match (driver.recheck_hits)(self.hit_sessions) {
+    match self.recheck_hits_timed_with(driver, self.hit_sessions) {
       Ok(_) => ()
       Err(e) => return HistStepResult::Failed(e)
     }
@@ -291,14 +406,14 @@ fn HistoriesStepper::partial_result_with(
   driver : HistDriver,
   current : base_codec::Json,
 ) -> HistStepResult {
-  self.close_text_handle_with(driver.text_close)
-  (driver.close_sources)()
-  (driver.close_snapshot)()
+  self.close_text_handle_timed_with(driver)
+  self.close_sources_timed_with(driver)
+  self.close_snapshot_timed_with(driver)
   self.phase = HistPhase::HistDone
   if self.stopped {
     return HistStepResult::Failed("the search took too long")
   }
-  match (driver.check_visible)(current) {
+  match self.check_visible_timed_with(driver, current) {
     Ok(_) => ()
     Err(e) => return HistStepResult::Failed(e)
   }
@@ -314,6 +429,8 @@ fn HistoriesStepper::collect_session_entries_with(
   paths : Array[(String, String)],
   is_cancelled : Bool,
 ) -> Option[HistStepResult] {
+  let col_t0 = (driver.now_us)()
+  let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
   let room = self.want - self.found.length()
   let latest : Array[HistStep] = []
   let mut oldest = 0
@@ -408,20 +525,30 @@ fn HistoriesStepper::collect_session_entries_with(
       _ => ()
     }
     match failed {
-      Some(e) => return Some(self.fail_with(driver, e))
+      Some(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
       None => ()
     }
     if !self.keep_with(driver, is_cancelled) {
+      self.add_collect_net_us(driver, col_t0, other0)
       return Some(self.partial_result_with(driver, key))
     }
-    match (driver.check_visible)(key) {
+    match self.check_visible_timed_with(driver, key) {
       Ok(_) => ()
-      Err(e) => return Some(self.fail_with(driver, e))
+      Err(e) => {
+        self.add_collect_net_us(driver, col_t0, other0)
+        return Some(self.fail_with(driver, e))
+      }
     }
   }
   let thread_row = match (driver.thread_of)(key) {
     Ok(r) => r
-    Err(e) => return Some(self.fail_with(driver, e))
+    Err(e) => {
+      self.add_collect_net_us(driver, col_t0, other0)
+      return Some(self.fail_with(driver, e))
+    }
   }
   let given = match thread_row {
     Some(t) => {
@@ -515,6 +642,7 @@ fn HistoriesStepper::collect_session_entries_with(
     self.found.push((driver.format_hit)(fields, step.text_units))
   }
   self.looked = self.looked + 1
+  self.add_collect_net_us(driver, col_t0, other0)
   None
 }
 
@@ -527,7 +655,10 @@ fn HistoriesStepper::step_files_with(
 ) -> HistStepResult {
   while true {
     if fw.src_idx >= fw.sources.length() {
-      match (driver.next_sources_page)() {
+      let enum_t0 = (driver.now_us)()
+      let page_res = (driver.next_sources_page)()
+      self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
+      match page_res {
         Ok(more) if more.length() > 0 => {
           fw.sources = more
           fw.src_idx = 0
@@ -542,7 +673,9 @@ fn HistoriesStepper::step_files_with(
     match fw.sources[fw.src_idx] {
       Some(s) => {
         fw.any = true
+        let enum_t0 = (driver.now_us)()
         let found_paths = (driver.find_sources)(self.data, self.profiles, s, fw.places)
+        self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
         for j in 0..<found_paths.length() {
           fw.paths.push(found_paths[j])
         }
@@ -556,7 +689,7 @@ fn HistoriesStepper::step_files_with(
       return HistStepResult::Yielded // P10 (`history.mbt:142`)
     }
   }
-  (driver.close_sources)()
+  self.close_sources_timed_with(driver)
   // Align with `history.mbt:392-395`: check keep() after files() exits before `!fw.any`
   // so a deadline crossing during the final `finder.sources` call with empty paths returns partial_result.
   if !self.keep_with(driver, is_cancelled) {
@@ -605,7 +738,11 @@ fn HistoriesStepper::step_mentions_with(
       ms.left = left
       ms.tail = []
       // Open file for chunked reading (`lines: false`)
-      match (driver.text_open)(fpath, false) {
+      self.files = self.files + 1
+      let open_t0 = (driver.now_us)()
+      let open_res = (driver.text_open)(fpath, false)
+      self.open_read_us = add_elapsed_us(self.open_read_us, open_t0, (driver.now_us)())
+      match open_res {
         Ok(Some(hid)) => {
           self.open_text_id = Some(hid)
           ms.in_file = true
@@ -615,7 +752,7 @@ fn HistoriesStepper::step_mentions_with(
           if !self.keep_with(driver, is_cancelled) {
             return self.partial_result_with(driver, ms.key)
           }
-          match (driver.check_visible)(ms.key) {
+          match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
           }
@@ -633,11 +770,16 @@ fn HistoriesStepper::step_mentions_with(
         continue
       }
     }
-    match (driver.text_next)(hid) {
+    let next_t0 = (driver.now_us)()
+    let next_res = (driver.text_next)(hid)
+    self.open_read_us = add_elapsed_us(self.open_read_us, next_t0, (driver.now_us)())
+    match next_res {
       Ok(Some(text)) => {
+        self.bytes = self.bytes + text.length().to_int64()
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
+        let match_t0 = (driver.now_us)()
         let view = if ms.tail.length() == 0 { text } else { js_json::sanitize_str(ms.tail) + text }
         let remaining : Array[WordMatcher] = []
         let mut view_lower : Option[String] = None
@@ -650,13 +792,14 @@ fn HistoriesStepper::step_mentions_with(
         }
         ms.left = remaining
         if ms.left.length() == 0 {
+          self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
           // Matched all words! Close handle immediately.
-          self.close_text_handle_with(driver.text_close)
+          self.close_text_handle_timed_with(driver)
           ms.in_file = false
           if !self.keep_with(driver, is_cancelled) {
             return self.partial_result_with(driver, ms.key)
           }
-          match (driver.check_visible)(ms.key) {
+          match self.check_visible_timed_with(driver, ms.key) {
             Ok(_) => ()
             Err(e) => return self.fail_with(driver, e)
           }
@@ -672,17 +815,18 @@ fn HistoriesStepper::step_mentions_with(
           return self.step_with(driver, is_cancelled)
         }
         ms.tail = next_tail_utf16_units(ms.tail, text, MENTION_OVERLAP)
+        self.match_us = add_elapsed_us(self.match_us, match_t0, (driver.now_us)())
         self.phase = HistPhase::InMentions(sess_idx, ms)
         return HistStepResult::Yielded // P11 (`history.mbt:236`) — handle stays open across yield!
       }
       _ => {
         // EOF or read error: close handle and advance to next path
-        self.close_text_handle_with(driver.text_close)
+        self.close_text_handle_timed_with(driver)
         ms.in_file = false
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, ms.key)
         }
-        match (driver.check_visible)(ms.key) {
+        match self.check_visible_timed_with(driver, ms.key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -704,6 +848,7 @@ fn HistoriesStepper::step_with(
         if is_cancelled {
           return self.fail_with(driver, "the search took too long")
         }
+        let init_t0 = (driver.now_us)()
         match (driver.init_sessions)() {
           Ok(rows) => {
             self.sessions = rows
@@ -712,9 +857,13 @@ fn HistoriesStepper::step_with(
               Some(_) => ()
             }
           }
-          Err(e) => return self.fail_with(driver, e)
+          Err(e) => {
+            self.init_us = add_elapsed_us(self.init_us, init_t0, (driver.now_us)())
+            return self.fail_with(driver, e)
+          }
         }
         self.profiles = (driver.load_profiles)()
+        self.init_us = add_elapsed_us(self.init_us, init_t0, (driver.now_us)())
         self.phase = HistPhase::SessionLoop(0)
       }
       HistPhase::SessionLoop(sess_idx) => {
@@ -722,7 +871,10 @@ fn HistoriesStepper::step_with(
           return self.finish_group_with(driver, self.found.length() > self.offset + self.limit, 0)
         }
         if sess_idx >= self.sessions.length() {
-          match (driver.next_sessions_page)() {
+          let page_t0 = (driver.now_us)()
+          let page_res = (driver.next_sessions_page)()
+          self.init_us = add_elapsed_us(self.init_us, page_t0, (driver.now_us)())
+          match page_res {
             Ok(more_rows) if more_rows.length() > 0 => {
               self.sessions = more_rows
               self.phase = HistPhase::SessionLoop(0)
@@ -745,7 +897,8 @@ fn HistoriesStepper::step_with(
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, key)
         }
-        match (driver.check_visible)(key) {
+        self.sessions_inspected = self.sessions_inspected + 1
+        match self.check_visible_timed_with(driver, key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -758,7 +911,10 @@ fn HistoriesStepper::step_with(
           Some(c) => if c != workspace { [c, workspace] } else { [workspace] }
           None => [workspace]
         }
-        let sources = match (driver.history_sources)(key) {
+        let enum_t0 = (driver.now_us)()
+        let src_res = (driver.history_sources)(key)
+        self.enum_us = add_elapsed_us(self.enum_us, enum_t0, (driver.now_us)())
+        let sources = match src_res {
           Ok(ss) => ss
           Err(e) => return self.fail_with(driver, e)
         }
@@ -779,7 +935,7 @@ fn HistoriesStepper::step_with(
         if !self.keep_with(driver, is_cancelled) {
           return self.partial_result_with(driver, fw.key)
         }
-        match (driver.check_visible)(fw.key) {
+        match self.check_visible_timed_with(driver, fw.key) {
           Ok(_) => ()
           Err(e) => return self.fail_with(driver, e)
         }
@@ -814,6 +970,7 @@ pub fn hist_step_prod(
         None => host_shim::now_ms()
       }
     },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
       let snap = match HistorySessionSnapshot::open(db, stepper.asker) {
         Ok(s) => s
@@ -1106,6 +1263,13 @@ pub fn ActiveQuery::kind_ms(self : ActiveQuery) -> (Int64, Int64, Int64, Int64, 
     self.reading.job_us / 1000L,
     self.reading.other_us / 1000L,
   )
+}
+
+pub fn ActiveQuery::hist_stats(self : ActiveQuery) -> Option[HistStats] {
+  match self.stage {
+    QueryStage::History(_, hist) => Some(hist.stats())
+    QueryStage::Reading => None
+  }
 }
 
 pub fn ActiveQuery::sidecar_telemetry(self : ActiveQuery) -> (String, Int, Int, Int, Bool, Bool) {

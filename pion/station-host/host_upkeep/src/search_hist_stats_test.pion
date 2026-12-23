@@ -1,0 +1,249 @@
+// End-to-end tests for zero-PII `histStats` in `search summary` logs and
+// `ActiveQuery::hist_stats()` under real SQLite + transcript files + deadline truncation.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn shs_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-shs-" + tag + "-" + station_sys::proc_ppid().to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn shs_write(path : String, body : String) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+}
+
+fn shs_field(fields : Array[(String, base_codec::Json)], name : String) -> Option[base_codec::Json] {
+  for kv in fields {
+    if kv.0 == name { return Some(kv.1) }
+  }
+  None
+}
+
+fn shs_seed_history_fixture(dir : String) -> sql_db::Db {
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  shs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1-secret','ember','t','claude','cc','/w/s','tok1',1,3,'rs1','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s2-secret','ember','t','claude','cc','/w/s','tok2',1,2,'rs2','W');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s3-secret','ember','t','claude','cc','/w/s','tok3',1,1,'rs3','W');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','CHAT','t1','needle chat',1,1);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1-secret','ember',1);" +
+      "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,1,'message',NULL,'person','p','needle message body',1);",
+    ).is_ok(),
+    "seed rows",
+  )
+  shs_write(
+    prof + "/projects/-w-s/rs1.jsonl",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"no hit in rs1\"}]}}\n",
+  )
+  shs_write(
+    prof + "/projects/-w-s/rs2.jsonl",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"found supersecretneedle in rs2\"}]}}\n",
+  )
+  shs_write(
+    prof + "/projects/-w-s/rs3.jsonl",
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"no hit in rs3\"}]}}\n",
+  )
+  db
+}
+
+test "search summary emits numeric zero-PII histStats only for history searches" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = shs_tmp("summary")
+  let db = shs_seed_history_fixture(dir)
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let viewer = UpkeepViewer::{ workspace: "W", home: true, scopes: ["write"], email: "", lang: "", manage: false }
+  let noop_read = fn(_p : String) -> Result[String, String] { Err("missing") }
+  let noop_log = fn(_m : String) -> Unit { () }
+  let noop_files = fn(_v : UpkeepViewer, _ws : Array[String], _l : Int, _t : host_runtime::CancelToken, _d : Int64) -> Result[Option[base_codec::Json], String] {
+    Ok(None)
+  }
+  let logs : Array[(String, Array[(String, base_codec::Json)])] = []
+  let cap_log = fn(msg : String, fields : Array[(String, base_codec::Json)]) -> Unit {
+    logs.push((msg, fields))
+  }
+  let stop = host_runtime::CancelToken::new()
+  let cache = SearchAgainCache::new()
+  let typing = DbSearchTypingState::new()
+  let corpus = SearchCorpusState::new()
+
+  // 1. Search WITH history -> summary includes histStats with exact 10 numeric camelCase keys and zero PII.
+  let raw_hist = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"message\",\"history\"],\"limit\":5}"
+  let r_hist = match run_local_search_with(
+    db, dir, stop, viewer, raw_hist, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("raw_hist: " + e) }
+  debug_assert(r_hist.contains("\"kind\":\"history\"") && r_hist.contains("supersecretneedle"), "history hit returned: " + r_hist)
+
+  let mut hist_summary_opt : Option[Array[(String, base_codec::Json)]] = None
+  for entry in logs {
+    if entry.0 == "search summary" { hist_summary_opt = Some(entry.1) }
+  }
+  let hist_summary = match hist_summary_opt { Some(fs) => fs; None => panic("missing search summary for history") }
+  let hs_json = match shs_field(hist_summary, "histStats") {
+    Some(v) => v
+    None => panic("missing histStats field in history search summary")
+  }
+  let hs_str = base_codec::json_stringify(hs_json)
+  debug_assert(
+    !hs_str.contains("supersecretneedle") &&
+    !hs_str.contains("s1-secret") &&
+    !hs_str.contains("rs1.jsonl") &&
+    !hs_str.contains(dir),
+    "histStats must contain zero strings or PII: " + hs_str,
+  )
+  let expected_keys = [
+    "initMs", "enumMs", "openReadMs", "matchMs", "visMs", "collectMs",
+    "sessions", "totalSessions", "files", "bytes",
+  ]
+  match hs_json {
+    Obj(kvs) => {
+      debug_assert(kvs.length() == expected_keys.length(), "expected exactly 10 histStats keys, got " + kvs.length().to_string())
+      for k in expected_keys {
+        match base_codec::json_get(hs_json, k) {
+          Some(Num(d, _)) => debug_assert(d >= 0.0, "histStats." + k + " must be non-negative")
+          _ => panic("histStats." + k + " must be a JSON number: " + hs_str)
+        }
+      }
+    }
+    _ => panic("histStats must be a JSON object")
+  }
+  let num_of = fn(k : String) -> Int64 {
+    match base_codec::json_get(hs_json, k) {
+      Some(Num(d, repr)) => if repr != "" { base_codec::parse_int64_str(repr).unwrap_or(d.to_int64()) } else { d.to_int64() }
+      _ => -1L
+    }
+  }
+  debug_assert(num_of("totalSessions") == 3L, "totalSessions=3: " + hs_str)
+  debug_assert(num_of("sessions") >= 2L, "sessions >= 2: " + hs_str)
+  debug_assert(num_of("files") >= 2L, "files >= 2: " + hs_str)
+  debug_assert(num_of("bytes") > 0L, "bytes > 0: " + hs_str)
+
+  // 2. Search WITHOUT history -> summary must omit histStats.
+  logs.clear()
+  let raw_no_hist = "{\"query\":\"needle\",\"kinds\":[\"chat\",\"message\"],\"limit\":5}"
+  let _ = match run_local_search_with(
+    db, dir, stop, viewer, raw_no_hist, noop_read, noop_files, noop_log,
+    typing_state=typing, again_cache=cache, source="admin_typing", log_info=cap_log, corpus_state=corpus,
+  ) { Ok(s) => s; Err(e) => panic("raw_no_hist: " + e) }
+  let mut no_hist_summary_opt : Option[Array[(String, base_codec::Json)]] = None
+  for entry in logs {
+    if entry.0 == "search summary" { no_hist_summary_opt = Some(entry.1) }
+  }
+  let no_hist_summary = match no_hist_summary_opt { Some(fs) => fs; None => panic("missing search summary for non-history") }
+  debug_assert(shs_field(no_hist_summary, "histStats").is_none(), "non-history search summary must omit histStats")
+
+  // 3. ActiveQuery::hist_stats() returns None when history is not requested or before entering History stage.
+  let asker_obj = base_codec::json_obj([
+    ("workspace", base_codec::json_str("W")),
+    ("home", base_codec::json_bool(true)),
+    ("scopes", base_codec::json_arr([])),
+  ])
+  let told_no_hist = base_codec::json_obj([
+    ("asker", asker_obj),
+    ("kinds", base_codec::json_arr([base_codec::json_str("chat"), base_codec::json_str("message")])),
+    ("limit", base_codec::json_int(5)),
+  ])
+  let aq_no_hist = builders_search::ActiveQuery::new(
+    base_codec::json_int(8),
+    dir,
+    "/",
+    told_no_hist,
+    ["needle"],
+  )
+  let client = builders_core::ShellClient::new()
+  let finder = locate::Finder::new(client, "/")
+  let cancelled : Map[String, Bool] = Map::new()
+  while true {
+    match aq_no_hist.step(db, client, finder, cancelled) {
+      builders_search::QueryStepResult::Yielded => ()
+      builders_search::QueryStepResult::Done(_) => break
+      builders_search::QueryStepResult::Failed(e) => panic("aq_no_hist failed: " + e)
+    }
+  }
+  debug_assert(aq_no_hist.hist_stats().is_none(), "non-history ActiveQuery must return None")
+
+  // 4. Real ActiveQuery deadline truncation preserves Some(hist_stats) with sessions < total_sessions.
+  debug_assert(upkeep_search_open((dir + "/shell").as_cstr()) == 1, "reopen search shell")
+  let clock = [1000L]
+  let told = base_codec::json_obj([
+    ("asker", asker_obj),
+    ("kinds", base_codec::json_arr([base_codec::json_str("history")])),
+    ("limit", base_codec::json_int(5)),
+  ])
+  let aq = builders_search::ActiveQuery::new(
+    base_codec::json_int(9),
+    dir,
+    "/",
+    told,
+    ["absent_needle_zzz"],
+    until_ms=Some(1500L),
+    now_ms=fn() -> Int64 { clock[0] },
+  )
+  debug_assert(aq.hist_stats().is_none(), "before History stage must return None")
+  // Advance past any Reading stage yield until History stage begins (P12 for session 1).
+  let mut entered_hist = false
+  for _ in 0..<8 {
+    match aq.step(db, client, finder, cancelled) {
+      builders_search::QueryStepResult::Yielded => {
+        if aq.hist_stats().is_some() {
+          entered_hist = true
+          break
+        }
+      }
+      _ => panic("expected Yielded before/at P12 for session 1")
+    }
+  }
+  debug_assert(entered_hist, "expected ActiveQuery to enter History stage")
+  // Step scans rs1 (no match), yields at P11 after first chunk.
+  match aq.step(db, client, finder, cancelled) {
+    builders_search::QueryStepResult::Yielded => ()
+    _ => panic("expected P11 yield for session 1")
+  }
+  // Expire deadline before finishing session 1's loop.
+  clock[0] = 2000L
+  match aq.step(db, client, finder, cancelled) {
+    builders_search::QueryStepResult::Done(raw) => {
+      debug_assert(raw.contains("\"more\":true"), "expected truncated history group: " + raw)
+    }
+    _ => panic("expected Done with partial result")
+  }
+  match aq.hist_stats() {
+    Some(hs) => {
+      debug_assert(hs.total_sessions == 3, "expected total_sessions=3, got " + hs.total_sessions.to_string())
+      debug_assert(hs.sessions == 1 && hs.sessions < hs.total_sessions, "expected sessions=1 < total_sessions=3, got " + hs.sessions.to_string())
+      debug_assert(
+        hs.files == 1 && hs.bytes > 0L,
+        "expected files=1 and bytes>0, got files=" + hs.files.to_string() + " bytes=" + hs.bytes.to_string(),
+      )
+      debug_assert(hs.init_ms >= 0L && hs.enum_ms >= 0L && hs.open_read_ms >= 0L && hs.match_ms >= 0L && hs.vis_ms >= 0L && hs.collect_ms >= 0L, "non-negative stages")
+    }
+    None => panic("expected Some(HistStats) after real ActiveQuery deadline truncation")
+  }
+  aq.cleanup(client)
+  upkeep_search_close()
+
+  db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(root, dir)
+}

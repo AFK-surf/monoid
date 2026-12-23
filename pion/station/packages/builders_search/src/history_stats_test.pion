@@ -1,0 +1,637 @@
+// Pure-Pion unit tests for `HistStats`, mutually exclusive 6-stage accounting,
+// work counts (`sessions`, `total_sessions`, `files`, `bytes`), deadline truncation,
+// and `ActiveQuery::hist_stats()`.
+
+import "base_codec"
+import "js_json"
+
+fn hs_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn hs_run_to_end(stepper : HistoriesStepper, driver : HistDriver) -> HistStepResult {
+  while true {
+    match stepper.step_with(driver, false) {
+      HistStepResult::Yielded => ()
+      other => return other
+    }
+  }
+  HistStepResult::Finished(None)
+}
+
+fn hs_make_fake_driver(
+  clock_us : Array[Int64],
+  clock_ms : Array[Int64],
+  session_pages : Array[Array[Map[String, base_codec::Json]]],
+  source_pages_by_sess : Map[String, Array[Array[Option[(String, String, Option[String])]]]],
+  paths_by_src : Map[String, Array[(String, String)]],
+  mention_chunks : Map[String, Array[Result[Option[String], String]]],
+  collect_chunks : Map[String, Array[Result[Option[String], String]]],
+  on_find : (String) -> Unit,
+) -> HistDriver {
+  let sess_page_idx = [0]
+  let src_page_idx = [0]
+  let active_src_pages : Array[Array[Option[(String, String, Option[String])]]] = []
+  let next_id = [1]
+  let handle_chunks : Map[Int, Array[Result[Option[String], String]]] = Map::new()
+  let handle_cursor : Map[Int, Int] = Map::new()
+  let handle_is_lines : Map[Int, Bool] = Map::new()
+  HistDriver::{
+    now_ms: fn() -> Int64 { clock_ms[0] },
+    now_us: fn() -> Int64 { clock_us[0] },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 1000L
+      if session_pages.length() == 0 {
+        Ok([])
+      } else {
+        sess_page_idx[0] = 1
+        Ok(session_pages[0])
+      }
+    },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 2000L
+      let idx = sess_page_idx[0]
+      if idx < session_pages.length() {
+        sess_page_idx[0] = idx + 1
+        Ok(session_pages[idx])
+      } else {
+        Ok([])
+      }
+    },
+    close_snapshot: fn() -> Unit {
+      clock_us[0] = clock_us[0] + 1500L
+    },
+    load_profiles: fn() -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 2500L
+      []
+    },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 4000L
+      Ok(())
+    },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 5000L
+      Ok(())
+    },
+    history_sources: fn(k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      clock_us[0] = clock_us[0] + 3000L
+      active_src_pages.clear()
+      let key_s = match k {
+        base_codec::Json::Str(s) => s
+        _ => ""
+      }
+      match source_pages_by_sess.get(key_s) {
+        Some(pgs) => {
+          for i in 0..<pgs.length() {
+            active_src_pages.push(pgs[i])
+          }
+        }
+        None => ()
+      }
+      if active_src_pages.length() == 0 {
+        src_page_idx[0] = 0
+        Ok([])
+      } else {
+        src_page_idx[0] = 1
+        Ok(active_src_pages[0])
+      }
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] {
+      clock_us[0] = clock_us[0] + 3500L
+      let idx = src_page_idx[0]
+      if idx < active_src_pages.length() {
+        src_page_idx[0] = idx + 1
+        Ok(active_src_pages[idx])
+      } else {
+        Ok([])
+      }
+    },
+    close_sources: fn() -> Unit {
+      clock_us[0] = clock_us[0] + 1000L
+    },
+    find_sources: fn(_d : String, _p : Array[(String, String)], s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 4500L
+      on_find(s.0)
+      match paths_by_src.get(s.0) {
+        Some(ps) => ps
+        None => []
+      }
+    },
+    text_open: fn(p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      if lines {
+        clock_us[0] = clock_us[0] + 6000L
+      } else {
+        clock_us[0] = clock_us[0] + 2000L
+      }
+      let src_map = if lines { collect_chunks } else { mention_chunks }
+      match src_map.get(p) {
+        Some(chunks) => {
+          let id = next_id[0]
+          next_id[0] = id + 1
+          handle_chunks.set(id, chunks)
+          handle_cursor.set(id, 0)
+          handle_is_lines.set(id, lines)
+          Ok(Some(base_codec::json_int(id)))
+        }
+        None => Ok(None)
+      }
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad handle id")
+      }
+      let is_lines = match handle_is_lines.get(id) {
+        Some(b) => b
+        None => false
+      }
+      if is_lines {
+        clock_us[0] = clock_us[0] + 7000L
+      } else {
+        clock_us[0] = clock_us[0] + 3000L
+      }
+      let cur = match handle_cursor.get(id) {
+        Some(c) => c
+        None => 0
+      }
+      let chunks = match handle_chunks.get(id) {
+        Some(a) => a
+        None => [Ok(None)]
+      }
+      if cur >= chunks.length() {
+        return Ok(None)
+      }
+      handle_cursor.set(id, cur + 1)
+      chunks[cur]
+    },
+    text_close: fn(hid : base_codec::Json) -> Unit {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad handle id")
+      }
+      let is_lines = match handle_is_lines.get(id) {
+        Some(b) => b
+        None => false
+      }
+      if is_lines {
+        clock_us[0] = clock_us[0] + 2000L
+      } else {
+        clock_us[0] = clock_us[0] + 1000L
+      }
+    },
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 3000L
+      Ok(None)
+    },
+    parse_line: fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 5000L
+      mock_pure_parse_line(runtime, record, state, out)
+    },
+    format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
+      clock_us[0] = clock_us[0] + 4000L
+      mock_pure_format_hit(fields, units)
+    },
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+test "HistStats tracks 6 mutually exclusive stages and exact work counts across hit and miss sessions" {
+  let clock_us = [0L]
+  let clock_ms = [1000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0])
+  stepper.total_sessions = 2
+
+  let s1 = make_mock_session_row("s-miss")
+  let s2 = make_mock_session_row("s-hit")
+  let source_pages : Map[String, Array[Array[Option[(String, String, Option[String])]]]] = Map::new()
+  source_pages.set("s-miss", [[Some(("src-miss-1", "claude", None))], [Some(("src-miss-2", "claude", None))]])
+  source_pages.set("s-hit", [[Some(("src-hit", "claude", None))]])
+
+  let paths_by_src : Map[String, Array[(String, String)]] = Map::new()
+  paths_by_src.set("src-miss-1", [("/miss-missing.jsonl", "claude")])
+  paths_by_src.set("src-miss-2", [("/miss-no-match.jsonl", "claude")])
+  paths_by_src.set("src-hit", [("/hit.jsonl", "claude")])
+
+  let miss_text = "{\"type\":\"assistant\",\"message\":{\"content\":\"nothing relevant\"}}\n"
+  let hit_text = "{\"type\":\"assistant\",\"message\":{\"content\":\"found needle here\"}}\n"
+  let mention_chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  // `/miss-missing.jsonl` intentionally absent -> text_open returns Ok(None), still counted in `files`.
+  mention_chunks.set("/miss-no-match.jsonl", [Ok(Some(miss_text)), Ok(None)])
+  mention_chunks.set("/hit.jsonl", [Ok(Some(hit_text)), Ok(None)])
+
+  let collect_chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  collect_chunks.set("/hit.jsonl", [Ok(Some(hit_text)), Ok(None)])
+
+  let driver = hs_make_fake_driver(
+    clock_us,
+    clock_ms,
+    [[s1, s2]],
+    source_pages,
+    paths_by_src,
+    mention_chunks,
+    collect_chunks,
+    fn(_sid : String) -> Unit { () },
+  )
+
+  match hs_run_to_end(stepper, driver) {
+    HistStepResult::Finished(Some(grp)) => {
+      hs_expect(grp.contains("needle"), "expected hit group containing needle: " + grp)
+    }
+    _ => panic("expected Finished(Some(hit))")
+  }
+
+  // Exact expected microsecond totals (strictly mutually exclusive, zero overlap):
+  // - init_us: init(1000) + load_profiles(2500) + next_sessions_page x1 (2000) + close_snapshot(1500) = 7000
+  // - enum_us: history_sources x2 (3000*2=6000) + next_sources_page x3 (3500*3=10500) + find_sources x3 (4500*3=13500) + close_sources x3 (1000*3=3000) = 33000
+  // - open_read_us: text_open(false) x3 (2000*3=6000) + text_next(false) x3 (3000*3=9000) + text_close(false) x2 (1000*2=2000) = 17000
+  // - match_us: 0 (fake clock advances only in driver callbacks)
+  // - vis_us: check_visible x6 (s1 pause + miss open fail + miss eof + s2 pause + hit mention + hit collect = 6*4000=24000) + recheck_hits x1 (5000) = 29000
+  // - collect_us: text_open(true)(6000) + text_next(true) x2 (14000) + parse_line(5000) + text_close(true)(2000) + thread_of(3000) + format_hit(4000) = 34000
+  let total_us = clock_us[0]
+  let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
+  hs_expect(stepper.init_us == 7000L, "init_us=" + stepper.init_us.to_string())
+  hs_expect(stepper.enum_us == 33000L, "enum_us=" + stepper.enum_us.to_string())
+  hs_expect(stepper.open_read_us == 17000L, "open_read_us=" + stepper.open_read_us.to_string())
+  hs_expect(stepper.match_us == 0L, "match_us=" + stepper.match_us.to_string())
+  hs_expect(stepper.vis_us == 29000L, "vis_us=" + stepper.vis_us.to_string())
+  hs_expect(stepper.collect_us == 34000L, "collect_us=" + stepper.collect_us.to_string())
+  hs_expect(sum_us == total_us, "sum_us must equal total_us: " + sum_us.to_string() + " vs " + total_us.to_string())
+
+  let st = stepper.stats()
+  hs_expect(st.init_ms == 7L, "init_ms")
+  hs_expect(st.enum_ms == 33L, "enum_ms")
+  hs_expect(st.open_read_ms == 17L, "open_read_ms")
+  hs_expect(st.match_ms == 0L, "match_ms")
+  hs_expect(st.vis_ms == 29L, "vis_ms")
+  hs_expect(st.collect_ms == 34L, "collect_ms")
+  let sum_ms = st.init_ms + st.enum_ms + st.open_read_ms + st.match_ms + st.vis_ms + st.collect_ms
+  let total_ms = total_us / 1000L
+  hs_expect(sum_ms <= total_ms, "sum_ms <= total_ms")
+  hs_expect(sum_ms * 10L >= total_ms * 8L, "sum_ms >= 80% of total_ms")
+  hs_expect(st.sessions == 2, "sessions=2")
+  hs_expect(st.total_sessions == 2, "total_sessions=2")
+  hs_expect(st.files == 3, "files=3 (attempted opens including missing)")
+  let expected_bytes = (miss_text.length() + hit_text.length()).to_int64()
+  hs_expect(st.bytes == expected_bytes, "bytes=" + st.bytes.to_string() + " expected=" + expected_bytes.to_string())
+}
+
+test "HistStats deterministically attributes match_us without overlapping driver stages" {
+  let clock_us = [0L]
+  let tick_calls = [0]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["absent_token_xyz"], asker, 8, 0, 0L, until_ms=Some(60000L))
+  stepper.total_sessions = 1
+  // Build a ~256 KiB ASCII chunk with a trailing multibyte UTF-8 char to verify decoded UTF-8 byte length.
+  let sb = StringBuilder::new()
+  for _ in 0..<4096 {
+    sb.write_string("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ__")
+  }
+  sb.write_string("中")
+  let big_chunk = sb.to_string()
+  let expected_len = big_chunk.length().to_int64()
+  let chunk_done = [false]
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { 0L },
+    now_us: fn() -> Int64 {
+      let cur = clock_us[0]
+      tick_calls[0] = tick_calls[0] + 1
+      clock_us[0] = cur + 100L
+      cur
+    },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 1000L
+      Ok([make_mock_session_row("s-big")])
+    },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 1100L
+      []
+    },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 7000L
+      Ok(())
+    },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      clock_us[0] = clock_us[0] + 2000L
+      Ok([Some(("r1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 3000L
+      [("/big.jsonl", "claude")]
+    },
+    text_open: fn(_p : String, _l : Bool) -> Result[Option[base_codec::Json], String] {
+      clock_us[0] = clock_us[0] + 4000L
+      Ok(Some(base_codec::json_int(1)))
+    },
+    text_next: fn(_id : base_codec::Json) -> Result[Option[String], String] {
+      clock_us[0] = clock_us[0] + 5000L
+      if chunk_done[0] {
+        Ok(None)
+      } else {
+        chunk_done[0] = true
+        Ok(Some(big_chunk))
+      }
+    },
+    text_close: fn(_id : base_codec::Json) -> Unit {
+      clock_us[0] = clock_us[0] + 6000L
+    },
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: mock_pure_parse_line,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  match hs_run_to_end(stepper, driver) {
+    HistStepResult::Finished(None) => ()
+    _ => panic("expected Finished(None)")
+  }
+  // Each timed span reads (t0, t1), advancing now_us by 100 us per read (15 spans => 30 reads).
+  // - init_us: init(1000+1100+100) + next_sessions_page(100) + close_snapshot(100) = 2400
+  // - enum_us: history_sources(2000+100) + find_sources(3000+100) + next_sources_page(100) + close_sources x2 (200) = 5500
+  // - open_read_us: text_open(4000+100) + text_next x2 (5100+5100) + text_close(6000+100) = 20400
+  // - match_us: single span with no driver call inside = 100
+  // - vis_us: check_visible x2 (7100+7100) = 14200
+  // - collect_us: 0
+  let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
+  hs_expect(stepper.init_us == 2400L, "init_us=" + stepper.init_us.to_string())
+  hs_expect(stepper.enum_us == 5500L, "enum_us=" + stepper.enum_us.to_string())
+  hs_expect(stepper.open_read_us == 20400L, "open_read_us=" + stepper.open_read_us.to_string())
+  hs_expect(stepper.match_us == 100L, "match_us=" + stepper.match_us.to_string())
+  hs_expect(stepper.vis_us == 14200L, "vis_us=" + stepper.vis_us.to_string())
+  hs_expect(stepper.collect_us == 0L, "collect_us=" + stepper.collect_us.to_string())
+  hs_expect(tick_calls[0] == 30, "expected 30 now_us calls (15 pairs), got " + tick_calls[0].to_string())
+  hs_expect(sum_us == 42600L, "sum_us=" + sum_us.to_string())
+  hs_expect(clock_us[0] == sum_us + (tick_calls[0] / 2).to_int64() * 100L, "clock_us mismatch: " + clock_us[0].to_string())
+  let st = stepper.stats()
+  hs_expect(st.bytes == expected_len, "expected exact UTF-8 byte length " + expected_len.to_string() + ", got " + st.bytes.to_string())
+  hs_expect(st.files == 1 && st.sessions == 1 && st.total_sessions == 1, "counts mismatch")
+}
+
+test "HistStats preserves partial stage timings and sessions < total_sessions on deadline truncation" {
+  let clock_us = [0L]
+  let clock_ms = [1000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], until_ms=Some(1500L))
+  stepper.total_sessions = 3
+  let source_pages : Map[String, Array[Array[Option[(String, String, Option[String])]]]] = Map::new()
+  source_pages.set("s1", [[Some(("src1", "claude", None))]])
+  let paths_by_src : Map[String, Array[(String, String)]] = Map::new()
+  paths_by_src.set("src1", [("/s1.jsonl", "claude")])
+  let mention_chunks : Map[String, Array[Result[Option[String], String]]] = Map::new()
+  let s1_text = "{\"type\":\"assistant\",\"message\":{\"content\":\"no match here\"}}\n"
+  mention_chunks.set("/s1.jsonl", [Ok(Some(s1_text)), Ok(None)])
+  let driver = hs_make_fake_driver(
+    clock_us,
+    clock_ms,
+    [[make_mock_session_row("s1"), make_mock_session_row("s2"), make_mock_session_row("s3")]],
+    source_pages,
+    paths_by_src,
+    mention_chunks,
+    Map::new(),
+    fn(_sid : String) -> Unit { clock_ms[0] = 2000L }, // Expire deadline during session 1.
+  )
+
+  match hs_run_to_end(stepper, driver) {
+    HistStepResult::Finished(Some(grp)) => {
+      hs_expect(grp.contains("\"more\":true") && grp.contains("\"left\":3"), "expected partial result: " + grp)
+    }
+    _ => panic("expected partial Finished(Some)")
+  }
+  hs_expect(stepper.expired, "expected stepper.expired")
+  let hs = stepper.stats()
+  hs_expect(hs.sessions == 1 && hs.total_sessions == 3, "expected sessions=1 < total_sessions=3, got " + hs.sessions.to_string() + "/" + hs.total_sessions.to_string())
+  hs_expect(hs.init_ms >= 0L && hs.enum_ms > 0L && hs.vis_ms > 0L, "expected non-negative stage timings with enum/vis > 0")
+  hs_expect(hs.open_read_ms == 0L && hs.collect_ms == 0L && hs.files == 0 && hs.bytes == 0L, "no file opened after deadline expired in find_sources")
+}
+
+fn hs_run_collect_exit_case(mode : String) -> Unit {
+  let clock_us = [0L]
+  let clock_ms = [1000L]
+  let next_id = [1]
+  let close_counts : Map[Int, Int] = Map::new()
+  let handle_chunks : Map[Int, Array[Result[Option[String], String]]] = Map::new()
+  let handle_cursor : Map[Int, Int] = Map::new()
+  let handle_is_lines : Map[Int, Bool] = Map::new()
+  let in_collect = [false]
+  let hit_text = "{\"type\":\"assistant\",\"message\":{\"content\":\"found needle here\"}}\n"
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], until_ms=Some(1500L))
+  let driver = HistDriver::{
+    now_ms: fn() -> Int64 { clock_ms[0] },
+    now_us: fn() -> Int64 { clock_us[0] },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 1000L
+      Ok([make_mock_session_row("s1")])
+    },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 1200L
+      Ok([])
+    },
+    close_snapshot: fn() -> Unit {
+      clock_us[0] = clock_us[0] + 1500L
+    },
+    load_profiles: fn() -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 2000L
+      []
+    },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 4000L
+      if mode == "vis_err" && in_collect[0] {
+        Err("vis boom")
+      } else {
+        Ok(())
+      }
+    },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 5000L
+      Ok(())
+    },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      clock_us[0] = clock_us[0] + 3000L
+      Ok([Some(("src1", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] {
+      clock_us[0] = clock_us[0] + 3500L
+      Ok([])
+    },
+    close_sources: fn() -> Unit {
+      clock_us[0] = clock_us[0] + 1000L
+    },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      clock_us[0] = clock_us[0] + 4500L
+      [("/hit.jsonl", "claude")]
+    },
+    text_open: fn(_p : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      if lines {
+        in_collect[0] = true
+        clock_us[0] = clock_us[0] + 6000L
+      } else {
+        clock_us[0] = clock_us[0] + 2000L
+      }
+      let id = next_id[0]
+      next_id[0] = id + 1
+      close_counts.set(id, 0)
+      handle_chunks.set(id, [Ok(Some(hit_text)), Ok(None)])
+      handle_cursor.set(id, 0)
+      handle_is_lines.set(id, lines)
+      Ok(Some(base_codec::json_int(id)))
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad handle id")
+      }
+      let is_lines = match handle_is_lines.get(id) {
+        Some(b) => b
+        None => false
+      }
+      if is_lines {
+        clock_us[0] = clock_us[0] + 7000L
+      } else {
+        clock_us[0] = clock_us[0] + 3000L
+      }
+      let cur = match handle_cursor.get(id) {
+        Some(c) => c
+        None => 0
+      }
+      let chunks = match handle_chunks.get(id) {
+        Some(a) => a
+        None => [Ok(None)]
+      }
+      if cur >= chunks.length() {
+        return Ok(None)
+      }
+      handle_cursor.set(id, cur + 1)
+      chunks[cur]
+    },
+    text_close: fn(hid : base_codec::Json) -> Unit {
+      let id = match hid {
+        base_codec::Json::Num(n, _) => n.to_int()
+        _ => panic("bad handle id")
+      }
+      let is_lines = match handle_is_lines.get(id) {
+        Some(b) => b
+        None => false
+      }
+      if is_lines {
+        clock_us[0] = clock_us[0] + 2000L
+      } else {
+        clock_us[0] = clock_us[0] + 1000L
+      }
+      let prev = match close_counts.get(id) {
+        Some(c) => c
+        None => 0
+      }
+      close_counts.set(id, prev + 1)
+    },
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {
+      clock_us[0] = clock_us[0] + 3000L
+      if mode == "thread_err" {
+        Err("thread boom")
+      } else {
+        Ok(None)
+      }
+    },
+    parse_line: fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+      clock_us[0] = clock_us[0] + 5000L
+      if mode == "parse_err" {
+        Err("parse boom")
+      } else {
+        if mode == "deadline" {
+          clock_ms[0] = 2000L
+        }
+        mock_pure_parse_line(runtime, record, state, out)
+      }
+    },
+    format_hit: fn(fields : Array[(String, base_codec::Json)], units : Array[Int]) -> String {
+      clock_us[0] = clock_us[0] + 4000L
+      mock_pure_format_hit(fields, units)
+    },
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+  let res = hs_run_to_end(stepper, driver)
+  match mode {
+    "parse_err" => match res {
+      HistStepResult::Failed(e) => hs_expect(e == "parse boom", "parse_err msg=" + e)
+      _ => panic("parse_err expected Failed")
+    }
+    "deadline" => match res {
+      HistStepResult::Finished(Some(grp)) => {
+        hs_expect(grp.contains("\"more\":true"), "deadline expected more:true: " + grp)
+        hs_expect(stepper.expired, "deadline expected expired")
+      }
+      _ => panic("deadline expected Finished(Some)")
+    }
+    "vis_err" => match res {
+      HistStepResult::Failed(e) => hs_expect(e == "vis boom", "vis_err msg=" + e)
+      _ => panic("vis_err expected Failed")
+    }
+    "thread_err" => match res {
+      HistStepResult::Failed(e) => hs_expect(e == "thread boom", "thread_err msg=" + e)
+      _ => panic("thread_err expected Failed")
+    }
+    _ => panic("unknown mode: " + mode)
+  }
+  hs_expect(stepper.init_us >= 0L && stepper.enum_us >= 0L && stepper.open_read_us >= 0L && stepper.match_us >= 0L && stepper.vis_us >= 0L && stepper.collect_us > 0L, mode + ": stage bounds")
+  let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
+  hs_expect(sum_us == clock_us[0], mode + ": sum_us=" + sum_us.to_string() + " clock_us=" + clock_us[0].to_string())
+  hs_expect(stepper.open_text_id.is_none(), mode + ": open_text_id must be cleared")
+  let opened = next_id[0] - 1
+  hs_expect(opened == 2, mode + ": expected 2 handles (mention + collect), got " + opened.to_string())
+  for id in 1..<(opened + 1) {
+    let cnt = match close_counts.get(id) { Some(c) => c; None => -1 }
+    hs_expect(cnt == 1, mode + ": handle " + id.to_string() + " close_count=" + cnt.to_string())
+  }
+}
+
+test "HistStats accounts all 6 stages and closes handles across collect_session_entries_with early exits" {
+  hs_run_collect_exit_case("parse_err")
+  hs_run_collect_exit_case("deadline")
+  hs_run_collect_exit_case("vis_err")
+  hs_run_collect_exit_case("thread_err")
+}
+
+test "HistStats does not count session when deadline expires immediately after P12 yield" {
+  let clock_us = [0L]
+  let clock_ms = [1000L]
+  let asker = Asker::{ workspace: "W1", home: true, scopes: [] }
+  let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock_ms[0], until_ms=Some(1500L))
+  let driver = hs_make_fake_driver(
+    clock_us,
+    clock_ms,
+    [[make_mock_session_row("s1"), make_mock_session_row("s2")]],
+    Map::new(),
+    Map::new(),
+    Map::new(),
+    Map::new(),
+    fn(_sid : String) -> Unit { () },
+  )
+  // Step 1: HistInit -> SessionLoop(0) -> yields P12.
+  match stepper.step_with(driver, false) {
+    HistStepResult::Yielded => ()
+    _ => panic("expected P12 yield")
+  }
+  // Expire deadline immediately before resuming AfterSessionPause(0).
+  clock_ms[0] = 2000L
+  match stepper.step_with(driver, false) {
+    HistStepResult::Finished(Some(grp)) => {
+      hs_expect(grp.contains("\"more\":true") && grp.contains("\"left\":2"), "expected partial result: " + grp)
+    }
+    _ => panic("expected partial Finished(Some)")
+  }
+  let hs = stepper.stats()
+  hs_expect(stepper.expired, "expected stepper.expired")
+  hs_expect(hs.sessions == 0 && hs.total_sessions == 2, "expected sessions=0 total=2, got " + hs.sessions.to_string() + "/" + hs.total_sessions.to_string())
+  hs_expect(hs.files == 0 && hs.bytes == 0L, "expected files=0 bytes=0")
+  let sum_us = stepper.init_us + stepper.enum_us + stepper.open_read_us + stepper.match_us + stepper.vis_us + stepper.collect_us
+  hs_expect(sum_us == clock_us[0], "sum_us=" + sum_us.to_string() + " clock_us=" + clock_us[0].to_string())
+}

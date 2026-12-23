@@ -374,6 +374,7 @@ fn search_summary_fields(
   idx_eligible~ : Bool = false,
   kind_ms~ : (Int64, Int64, Int64, Int64, Int64, Int64) = (0L, 0L, 0L, 0L, 0L, 0L),
   extra_cpu_ns~ : Int64 = 0L,
+  hist_stats~ : Option[builders_search::HistStats] = None,
 ) -> Array[(String, base_codec::Json)] {
   let elapsed_us = clock_monotonic_us() - t0_us
   let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
@@ -388,7 +389,7 @@ fn search_summary_fields(
     ("job", base_codec::json_int64(job_ms)),
     ("other", base_codec::json_int64(other_ms)),
   ])
-  [
+  let fields : Array[(String, base_codec::Json)] = [
     ("source", base_codec::json_str(source)),
     ("again", base_codec::json_bool(again)),
     ("kinds", base_codec::json_str(kinds_csv)),
@@ -409,6 +410,27 @@ fn search_summary_fields(
     ("idxCandBlocks", base_codec::json_int(idx_cand_blocks)),
     ("idxDeltaRows", base_codec::json_int(idx_delta_rows)),
   ]
+  match hist_stats {
+    Some(hs) => {
+      fields.push((
+        "histStats",
+        base_codec::json_obj([
+          ("initMs", base_codec::json_int64(hs.init_ms)),
+          ("enumMs", base_codec::json_int64(hs.enum_ms)),
+          ("openReadMs", base_codec::json_int64(hs.open_read_ms)),
+          ("matchMs", base_codec::json_int64(hs.match_ms)),
+          ("visMs", base_codec::json_int64(hs.vis_ms)),
+          ("collectMs", base_codec::json_int64(hs.collect_ms)),
+          ("sessions", base_codec::json_int(hs.sessions)),
+          ("totalSessions", base_codec::json_int(hs.total_sessions)),
+          ("files", base_codec::json_int(hs.files)),
+          ("bytes", base_codec::json_int64(hs.bytes)),
+        ]),
+      ))
+    }
+    None => ()
+  }
+  fields
 }
 
 fn search_corpus_max_rowid(db : sql_db::Db, table : String) -> Int64 {

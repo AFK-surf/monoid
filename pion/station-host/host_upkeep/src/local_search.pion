@@ -583,6 +583,7 @@ pub fn run_local_search_with(
     kind_ms : (Int64, Int64, Int64, Int64, Int64, Int64),
     extra_cpu_ns : Int64,
     idx_eligible_override : Option[Bool],
+    hist_stats : Option[builders_search::HistStats],
   ) -> Unit {
     let eff_eligible = match idx_eligible_override {
       Some(v) => v
@@ -610,6 +611,7 @@ pub fn run_local_search_with(
         idx_eligible=eff_eligible,
         kind_ms~,
         extra_cpu_ns~,
+        hist_stats~,
       ),
     )
   }
@@ -623,7 +625,7 @@ pub fn run_local_search_with(
   match typing {
     Some((_, tok)) if host_runtime::cancelled(tok) => {
       if host_runtime::cancelled(stop) { return Err("search cancelled") }
-      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
+      emit_summary("none", true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
       return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
     }
     _ => ()
@@ -710,7 +712,7 @@ pub fn run_local_search_with(
     match typing { Some((turn_id, _)) => typing_state.end_typing(turn_id); None => () }
     let sorted = search_sort_groups(reused_groups)
     let (truncated, hits) = summarize_search_groups(sorted)
-    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
+    emit_summary(cache_hit, false, truncated, hits, "disabled", 0, 0, 0, false, truncated, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
     let _ = maybe_log_search_corpus(db, now_ms, log_info, state=corpus_state)
     return Ok(upkeep_routes_wire::SearchResult::{ groups: sorted, building: false }.to_json())
   }
@@ -781,7 +783,7 @@ pub fn run_local_search_with(
     Err(e) => {
       match typing {
         Some((_, tok)) if e == "search cancelled" && host_runtime::cancelled(tok) && !host_runtime::cancelled(stop) => {
-          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false))
+          emit_summary(cache_hit, true, false, 0, "disabled", 0, 0, 0, false, false, (0L, 0L, 0L, 0L, 0L, 0L), 0L, Some(false), None)
           return Ok(upkeep_routes_wire::SearchResult::{ groups: [], building: false }.to_json())
         }
         _ => return Err(e)
@@ -830,6 +832,7 @@ pub fn run_local_search_with(
       (q_obs.msg_ms, q_obs.chat_ms, q_obs.history_ms, q_obs.file_ms, q_obs.job_ms, q_obs.other_ms),
       q_obs.extra_cpu_ns,
       Some(remaining_kinds.contains("message") && words.length() > 0 && search_is_file_backed(db.path())),
+      q_obs.hist_stats,
     )
   }
   if pending != 0 && try_enqueue_search_index(db, (pending & 1) != 0, (pending & 2) != 0, sidecar_pending=eff_sidecar_needs_build, now_ms=now_ms) {

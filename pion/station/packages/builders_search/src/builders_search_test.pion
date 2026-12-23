@@ -219,6 +219,7 @@ test "HistoriesStepper P10/files exit checks keep() on empty-path deadline cross
   let stepper = HistoriesStepper::new("/data", "/", ["needle"], asker, 8, 0, clock[0])
   let driver = HistDriver::{
     now_ms: fn() -> Int64 { clock[0] },
+    now_us: fn() -> Int64 { clock_monotonic_us() },
     init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-empty")]) },
     next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
     close_snapshot: fn() -> Unit { () },
@@ -304,6 +305,7 @@ test "HistoriesStepper P11 interleaved A/B cancel + tail overlap + exact-once te
   let make_driver = fn(sess_key : String, path : String) -> HistDriver {
     HistDriver::{
       now_ms: fn() -> Int64 { clock[0] },
+      now_us: fn() -> Int64 { clock_monotonic_us() },
       init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row(sess_key)]) },
       next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
       close_snapshot: fn() -> Unit { () },

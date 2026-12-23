@@ -53,6 +53,7 @@ pub struct SearchQueryObs {
   pub job_ms : Int64
   pub other_ms : Int64
   pub extra_cpu_ns : Int64
+  pub hist_stats : Option[builders_search::HistStats]
 }
 
 pub fn SearchQueryObs::empty() -> SearchQueryObs {
@@ -66,6 +67,7 @@ pub fn SearchQueryObs::empty() -> SearchQueryObs {
     job_ms: 0L,
     other_ms: 0L,
     extra_cpu_ns: 0L,
+    hist_stats: None,
   }
 }
 
@@ -414,6 +416,7 @@ fn search_query_with_meta(
     job_ms: obs.job_ms,
     other_ms: obs.other_ms,
     extra_cpu_ns: extra_cpu_ns,
+    hist_stats: obs.hist_stats,
   }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   for group in groups {
@@ -476,6 +479,7 @@ fn scan_index_val(
   let trunc_jobs = query.truncated_jobs()
   let telem = query.sidecar_telemetry()
   let (msg_ms, chat_ms, history_ms, job_ms, other_ms) = query.kind_ms()
+  let hist_stats = query.hist_stats()
   let obs = SearchQueryObs::{
     deadline_truncated: query.deadline_truncated(),
     more_hits: query.more_hits(),
@@ -486,6 +490,7 @@ fn scan_index_val(
     job_ms: job_ms,
     other_ms: other_ms,
     extra_cpu_ns: 0L,
+    hist_stats: hist_stats,
   }
   query.cleanup(client)
   match result {
