@@ -1706,7 +1706,9 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   assert.match(stop, /stop_tree "\$pid"/);
 
   assert.match(build, /ensure-pionc\.sh --print-env/);
-  assert.doesNotMatch(build, /ensure-pionc\.sh --print-path/);
+  assert.doesNotMatch(build.slice(build.indexOf("id: mq-pack")), /ensure-pionc\.sh --print-path/);
+  assert.match(prefetch, /PREFETCH_TOOLCHAIN: \$\{\{ github\.ref != 'refs\/heads\/main' && '1' \|\| '0' \}\}/);
+  assert.match(prefetch, /ensure-pionc\.sh --print-path/);
   const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
   for (const name of ["PIONC", "PION_QBE", "PION_TOOLCHAIN_DIR", "PION_RT_DIR", "PION_PINNED_SHA", "PION_BUILD_SHA"]) {
     assert.ok(buildSh.includes(`\${${name}:-}`), `build.sh skip guard checks ${name}`);
@@ -4136,15 +4138,29 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
     "natives-mac-reader",
     "natives-mac-station-pion",
     "station-host-sessions",
-    "station-host-macos",
-    "station-host-macos-sessions",
-    "station-host-macos-build",
   ];
   for (const jobName of mainOnlyPipelineJobs) {
     const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
     const saves = steps.filter((step) => step.uses === "actions/cache@v6");
     assert.equal(saves.length, 1, `pipeline.yml::${jobName}`);
     checkMainRestoreTwin(".github/workflows/pipeline.yml", jobName, steps, saves[0]!);
+  }
+  // Hosted macOS station-host jobs prefetch the prebuilt toolchain on non-main instead of a serial cache restore step.
+  for (const jobName of ["station-host-macos", "station-host-macos-sessions", "station-host-macos-build"]) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const saves = steps.filter((step) => step.uses === "actions/cache@v6");
+    assert.equal(saves.length, 1, `pipeline.yml::${jobName}`);
+    assert.match(saves[0]!.if ?? "", /github\.ref == 'refs\/heads\/main'/, `pipeline.yml::${jobName}`);
+    const tcRestores = steps.filter(
+      (step) => step.uses === "actions/cache/restore@v6" && step.with?.key === saves[0]!.with?.key,
+    );
+    assert.equal(tcRestores.length, 0, `pipeline.yml::${jobName} skips serial non-main toolchain cache restore`);
+    const prefetch = steps.find((step) => step.name === "Prefetch macOS host tools");
+    assert.equal(
+      prefetch?.env?.PREFETCH_TOOLCHAIN,
+      "${{ github.ref != 'refs/heads/main' && '1' || '0' }}",
+      `pipeline.yml::${jobName} prefetches toolchain on non-main`,
+    );
   }
 });
 
