@@ -2,12 +2,18 @@
 # Deepen a normal shallow checkout with commit and tree objects only. Its HEAD blobs are already local, so checkout
 # never has to fetch them through Git's unbounded promisor path. Pass --tags when tags (e.g. deployed/beta) are needed.
 set -euo pipefail
-# --bounded main is only for temporary checkouts that compare endpoints. Counts, path logs and history
-# scans need the default full history. PLAN_RANGE names the exact endpoints when a plan supplied them.
+# --bounded main is only for temporary checkouts that compare endpoints. --undone main fetches enough shallow history
+# for scripts/undone.sh (strictly older than base_ct - 2d at every boundary reachable from the merge base) and falls
+# back to full history when that proof fails or changelog inputs changed. Counts, path logs and history scans need the
+# default full history. PLAN_RANGE names the exact endpoints when a plan supplied them.
 bounded=false
+undone=false
 if [ "${1:-}" = --bounded ]; then
   shift
   if [ "$#" = 1 ] && [ "$1" = main ]; then bounded=true; fi
+elif [ "${1:-}" = --undone ]; then
+  shift
+  if [ "$#" = 1 ] && [ "$1" = main ]; then undone=true; fi
 fi
 tags=--no-tags
 refs=("HEAD")
@@ -56,7 +62,37 @@ check_history() {
     [ "$("$git_bin" rev-parse --verify "$right^{commit}")" = "$head" ] && check_diff "$left"
   fi
 }
-if "$bounded"; then
+check_undone_history() {
+  local base base_ct cutoff base_revs reachable rc tip_meta tip tip_ct diff_files left_files
+  check_history || return 1
+  base=$("$git_bin" merge-base origin/main "$head") || return 1
+  diff_files=$("$git_bin" diff --no-renames --name-only "$base" "$head") || return 1
+  if printf '%s\n' "$diff_files" | grep -qE '^(docs/releases/|scripts/changelog\.ts$)'; then return 1; fi
+  if [ -n "$left" ] && [ "$left" != HEAD^1 ]; then
+    left_files=$("$git_bin" diff --no-renames --name-only "$left" "$head") || return 1
+    if printf '%s\n' "$left_files" | grep -qE '^(docs/releases/|scripts/changelog\.ts$)'; then return 1; fi
+  fi
+  [ -s "$boundary" ] || return 0
+  base_ct=$("$git_bin" log -1 --format=%ct "$base") || return 1
+  case "$base_ct" in ''|*[!0-9-]*) return 1 ;; esac
+  cutoff=$(( base_ct - 2 * 86400 ))
+  base_revs=$("$git_bin" rev-list "$base") || return 1
+  if reachable=$(grep -Fxf "$boundary" <<< "$base_revs"); then
+    :
+  else
+    rc=$?
+    [ "$rc" -eq 1 ] || return 1
+    return 0
+  fi
+  tip_meta=$("$git_bin" log --no-walk=unsorted --format='%H %ct' --stdin <<< "$reachable") || return 1
+  while read -r tip tip_ct; do
+    [ -n "$tip" ] || continue
+    case "$tip_ct" in ''|*[!0-9-]*) return 1 ;; esac
+    [ "$tip_ct" -lt "$cutoff" ] || return 1
+    "$git_bin" cat-file -e "$tip^{tree}" || return 1
+  done <<< "$tip_meta"
+}
+if "$bounded" || "$undone"; then
   head=$("$git_bin" rev-parse --verify HEAD)
   refs[0]=$head
   boundary=$("$git_bin" rev-parse --git-path shallow)
@@ -67,15 +103,25 @@ if "$bounded"; then
       [[ ( "$left" = HEAD^1 || "$left" =~ ^[0-9a-f]{40}$ ) && ( "$right" = HEAD || "$right" =~ ^[0-9a-f]{40}$ ) ]] || exit 1 ;;
     *) exit 1 ;;
   esac
-  # Word checks compare the range via its merge base. A visible left tree alone is insufficient.
-  if [ -s "$boundary" ]; then
-    if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" &&
-       GIT_NO_LAZY_FETCH=1 check_history 2>/dev/null &&
-       { [ "${GIT_HISTORY_REQUIRE_ANCESTOR:-}" != 1 ] || GIT_NO_LAZY_FETCH=1 "$git_bin" merge-base --is-ancestor "$left" "$head" 2>/dev/null; }; then
-      echo "git-history.sh: verified endpoints at depth 64 (${SECONDS}s)"
+  if "$bounded"; then
+    # Word checks compare the range via its merge base. A visible left tree alone is insufficient.
+    if [ -s "$boundary" ]; then
+      if run_git fetch -q --depth=64 --filter=blob:none --no-tags origin "${refs[@]}" &&
+         GIT_NO_LAZY_FETCH=1 check_history 2>/dev/null &&
+         { [ "${GIT_HISTORY_REQUIRE_ANCESTOR:-}" != 1 ] || GIT_NO_LAZY_FETCH=1 "$git_bin" merge-base --is-ancestor "$left" "$head" 2>/dev/null; }; then
+        echo "git-history.sh: verified endpoints at depth 64 (${SECONDS}s)"
+        exit 0
+      fi
+      echo "git-history.sh: depth 64 insufficient, fetching full history" >&2
+    fi
+  elif [ "${GITHUB_REF:-}" != refs/heads/main ] && [ "${PLAN_RANGE:-}" != all ] && [ -s "$boundary" ]; then
+    shallow_since="${GIT_HISTORY_UNDONE_SINCE:-5 days ago}"
+    if run_git fetch -q --shallow-since="$shallow_since" --filter=blob:none --no-tags origin "${refs[@]}" &&
+       GIT_NO_LAZY_FETCH=1 check_undone_history 2>/dev/null; then
+      echo "git-history.sh: verified undone window since $shallow_since (${SECONDS}s)"
       exit 0
     fi
-    echo "git-history.sh: depth 64 insufficient, fetching full history" >&2
+    echo "git-history.sh: shallow window insufficient for undone, fetching full history" >&2
   fi
 fi
 # Seconds to wait before each retry (a test sets 0s); three attempts in all.
@@ -93,7 +139,7 @@ while :; do
   status=0
   # Bash 3.2 with nounset treats an empty array expansion as unbound.
   run_git fetch -q ${shallow[@]+"${shallow[@]}"} --filter=blob:none "$tags" origin "${refs[@]}" || status=$?
-  if [ "$status" -eq 0 ] && "$bounded"; then
+  if [ "$status" -eq 0 ] && { "$bounded" || "$undone"; }; then
     if [ -n "$left" ] && [ "$left" != HEAD^1 ] && ! "$git_bin" cat-file -e "$left^{commit}" 2>/dev/null; then
       run_git fetch -q --no-tags --filter=blob:none --depth=1 origin "$left" || status=$?
     fi
