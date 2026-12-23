@@ -909,7 +909,7 @@ test "w196 Frame 0 deferral, narrowed OutboxQueued fan-out, and P2-1 mixed frame
 }
 
 test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stamps cap" {
-  let (sess, _, _) = w196_scene(chat_count=41)
+  let (sess, _, station) = w196_scene(chat_count=41)
   w196_open_standard_subs(sess)
   // Seed threads 101..140 for concurrent chat subscription cap test.
   let ev = match sess.core.station_events(W196_ST) { Some(e) => e; None => panic("station") }
@@ -925,6 +925,7 @@ test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stam
   //    `run_own_refreshes`'s preservation of pre-existing items above 64.
   let mut max_left = 0
   let mut max_stamps = 0
+  let mut next_send = 0
   for i in 0..<10000 {
     if sess.refreshes.left() < FRAME_REFRESHES_MOST {
       refresh_later(sess, "workspaceMarks")
@@ -943,6 +944,29 @@ test "w196 R16 (a): 10000 overlapping flood bound, sub churn, and <=32 chat_stam
     must_hold(sc <= 32, "chat_stamps exceeded 32 cap: " + sc.to_string())
     if i % 250 == 0 {
       fsl_wakes(sess)
+      // Acknowledge each POST in order, then echo the batch after the two seeded entries.
+      // Keep the refresh flood running without accumulating an offline backlog.
+      let entries : Array[base_codec::Json] = []
+      while next_send <= i {
+        let n = 3 + next_send / 7
+        let key = "ck-flood-" + next_send.to_string()
+        let _ = sess.sh.rt.run_ready()
+        station.answer("/threads/43/messages", 200, "{\"n\":" + n.to_string() + ",\"clientKey\":\"" + key + "\"}")
+        entries.push(rh_json("{\"thread\":43,\"n\":" + n.to_string() + ",\"ts\":\"" + n.to_string() + "\",\"kind\":\"message\",\"author\":\"alice@example.com\",\"authorKind\":\"person\",\"text\":\"m" + next_send.to_string() + "\",\"createdAt\":" + W196_BASE_NOW.to_string() + ",\"clientKey\":\"" + key + "\"}"))
+        next_send += 7
+      }
+      must_hold(sess.core.local_outbox.pending_message_count() == 0, "batch acknowledged")
+      let payload = base_codec::json_obj([("last", base_codec::json_int(2 + next_send / 7)), ("entries", base_codec::json_arr(entries))])
+      must_hold(ev.apply_thread_entries(43, payload) is sql::SqlResult::Ok(_), "batch echoed")
+      // An open page retains sends beyond its next visible entry until the subscription refreshes.
+      fsl_wakes(sess)
+      must_hold(sess.core.local_outbox.total_outbox_count() == 0, "batch settled on refresh at " + i.to_string())
+      // Reopen the latest page so the next burst still overlaps a live chat of ordinary size.
+      pf_send("{\"id\":62,\"unsubscribe\":true}")
+      fsl_wakes(sess)
+      refresh_open(62, "chat", W196_ST, "\"thread\":43")
+      fsl_wakes(sess)
+      must_hold(sess.runtime_subs.get(62L).is_some(), "chat reopened")
     }
   }
   fsl_wakes(sess)
