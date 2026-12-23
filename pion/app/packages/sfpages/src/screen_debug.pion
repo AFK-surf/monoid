@@ -835,7 +835,11 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String) -> 
   }
   d.last_app.set(Some((id, name)))
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
+  let my_gen = d.device_gen
   (s.src.call)("screen.relaunch", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     d.relaunch_said = match r {
       Ok(_) => sf::t("web-pages.screen.debug.relaunched", args=[("name", name)])
       Err(e) => settings::text(Some(e), "message")
@@ -912,6 +916,7 @@ struct DebugLogs {
   mut dropped : Int
   mut asks : Int
   mut asking : Bool
+  mut device_gen : Int
   failed : signals::Signal[String]
   tab : signals::Signal[Int]
   settings : signals::Signal[Option[codec::Json]]
@@ -969,6 +974,28 @@ fn DebugLogs::took(self : DebugLogs, answer : codec::Json) -> Unit {
 }
 
 ///|
+/// Drops per-boot device state when a device disconnects and comes back, keeping user-chosen panel/tab state and
+/// already displayed log lines. Bumps `device_gen` so in-flight replies from before the reboot cannot restore stale
+/// cursors or settings.
+fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
+  self.device_gen += 1
+  self.after = 0.0
+  self.asking = false
+  self.failed.set("")
+  self.settings.set(Option::None)
+  self.settings_asked = false
+  self.shot_said = false
+  self.relaunch_said = ""
+  self.half_open = false
+  self.pose_asked.set(-1)
+  self.acted.set("")
+  self.tidy_bar.set(false)
+  self.recording.set(false)
+  self.enrolled.set(Option::None)
+  self.buttons_held.clear()
+}
+
+///|
 /// Whether what is done with the device is beside it now, followed.
 fn DebugLogs::beside_now(self : DebugLogs) -> Bool {
   self.beside.get()
@@ -1000,6 +1027,7 @@ fn debug_logs_new() -> DebugLogs {
     dropped: 0,
     asks: 0,
     asking: false,
+    device_gen: 0,
     failed: signals::signal("", same=fn(a, b) { a == b }),
     tab: signals::signal(0, same=fn(a, b) { a == b }),
     settings: signals::signal(Option::None),
@@ -1031,17 +1059,20 @@ fn debug_logs_ask(s : ScreenSess, d : DebugLogs, answered : () -> Unit) -> Unit 
   }
   d.asking = true
   let n = d.asks
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("after", codec::Json::Number(d.after, Option::None))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.logs", codec::Json::Object(params), fn(r) {
-    match r {
-      Ok(v) => {
-        d.failed.set("")
-        d.took(v)
+    if my_gen == d.device_gen {
+      match r {
+        Ok(v) => {
+          d.failed.set("")
+          d.took(v)
+        }
+        Err(e) => d.failed.set(settings::text(Some(e), "message"))
       }
-      Err(e) => d.failed.set(settings::text(Some(e), "message"))
+      d.asking = false
+      d.asks = n + 1
     }
-    d.asking = false
-    d.asks = n + 1
     answered()
   })
 }
@@ -1058,8 +1089,12 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
   if !s.is_active_principal() {
     return
   }
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("name", codec::Json::String(name)), ("value", codec::Json::String(value))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.setSetting", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     match r {
       Ok(v) => d.settings.set(Some(v))
       Err(e) => d.failed.set(settings::text(Some(e), "message"))
@@ -1084,11 +1119,19 @@ fn debug_settings_ask(s : ScreenSess, d : DebugLogs) -> Unit {
     return
   }
   d.settings_asked = true
+  let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.settings", codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     match r {
       Ok(v) => d.settings.set(Some(v))
-      Err(e) => d.failed.set(settings::text(Some(e), "message"))
+      Err(e) => {
+        // (a device still starting refuses: asked again as they show next)
+        d.settings_asked = false
+        d.failed.set(settings::text(Some(e), "message"))
+      }
     }
   })
 }
@@ -1137,6 +1180,7 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
+  let my_gen = d.device_gen
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
   if !going {
     if settings::flag(s.state, "poses") {
@@ -1149,6 +1193,9 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
     d.recording.set(true)
     d.acted.set("")
     (s.src.call)("screen.recordStart", codec::Json::Object(params), fn(r) {
+      if my_gen != d.device_gen {
+        return
+      }
       match r {
         Ok(_) => ()
         Err(e) => {
@@ -1166,11 +1213,13 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
   (s.src.call)("screen.recordStop", codec::Json::Object(params), fn(r) {
     match r {
       Ok(v) if settings::text(Some(v), "path") != "" => {
-        d.acted.set(sf::t("web-pages.screen.debug.recordSaved"))
+        if my_gen == d.device_gen {
+          d.acted.set(sf::t("web-pages.screen.debug.recordSaved"))
+        }
         d.to_save.set(Some((settings::text(Some(v), "root"), settings::text(Some(v), "path"))))
       }
-      Ok(_) => d.acted.set("")
-      Err(e) => d.acted.set(settings::text(Some(e), "message"))
+      Ok(_) => if my_gen == d.device_gen { d.acted.set("") }
+      Err(e) => if my_gen == d.device_gen { d.acted.set(settings::text(Some(e), "message")) }
     }
   })
 }
@@ -1183,8 +1232,12 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
   }
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
   more.each(fn(k, v) { params.set(k, v) })
+  let my_gen = d.device_gen
   d.acted.set("")
   (s.src.call)(op, codec::Json::Object(params), fn(r) {
+    if my_gen != d.device_gen {
+      return
+    }
     d.acted.set(match r {
       Ok(_) => done
       Err(e) => settings::text(Some(e), "message")

@@ -1065,11 +1065,12 @@ test "小屏 实验性功能 remoteWorkspace turned off and on again as 远程 i
 }
 
 ///|
-fn bc_screen_item(id : String, title : String, closable : Bool, opening? : Bool) -> codec::Json {
+fn bc_screen_item(id : String, title : String, closable : Bool, opening? : Bool, kind? : String) -> codec::Json {
   let opening = opening.unwrap_or(false)
+  let kind = kind.unwrap_or("browser")
   settings::obj([
     ("id", settings::str(id)),
-    ("kind", settings::str("browser")),
+    ("kind", settings::str(kind)),
     ("title", settings::str(title)),
     ("closable", if closable { codec::Json::True } else { codec::Json::False }),
     ("opening", if opening { codec::Json::True } else { codec::Json::False }),
@@ -1094,12 +1095,13 @@ fn bc_screens_topic(items : Array[codec::Json], version : Int, confirmed? : Bool
 }
 
 ///|
-fn bc_screen_state(phase : String, title : String) -> codec::Json {
+fn bc_screen_state(phase : String, title : String, kind? : String) -> codec::Json {
+  let kind = kind.unwrap_or("browser")
   settings::obj([
     ("state", settings::obj([
       ("phase", settings::str(phase)),
       ("title", settings::str(title)),
-      ("kind", settings::str("browser")),
+      ("kind", settings::str(kind)),
       ("control", codec::Json::True),
       ("may", codec::Json::True),
       ("others", codec::Json::Array([])),
@@ -1671,5 +1673,27 @@ test "小屏 远程: an Android screen keeps its tab as its device goes: the vie
   screens.set(bc_screens_topic([], 2, confirmed=true))
   t.run_for(ui::move_most_ms)
   if !sfbase::remote_space_has_screen("ws1/st1", "android:emulator-5554") { panic("the list without it keeps its tab") }
+  if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("a browser tab gone from the list is still evicted") }
+}
+
+///|
+test "小屏 远程: an iOS Simulator keeps its tab as its device goes: the view away, and the list without it" {
+  new_run()
+  let sim_id = "simulator:00000000-0000-0000-0000-000000000001"
+  let screens = signals::signal(bc_screens_topic([bc_screen_item(sim_id, "Demo iPhone · iOS 27.0", true, kind="simulator"), bc_screen_item("browser:LIVE1", "Live Tab", true)], 1))
+  let closed : Array[String] = []
+  let answers : Array[(codec::Json, Option[Bytes]) -> Unit] = []
+  let src = bc_fixture(screens, closed, answers)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:bc-away-ios")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::remote_space_open("ws1", .Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "browser:LIVE1", title: "Live Tab", until_gone: false })) |> ignore
+  sfbase::open_page(.Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: sim_id, title: "Demo iPhone · iOS 27.0", until_gone: false }))
+  t.run_for(ui::move_most_ms)
+  (answers[answers.length() - 1])(bc_screen_state("away", "Demo iPhone · iOS 27.0", kind="simulator"), Option::None)
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", sim_id) { panic("a simulator view away keeps its tab") }
+  screens.set(bc_screens_topic([], 2, confirmed=true))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_has_screen("ws1/st1", sim_id) { panic("the list without the simulator keeps its tab") }
   if sfbase::remote_space_has_screen("ws1/st1", "browser:LIVE1") { panic("a browser tab gone from the list is still evicted") }
 }

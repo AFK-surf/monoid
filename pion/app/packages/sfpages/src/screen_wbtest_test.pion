@@ -4576,6 +4576,192 @@ test "an Android device back after it was disconnected: no size nor picture of t
 }
 
 ///|
+let away_sim_why : String = "请在 station 上启动模拟器。启动后会自动打开此屏幕。"
+
+///|
+test "an iOS Simulator stopped: said with simulator headline, why and 重新打开, out of 全屏; pressed, connecting anew; shown again, looked for once more" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+  r.live()
+  r.ui().full.set(true)
+  r.t.draw()
+  r.state("away", others=[], message=away_sim_why)
+  if !(r.t.find("模拟器已关闭") is Some(_)) { panic("the headline says the simulator stopped") }
+  if !(r.t.find("安卓设备已断开连接") is Option::None) { panic("must not show Android headline") }
+  if !(r.t.find(away_sim_why) is Some(_)) { panic("why, and what to do, said") }
+  if !(r.t.find("重新打开") is Some(_)) { panic("重新打开 offered") }
+  if r.ui().full.untracked() { panic("out of 全屏") }
+  if !(r.told("screen.view").length() == 1 && r.cancelled.is_empty()) { panic("kept open") }
+  r.t.tap_text("重新打开")
+  r.t.run_for(sf::later_ms)
+  if !(r.told("screen.view").length() == 2 && r.cancelled.length() == 1) { panic("let go of and opened anew") }
+  if !(r.t.find(sf::t("common.connecting")) is Some(_)) { panic("said connecting") }
+  if !(r.t.find("模拟器已关闭") is Option::None) { panic("not still saying how the last one was") }
+  r.state("away", others=[], message=away_sim_why)
+  r.t.app_state(false, false)
+  r.t.draw()
+  r.t.app_state(true, true)
+  r.t.draw()
+  if !(r.told("screen.view").length() == 3 && r.cancelled.length() == 2) { panic("shown again, looked for once more") }
+  screen_done(r.t)
+}
+
+///|
+test "an iOS Simulator back after it stopped: no size nor picture of the one before, passive watchOnly cleared; a person's 只看 kept" {
+  for case_ in ["passive", "chosen", "pressed"] {
+    let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+    r.live()
+    r.frame(1000.0)
+    if case_ == "chosen" {
+      control_chosen(r.sess(), r.ui(), false)
+    }
+    r.state("live", control=false, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    r.state("away", others=[], control=false, message=away_sim_why, more=collections::ordered_map_from_array([("watchOnly", codec::Json::Number(1.0, Option::None))]))
+    if !(r.sess().frame_size() is Some(_)) { panic(case_ + ": the last frame stays under the dark") }
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    }
+    back_state(r)
+    let s = r.sess()
+    if !(s.frame_size() is Option::None) { panic(case_ + ": the size of the one before") }
+    if s.shown_any { panic(case_ + ": the picture of the one before") }
+    if case_ == "chosen" {
+      if !(s.wants_control == Some(false)) { panic(case_ + ": their own 只看 kept") }
+    } else if !(s.wants_control is Option::None) {
+      panic(case_ + ": made to only look on the one before")
+    }
+    r.config()
+    r.frame(1.0)
+    if !(r.sess().frame_size() is Some(_) && r.sess().shown_any) { panic(case_ + ": its own picture shown") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a screen opened until it is gone goes back by itself once its iOS Simulator stops" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001", until_gone=true)
+  r.live()
+  r.state("away", others=[], message=away_sim_why)
+  nav_rested(r.t)
+  if sfbase::app.nav.top() is sfbase::Page::Screen(_) { panic("gone back") }
+  r.t.draw()
+  screen_done(r.t)
+}
+
+///|
+test "a simulator back after it stopped resets per-boot DebugLogs state, recording returns to 录屏, logs restart from 0, and stale in-flight log reply is ignored" {
+  for case_ in ["auto", "pressed"] {
+    let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+    r.live()
+    let d = r.ui().logs
+    let log_calls : Array[(Double, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let kept_call = r.sess().src.call
+    let src_with_logs : sfbase::Source = sfbase::Source::{ ..r.sess().src, call: fn(name, params, done) {
+      if name == "screen.logs" {
+        log_calls.push((settings::number(Some(params), "after"), done))
+      } else {
+        kept_call(name, params, done)
+      }
+    } }
+    let s_logs = ScreenSess::{ ..r.sess(), src: src_with_logs }
+    // Populate old boot state on DebugLogs (plus keep user-chosen tab/shown and existing lines)
+    d.after = 450.0
+    let old_line = DebugLine::{ at: "10:00:00", level: "Default", app: "App", words: "old boot" }
+    d.lines.set([old_line])
+    d.tab.set(1)
+    d.shown.set(true)
+    d.recording.set(true)
+    d.settings_asked = true
+    d.settings.set(Some(codec::Json::Object(collections::ordered_map_from_array([("recording", codec::Json::True), ("enrolled", codec::Json::True)]))))
+    d.tidy_bar.set(true)
+    d.enrolled.set(Some(true))
+    d.pose_asked.set(1)
+    d.half_open = true
+    d.shot_said = true
+    d.relaunch_said = "relaunched"
+    d.acted.set("old action")
+    d.failed.set("old failure")
+    d.buttons_held.set("home", true)
+    // Start an in-flight log request BEFORE shutdown
+    let mut answered_old = false
+    debug_logs_ask(s_logs, d, fn() { answered_old = true })
+    if !(log_calls.length() == 1 && log_calls[0].0 == 450.0) { panic(case_ + ": old log ask used after=450") }
+    if !debug_going(d) { panic(case_ + ": recording before stop") }
+    r.state("away", others=[], message=away_sim_why)
+    if case_ == "pressed" {
+      r.t.tap_text("重新打开")
+      r.t.run_for(sf::later_ms)
+    } else {
+      back_state(r)
+    }
+    // Stale pre-reboot log reply returns next=999: must NOT restore after
+    (log_calls[0].1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("next", codec::Json::Number(999.0, Option::None)), ("lines", codec::Json::Array([]))]))))
+    if !answered_old { panic(case_ + ": answered callback still fires to keep polling alive") }
+    if !(d.after == 0.0) { panic(case_ + ": log cursor reset to 0 and stale reply ignored") }
+    if debug_going(d) { panic(case_ + ": recording button returns to 录屏") }
+    if d.settings.untracked() is Some(codec::Json::Object(_)) { panic(case_ + ": settings of before let go of") }
+    if d.tidy_bar.untracked() { panic(case_ + ": tidy_bar reset") }
+    if !(d.enrolled.untracked() is Option::None) { panic(case_ + ": enrolled reset") }
+    if !(d.pose_asked.untracked() == -1 && !d.half_open) { panic(case_ + ": pose reset") }
+    if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
+    if d.shot_said || d.relaunch_said != "" || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
+    // User-chosen panel/tab state and existing lines preserved
+    if !(d.tab.untracked() == 1 && d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
+    // Next log ask starts from after=0
+    debug_logs_ask(s_logs, d, fn() { () })
+    if !(log_calls.length() == 2 && log_calls[1].0 == 0.0) { panic(case_ + ": next log ask restarts from after=0") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a simulator back after it stopped has its settings read again where they were shown, and again after a read that failed; an answer about an app from before is not said" {
+  let r = screen_rig(screen="simulator:00000000-0000-0000-0000-000000000001")
+  r.live()
+  let s = r.sess()
+  let d = r.ui().logs
+  let asked = fn() -> Int {
+    let mut n = 0
+    for c in r.calls { if c.0 == "screen.settings" { n += 1 } }
+    n
+  }
+  let dark = codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("dark"))]))
+  let light = codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("light"))]))
+  // never shown: none read as it is back
+  r.state("away", others=[], message=away_sim_why)
+  back_state(r)
+  if asked() != 0 { panic("settings nobody looked at were read") }
+  r.live()
+  // shown before it stopped, its tab open meanwhile: read anew by itself
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(dark)) } else { Option::None } }
+  debug_settings_once(s, d)
+  if asked() != 1 { panic("settings read as they show") }
+  // an app started again just before it stops, answered once it is back
+  let late : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let kept_call = s.src.call
+  let slow : sfbase::Source = sfbase::Source::{ ..s.src, call: fn(name, params, done) { if name == "screen.relaunch" { late.push(done) } else { kept_call(name, params, done) } } }
+  debug_relaunch(ScreenSess::{ ..s, src: slow }, d, "com.example.app", "App")
+  let told = d.told.untracked()
+  r.state("away", others=[], message=away_sim_why)
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(light)) } else { Option::None } }
+  back_state(r)
+  if asked() != 2 { panic("settings shown are read again as it is back: \{asked()}") }
+  if settings::text(d.settings.untracked(), "appearance") != "light" { panic("the settings it has now") }
+  late[0](Ok(codec::Json::Null))
+  if d.relaunch_said != "" || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
+  r.live()
+  // still starting, its read refused: read again as they show next
+  r.state("away", others=[], message=away_sim_why)
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("still starting"))])))) } else { Option::None } }
+  back_state(r)
+  if asked() != 3 || d.settings_asked { panic("a read that failed may be asked again") }
+  r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(dark)) } else { Option::None } }
+  debug_settings_once(s, d)
+  if asked() != 4 || settings::text(d.settings.untracked(), "appearance") != "dark" { panic("read again as they show") }
+  screen_done(r.t)
+}
+
+///|
 test "screen over state renders two centered blocks on native canvas (zero veil/glass/icon) across light, dark, full, in_tab, and phases; reconnecting keeps faded frame and pill" {
   let was_comma = sf::comma_look_now()
   let assert_no_veil = fn(drawn : Array[view::Drawn], ctx : String) -> String {

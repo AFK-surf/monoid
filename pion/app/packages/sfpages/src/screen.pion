@@ -1202,6 +1202,19 @@ fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
   }
   self.part_told.set(self.part_told.untracked() + 1)
   self.shown_told()
+  let (ws, st) = screen_workspace_and_station(self.station)
+  let key = self.principal + "\u{2}" + ws + "\u{2}" + st + "\u{2}" + self.screen
+  match collections::ordered_map_get_mapkey(screen_uis, key) {
+    Some(u) => {
+      // (settings shown before are read anew here: a panel left open meanwhile asks only as it is made)
+      let shown = u.logs.settings_asked
+      u.logs.reset_device()
+      if shown {
+        debug_settings_ask(self, u.logs)
+      }
+    }
+    Option::None => ()
+  }
 }
 
 ///|

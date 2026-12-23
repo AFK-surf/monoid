@@ -860,6 +860,180 @@ test "screen away 19: taken by an agent on the device before, the one back is dr
   sx_must(asked.contains("\"control\":true"), "drives: " + asked)
 }
 
+let SV_IOS_ID : String = "simulator:00000000-0000-0000-0000-000000000001"
+
+fn sv_ios_item(title : String) -> String {
+  "[{\"id\":\"" + SV_IOS_ID + "\",\"title\":\"" + title + "\",\"kind\":\"simulator\",\"peek\":true}]"
+}
+
+fn sv_ios(title : String) -> (effect::Runtime, FileStation, SxStation, ClientCore) {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_ios_item(title))
+  sv_watch(core, 200, SV_IOS_ID, "")
+  let _ = rt.run_ready()
+  (rt, st, sx, core)
+}
+
+test "screen away ios 1: an iOS simulator no longer listed enters away with simulator copy, unanswered and no polling" {
+  let (rt, st, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && s.contains("\"message\":\"请在 station 上启动模拟器。启动后会自动打开此屏幕。\""), "ios away: " + s)
+  sx_must(!sv_answered(evs, 200) && d.closed, "kept open, its stream let go of")
+  let asked = st.seen.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 1 && st.seen.length() == asked, "nothing asked after: " + sx.opens.length().to_string())
+}
+
+test "screen away ios 2: the iOS simulator listed again is opened once" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "opened as it came back: " + sx.opens.length().to_string())
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "once: " + sx.opens.length().to_string())
+  let _ = sx_said(core)
+  let _ = sv_shown(rt, sx)
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"live\"") && !s.contains("\"message\":"), "live: " + s)
+}
+
+test "screen away ios 3: old station returning gone or 404 while simulator is still listed retries bounded times then fails" {
+  for refusal in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    if refusal {
+      let _ = sv_up_refused(rt, sx)
+    } else {
+      sv_says_gone(rt, sv_up(rt, sx))
+    }
+    let s = sv_last_state(sx_of(sx_said(core), 200))
+    sx_must(s.contains("\"phase\":\"reconnecting\""), "reconnecting: " + s)
+    rt.advance(499)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 1, "waits")
+    rt.advance(1)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 2, "opened again")
+    for i in 1..<REOPEN_MS.length() {
+      if refusal {
+        let _ = sv_up_refused(rt, sx)
+      } else {
+        sv_says_gone(rt, sv_up(rt, sx))
+      }
+      rt.advance(REOPEN_MS[i])
+      let _ = rt.run_ready()
+    }
+    let _ = sx_said(core)
+    if refusal {
+      let _ = sv_up_refused(rt, sx)
+    } else {
+      sv_says_gone(rt, sv_up(rt, sx))
+    }
+    let evs = sx_said(core)
+    let last = sv_last_state(sx_of(evs, 200))
+    sx_must(last.contains("\"phase\":\"failed\"") && sv_answered(evs, 200), "failed: " + last)
+    rt.advance(3600000)
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == REOPEN_MS.length() + 1, "no more: " + sx.opens.length().to_string())
+  }
+}
+
+test "screen away ios 4: a preview of an iOS simulator gone ends instead of away" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = sx_core(rt, st, sx)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  sv_watch(core, 200, SV_IOS_ID, ",\"peek\":true")
+  let _ = rt.run_ready()
+  let d = sv_shown(rt, sx)
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"gone\"") && sv_answered(evs, 200), "over: " + s)
+}
+
+test "screen away ios 5: simulator shutdown and boot while offline settle correctly on reconnect" {
+  // Shutdown while offline -> away on reconnect, then boot -> reopens
+  let (rt, st, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  sv_shown(rt, sx).end()
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_reconnect(rt, st, core, "[]")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "away on reconnect: " + s)
+  let before = st.seen.length()
+  core.station_stream_opened(DL_ST, resumed=true)
+  let _ = rt.run_ready()
+  sx_must(sv_listed(rt, st, before, sv_ios_item("Demo iPhone · iOS 27.0")) == 1, "list reread on reconnect")
+  sx_must(sx.opens.length() == 2, "reopened after boot while offline: " + sx.opens.length().to_string())
+}
+
+test "screen away ios 6: simulator coming back resets old state and passive watchOnly while keeping chosen watch-only" {
+  for chosen in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    let mut d = sv_shown(rt, sx)
+    if chosen {
+      let _ = sv_call(core, 1, "screen.control", "{\"view\":\"v200\",\"control\":false}")
+      let _ = rt.run_ready()
+      d = sv_shown(rt, sx)
+    } else {
+      d.give(sv_frame(SCREEN_STATE, SV_ALL_SAID))
+      let _ = rt.run_ready()
+    }
+    let _ = sx_said(core)
+    sv_screens(core, "[]")
+    sv_says_gone(rt, d)
+    sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+    let _ = rt.run_ready()
+    let asked = sx.opens[sx.opens.length() - 1].more
+    sx_must(asked.contains("\"control\":false") == chosen, "asked " + chosen.to_string() + ": " + asked)
+    let s = sv_last_state(sx_of(sx_said(core), 200))
+    for key in ["turn", "pointerLock", "displays", "displayId", "taken", "takenBy", "took", "tookFrom", "watchOnly", "cursor", "width", "height", "message"] {
+      sx_must(!s.contains("\"" + key + "\":"), "cleared " + key + ": " + s)
+    }
+  }
+}
+
+test "screen away ios 7: cancelled or auth moved while away never reopens" {
+  for moved in [false, true] {
+    let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+    let d = sv_shown(rt, sx)
+    sv_screens(core, "[]")
+    let _ = sx_said(core)
+    sv_says_gone(rt, d)
+    sx_must(sv_last_state(sx_of(sx_said(core), 200)).contains("\"phase\":\"away\""), "away")
+    if moved {
+      let _ = core.auth.bump_workspace(OPS_WS)
+    } else {
+      let _ = core.handle_wire("{\"id\":200,\"cancel\":true}")
+    }
+    let _ = rt.run_ready()
+    let answer = sx_of(sx_said(core), 200)
+    sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+    let _ = rt.run_ready()
+    sx_must(sx.opens.length() == 1, "not opened: " + sx.opens.length().to_string())
+    if moved {
+      sx_must(answer.length() == 1 && answer[0].0.contains("auth_stale"), "auth_stale")
+    }
+  }
+}
+
 test "screen away 20: gone said first, the list then dropping the device and listing another: nothing of the one before" {
   let (rt, _, sx, core) = sv_android("Pixel 9")
   let d = sv_shown(rt, sx)
@@ -872,4 +1046,123 @@ test "screen away 20: gone said first, the list then dropping the device and lis
   let _ = rt.run_ready()
   let s = sv_last_state(sx_of(sx_said(core), 200))
   sx_must(s.contains("\"title\":\"Pixel Tablet\"") && !s.contains("\"turn\"") && !s.contains("\"width\""), "the new one's: " + s)
+}
+
+fn sv_up_status(rt : effect::Runtime, sx : SxStation, status : Int, message : String) -> Unit {
+  let _ = sx.answer_open(status, "{\"error\":\"" + message + "\"}")
+  let _ = rt.run_ready()
+}
+
+test "screen away ios 503 a: simulator returning from away retries 503 and opens live" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "reopened after away")
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "simulator still starting")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"reconnecting\"") && !sv_answered(evs, 200), "retries 503: " + s)
+  rt.advance(REOPEN_MS[0] - 1)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 2, "waits backoff")
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 3, "retried once")
+  let _ = sv_shown(rt, sx)
+  let live = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(live.contains("\"phase\":\"live\"") && !live.contains("\"message\":"), "live after retry: " + live)
+}
+
+test "screen away ios 503 b: simulator returning from away exhausts 503 retries and fails with station reason" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  for i in 0..<REOPEN_MS.length() {
+    sv_up_status(rt, sx, 503, "simulator boot timeout")
+    rt.advance(REOPEN_MS[i])
+    let _ = rt.run_ready()
+  }
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "simulator boot timeout")
+  let evs = sx_said(core)
+  let last = sv_last_state(sx_of(evs, 200))
+  sx_must(last.contains("\"phase\":\"failed\"") && last.contains("simulator boot timeout") && sv_answered(evs, 200), "failed with reason: " + last)
+  let opens_done = sx.opens.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_done, "no more retries after failed: " + opens_done.to_string())
+}
+
+test "screen away ios 503 c: normal first open getting 503 is still denied" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "helper unavailable")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"denied\"") && s.contains("helper unavailable") && sv_answered(evs, 200), "first open 503 stays denied: " + s)
+}
+
+test "screen away ios 503 d: simulator returning from away getting 403 is immediately denied" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 403, "forbidden")
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"denied\"") && s.contains("forbidden") && sv_answered(evs, 200), "403 after away stays denied: " + s)
+}
+
+test "screen away ios 503 e: list emptying during 503 retry returns to away and stops retrying" {
+  let (rt, _, sx, core) = sv_ios("Demo iPhone · iOS 27.0")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sv_up_status(rt, sx, 503, "still starting")
+  let _ = sx_said(core)
+  sv_screens(core, "[]")
+  let _ = rt.run_ready()
+  let evs = sx_said(core)
+  let s = sv_last_state(sx_of(evs, 200))
+  sx_must(s.contains("\"phase\":\"away\"") && !sv_answered(evs, 200), "back to away: " + s)
+  let opens_before = sx.opens.length()
+  rt.advance(3600000)
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_before, "stopped retrying after away: " + sx.opens.length().to_string())
+  // Returning again retries 503 cleanly (from_away cleared on away, set again on screen_back)
+  sv_screens(core, sv_ios_item("Demo iPhone · iOS 27.0"))
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == opens_before + 1, "reopened again")
+  sv_up_status(rt, sx, 503, "still starting")
+  sx_must(sv_last_state(sx_of(sx_said(core), 200)).contains("\"phase\":\"reconnecting\""), "retries again on new return")
+}
+
+test "screen away ios 503 f: android returning from away also retries 503 and opens live" {
+  let (rt, _, sx, core) = sv_android("Pixel 9")
+  let d = sv_shown(rt, sx)
+  sv_screens(core, "[]")
+  sv_says_gone(rt, d)
+  sv_screens(core, sv_phone("Pixel 9"))
+  let _ = rt.run_ready()
+  let _ = sx_said(core)
+  sv_up_status(rt, sx, 503, "device still booting")
+  let s = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(s.contains("\"phase\":\"reconnecting\""), "android retries 503: " + s)
+  rt.advance(REOPEN_MS[0])
+  let _ = rt.run_ready()
+  let _ = sv_shown(rt, sx)
+  let live = sv_last_state(sx_of(sx_said(core), 200))
+  sx_must(live.contains("\"phase\":\"live\""), "android live after 503 retry: " + live)
 }
