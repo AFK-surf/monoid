@@ -1417,6 +1417,7 @@ set -euo pipefail
 echo "$*" >> "$CALL_LOG"
 case "$*" in
   "scripts/native.ts fetch shell-apple-station darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
+  "scripts/native.ts fetch runner darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
   "scripts/native.ts ensure runner:darwin-arm64") exit 0 ;;
   "scripts/native.ts path runner darwin-arm64") echo "$FAKE_SHELL_DIR" ;;
   "scripts/native.ts fetch cli darwin-arm64")
