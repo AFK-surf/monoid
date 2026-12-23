@@ -2125,8 +2125,14 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
             ("pion/station-main/pion.toml", station),
             ("pion/station-test-harness/pion.lock", station),
             ("pion/station/TOOLCHAIN", groups),
+            ("pion/app/TOOLCHAIN", {"host_token"}),
             ("pion/station/scripts/ensure-pionc.sh", groups),
             (".github/actions/pion-cas/action.yml", groups),
+            ("client/shell/src/net.rs", {"host_unit", "host_upkeep"}),
+            ("libs/mesh-transport/src/lib.rs", {"host_unit", "host_upkeep"}),
+            ("vendor/iroh/src/lib.rs", {"host_unit", "host_upkeep"}),
+            ("client/Cargo.toml", {"host_unit", "host_upkeep"}),
+            ("client/Cargo.lock", {"host_unit", "host_upkeep"}),
         ):
             with self.subTest(path=path):
                 base = self.git("rev-parse", "HEAD")
@@ -2165,6 +2171,7 @@ class TestStationMainPushAndSchedule(unittest.TestCase):
         for path, expected in (
             ("pion/station/packages/sql_db/src/sql_db_test.pion", set()),
             ("pion/station/packages/sql_db/README.md", set()),
+            ("client/shell/README.md", set()),
             ("pion/station-host/tests/e2e/foo.test.ts", set()),
             ("pion/station-host/tests/steady/opens.py", set()),
             ("pion/station-host/tests/cards.mjs", set()),

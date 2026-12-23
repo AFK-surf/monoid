@@ -880,7 +880,7 @@ MAIN_SOFT_CACHE_SEED_INPUTS = {
 }
 # The token job downloads the host and builds only the client stdio bridge.
 MAIN_HARD_CACHE_SEED_INPUTS["host_token"] = (
-    "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
+    "pion/station/TOOLCHAIN", "pion/app/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh",
     "pion/client-core/pion.toml", "pion/base/pion.toml",
 )
 MAIN_SOFT_CACHE_SEED_INPUTS["host_token"] = ("pion/client-core/", "pion/base/")
@@ -893,6 +893,10 @@ MAIN_SOFT_CACHE_EXCLUDED_PREFIXES = (
 
 def _hard_cache_input(k: str, path: str) -> bool:
     if path in MAIN_HARD_CACHE_SEED_INPUTS[k] or path.startswith(".github/actions/pion-cas/"):
+        return True
+    # Only host_unit and host_upkeep write reach.json for binaries linked against stillfail_shell.
+    if (k in ("host_unit", "host_upkeep") and not is_doc_only(path) and not path.endswith(".md")
+            and (path.startswith(SHELL_NATIVE_PREFIXES) or path in ("client/Cargo.toml", "client/Cargo.lock"))):
         return True
     if k == "host_token":
         return (path.startswith(MAIN_SOFT_CACHE_SEED_INPUTS[k])
