@@ -1431,8 +1431,11 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
       if self.personal_standing() == "outside" {
         let state = proto_str(p, "state")
         if state == Some("none") || state == Some("failed") {
-          match self.restart_app_hint(self.personal_dialled()) {
-            Some(hint) => out.push(("restartAppHintText", base_codec::json_str(hint)))
+          match self.restart_old_app(self.personal_dialled()) {
+            Some(old) => {
+              out.push(("restartAppHintText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)]))))
+              out.push(("restartAppDialogLeadText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)]))))
+            }
             None => ()
           }
         }

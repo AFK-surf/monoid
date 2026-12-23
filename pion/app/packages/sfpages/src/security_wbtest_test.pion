@@ -1297,7 +1297,7 @@ test "安全 with safe mode off, this device off its person's own lock and none 
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     if !(t.find(sf::t("web-pages.security.off")) is Some(_)) { panic("assertion failed at security_wbtest.mbt:1376: " + at) }
     if !(drawn_whole(t, "此设备尚未获批")) { panic("assertion failed at security_wbtest.mbt:1377: " + at) }
-    if !(lock_said_from(t, "在另一台受信任设备上批准本机")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
+    if !(lock_said_from(t, "打开另一台受信任设备批准这台设备")) { panic("assertion failed at security_wbtest.mbt:1378: " + at) }
     if !(t.find("发送批准请求") is Some(_)) { panic("assertion failed at security_wbtest.mbt:1379: " + at) }
     // (what nothing undoes is never the page's first sight: there once an approval was asked for)
     if !(t.find("我的其它设备都不在了") is Option::None) { panic("assertion failed at security_wbtest.mbt:1380: " + at) }
@@ -1321,10 +1321,11 @@ test "安全 with safe mode off, this device off its person's own lock and none 
 }
 
 ///|
-test "personal_lock_node cross-brand hint: concise guidance above request, hides duplicate restartNote, dialog keeps confirmLead, retry sends adb.personalJoin, confirm sends adb.personalRestart" {
-  let hint = "换用 still.fail 也要批准，先打开 monoid 确认"
+test "personal_lock_node cross-brand hint: concise guidance above request, hides duplicate restartNote, dialog shows merged lead without stacking, retry sends adb.personalJoin, confirm sends adb.personalRestart" {
+  let hint = "没连上你的 monoid，打开 monoid 后重试。"
+  let dialog_lead = "先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"
   let restart_note = sf::t("core-misc.lock.restartNote")
-  let make_adb_topic = fn(state : String, app_hint : String) {
+  let make_adb_topic = fn(state : String, app_hint : String, lead : String) {
     let fields : Array[(String, codec::Json)] = [
       ("sub", codec::Json::String("s")),
       ("email", codec::Json::String("lin@example.com")),
@@ -1353,6 +1354,9 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
     if app_hint != "" {
       fields.push(("restartAppHintText", codec::Json::String(app_hint)))
     }
+    if lead != "" {
+      fields.push(("restartAppDialogLeadText", codec::Json::String(lead)))
+    }
     codec::Json::Object(collections::ordered_map_from_array([
       ("personal", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(fields))])),
     ]))
@@ -1372,7 +1376,7 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
         }, topic_read: fn(name, params) {
           let r = (base.topic_read)(name, params)
           if name == "adbShare" {
-            sfbase::Topic::{ ..r, value: Some(make_adb_topic(state, hint)) }
+            sfbase::Topic::{ ..r, value: Some(make_adb_topic(state, hint, dialog_lead)) }
           } else {
             r
           }
@@ -1391,14 +1395,14 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       }
       let faults = t.audit()
       if !(faults.is_empty()) { panic(at + " page audit: " + faults.join(" | ")) }
-      // Open confirmation dialog: nothing sent yet, both hint and confirmLead visible.
+      // Open confirmation dialog: nothing sent yet, single merged lead replaces confirmLead.
       scrolled_to(t, w, "我的其它设备都不在了")
       (match tap_words(t, "我的其它设备都不在了") { Ok(v) => v, Err(e) => panic((e).to_string()) })
       t.run_for(ui::move_most_ms)
       if !(asked.is_empty()) { panic(at + ": dialog must not fire restart before confirm") }
       let dialog_words = collections::arr_map(t.words(), fn(x) { x.0 }).join("")
-      if !(dialog_words.contains(hint)) { panic(at + ": dialog keeps hint") }
-      if !(dialog_words.contains(sf::t("android-misc.personal.restart.confirmLead"))) { panic(at + ": dialog keeps confirmLead") }
+      if !(dialog_words.contains(dialog_lead)) { panic(at + ": dialog shows merged lead") }
+      if dialog_words.contains(sf::t("android-misc.personal.restart.confirmLead")) { panic(at + ": dialog must not stack confirmLead") }
       if !(dialog_words.contains(sf::t("android-misc.personal.restart.confirmDevices")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmWorkspaces")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmVault")) && dialog_words.contains(sf::t("android-misc.personal.restart.confirmRigs"))) {
         panic(at + ": dialog shows all four consequences")
       }
@@ -1416,12 +1420,12 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       t.run_for(ui::move_most_ms)
       if !(collections::arr_map(asked, fn(a) { a.0 }) == ["adb.personalJoin", "adb.personalRestart"]) { panic(at + ": confirm must trigger adb.personalRestart") }
     }
-    // Control: without restartAppHintText, restartNote stays visible on the page.
+    // Control: without cross-brand texts, restartNote stays visible on the page and dialog falls back to confirmLead.
     let t_plain = setting_tester(.Security, w, platform=platform, mode="settings-security-own-off", over=fn(base) {
       sfbase::Source::{ ..base, topic_read: fn(name, params) {
         let r = (base.topic_read)(name, params)
         if name == "adbShare" {
-          sfbase::Topic::{ ..r, value: Some(make_adb_topic("none", "")) }
+          sfbase::Topic::{ ..r, value: Some(make_adb_topic("none", "", "")) }
         } else {
           r
         }

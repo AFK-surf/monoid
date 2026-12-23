@@ -32,17 +32,31 @@ pub fn device_brand(label : String) -> Option[String] {
 }
 
 /// Only name a product recognized in an approver label. A name is a hint, never proof of trust.
-fn ClientCore::restart_app_hint(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+fn ClientCore::restart_old_app(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
   let current = i18n::product_of(self.cloud_origin).name
   // An empty try can still have approvers on the account's latest read.
   let candidates = if dialled.is_empty() { self.personal_approvers() } else { dialled }
   for d in candidates {
     match device_brand(d.label) {
-      Some(old) if old != current => return Some(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old), ("current", current)]))
+      Some(old) if old != current => return Some(old)
       _ => ()
     }
   }
   None
+}
+
+fn ClientCore::restart_app_hint(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  match self.restart_old_app(dialled) {
+    Some(old) => Some(i18n::tr(self.lang, "core-misc.lock.restartAppHint", [("old", old)]))
+    None => None
+  }
+}
+
+fn ClientCore::restart_app_dialog_lead(self : ClientCore, dialled : Array[lock::PersonDevice]) -> Option[String] {
+  match self.restart_old_app(dialled) {
+    Some(old) => Some(i18n::tr(self.lang, "core-misc.lock.restartAppDialogLead", [("old", old)]))
+    None => None
+  }
 }
 
 /// `monoidLockOrigin`: the first public origin a workspace's safe mode pins is monoid's.

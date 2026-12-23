@@ -5930,7 +5930,8 @@ fn waiting_lock(mode : String) -> codec::Json {
   match own {
     "restart" => {
       if mode.starts_with("lock-restart-hint") {
-        me.push(("restartAppHintText", str("换用 still.fail 也要批准，先打开 monoid 确认")))
+        me.push(("restartAppHintText", str("没连上你的 monoid，打开 monoid 后重试。")))
+        me.push(("restartAppDialogLeadText", str("先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。")))
       }
       me.push(("restartText", str("我的其它设备都不在了")))
       me.push(("restartNoteText", str("选「我的其它设备都不在了」后，这台设备会成为你唯一的受信任设备；已开启安全模式的 workspace 需先将你移出再重新添加，你名下只执行任务的 station 需移除后重新绑定，你的其它设备也需重新获批。")))
@@ -6399,7 +6400,7 @@ fn fx_adb_share() -> codec::Json {
     "lock-outside" =>
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false))])]))])
     "lock-outside-hint" =>
-    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("none")), ("devices", codec::Json::Number(0.0, Option::None))])), ("restartAppHintText", str("换用 still.fail 也要批准，先打开 monoid 确认"))])]))])
+    lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("none")), ("devices", codec::Json::Number(0.0, Option::None))])), ("restartAppHintText", str("没连上你的 monoid，打开 monoid 后重试。")), ("restartAppDialogLeadText", str("先打开 monoid 批准就行，不用重置。只有旧设备都用不了时才继续，重置后无法撤销。"))])]))])
     "lock-finding" =>
     lent("connected", [("personal", codec::Json::Array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", codec::Json::Array([])), ("approvers", personal_lock_approvers(false)), ("pair", obj([("state", str("finding")), ("devices", codec::Json::Number(0.0, Option::None))]))])]))])
     // on the person's own lock, joining the one their stations keep beside it: the code one of those devices shows
