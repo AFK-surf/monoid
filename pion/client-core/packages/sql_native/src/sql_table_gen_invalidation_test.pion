@@ -1,0 +1,801 @@
+// End-to-end SQLite regression tests for `sql.pion` `table_generation` invalidation gaps.
+
+import "sql"
+
+struct TblCache {
+  mut gen : Int64
+  mut value : String
+}
+
+fn cache_read(db : sql::Sql, cache : TblCache) -> String {
+  let g = db.table_generation("t")
+  if cache.gen == g {
+    return cache.value
+  }
+  let rows = ok(db.all("SELECT v FROM t WHERE k = 'a'"))
+  let v = if rows.length() == 1 { sql::col_text(rows[0], 0) } else { "" }
+  cache.gen = g
+  cache.value = v
+  v
+}
+
+test "sql_table_gen_invalidation: multi-statement savepoints invalidate cached reads" {
+  let r = rig("-tbl-gen-sp")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+  let _ = ok(db.exec("SAVEPOINT x; UPDATE t SET v = 'v1' WHERE k = 'a'; RELEASE SAVEPOINT x"))
+  must(cache_read(db, cache) == "v1", "savepoint multi-stmt update must invalidate cache")
+  let _ = ok(db.exec("SAVEPOINT y"))
+  let _ = ok(db.exec("RELEASE SAVEPOINT y; UPDATE t SET v = 'v2' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v2", "release multi-stmt update must invalidate cache")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: spaced and commented schema-qualified DML invalidate cached reads" {
+  let r = rig("-tbl-gen-qual")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+  let _ = ok(db.run("UPDATE main . t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "UPDATE main . t must invalidate cache")
+  let _ = ok(db.run("UPDATE main .t SET v = 'v2' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v2", "UPDATE main .t must invalidate cache")
+  let _ = ok(db.run("UPDATE main /* note */ . t SET v = 'v3' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v3", "UPDATE main /* note */ . t must invalidate cache")
+  let _ = ok(db.run("DELETE FROM main . t WHERE k = 'a'"))
+  must(cache_read(db, cache) == "", "DELETE FROM main . t must invalidate cache")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: explicit transaction auto-rollback invalidates cached reads before observe_errors" {
+  let r = rig("-tbl-gen-rb")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "in-tx v1 cached")
+  let seen_in_err = [""]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    seen_in_err[0] = cache_read(db, cache)
+  })
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected NOT NULL failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(!ok(db.in_transaction()), "INSERT OR ROLLBACK must leave transaction")
+  must(seen_in_err[0] == "v0", "observe_errors must see rolled-back v0, got " + seen_in_err[0])
+  must(cache_read(db, cache) == "v0", "post-rollback cached read must return v0")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: observe_writes reentrant reads cache pre-write state without poisoning post-write reads" {
+  let r = rig("-tbl-gen-obs")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  let seen_pre = [""]
+  let seen_nested = [""]
+  let reentered = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "UPDATE t SET v = 'v1' WHERE k = 'a'" {
+      seen_pre[0] = cache_read(db, cache)
+    } else if stmt == "UPDATE t SET v = 'v2' WHERE k = 'a'" && !reentered[0] {
+      reentered[0] = true
+      let before_nested = cache_read(db, cache)
+      must(before_nested == "v1", "nested pre-write must see v1, got " + before_nested)
+      let _ = ok(db.run("UPDATE t SET v = 'nested' WHERE k = 'a'"))
+      seen_nested[0] = cache_read(db, cache)
+    } else if stmt == "UPDATE t SET v = 'v3' WHERE k = 'a'" {
+      let before_exec = cache_read(db, cache)
+      must(before_exec == "v2", "exec pre-write must see v2, got " + before_exec)
+    }
+  })
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(seen_pre[0] == "v0", "observe_writes must read pre-write v0, got " + seen_pre[0])
+  must(cache_read(db, cache) == "v1", "post-write read must return v1")
+  let _ = ok(db.run("UPDATE t SET v = 'v2' WHERE k = 'a'"))
+  must(seen_nested[0] == "nested", "nested write read must see nested, got " + seen_nested[0])
+  must(cache_read(db, cache) == "v2", "outer write must invalidate nested read and return v2")
+  let _ = ok(db.exec("UPDATE t SET v = 'v3' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v3", "exec write must invalidate pre-write read and return v3")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: autocommit errors keep caches while run BEGIN, SAVEPOINT, and all BEGIN invalidate" {
+  let r = rig("-tbl-gen-txopen")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+  // Autocommit SELECT error and single-table DML error keep cached generation untouched.
+  let gen_auto = db.table_generation("t")
+  match db.all("SELECT * FROM missing_tbl") {
+    sql::SqlResult::Ok(_) => panic("expected missing table error")
+    sql::SqlResult::Err(_) => ()
+  }
+  match db.run("INSERT INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected NOT NULL constraint error")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(db.table_generation("t") == gen_auto, "autocommit errors must not bump unrelated table_generation")
+  // db.run("BEGIN") -> write t -> INSERT OR ROLLBACK -> invalidates before observe_errors and resets tx_open.
+  let _ = ok(db.run("BEGIN"))
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "run BEGIN v1 cached")
+  let seen_err = [""]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    seen_err[0] = cache_read(db, cache)
+  })
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected NOT NULL failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(!ok(db.in_transaction()), "run BEGIN auto-rollback exits tx")
+  must(seen_err[0] == "v0" && cache_read(db, cache) == "v0", "run BEGIN rollback must show v0")
+  let gen_after_rb = db.table_generation("t")
+  match db.all("SELECT * FROM missing_tbl") {
+    sql::SqlResult::Ok(_) => panic("expected missing table error")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(db.table_generation("t") == gen_after_rb, "tx_open must reset after auto-rollback")
+  // Standalone SAVEPOINT and ROLLBACK TO SAVEPOINT keep tx_open active across failures.
+  let _ = ok(db.exec("SAVEPOINT s"))
+  let _ = ok(db.run("UPDATE t SET v = 'v2' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v2", "savepoint v2 cached")
+  match db.run("INSERT OR ABORT INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected abort failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  let _ = ok(db.exec("ROLLBACK TO SAVEPOINT s"))
+  must(cache_read(db, cache) == "v0", "rollback to savepoint must read v0")
+  let _ = ok(db.run("UPDATE t SET v = 'v3' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v3", "savepoint v3 cached")
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected rollback failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(cache_read(db, cache) == "v0", "savepoint auto-rollback must invalidate to v0")
+  // db.all("BEGIN IMMEDIATE") also activates tx_open.
+  let _ = ok(db.all("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("UPDATE t SET v = 'v4' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v4", "all BEGIN v4 cached")
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected rollback failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(!ok(db.in_transaction()) && cache_read(db, cache) == "v0", "all BEGIN auto-rollback must invalidate to v0")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: query_each, within_step, all_within, run_within, and prefixed openers invalidate on auto-rollback" {
+  let r = rig("-tbl-gen-r2-tx")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "seed v0")
+
+  // 1) query_each("BEGIN")
+  let _ = ok(db.query_each("BEGIN", [], fn(_row : sql::SqlRow) -> Bool { true }))
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "query_each BEGIN v1 cached")
+  let seen_qe = [""]
+  db.observe_errors(fn(_msg : String) -> Unit { seen_qe[0] = cache_read(db, cache) })
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(seen_qe[0] == "v0" && cache_read(db, cache) == "v0", "query_each BEGIN rollback must show v0")
+
+  // 2) within_step: f sees bumped generation immediately after auto-rollback before returning
+  let seen_ws_err = [""]
+  let seen_ws_after = [""]
+  db.observe_errors(fn(_msg : String) -> Unit { seen_ws_err[0] = cache_read(db, cache) })
+  let ws_res = db.within_step(sql::budget(steps=Some(100000L)), fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+    let _ = ok(d.run("UPDATE t SET v = 'v2' WHERE k = 'a'"))
+    must(cache_read(d, cache) == "v2", "within_step v2 cached")
+    match d.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+      sql::SqlResult::Ok(_) => panic("expected rollback inside within_step")
+      sql::SqlResult::Err(_) => ()
+    }
+    seen_ws_after[0] = cache_read(d, cache)
+    sql::SqlResult::Ok(())
+  })
+  must(!(ws_res is sql::Within::Refused(_)), "within_step ran")
+  must(seen_ws_err[0] == "v0" && seen_ws_after[0] == "v0", "within_step must invalidate before error cb and inside f")
+
+  // 3) all_within("BEGIN")
+  match db.all_within(sql::budget(steps=Some(100000L)), "BEGIN") {
+    sql::Within::Done(_) => ()
+    _ => panic("all_within BEGIN failed")
+  }
+  let _ = ok(db.run("UPDATE t SET v = 'v3' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v3", "all_within BEGIN v3 cached")
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(cache_read(db, cache) == "v0", "all_within BEGIN rollback must show v0")
+
+  // 4) run_within("BEGIN")
+  match db.run_within(sql::budget(steps=Some(100000L)), "BEGIN") {
+    sql::Within::Done(_) => ()
+    _ => panic("run_within BEGIN failed")
+  }
+  let _ = ok(db.run("UPDATE t SET v = 'v4' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v4", "run_within BEGIN v4 cached")
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(cache_read(db, cache) == "v0", "run_within BEGIN rollback must show v0")
+
+  // 5) \fBEGIN and \u{FEFF}SAVEPOINT s
+  for opener in ["\u{000C}BEGIN", "\u{FEFF}SAVEPOINT s"] {
+    let _ = ok(db.exec(opener))
+    let _ = ok(db.run("UPDATE t SET v = 'vp' WHERE k = 'a'"))
+    must(cache_read(db, cache) == "vp", "prefixed opener cached: " + opener)
+    match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+      sql::SqlResult::Ok(_) => panic("expected rollback for " + opener)
+      sql::SqlResult::Err(_) => ()
+    }
+    must(cache_read(db, cache) == "v0", "prefixed opener rollback must show v0: " + opener)
+  }
+
+  // 6) autocommit INSERT with inline comment failing UNIQUE must not bump unrelated table_generation
+  let _ = ok(db.exec("CREATE TABLE uq (id INTEGER PRIMARY KEY)"))
+  let _ = ok(db.run("INSERT INTO uq (id) VALUES (1)"))
+  let gen_t_uq = db.table_generation("t")
+  match db.run("INSERT INTO uq VALUES (1) /*same row*/") {
+    sql::SqlResult::Ok(_) => panic("expected unique failure")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(db.table_generation("t") == gen_t_uq, "autocommit commented unique failure must not bump t")
+
+  // 7) outermost RELEASE clears tx_open; nested inner RELEASE keeps tx_open active
+  let _ = ok(db.exec("SAVEPOINT s_out"))
+  let _ = ok(db.exec("RELEASE SAVEPOINT s_out"))
+  let gen_rel = db.table_generation("t")
+  match db.all("SELECT * FROM missing_tbl") {
+    sql::SqlResult::Ok(_) => panic("expected missing table error")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(db.table_generation("t") == gen_rel, "after outermost RELEASE, missing table read must not bump t")
+
+  let _ = ok(db.exec("SAVEPOINT s_outer"))
+  let _ = ok(db.exec("SAVEPOINT s_inner"))
+  let _ = ok(db.run("UPDATE t SET v = 'vnest' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "vnest", "nested savepoint vnest cached")
+  let _ = ok(db.exec("RELEASE SAVEPOINT s_inner"))
+  match db.run("INSERT OR ROLLBACK INTO other (k) VALUES (NULL)") {
+    sql::SqlResult::Ok(_) => panic("expected nested rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(!ok(db.in_transaction()) && cache_read(db, cache) == "v0", "nested RELEASE must keep tx_open active for auto-rollback")
+
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle safely" {
+  // 1) on_write calls set_read_only(true) on run and exec: outer write skipped, gen and WAL unchanged after toggle
+  let r1 = rig("-tbl-gen-ow-ro")
+  let db1 = ok(sql::Sql::open(r1.sh, "acct"))
+  let _ = ok(db1.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db1.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let wgen_ro = [0L]
+  let tgen_ro = [0L]
+  let wal_ro = [0L]
+  db1.observe_writes(fn(_stmt : String) -> Unit {
+    db1.set_read_only(true)
+    wgen_ro[0] = db1.write_generation()
+    tgen_ro[0] = db1.table_generation("t")
+    wal_ro[0] = db1.wal_dirty_writes()
+  })
+  must(ok(db1.run("UPDATE t SET v = 'v1' WHERE k = 'a'")) == 0, "run after read_only toggle returns 0")
+  must(db1.write_generation() == wgen_ro[0] && db1.table_generation("t") == tgen_ro[0] && db1.wal_dirty_writes() == wal_ro[0], "run after read_only keeps gen and wal")
+  db1.set_read_only(false)
+  db1.observe_writes(fn(_stmt : String) -> Unit {
+    db1.set_read_only(true)
+    wgen_ro[0] = db1.write_generation()
+    tgen_ro[0] = db1.table_generation("t")
+    wal_ro[0] = db1.wal_dirty_writes()
+  })
+  let _ = ok(db1.exec("UPDATE t SET v = 'v2' WHERE k = 'a'"))
+  must(db1.write_generation() == wgen_ro[0] && db1.table_generation("t") == tgen_ro[0] && db1.wal_dirty_writes() == wal_ro[0], "exec after read_only keeps gen and wal")
+  let rows1 = ok(db1.all("SELECT v FROM t WHERE k = 'a'"))
+  must(rows1.length() == 1 && sql::col_text(rows1[0], 0) == "v0", "outer writes did not persist after read_only")
+  db1.close()
+  let _ = ok(sql::delete_db(r1.sh, "acct"))
+  r1.done()
+
+  // 2) on_write calls close() on run and exec: outer write returns Err without bumping gen
+  for use_exec in [false, true] {
+    let rc = rig(if use_exec { "-tbl-gen-ow-ce" } else { "-tbl-gen-ow-cr" })
+    let dbc = ok(sql::Sql::open(rc.sh, "acct"))
+    let _ = ok(dbc.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+    let _ = ok(dbc.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+    let wgen_c = [0L]
+    let tgen_c = [0L]
+    dbc.observe_writes(fn(_stmt : String) -> Unit {
+      dbc.close()
+      wgen_c[0] = dbc.write_generation()
+      tgen_c[0] = dbc.table_generation("t")
+    })
+    let res_err = if use_exec {
+      match dbc.exec("UPDATE t SET v = 'v1' WHERE k = 'a'") {
+        sql::SqlResult::Err(e) => e.message
+        sql::SqlResult::Ok(_) => panic("exec after close must fail")
+      }
+    } else {
+      match dbc.run("UPDATE t SET v = 'v1' WHERE k = 'a'") {
+        sql::SqlResult::Err(e) => e.message
+        sql::SqlResult::Ok(_) => panic("run after close must fail")
+      }
+    }
+    must(res_err.contains("closed") && dbc.write_generation() == wgen_c[0] && dbc.table_generation("t") == tgen_c[0], "closed handle returns Err without advancing gen")
+    let _ = ok(sql::delete_db(rc.sh, "acct"))
+    rc.done()
+  }
+
+  // 3) exec's on_write queues run_soon before outer BEGIN IMMEDIATE and VACUUM: settles soon first, both writes persist
+  let rs = rig("-tbl-gen-ow-soon")
+  let dbs = ok(sql::Sql::open(rs.sh, "acct"))
+  let _ = ok(dbs.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(dbs.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let armed = [false]
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  dbs.observe_writes(fn(stmt : String) -> Unit {
+    if !armed[0] && (stmt == "BEGIN IMMEDIATE" || stmt == "VACUUM") {
+      armed[0] = true
+      let _ = ok(dbs.run_soon("INSERT INTO t (k, v) VALUES ('pre', 'yes')", [], schedule))
+    }
+  })
+  let _ = ok(dbs.exec("BEGIN IMMEDIATE"))
+  let _ = ok(dbs.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  let _ = ok(dbs.exec("COMMIT"))
+  let pre_rows = ok(dbs.all("SELECT v FROM t WHERE k = 'pre'"))
+  let a_rows = ok(dbs.all("SELECT v FROM t WHERE k = 'a'"))
+  must(pre_rows.length() == 1 && sql::col_text(pre_rows[0], 0) == "yes" && a_rows.length() == 1 && sql::col_text(a_rows[0], 0) == "v1", "both run_soon and BEGIN writes persisted")
+  armed[0] = false
+  let _ = ok(dbs.run("DELETE FROM t WHERE k = 'pre'"))
+  let _ = ok(dbs.exec("VACUUM"))
+  let pre_rows2 = ok(dbs.all("SELECT v FROM t WHERE k = 'pre'"))
+  must(pre_rows2.length() == 1 && sql::col_text(pre_rows2[0], 0) == "yes", "VACUUM settled on_write run_soon without nested tx error")
+  dbs.close()
+  let _ = ok(sql::delete_db(rs.sh, "acct"))
+  rs.done()
+}
+
+test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control semantics across reopen" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) flush_soon + on_write("COMMIT") calling set_read_only(true) must still commit to disk
+  let r1 = rig("-tbl-gen-ro-commit")
+  let db1 = ok(sql::Sql::open(r1.sh, "acct"))
+  let _ = ok(db1.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let commits_before = db1.soon_commit_count()
+  let _ = ok(db1.run_soon("INSERT INTO t (k, v) VALUES ('k1', 'yes')", [], schedule))
+  let armed1 = [true]
+  db1.observe_writes(fn(stmt : String) -> Unit {
+    if armed1[0] && stmt == "COMMIT" {
+      armed1[0] = false
+      db1.set_read_only(true)
+    }
+  })
+  let _ = ok(db1.flush_soon())
+  must(db1.soon_commit_count() == commits_before + 1L && !ok(db1.in_transaction()), "flush_soon committed despite read_only toggle")
+  db1.close()
+  let db1b = ok(sql::Sql::open(r1.sh, "acct"))
+  let rows1 = ok(db1b.all("SELECT v FROM t WHERE k = 'k1'"))
+  must(rows1.length() == 1 && sql::col_text(rows1[0], 0) == "yes", "committed row persisted after reopen")
+  db1b.close()
+  let _ = ok(sql::delete_db(r1.sh, "acct"))
+  r1.done()
+
+  // 2) in_soon_tx / Burst::begin + on_write("BEGIN IMMEDIATE") calling set_read_only(true) returns Err and leaves clean state
+  let r2 = rig("-tbl-gen-ro-begin")
+  let db2 = ok(sql::Sql::open(r2.sh, "acct"))
+  let _ = ok(db2.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let armed2 = [true]
+  db2.observe_writes(fn(stmt : String) -> Unit {
+    if armed2[0] && stmt == "BEGIN IMMEDIATE" {
+      armed2[0] = false
+      db2.set_read_only(true)
+    }
+  })
+  let err_soon = match db2.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("INSERT INTO t (k, v) VALUES ('bad', 'no')")
+  }) {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => panic("in_soon_tx must fail when on_write sets read_only on BEGIN IMMEDIATE")
+  }
+  must(err_soon.contains("read-only") && !db2.has_soon_open() && !ok(db2.in_transaction()), "in_soon_tx failed cleanly without opening soon")
+  db2.set_read_only(false)
+  armed2[0] = true
+  let b2 = sql::Burst::new(db2)
+  let err_burst = match b2.begin() {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => panic("Burst::begin must fail when on_write sets read_only on BEGIN IMMEDIATE")
+  }
+  must(err_burst.contains("read-only") && !b2.is_open() && !db2.has_soon_open() && !ok(db2.in_transaction()), "Burst::begin failed cleanly without opening burst")
+  db2.set_read_only(false)
+  let _ = ok(db2.run_soon("INSERT INTO t (k, v) VALUES ('ok', 'yes')", [], schedule))
+  let _ = ok(db2.flush_soon())
+  db2.close()
+  let db2b = ok(sql::Sql::open(r2.sh, "acct"))
+  let rows2 = ok(db2b.all("SELECT k, v FROM t"))
+  must(rows2.length() == 1 && sql::col_text(rows2[0], 0) == "ok" && sql::col_text(rows2[0], 1) == "yes", "recovery write persisted after reopen")
+  db2b.close()
+  let _ = ok(sql::delete_db(r2.sh, "acct"))
+  r2.done()
+
+  // 3) do_rollback_soon + on_write("ROLLBACK") calling set_read_only(true) must still roll back
+  let r3 = rig("-tbl-gen-ro-rb")
+  let db3 = ok(sql::Sql::open(r3.sh, "acct"))
+  let _ = ok(db3.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db3.run_soon("INSERT INTO t (k, v) VALUES ('uncommitted', 'no')", [], schedule))
+  let armed3 = [true]
+  db3.observe_writes(fn(stmt : String) -> Unit {
+    if armed3[0] && stmt == "ROLLBACK" {
+      armed3[0] = false
+      db3.set_read_only(true)
+    }
+  })
+  db3.rollback_soon()
+  must(!db3.has_soon_open() && !ok(db3.in_transaction()), "rollback_soon rolled back despite read_only toggle")
+  db3.close()
+  let db3b = ok(sql::Sql::open(r3.sh, "acct"))
+  let rows3 = ok(db3b.all("SELECT k FROM t"))
+  must(rows3.length() == 0, "uncommitted row absent after reopen")
+  db3b.close()
+  let _ = ok(sql::delete_db(r3.sh, "acct"))
+  r3.done()
+}
+
+test "sql_table_gen_invalidation: all_within auto-rollback settles soon and trigger RAISE(ROLLBACK) invalidates cache" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) all_within with INSERT OR ROLLBACK ... RETURNING during soon_open settles deferred batch
+  let r = rig("-tbl-gen-aw-soon")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY NOT NULL)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+  let _ = ok(db.run_soon("UPDATE t SET v = 'v1' WHERE k = 'a'", [], schedule))
+  must(cache_read(db, cache) == "v1", "soon v1 cached")
+  let fired = [false]
+  db.on_soon_before_commit("k", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    fired[0] = true
+    sql::SqlResult::Ok(())
+  })
+  let rb_before = db.soon_rollback_count()
+  match db.all_within(sql::budget(steps=Some(100000L)), "INSERT OR ROLLBACK INTO other (k) VALUES (NULL) RETURNING k") {
+    sql::Within::Refused(why) => must(why == "in_transaction" && db.has_soon_open(), "sql_native refuses budgeted DML in open tx")
+    _ => panic("expected Within::Refused(in_transaction) from sql_native budgeted DML")
+  }
+  match db.all("INSERT OR ROLLBACK INTO other (k) VALUES (NULL) RETURNING k") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected Err from unbudgeted INSERT OR ROLLBACK RETURNING")
+  }
+  must(!db.has_soon_open() && !ok(db.in_transaction()), "INSERT OR ROLLBACK RETURNING cleared soon_open and tx")
+  must(db.soon_rollback_count() == rb_before + 1L, "soon_rollback_count incremented once")
+  must(cache_read(db, cache) == "v0", "cache invalidated back to v0")
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES ('after', 'ok')", [], schedule))
+  must(ok(db.in_transaction()), "new run_soon reopened transaction")
+  let _ = ok(db.flush_soon())
+  must(!fired[0], "stale on_soon_before_commit callback was dropped")
+  db.close()
+  let dbb = ok(sql::Sql::open(r.sh, "acct"))
+  let a_rows = ok(dbb.all("SELECT v FROM t WHERE k = 'a'"))
+  let after_rows = ok(dbb.all("SELECT v FROM t WHERE k = 'after'"))
+  must(a_rows.length() == 1 && sql::col_text(a_rows[0], 0) == "v0", "rolled-back v1 did not persist")
+  must(after_rows.length() == 1 && sql::col_text(after_rows[0], 0) == "ok", "follow-up write persisted after reopen")
+  dbb.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+
+  // 2) trigger RAISE(ROLLBACK, 'boom') inside explicit transaction invalidates cache before observe_errors
+  let rt = rig("-tbl-gen-trig-rb")
+  let dbt = ok(sql::Sql::open(rt.sh, "acct"))
+  let _ = ok(dbt.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(dbt.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
+  let _ = ok(dbt.exec("CREATE TRIGGER tr_rb BEFORE INSERT ON other BEGIN SELECT RAISE(ROLLBACK, 'boom'); END"))
+  let _ = ok(dbt.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let ct = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(dbt, ct) == "v0", "trigger seed v0")
+  let _ = ok(dbt.exec("BEGIN IMMEDIATE"))
+  let _ = ok(dbt.run("UPDATE t SET v = 'v_tr' WHERE k = 'a'"))
+  must(cache_read(dbt, ct) == "v_tr", "trigger in-tx v_tr cached")
+  let seen_tr = [""]
+  dbt.observe_errors(fn(_msg : String) -> Unit {
+    seen_tr[0] = cache_read(dbt, ct)
+  })
+  match dbt.run("INSERT INTO other (k) VALUES ('x')") {
+    sql::SqlResult::Ok(_) => panic("expected trigger rollback")
+    sql::SqlResult::Err(_) => ()
+  }
+  must(!ok(dbt.in_transaction()) && seen_tr[0] == "v0" && cache_read(dbt, ct) == "v0", "trigger RAISE(ROLLBACK) invalidated cache before observe_errors")
+  dbt.close()
+  let _ = ok(sql::delete_db(rt.sh, "acct"))
+  rt.done()
+}
+
+test "sql_table_gen_invalidation: deferred FK commit failure rolls back after read_only toggle and on_failure run_soon survives" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) P1-1: PRAGMA foreign_keys = ON + deferred FK commit failure after on_write("COMMIT") sets read_only(true)
+  let r1 = rig("-tbl-gen-ro-fk-rb")
+  let db1 = ok(sql::Sql::open(r1.sh, "acct"))
+  let _ = ok(db1.exec("PRAGMA foreign_keys = ON"))
+  let _ = ok(db1.exec("CREATE TABLE p (id INTEGER PRIMARY KEY)"))
+  let _ = ok(db1.exec("CREATE TABLE c (pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)"))
+  let _ = ok(db1.run_soon("INSERT INTO c (pid) VALUES (999)", [], schedule))
+  let armed1 = [true]
+  db1.observe_writes(fn(stmt : String) -> Unit {
+    if armed1[0] && stmt == "COMMIT" {
+      armed1[0] = false
+      db1.set_read_only(true)
+    }
+  })
+  match db1.flush_soon() {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected deferred FK COMMIT failure")
+  }
+  must(!db1.has_soon_open() && !ok(db1.in_transaction()), "failed COMMIT after read_only toggle still rolled back SQLite tx")
+  let c_same = ok(db1.all("SELECT count(*) FROM c"))
+  must(c_same.length() == 1 && sql::col_int(c_same[0], 0) == 0, "pending FK child row rolled back on same connection")
+  db1.close()
+  let db1b = ok(sql::Sql::open(r1.sh, "acct"))
+  let c_reopen = ok(db1b.all("SELECT count(*) FROM c"))
+  must(c_reopen.length() == 1 && sql::col_int(c_reopen[0], 0) == 0, "pending FK child row absent after reopen")
+  db1b.close()
+  let _ = ok(sql::delete_db(r1.sh, "acct"))
+  r1.done()
+
+  // 2) P1-2: non-soon BEGIN IMMEDIATE auto-rollback whose one-shot on_failure starts a new run_soon batch
+  let r2 = rig("-tbl-gen-err-new-soon")
+  let db2 = ok(sql::Sql::open(r2.sh, "acct"))
+  let _ = ok(db2.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db2.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
+  let _ = ok(db2.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let _ = ok(db2.run("INSERT INTO other (k) VALUES ('dup')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db2, cache) == "v0", "seed v0")
+  let _ = ok(db2.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db2.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db2, cache) == "v1", "in-tx v1 cached")
+  let armed2 = [true]
+  db2.observe_errors(fn(_msg : String) -> Unit {
+    if armed2[0] {
+      armed2[0] = false
+      let _ = ok(db2.run_soon("INSERT INTO t (k, v) VALUES ('from_err', 'ok')", [], schedule))
+    }
+  })
+  match db2.run("INSERT OR ROLLBACK INTO other (k) VALUES ('dup')") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected UNIQUE OR ROLLBACK failure")
+  }
+  must(db2.has_soon_open() && ok(db2.in_transaction()), "new run_soon started in on_failure survived old rollback")
+  must(cache_read(db2, cache) == "v0", "old update rolled back to v0")
+  let fe_rows = ok(db2.all("SELECT v FROM t WHERE k = 'from_err'"))
+  must(fe_rows.length() == 1 && sql::col_text(fe_rows[0], 0) == "ok", "new run_soon row visible before flush")
+  let _ = ok(db2.flush_soon())
+  must(!db2.has_soon_open() && !ok(db2.in_transaction()), "new run_soon flushed cleanly")
+  db2.close()
+  let db2b = ok(sql::Sql::open(r2.sh, "acct"))
+  let a_reopen = ok(db2b.all("SELECT v FROM t WHERE k = 'a'"))
+  let fe_reopen = ok(db2b.all("SELECT v FROM t WHERE k = 'from_err'"))
+  must(a_reopen.length() == 1 && sql::col_text(a_reopen[0], 0) == "v0", "rolled-back v1 stayed v0 after reopen")
+  must(fe_reopen.length() == 1 && sql::col_text(fe_reopen[0], 0) == "ok", "from_err persisted after reopen")
+  db2b.close()
+  let _ = ok(sql::delete_db(r2.sh, "acct"))
+  r2.done()
+}
+
+test "sql_table_gen_invalidation: had_soon auto-rollback clears old batch before on_failure run_soon" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  for flush_new in [false, true] {
+    let r = rig(if flush_new { "-tbl-gen-r5-flush" } else { "-tbl-gen-r5-rb" })
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
+    let _ = ok(db.run("INSERT INTO t VALUES (0)"))
+    let _ = ok(db.run_soon("INSERT INTO t VALUES (1)", [], schedule))
+    let batch_before = db.soon_batch()
+    let armed = [true]
+    db.observe_errors(fn(_msg : String) -> Unit {
+      if armed[0] {
+        armed[0] = false
+        let _ = ok(db.run_soon("INSERT INTO t VALUES (2)", [], schedule))
+      }
+    })
+    match db.run("INSERT OR ROLLBACK INTO t VALUES (0)") {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("expected PK conflict OR ROLLBACK failure")
+    }
+    must(db.has_soon_open() && ok(db.in_transaction()) && db.soon_batch() > batch_before, "new run_soon opened fresh tx and batch")
+    let r0 = ok(db.all("SELECT k FROM t ORDER BY k"))
+    let ks0 : Array[Int] = []
+    for row in r0 { ks0.push(sql::col_int(row, 0)) }
+    must(ks0 == [0, 2], "row 1 rolled back and row 2 visible inside new tx")
+    if flush_new {
+      let _ = ok(db.flush_soon())
+    } else {
+      db.rollback_soon()
+    }
+    must(!db.has_soon_open() && !ok(db.in_transaction()), "new batch settled cleanly")
+    db.close()
+    let dbb = ok(sql::Sql::open(r.sh, "acct"))
+    let r1 = ok(dbb.all("SELECT k FROM t ORDER BY k"))
+    let ks1 : Array[Int] = []
+    for row in r1 { ks1.push(sql::col_int(row, 0)) }
+    if flush_new {
+      must(ks1 == [0, 2], "flush branch persisted only 0 and 2 after reopen")
+    } else {
+      must(ks1 == [0], "rollback branch persisted only 0 after reopen")
+    }
+    dbb.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+}
+
+test "sql_table_gen_invalidation: R6 on_write ROLLBACK, run_soon OR ROLLBACK, and single any_table_gen bump" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) R5 P1-1: on_write("ROLLBACK") starting a new run_soon batch after auto-rollback must not be rolled back
+  for flush_new in [false, true] {
+    let r = rig(if flush_new { "-tbl-gen-r6-p11-f" } else { "-tbl-gen-r6-p11-r" })
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
+    let _ = ok(db.run("INSERT INTO t VALUES (0)"))
+    let _ = ok(db.run_soon("INSERT INTO t VALUES (1)", [], schedule))
+    let batch_before = db.soon_batch()
+    let armed = [true]
+    db.observe_writes(fn(stmt : String) -> Unit {
+      if armed[0] && stmt == "ROLLBACK" {
+        armed[0] = false
+        let _ = ok(db.run_soon("INSERT INTO t VALUES (2)", [], schedule))
+      }
+    })
+    match db.run("INSERT OR ROLLBACK INTO t VALUES (0)") {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("expected PK conflict OR ROLLBACK failure")
+    }
+    must(db.has_soon_open() && ok(db.in_transaction()) && db.soon_batch() > batch_before, "on_write(ROLLBACK) new run_soon survived")
+    if flush_new { let _ = ok(db.flush_soon()) } else { db.rollback_soon() }
+    must(!db.has_soon_open() && !ok(db.in_transaction()), "P1-1 new batch settled cleanly")
+    db.close()
+    let dbb = ok(sql::Sql::open(r.sh, "acct"))
+    let rows = ok(dbb.all("SELECT k FROM t ORDER BY k"))
+    let ks : Array[Int] = []
+    for row in rows { ks.push(sql::col_int(row, 0)) }
+    if flush_new {
+      must(ks == [0, 2], "P1-1 flush persisted [0, 2]")
+    } else {
+      must(ks == [0], "P1-1 rollback persisted [0]")
+    }
+    dbb.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // 2) R5 P1-2: run_soon("INSERT OR ROLLBACK ...") whose on_failure starts a new run_soon batch
+  for flush_new in [false, true] {
+    let r = rig(if flush_new { "-tbl-gen-r6-p12-f" } else { "-tbl-gen-r6-p12-r" })
+    let db = ok(sql::Sql::open(r.sh, "acct"))
+    let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
+    let _ = ok(db.run("INSERT INTO t VALUES (0)"))
+    let _ = ok(db.run_soon("INSERT INTO t VALUES (1)", [], schedule))
+    let batch_before = db.soon_batch()
+    let armed = [true]
+    db.observe_errors(fn(_msg : String) -> Unit {
+      if armed[0] {
+        armed[0] = false
+        let _ = ok(db.run_soon("INSERT INTO t VALUES (2)", [], schedule))
+      }
+    })
+    match db.run_soon("INSERT OR ROLLBACK INTO t VALUES (0)", [], schedule) {
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => panic("expected PK conflict OR ROLLBACK failure in run_soon")
+    }
+    must(db.has_soon_open() && ok(db.in_transaction()) && db.soon_batch() > batch_before, "run_soon auto-rollback kept on_failure new batch")
+    if flush_new { let _ = ok(db.flush_soon()) } else { db.rollback_soon() }
+    must(!db.has_soon_open() && !ok(db.in_transaction()), "P1-2 new batch settled cleanly")
+    db.close()
+    let dbb = ok(sql::Sql::open(r.sh, "acct"))
+    let rows = ok(dbb.all("SELECT k FROM t ORDER BY k"))
+    let ks : Array[Int] = []
+    for row in rows { ks.push(sql::col_int(row, 0)) }
+    if flush_new {
+      must(ks == [0, 2], "P1-2 flush persisted [0, 2]")
+    } else {
+      must(ks == [0], "P1-2 rollback persisted [0]")
+    }
+    dbb.close()
+    let _ = ok(sql::delete_db(r.sh, "acct"))
+    r.done()
+  }
+
+  // 3) R5 P2-1: plain had_soon auto-rollback bumps unrelated table_generation by exactly +1L while notifying ROLLBACK and both errors
+  let rp = rig("-tbl-gen-r6-p21")
+  let dbp = ok(sql::Sql::open(rp.sh, "acct"))
+  let _ = ok(dbp.exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"))
+  let _ = ok(dbp.exec("CREATE TABLE other (k TEXT PRIMARY KEY)"))
+  let _ = ok(dbp.run("INSERT INTO other (k) VALUES ('dup')"))
+  let _ = ok(dbp.run_soon("INSERT INTO t VALUES (1)", [], schedule))
+  let writes : Array[String] = []
+  let errors : Array[String] = []
+  dbp.observe_writes(fn(stmt : String) -> Unit { writes.push(stmt) })
+  dbp.observe_errors(fn(msg : String) -> Unit { errors.push(msg) })
+  let gen_before = dbp.table_generation("t")
+  let other_before = dbp.table_generation("other")
+  match dbp.run("INSERT OR ROLLBACK INTO other (k) VALUES ('dup')") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected UNIQUE OR ROLLBACK failure")
+  }
+  must(dbp.table_generation("t") == gen_before + 1L, "emit_dead_soon_rollback must not double-bump any_table_gen")
+  must(dbp.table_generation("other") == other_before + 2L, "target table bumped once by note_write and once by rollback")
+  must(writes.length() >= 1 && writes[writes.length() - 1] == "ROLLBACK", "write observers still saw ROLLBACK")
+  must(errors.length() == 2 && errors[1].contains("cannot rollback"), "both original error and inactive ROLLBACK error observed")
+  dbp.close()
+  let _ = ok(sql::delete_db(rp.sh, "acct"))
+  rp.done()
+}
+
+test "sql_table_gen_invalidation: R7 auto-rollback advances write_generation and clears occupied bytes cache" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let r = rig("-tbl-gen-r7-occ")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, 'seed')"))
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (1, zeroblob(262144))", [], schedule))
+  let wgen0 = db.write_generation()
+  let bytes0 = db.local_used_bytes()
+  must(bytes0 >= 262144L, "local_used_bytes saw pending 256 KiB blob before rollback")
+  let armed = [true]
+  let seen_wgen = [0L]
+  let seen_bytes = [0L]
+  db.observe_errors(fn(_msg : String) -> Unit {
+    if armed[0] {
+      armed[0] = false
+      seen_wgen[0] = db.write_generation()
+      seen_bytes[0] = db.local_used_bytes()
+    }
+  })
+  match db.all("INSERT OR ROLLBACK INTO t (k, v) VALUES (0, 'dup') RETURNING k") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("expected PK conflict OR ROLLBACK failure")
+  }
+  must(seen_wgen[0] == wgen0 + 1L && db.write_generation() == wgen0 + 1L, "auto-rollback bumped write_generation once before on_failure")
+  must(seen_bytes[0] < bytes0 && db.local_used_bytes() < bytes0, "auto-rollback cleared occupied bytes cache before on_failure")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

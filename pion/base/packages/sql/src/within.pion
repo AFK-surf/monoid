@@ -50,6 +50,7 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 
 /// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
+  self.tx_open = false
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
@@ -59,24 +60,64 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   if preempted_step { self.end_preempted_step() } else { self.watches.clear() }
 }
 
+fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
+  let in_tx = self.soon_open || self.savepoint_depth > 0 || self.tx_open
+  let may_have_started = allow_multi && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql))
+  if !self.closed && (in_tx || may_have_started) {
+    let mut rolled_back = false
+    if self.use_native {
+      if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
+        self.tx_open = b
+        rolled_back = !b
+      }
+    } else if self.transaction_state() is SqlResult::Ok(Some(false)) {
+      rolled_back = true
+    }
+    if rolled_back && !self.closed {
+      if self.use_native { self.tx_open = false }
+      self.generation += 1L
+      self.any_table_gen += 1L
+      self.occupied = None
+      if self.soon_open {
+        self.clear_rolled_back_soon()
+      }
+    }
+  }
+}
+
 /// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
 /// interrupted read).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
+  let q = self.as_built(sql)
   if self.use_native {
-    return match self.native_all(self.as_built(sql), params_of_json(params), Some(b)) {
-      SqlResult::Err(e) => within_of(e)
-      SqlResult::Ok(rows) => Within::Done(rows)
+    return match self.native_all(q, params_of_json(params), Some(b)) {
+      SqlResult::Err(e) => {
+        let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
+        if !(w is Within::Out(_)) { self.note_within_error(q, false) }
+        w
+      }
+      SqlResult::Ok(rows) => {
+        self.note_tx_sql(q, allow_multi=false)
+        Within::Done(rows)
+      }
     }
   }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(self.as_built(sql))),
+    ("sql", base_codec::json_str(q)),
     ("params", base_codec::json_arr(params)),
     ("budget", b.json()),
   ])
   match self.read_rows(args) {
-    SqlResult::Err(e) => within_of(e)
-    SqlResult::Ok(rows) => Within::Done(rows)
+    SqlResult::Err(e) => {
+      let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
+      if !(w is Within::Out(_)) { self.note_within_error(q, false) }
+      w
+    }
+    SqlResult::Ok(rows) => {
+      self.note_tx_sql(q, allow_multi=false)
+      Within::Done(rows)
+    }
   }
 }
 
@@ -105,15 +146,20 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   match asked {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
-      match w { Within::Out(_) => self.rolled_back(); _ => () }
+      match w {
+        Within::Out(_) => self.rolled_back()
+        _ => self.note_within_error(sql, true)
+      }
       w
     }
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      self.note_tx_sql(sql, allow_multi=false)
       let changed = n.to_int()
       if changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
       Within::Done(changed)
     }
     shell::AskResult::Ok(_) => {
+      self.note_tx_sql(sql, allow_multi=false)
       self.note_wal_write(0, json_payload_bytes(params))
       Within::Done(0)
     }
@@ -140,6 +186,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   }
   // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
   // own targets, and rolled_back below still invalidates every table on failure.
+  self.tx_open = true
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
@@ -158,7 +205,10 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
       }
       None =>
       match body {
-        SqlResult::Ok(v) => Within::Done(v)
+        SqlResult::Ok(v) => {
+          self.tx_open = false
+          Within::Done(v)
+        }
         SqlResult::Err(e) => {
           self.rolled_back()
           Within::Failed(e)

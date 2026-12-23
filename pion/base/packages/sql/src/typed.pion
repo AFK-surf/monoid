@@ -272,7 +272,10 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
     f(self.id, q, params, on_row)
   })
   match r {
-    Ok(_) => SqlResult::Ok(())
+    Ok(_) => {
+      self.note_tx_sql(q, allow_multi=false)
+      SqlResult::Ok(())
+    }
     Err(e) => self.failed(e)
   }
 }
@@ -290,6 +293,8 @@ pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], o
       SqlResult::Err(e) => SqlResult::Err(e)
     }
   }
+  let had_soon = self.soon_open
+  let soon_batch = self.soon_batches
   match self.run_typed_now(sql, params) {
     SqlResult::Ok(n) => {
       if let Some(cb) = on_run { cb(n) }
@@ -299,7 +304,7 @@ pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], o
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if had_soon && self.soon_open && self.soon_batches == soon_batch { self.rollback_soon() }
       SqlResult::Err(e)
     }
   }

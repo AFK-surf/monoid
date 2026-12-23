@@ -38,6 +38,7 @@ pub struct Sql {
   mut occupied : Option[Int64]
   mut bin_supported : Bool
   mut closed : Bool
+  mut tx_open : Bool
   mut soon_open : Bool
   mut soon_deadline_ms : Option[Int64]
   mut soon_ready : Option[Array[Bool]]
@@ -89,7 +90,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, bin_supported: true, closed: false, tx_open: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new() }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -264,6 +265,17 @@ fn sql_write_target_table(sql : String) -> Option[String] {
     if !sql_is_space(next) && next != 40 {
       return None
     }
+    let mut after = pt
+    while after < end && sql_is_space(sql.code_unit_at(after)) {
+      after += 1
+    }
+    if after < end {
+      let c = sql.code_unit_at(after)
+      let is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      if c != 40 && !is_alpha {
+        return None
+      }
+    }
   }
   Some(tbl)
 }
@@ -294,6 +306,143 @@ fn sql_plain_name_end(s : String, start : Int) -> Int {
     at += 1
   }
   at
+}
+
+fn sql_plain_savepoint(sql : String, prefix : String) -> Bool {
+  sql.starts_with(prefix) && sql.length() > prefix.length() && sql_plain_name_end(sql, prefix.length()) == sql.length()
+}
+
+fn sql_is_tx_space(c : Int) -> Bool {
+  c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+}
+
+fn sql_trim_one_semi(sql : String) -> Int {
+  let mut end = sql.length()
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 {
+    end -= 1
+  }
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  end
+}
+
+fn sql_skip_tx_prefix(sql : String, end : Int) -> Int {
+  let mut i = 0
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if sql_is_tx_space(c) {
+      i += 1
+    } else if i + 2 < end && c == 239 && sql.code_unit_at(i + 1) == 187 && sql.code_unit_at(i + 2) == 191 {
+      i += 3
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn sql_has_multi_stmt_or_nul(sql : String, end : Int) -> Bool {
+  for i in 0..<end {
+    let c = sql.code_unit_at(i)
+    if c == 59 || c == 0 { return true }
+  }
+  false
+}
+
+fn sql_has_unsafe_tx_syntax(sql : String, end : Int) -> Bool {
+  for i in 0..<end {
+    let c = sql.code_unit_at(i)
+    if c == 59 || c == 0 { return true }
+    if i + 1 < end {
+      let d = sql.code_unit_at(i + 1)
+      if (c == 45 && d == 45) || (c == 47 && d == 42) { return true }
+    }
+  }
+  false
+}
+
+fn sql_match_word_ci(sql : String, start : Int, end : Int, lower : String) -> Int {
+  let len = lower.length()
+  if start + len > end { return -1 }
+  for i in 0..<len {
+    let mut c = sql.code_unit_at(start + i)
+    if c >= 65 && c <= 90 { c += 32 }
+    if c != lower.code_unit_at(i) { return -1 }
+  }
+  let next = start + len
+  if next < end && sql_is_ident(sql.code_unit_at(next)) { return -1 }
+  next
+}
+
+fn sql_is_plain_no_tx_open_head(sql : String, start : Int, end : Int) -> Bool {
+  if start >= end { return true }
+  let mut c = sql.code_unit_at(start)
+  if c >= 65 && c <= 90 { c += 32 }
+  match c {
+    97 => sql_match_word_ci(sql, start, end, "alter") >= 0 || sql_match_word_ci(sql, start, end, "analyze") >= 0 || sql_match_word_ci(sql, start, end, "attach") >= 0
+    99 => sql_match_word_ci(sql, start, end, "commit") >= 0 || sql_match_word_ci(sql, start, end, "create") >= 0
+    100 => sql_match_word_ci(sql, start, end, "delete") >= 0 || sql_match_word_ci(sql, start, end, "detach") >= 0 || sql_match_word_ci(sql, start, end, "drop") >= 0
+    101 => sql_match_word_ci(sql, start, end, "end") >= 0 || sql_match_word_ci(sql, start, end, "explain") >= 0
+    105 => sql_match_word_ci(sql, start, end, "insert") >= 0
+    112 => sql_match_word_ci(sql, start, end, "pragma") >= 0
+    114 => sql_match_word_ci(sql, start, end, "reindex") >= 0 || sql_match_word_ci(sql, start, end, "release") >= 0 || sql_match_word_ci(sql, start, end, "replace") >= 0 || sql_match_word_ci(sql, start, end, "rollback") >= 0
+    115 => sql_match_word_ci(sql, start, end, "select") >= 0
+    117 => sql_match_word_ci(sql, start, end, "update") >= 0
+    118 => sql_match_word_ci(sql, start, end, "vacuum") >= 0
+    119 => sql_match_word_ci(sql, start, end, "with") >= 0
+    _ => false
+  }
+}
+
+fn sql_plain_tx_end(sql : String, start : Int, end : Int) -> Bool {
+  let mut p0 = sql_match_word_ci(sql, start, end, "commit")
+  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "end") }
+  if p0 < 0 { p0 = sql_match_word_ci(sql, start, end, "rollback") }
+  if p0 < 0 { return false }
+  if sql_has_unsafe_tx_syntax(sql, end) { return false }
+  let mut at = p0
+  while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
+  if at >= end { return true }
+  let p1 = sql_match_word_ci(sql, at, end, "transaction")
+  if p1 < 0 { return false }
+  at = p1
+  while at < end && sql_is_tx_space(sql.code_unit_at(at)) { at += 1 }
+  at >= end
+}
+
+fn Sql::note_tx_sql(self : Sql, sql : String, allow_multi : Bool = true) -> Unit {
+  let len = sql.length()
+  let start = sql_skip_tx_prefix(sql, len)
+  if start >= len { return }
+  if !allow_multi {
+    let mut c = sql.code_unit_at(start)
+    if c >= 65 && c <= 90 { c += 32 }
+    if self.tx_open {
+      if c != 99 && c != 101 && c != 114 { return }
+    } else if sql_is_plain_no_tx_open_head(sql, start, len) {
+      return
+    }
+  }
+  let end = sql_trim_one_semi(sql)
+  if start >= end { return }
+  if sql_plain_tx_end(sql, start, end) {
+    self.tx_open = false
+    return
+  }
+  if self.tx_open && !self.soon_open && self.savepoint_depth == 0 && self.use_native && sql_match_word_ci(sql, start, end, "release") >= 0 && (!allow_multi || !sql_has_multi_stmt_or_nul(sql, end)) {
+    if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
+      self.tx_open = b
+    }
+    return
+  }
+  if self.tx_open { return }
+  if !sql_is_plain_no_tx_open_head(sql, start, end) || (allow_multi && sql_has_multi_stmt_or_nul(sql, end)) {
+    self.tx_open = true
+  }
 }
 
 /// Guard the form supplied by the index owner. SQLite checks the expressions.
@@ -341,7 +490,7 @@ pub fn Sql::stage_write(self : Sql, table : String) -> Int64 {
 
 fn Sql::note_write(self : Sql, sql : String, is_exec : Bool, index_ddl : Bool = false) -> Unit {
   if is_exec {
-    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") {
+    if sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql_plain_savepoint(sql, "SAVEPOINT ") || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") {
       return
     }
     self.any_table_gen += 1L
@@ -409,9 +558,17 @@ fn typed_payload_bytes(params : Array[SqlParam]) -> Int64 {
   n
 }
 
+fn sql_tx_open_control(sql : String) -> Bool {
+  sql == "BEGIN IMMEDIATE" || sql_plain_savepoint(sql, "SAVEPOINT ")
+}
+
+fn sql_tx_close_control(sql : String) -> Bool {
+  sql == "COMMIT" || sql == "ROLLBACK" || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") || sql_plain_savepoint(sql, "ROLLBACK TO SAVEPOINT ")
+}
+
 /// A transaction's own boundary: it writes no page of its own.
 fn sql_tx_control(sql : String) -> Bool {
-  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" || sql.starts_with("SAVEPOINT ") || sql.starts_with("RELEASE SAVEPOINT ") || sql.starts_with("ROLLBACK TO SAVEPOINT ")
+  sql_tx_open_control(sql) || sql_tx_close_control(sql)
 }
 
 /// Hold this handle read-only from now (or writable again): see `read_only`.
@@ -452,14 +609,64 @@ pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit {
   self.on_write = Some(f)
 }
 
+fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
+  if !self.soon_open { return }
+  self.soon_open = false
+  self.soon_before_commit.clear()
+  self.savepoint_owners.clear()
+  self.savepoint_depth = 0
+  self.stop_soon_timer()
+  self.soon_losses += 1L
+  self.run_savepoint_undo(1)
+}
+
+fn Sql::emit_dead_soon_rollback(self : Sql, soon_batch : Int64) -> Unit {
+  if self.closed || self.read_only || self.soon_open || self.tx_open || self.soon_batches != soon_batch { return }
+  match self.on_write { Some(f) => f("ROLLBACK"); None => () }
+  if self.closed || self.read_only || self.soon_open || self.tx_open || self.soon_batches != soon_batch { return }
+  let asked = if self.use_native {
+    self.native_exec("ROLLBACK")
+  } else {
+    self.shell.ask("sql.exec", base_codec::json_obj([("id", base_codec::json_int(self.id)), ("sql", base_codec::json_str("ROLLBACK"))]))
+  }
+  match asked {
+    shell::AskResult::Err(e) => {
+      let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+    }
+    shell::AskResult::Ok(_) => ()
+  }
+}
+
 fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
   if e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:") {
     if self.full_error.is_none() { self.full_changed = true }
     self.full_error = Some(e.message)
   }
+  let had_soon = self.soon_open
+  let soon_batch = self.soon_batches
+  let in_tx = had_soon || self.savepoint_depth > 0 || self.tx_open
+  let mut rolled_back = false
+  if check_tx && !self.closed && in_tx && !e.message.starts_with(shell::ASK_PREEMPTED) {
+    if self.use_native {
+      if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
+        self.tx_open = b
+        rolled_back = !b
+      }
+    } else if self.transaction_state() is SqlResult::Ok(Some(false)) {
+      rolled_back = true
+    }
+  }
+  if rolled_back && !self.closed {
+    self.generation += 1L
+    self.any_table_gen += 1L
+    self.occupied = None
+  }
+  if check_tx && had_soon && !self.closed && rolled_back {
+    self.clear_rolled_back_soon()
+  }
   match self.on_failure { Some(f) => f(e.message); None => () }
-  if check_tx && self.soon_open && !self.closed && (self.transaction_state() is SqlResult::Ok(Some(false))) {
-    self.rollback_soon()
+  if check_tx && had_soon && !self.closed && rolled_back {
+    self.emit_dead_soon_rollback(soon_batch)
   }
   SqlResult::Err(e)
 }
@@ -493,8 +700,15 @@ fn Sql::transaction_state(self : Sql) -> SqlResult[Option[Bool]] {
     shell::AskResult::Err(e) => self.failed(e, check_tx=false)
     shell::AskResult::Ok(ans) =>
     match ans {
-      base_codec::Json::Bool(b) => SqlResult::Ok(Some(b))
-      base_codec::Json::Num(n, _) => SqlResult::Ok(Some(n != 0.0))
+      base_codec::Json::Bool(b) => {
+        self.tx_open = b
+        SqlResult::Ok(Some(b))
+      }
+      base_codec::Json::Num(n, _) => {
+        let b = n != 0.0
+        self.tx_open = b
+        SqlResult::Ok(Some(b))
+      }
       _ => SqlResult::Ok(None)
     }
   }
@@ -518,25 +732,58 @@ fn Sql::exec_statement(self : Sql, sql : String, index_ddl : Bool) -> SqlResult[
   match self.flush_soon() {
     SqlResult::Ok(_) => {
       if sql == "ROLLBACK" && !self.read_only { self.soon_losses += 1L }
-      self.exec_now(sql, index_ddl=index_ddl)
+      self.exec_now(sql, index_ddl=index_ddl, settle_soon=true)
     }
     SqlResult::Err(e) => SqlResult::Err(e)
   }
 }
 
+fn Sql::exec_post_write_guard(self : Sql, sql : String) -> Option[SqlResult[Unit]] {
+  if self.closed {
+    return Some(SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }))
+  }
+  if self.read_only {
+    if sql_tx_close_control(sql) {
+      return None
+    }
+    if sql_tx_open_control(sql) {
+      return Some(SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" }))
+    }
+    return Some(SqlResult::Ok(()))
+  }
+  None
+}
+
 /// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
 /// writes did not already say, so the reads made since stand).
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true) -> SqlResult[Unit] {
-  if self.read_only {
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false) -> SqlResult[Unit] {
+  if self.read_only && !(sql_tx_close_control(sql) && (self.tx_open || self.savepoint_depth > 0)) {
     return SqlResult::Ok(())
+  }
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  match self.on_write { Some(f) => f(sql); None => () }
+  match self.exec_post_write_guard(sql) {
+    Some(early) => return early
+    None => ()
+  }
+  if settle_soon && self.soon_open {
+    match self.flush_soon() {
+      SqlResult::Ok(_) => ()
+      SqlResult::Err(e) => return SqlResult::Err(e)
+    }
+    match self.exec_post_write_guard(sql) {
+      Some(early) => return early
+      None => ()
+    }
   }
   if seen { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl) }
-  match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
-  if self.page_bytes > 0L && sql != "BEGIN IMMEDIATE" && sql != "COMMIT" && sql != "ROLLBACK" && !sql.starts_with("SAVEPOINT ") && !sql.starts_with("RELEASE SAVEPOINT ") && !sql.starts_with("ROLLBACK TO SAVEPOINT ") {
+  if self.page_bytes > 0L && !sql_tx_control(sql) {
     self.page_bytes = 0L
   }
   let asked = if self.use_native {
@@ -547,11 +794,15 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   match asked {
     shell::AskResult::Err(e) => {
       if trimming { self.any_table_gen += 1L }
+      if !self.tx_open && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) {
+        self.tx_open = true
+      }
       // A budget interruption is settled by sql.end and end_preempted_step.
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
       self.failed(e)
     }
     shell::AskResult::Ok(_) => {
+      self.note_tx_sql(sql)
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
       if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
@@ -563,6 +814,8 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
   if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
     return self.run_now(sql, params)
   }
+  let had_soon = self.soon_open
+  let soon_batch = self.soon_batches
   match self.run_now(sql, params) {
     SqlResult::Ok(n) =>
     match self.flush_soon() {
@@ -570,7 +823,7 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
       SqlResult::Err(e) => SqlResult::Err(e)
     }
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if had_soon && self.soon_open && self.soon_batches == soon_batch { self.rollback_soon() }
       SqlResult::Err(e)
     }
   }
@@ -589,9 +842,18 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
   if self.read_only {
     return SqlResult::Ok(0)
   }
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  match self.on_write { Some(f) => f(sql); None => () }
+  if self.read_only {
+    return SqlResult::Ok(0)
+  }
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
   self.generation += 1L
   self.note_write(sql, false)
-  match self.on_write { Some(f) => f(sql); None => () }
   self.occupied = None
   let asked = match typed {
     Some(p) => self.native_run(sql, p, None)
@@ -605,13 +867,20 @@ fn Sql::run_ask(self : Sql, sql : String, params : Array[base_codec::Json], type
     }
   }
   match asked {
-    shell::AskResult::Err(e) => self.failed(e)
+    shell::AskResult::Err(e) => {
+      if !self.tx_open && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) {
+        self.tx_open = true
+      }
+      self.failed(e)
+    }
     shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
+      self.note_tx_sql(sql, allow_multi=false)
       let changed = n.to_int()
       if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
       SqlResult::Ok(changed)
     }
     shell::AskResult::Ok(_) => {
+      self.note_tx_sql(sql, allow_multi=false)
       self.note_wal_write(0, payload_of(params, typed))
       SqlResult::Ok(0)
     }
@@ -674,20 +943,27 @@ pub fn Sql::as_built(self : Sql, sql : String) -> String {
 
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
+  let q = self.as_built(sql)
   if self.use_native {
-    return match self.native_all(self.as_built(sql), params_of_json(params), None) {
+    return match self.native_all(q, params_of_json(params), None) {
       SqlResult::Err(e) => self.failed(e)
-      SqlResult::Ok(rows) => SqlResult::Ok(rows)
+      SqlResult::Ok(rows) => {
+        self.note_tx_sql(q, allow_multi=false)
+        SqlResult::Ok(rows)
+      }
     }
   }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(self.as_built(sql))),
+    ("sql", base_codec::json_str(q)),
     ("params", base_codec::json_arr(params)),
   ])
   match self.read_rows(args) {
     SqlResult::Err(e) => self.failed(e)
-    SqlResult::Ok(rows) => SqlResult::Ok(rows)
+    SqlResult::Ok(rows) => {
+      self.note_tx_sql(q, allow_multi=false)
+      SqlResult::Ok(rows)
+    }
   }
 }
 
@@ -750,6 +1026,7 @@ pub fn Sql::close(self : Sql) -> Unit {
   }
   let _ = self.flush_soon()
   self.closed = true
+  self.tx_open = false
   self.savepoint_owners.clear()
   self.savepoint_depth = 0
   self.savepoint_undo.clear()
