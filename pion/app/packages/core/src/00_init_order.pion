@@ -209,10 +209,10 @@ let drag_flush_top_topic : signals::Ref[String] = signals::ref_new("")
 let drag_fx_worst : signals::Ref[Option[DragFxWorst]] = signals::ref_new(Option::None)
 
 // drag_defer.pion: drag_fx_ru_before
-let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(3, 0.0)
+let drag_fx_ru_before : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 // drag_defer.pion: drag_fx_ru_after
-let drag_fx_ru_after : FixedArray[Double] = FixedArray::make(3, 0.0)
+let drag_fx_ru_after : FixedArray[Double] = FixedArray::make(4, 0.0)
 
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)

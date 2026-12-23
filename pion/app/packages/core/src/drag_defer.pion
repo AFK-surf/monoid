@@ -51,6 +51,7 @@ pub struct DragFxWorst {
   pub vcsw : Int
   pub icsw : Int
   pub majf : Int
+  pub minf : Int
   pub kind : String
   pub subs : Int
   pub items : Int
@@ -80,8 +81,11 @@ pub fn take_drag_fx_worst() -> Option[DragFxWorst] {
 ///|
 fn drag_fx_count(ok : Bool, i : Int) -> Int {
   if !ok { return -1 }
-  let delta = drag_fx_ru_after[i] - drag_fx_ru_before[i]
-  if delta >= 0.0 { dmath::round_half_up(delta).to_int() } else { -1 }
+  let before = drag_fx_ru_before[i]
+  let after = drag_fx_ru_after[i]
+  if !(before >= 0.0 && after >= before) { return -1 }
+  let delta = after - before
+  if delta >= 0.0 && delta <= 2147483647.0 { dmath::round_half_up(delta).to_int() } else { -1 }
 }
 
 ///|
@@ -104,6 +108,7 @@ fn drag_fx_record(ms : Double, before : Double, after : Double, ru_ok : Bool, pr
     vcsw: drag_fx_count(ru_ok, 0),
     icsw: drag_fx_count(ru_ok, 1),
     majf: drag_fx_count(ru_ok, 2),
+    minf: drag_fx_count(ru_ok, 3),
     kind: drag_flush_kind.v.wire(),
     subs: drag_flush_subs.v,
     items: drag_flush_items.v,
@@ -587,6 +592,10 @@ fn drag_take_as(all : Array[(Int, Array[LaterItem])], kind : DragFlushKind) -> U
     }
     // Keep the thread probes outside the existing wall clock interval.
     let live = drag_flush_items.v > 0
+    if live {
+      drag_fx_ru_before[3] = -1.0
+      drag_fx_ru_after[3] = -1.0
+    }
     let ru_before = live && hostapi::thread_rusage(drag_fx_ru_before)
     let cpu_before = if live { hostapi::thread_cpu_ms() } else { -1.0 }
     let effects_began = hostapi::work_began()
@@ -605,6 +614,7 @@ fn drag_take_as(all : Array[(Int, Array[LaterItem])], kind : DragFlushKind) -> U
       )
       let effects_ms = work_long(effects_began)
       let cpu_after = hostapi::thread_cpu_ms()
+      drag_fx_ru_after[3] = -1.0
       let ru_after = hostapi::thread_rusage(drag_fx_ru_after)
       drag_fx_record(effects_ms, cpu_before, cpu_after, ru_before && ru_after, prof, ts_ms, ts_n)
       if effects_ms >= 0.0 { hostapi::work_took("core drag flush effects", effects_ms) }

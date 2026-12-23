@@ -941,7 +941,7 @@ test "drag defer: retain only the slowest effects and reject unavailable or decr
   let empty = dd_empty_prof()
   drag_fx_record(3.99, 0.0, 1.0, false, empty, 0.0, 0)
   if take_drag_fx_worst() is Some(_) { panic("short batch") }
-  for i in 0..<3 {
+  for i in 0..<4 {
     drag_fx_ru_before[i] = 5.0
     drag_fx_ru_after[i] = 4.0 + i.to_double() * 1.4
   }
@@ -950,11 +950,11 @@ test "drag defer: retain only the slowest effects and reject unavailable or decr
   drag_fx_record(8.0, 0.0, 2.0, false, empty, 0.0, 0)
   drag_fx_record(6.0, 0.0, 2.0, false, empty, 0.0, 0)
   guard take_drag_fx_worst() is Some(w) else { panic("missing maximum") }
-  if w.wall_ms != 8.0 || w.cpu_ms != -1.0 || w.vcsw != -1 || w.icsw != 0 || w.majf != 2 { panic("counter deltas") }
+  if w.wall_ms != 8.0 || w.cpu_ms != -1.0 || w.vcsw != -1 || w.icsw != 0 || w.majf != 2 || w.minf != 3 { panic("counter deltas") }
   if w.max_kind != "" || w.wd_ms != 0.0 || w.ts_ms != 0.0 || w.ts_n != 0 { panic("empty profile fields") }
   drag_fx_record(5.0, -1.0, 2.0, false, empty, 0.0, 0)
   guard take_drag_fx_worst() is Some(u) else { panic("missing wall time") }
-  if u.cpu_ms != -1.0 || u.vcsw != -1 || u.icsw != -1 || u.majf != -1 { panic("unsupported counters") }
+  if u.cpu_ms != -1.0 || u.vcsw != -1 || u.icsw != -1 || u.majf != -1 || u.minf != -1 { panic("unsupported counters") }
   drag_fx_record(7.0, 2.0, 3.5, false, empty, 0.0, 0)
   drag_reset()
   if take_drag_fx_worst() is Some(_) { panic("reset kept old effects") }
@@ -1048,4 +1048,74 @@ test "drag defer: live batch profiles watch, effect, after_flush and tree struct
   if !notes.contains(("tree structures", 2.5)) { panic("journal lost tree structures note") }
   if !notes.contains(("paint/view", 9.0)) { panic("journal lost paint/view note") }
   if !notes.contains(("core drag flush effects", 6.0)) { panic("journal lost core drag flush effects note") }
+}
+
+///|
+test "drag defer: drag_fx_count rejects negative, NaN, Inf, and Int32 overflow deltas" {
+  let cases : Array[(Double, Double, Int)] = [
+    (0.0, 0.0, 0),
+    (10.0, 14.0, 4),
+    (5.0, 6.6, 2),
+    (-1.0, 5.0, -1),
+    (5.0, -1.0, -1),
+    (10.0, 9.0, -1),
+    (0.0 / 0.0, 5.0, -1),
+    (5.0, 0.0 / 0.0, -1),
+    (0.0, 1.0 / 0.0, -1),
+    (0.0, 2147483647.0, 2147483647),
+    (0.0, 2147483648.0, -1),
+  ]
+  for case in cases {
+    drag_fx_ru_before[3] = case.0
+    drag_fx_ru_after[3] = case.1
+    let got = drag_fx_count(true, 3)
+    if got != case.2 {
+      panic("drag_fx_count(\{case.0}, \{case.1}) = \{got}, want \{case.2}")
+    }
+  }
+  drag_fx_ru_before[3] = 1.0
+  drag_fx_ru_after[3] = 5.0
+  if drag_fx_count(false, 3) != -1 { panic("ok=false must return -1") }
+}
+
+///|
+test "drag defer: live batch reads 4-slot minor faults and clears slot 3 sentinel for 3-slot mocks" {
+  let h = hostapi::host()
+  let prev_ru = h.thread_rusage
+  // mode 0: 4-slot mock with growth; mode 1: 3-slot mock (must yield -1, never stale);
+  // mode 2: before fills 4 slots, after fills 3 slots; mode 3: before fills 3 slots, after fills 4 slots
+  for mode in 0..<4 {
+    let (now, timers) = dd_setup()
+    let s = dd_sub("chats")
+    let call_n = signals::ref_new(0)
+    h.thread_rusage = fn(out) {
+      let n = call_n.v
+      call_n.v = n + 1
+      let is_before = n == 0
+      out[0] = if is_before { 1.0 } else { 3.0 }
+      out[1] = if is_before { 2.0 } else { 5.0 }
+      out[2] = if is_before { 4.0 } else { 4.0 }
+      let write_minf = mode == 0 || (mode == 2 && is_before) || (mode == 3 && !is_before)
+      if write_minf && out.length() >= 4 {
+        out[3] = if is_before { 100.0 } else { 119.0 }
+      }
+      true
+    }
+    drag_fx_ru_before[3] = 50.0
+    drag_fx_ru_after[3] = 99.0
+    set_wire_moving()
+    dd_deliver(dd_whole(s.id)) |> ignore
+    clear_wire_moving()
+    hostapi::work_noted_by(Some((fn() { now.v = now.v + 5.0; now.v }, fn(_, _) { })))
+    dd_run(timers)
+    hostapi::work_noted_by(Option::None)
+    let worst = take_drag_fx_worst()
+    dd_teardown()
+    guard worst is Some(w) else { panic("missing worst for mode \{mode}") }
+    let want_minf = if mode == 0 { 19 } else { -1 }
+    if w.vcsw != 2 || w.icsw != 3 || w.majf != 0 || w.minf != want_minf {
+      panic("mode \{mode}: got vcsw=\{w.vcsw} icsw=\{w.icsw} majf=\{w.majf} minf=\{w.minf}, want minf=\{want_minf}")
+    }
+  }
+  h.thread_rusage = prev_ru
 }
