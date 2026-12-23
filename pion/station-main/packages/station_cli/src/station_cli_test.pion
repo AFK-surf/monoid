@@ -1516,7 +1516,7 @@ test "worktree: skip-worktree strip failure prevents promoting dirty generation"
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -1801,9 +1801,15 @@ test "worktree: configured filter driver bypasses CoW while unconfigured filter=
           if joined.contains("--verify") {
             return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
           }
-          if joined.contains("config --get-regexp") {
+          if joined.contains("config -z --get-regexp") {
             if configured_filter {
-              return Ok(GitExecResult::{ exit_code: 0, stdout: "filter.lfs.smudge cat\n".to_bytes(), stderr: Bytes::new(0) })
+              let rec = "filter.lfs.smudge\ncat".to_bytes()
+              let out = Bytes::new(rec.length() + 1)
+              for k in 0..<rec.length() {
+                out[k] = rec[k]
+              }
+              out[rec.length()] = 0 as Byte
+              return Ok(GitExecResult::{ exit_code: 0, stdout: out, stderr: Bytes::new(0) })
             }
             return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
           }
@@ -1906,8 +1912,12 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get core.hooksPath") {
-          return Ok(GitExecResult::{ exit_code: 0, stdout: "hooks\n".to_bytes(), stderr: Bytes::new(0) })
+        if joined.contains("config -z --get-regexp") {
+          let rec = "core.hookspath\nhooks".to_bytes()
+          let out = Bytes::new(rec.length() + 1)
+          for i in 0..<rec.length() { out[i] = rec[i] }
+          out[rec.length()] = 0 as Byte
+          return Ok(GitExecResult::{ exit_code: 0, stdout: out, stderr: Bytes::new(0) })
         }
         if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
@@ -1975,7 +1985,7 @@ test "worktree: tracked symlink on relative core.hooksPath prefix bypasses CoW a
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -2059,7 +2069,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         if joined.contains("--verify HEAD^{commit}") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (post_step_a_oid[0] + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
+        if joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") || joined.contains("config --local --get-regexp") || joined.contains("config --get") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
@@ -2236,7 +2246,7 @@ test "worktree: -b/-B CoW normalization, Step A original commitish, TOCTOU fallb
         if joined.contains("--verify") {
           return Ok(GitExecResult::{ exit_code: 0, stdout: (oid1 + "\n").to_bytes(), stderr: Bytes::new(0) })
         }
-        if joined.contains("config --type=bool --get worktree.guessRemote") || joined.contains("config --get") || joined.contains("config --get-regexp") {
+        if joined.contains("config --type=bool --get worktree.guessRemote") || joined.contains("config --get") || joined.contains("config -z --get-regexp") || joined.contains("config --get-regexp") {
           return Ok(GitExecResult::{ exit_code: 1, stdout: Bytes::new(0), stderr: Bytes::new(0) })
         }
         if joined.contains("var GIT_ATTR_") {
