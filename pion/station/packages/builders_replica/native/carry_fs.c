@@ -1020,6 +1020,38 @@ int64_t sfc_pread(int32_t fd, uint8_t *buf, int64_t len, int64_t offset) {
 #endif
 }
 
+int64_t sfc_next_data(int32_t fd, int64_t offset) {
+#if defined(_WIN32) || !defined(SEEK_DATA)
+    (void)fd;
+    (void)offset;
+    return -2;
+#else
+    if (fd < 0 || offset < 0 || (int64_t)(off_t)offset != offset) return -2;
+#ifdef __APPLE__
+    // APFS `UF_COMPRESSED` stores file bytes in `com.apple.decmpfs` / resource fork rather than data extents.
+    struct stat cst;
+    if (fstat((int)fd, &cst) != 0 || !S_ISREG(cst.st_mode) || (cst.st_flags & UF_COMPRESSED) != 0) return -2;
+#endif
+    off_t r;
+    do {
+        r = lseek((int)fd, (off_t)offset, SEEK_DATA);
+    } while (r < 0 && errno == EINTR);
+    if (r >= 0) {
+        return (int64_t)r >= offset ? (int64_t)r : -2;
+    }
+    if (errno == ENXIO) {
+        struct stat st;
+        if (fstat((int)fd, &st) != 0 || !S_ISREG(st.st_mode)) return -2;
+#ifdef __APPLE__
+        if ((st.st_flags & UF_COMPRESSED) != 0) return -2;
+#endif
+        if (offset >= (int64_t)st.st_size) return -2;
+        return (int64_t)st.st_size;
+    }
+    return -2;
+#endif
+}
+
 #ifndef _WIN32
 // Tells the temporary files `sfc_write_atomic_fsync` makes in one process apart (threads too).
 static atomic_uint_fast64_t sfc_tmp_seq;

@@ -52,6 +52,10 @@ uint8_t *sfc_listing_stat(const char *path, int64_t *out_len);
 int32_t sfc_open_read_reg(const char *path, double *out);
 // Up to `len` bytes of `fd` from `offset` into `buf`: how many (fewer only at its end), -1 on an error.
 int64_t sfc_pread(int32_t fd, uint8_t *buf, int64_t len, int64_t offset);
+// Byte offset of the first allocated data byte at or after `offset` within `fd` (`SEEK_DATA`), or its current size
+// when `[offset, EOF)` is all hole (`ENXIO`, `offset < st_size`). Returns -2 where the caller must fall back to
+// `sfc_pread` (Windows, no `SEEK_DATA`, APFS `UF_COMPRESSED`, unsupported file system/fd, `offset >= st_size`, error).
+int64_t sfc_next_data(int32_t fd, int64_t offset);
 // `data` written whole to a new file of `mode & 0777` (as given, as `fs.put` makes it) beside `path` (O_EXCL, no link
 // followed, a name no other writer takes: pid, a counter and the time), plain `fsync`ed (never F_FULLFSYNC:
 // `sfc_sync_dir` is the one barrier for a batch), closed and renamed onto `path`: 0. -1 on any failure, the new file removed; -2 where the

@@ -364,3 +364,97 @@ test "W27 builders-replica: a chunk past 2 GiB of a transcript, gone from chunks
   let _ = station_sys::unlink(path)
   host_native::release_shell()
 }
+
+test "W27 builders-replica: mixed sparse holes, unaligned data, and ENXIO trailing holes match byte for byte" (w : World) {
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let (_parent, data) = rw3_tmp("w27-sparse-mix")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let db_path = data + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 10)
+  let (_conv, _wal, _ann, note) = rw20_agy(db, data, "chat:a", "cid-w27s")
+  let brain = note.slice(0, note.length() - "/notes.md".length())
+  let step = builders_replica::CHUNK_PLAIN_BYTES // 4 MiB
+  let step64 = step.to_int64()
+  // File 1 (mixed): [0, 8 MiB) hole, [8 MiB + 123, +5) unaligned "MID42", [.., 16 MiB) hole, [16 MiB, +4096) tail.
+  let p_mix = brain + "/mixed-sparse.bin"
+  let mid_off = 2L * step64 + 123L
+  let mid_bytes = "MID42".to_bytes()
+  let tail_off = 4L * step64
+  let tail = rw27_body("mixtail", 4).to_bytes()
+  rw20_write(p_mix, "", 1700000100.0)
+  debug_assert(station_sys::truncate_in_place(p_mix, size=tail_off + tail.length().to_int64()), "truncate mixed")
+  match station_sys::write_at(p_mix, mid_off, mid_bytes, false, None, None, false) {
+    Ok(_) => ()
+    Err(e) => panic("write mid: " + e.to_string())
+  }
+  match station_sys::write_at(p_mix, tail_off, tail, false, None, None, false) {
+    Ok(_) => ()
+    Err(e) => panic("write tail: " + e.to_string())
+  }
+  debug_assert(builders_replica::c_utimes(p_mix, 1700000100.0) == 0, "utimes mix")
+  // File 2 (all-hole ENXIO trailing hole): 8 MiB + 4 KiB of zeros (2 full 4 MiB chunks + 1 short 4 KiB chunk).
+  let p_hole = brain + "/all-hole.bin"
+  let short_len = 4096
+  rw20_write(p_hole, "", 1700000100.0)
+  debug_assert(station_sys::truncate_in_place(p_hole, size=2L * step64 + short_len.to_int64()), "truncate all-hole")
+  debug_assert(builders_replica::c_utimes(p_hole, 1700000100.0) == 0, "utimes hole")
+  let rep = data + "/replica"
+  let exp = match builders_replica::Exporter::new(builders_core::ShellClient::new(), "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384) {
+    Ok(e) => {
+      e.set_places(rw3_places([(RW3_HOME, "laptop")]))
+      e
+    }
+    Err(e) => panic("Exporter::new: " + e)
+  }
+  let _ = rw3_drain(exp, rw20_whole())
+  let decomp = fn(ch : String, max_len : Int) -> Bytes {
+    let stored = rw3_read_bytes(rep + "/chunks/" + ch)
+    debug_assert(crypto::sha256_hex(stored) == ch, "chunk sha256 matches content")
+    match replica_zstd_decompress_bounded(stored, max_len) {
+      Ok(b) => b
+      Err(e) => panic("decompress " + ch + ": " + e)
+    }
+  }
+  let mix_chunks = rw7_chunks_of_row(rep, p_mix)
+  debug_assert(mix_chunks.length() == 5, "mixed chunks: " + mix_chunks.length().to_string())
+  let zero_full = Bytes::new(step)
+  let zero_full_sha = crypto::sha256_hex(zero_full)
+  let z0 = decomp(mix_chunks[0], step + 1024)
+  let z1 = decomp(mix_chunks[1], step + 1024)
+  let z3 = decomp(mix_chunks[3], step + 1024)
+  debug_assert(mix_chunks[0] == mix_chunks[1] && mix_chunks[1] == mix_chunks[3], "full hole chunks deduplicate")
+  debug_assert(z0.length() == step && crypto::sha256_hex(z0) == zero_full_sha, "chunk 0 exact 4 MiB zeros")
+  debug_assert(z1.length() == step && z3.length() == step, "chunks 1 and 3 exact 4 MiB zeros")
+  let mid_plain = decomp(mix_chunks[2], step + 1024)
+  debug_assert(mid_plain.length() == step, "mid chunk length")
+  debug_assert(mid_plain.slice(0, 123) == Bytes::new(123), "zeros before unaligned data")
+  debug_assert(mid_plain.slice(123, 128) == mid_bytes, "unaligned middle bytes preserved")
+  debug_assert(mid_plain.slice(128, step) == Bytes::new(step - 128), "zeros after unaligned data")
+  let tail_plain = decomp(mix_chunks[4], 1048576)
+  debug_assert(tail_plain == tail, "mixed tail bytes preserved")
+  let hole_chunks = rw7_chunks_of_row(rep, p_hole)
+  debug_assert(hole_chunks.length() == 3, "all-hole chunks: " + hole_chunks.length().to_string())
+  debug_assert(hole_chunks[0] == mix_chunks[0] && hole_chunks[1] == mix_chunks[0], "all-hole full chunks reuse zero chunk")
+  let hole_short = decomp(hole_chunks[2], 65536)
+  debug_assert(hole_short.length() == short_len && hole_short == Bytes::new(short_len), "trailing short hole chunk exact 4 KiB zeros")
+  debug_assert(hole_chunks[2] != mix_chunks[0], "short zero chunk distinct from 4 MiB zero chunk")
+  // Evict zero, unaligned mid, and trailing short zero chunks; verify byte-for-byte remake via chunk_origins.
+  for ch in [mix_chunks[0], mix_chunks[2], hole_chunks[2]] {
+    let before = rw3_read_bytes(rep + "/chunks/" + ch)
+    debug_assert(station_sys::unlink(rep + "/chunks/" + ch), "evicted " + ch)
+    match rcc_source(rw7_ask_sources(exp, [ch]), ch) {
+      Some(p) => {
+        let got = rw3_read_bytes(p)
+        debug_assert(crypto::sha256_hex(got) == ch && got == before, "remade byte for byte: " + ch)
+      }
+      None => panic("not remade: " + ch)
+    }
+  }
+  exp.close()
+  db.close()
+  let _ = station_sys::unlink(p_mix)
+  let _ = station_sys::unlink(p_hole)
+  host_native::release_shell()
+}

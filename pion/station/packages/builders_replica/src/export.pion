@@ -7085,17 +7085,52 @@ fn Exporter::export_transcripts(
 fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Option[RegularFile]) -> Result[(Array[String], Int64, Int64, Bool), String] {
   let chunks : Array[String] = []
   let step = self.chunk_bytes.to_int64()
+  let already_zst = path.ends_with(".zst")
   let mut offset = 0L
   let mut budget_bytes = 0L
   let mut read_failed = false
+  let mut seek_ok = reg.is_some()
+  let mut next_data = -1L
+  let mut zero_want = -1
+  let mut zero_ch = ""
   while offset < total {
     let want = (if total - offset < step { total - offset } else { step }).to_int()
     let injected_short = match self.test_faults {
       Some(f) => map_has(f.read_short, path) || (offset > 0L && map_has(f.read_short_after_first, path))
       None => false
     }
+    let mut is_hole = false
+    if !injected_short && seek_ok {
+      match reg {
+        Some(f) => {
+          if next_data < offset {
+            match f.next_data(offset) {
+              Some(nd) => next_data = nd
+              None => seek_ok = false
+            }
+          }
+          if seek_ok && next_data >= offset + want.to_int64() {
+            is_hole = true
+          }
+        }
+        None => seek_ok = false
+      }
+    }
+    if is_hole && zero_want == want {
+      // Every byte in `[offset, offset + want)` is an unallocated hole and this file's zero chunk of size `want` is
+      // already recorded in `transcript_chunks` (and `chunks/` if newly written).
+      self.diag.tr_bytes_read = self.diag.tr_bytes_read + want.to_int64()
+      self.diag.tr_chunks_cached = self.diag.tr_chunks_cached + 1
+      budget_bytes = budget_bytes + ((want + 7) / 8).to_int64()
+      self.chunk_origin(zero_ch, path, offset, want)
+      chunks.push(zero_ch)
+      offset = offset + want.to_int64()
+      continue
+    }
     let plain_opt = if injected_short {
       None
+    } else if is_hole {
+      Some(Bytes::new(want))
     } else {
       match reg {
         Some(f) => f.read_at(offset, want)
@@ -7116,7 +7151,6 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
       }
     }
     self.diag.tr_bytes_read = self.diag.tr_bytes_read + plain.length().to_int64()
-    let already_zst = path.ends_with(".zst")
     let plain_hash = host_shim::sha256_hex(plain)
     let cache_key = if already_zst { "raw:" + plain_hash } else { plain_hash }
     // (a chunk is its plain bytes' function: one made before is named, its file in `chunks/` or not: `sources` makes
@@ -7157,6 +7191,10 @@ fn Exporter::pack_chunks(self : Exporter, path : String, total : Int64, reg : Op
         self.chunk_sized(h, comp_size)
         h
       }
+    }
+    if is_hole {
+      zero_want = want
+      zero_ch = ch
     }
     self.chunk_origin(ch, path, offset, plain.length())
     chunks.push(ch)
