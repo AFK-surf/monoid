@@ -13,7 +13,7 @@
 // Sockets held here are those of before (`sub:<account>`, `station:<id>`), and, with DIRECTORY_SOCKETS "primary",
 // those opened while the cloud is rolled back to them (`sockets`): told as they were, beside the objects.
 import { DurableObject } from "cloudflare:workers";
-import { nowSeconds, type Identity } from "./auth";
+import { nowSeconds, type EmailProof, type Identity } from "./auth";
 import type { Part } from "./changelog";
 import { normalizeClassicPrefs, serializeClassicPrefs, type ClassicAdoptionStats } from "./classic";
 import type { Env } from "./env";
@@ -320,8 +320,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#workspaces.linkApple(appleSub, userSub, email, refreshToken);
   }
 
-  upsertUser(identity: Identity): void {
-    this.#workspaces.upsertUser(identity);
+  upsertUser(identity: Identity, proof?: EmailProof): void {
+    this.#workspaces.upsertUser(identity, proof);
   }
 
   setOwnPicture(sub: string, picture: unknown): { picture: string } {

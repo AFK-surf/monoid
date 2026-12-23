@@ -21,7 +21,7 @@ export function signedInPage(lang: Lang, app: string | null): Response {
 import { DurableObject } from "cloudflare:workers";
 import { ulid } from "ulid";
 import type { Env } from "./env";
-import { CODE_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, seal, unseal, validRedirect, validSecret, type Identity, type Tokens } from "./auth";
+import { CODE_TTL_SEC, LOGIN_TTL_SEC, REFRESH_RETRY_SEC, digest, googleIdentity, provider, providerConfigured, limited, nowSeconds, randomSecret, readText, reply, seal, unseal, validRedirect, validSecret, type EmailProof, type Identity, type Tokens } from "./auth";
 
 type Attempt = {
   redirect: string;
@@ -60,6 +60,7 @@ type Attempt = {
   nextPoll?: number;
   receipt?: string;
   identity?: Identity;
+  proof?: EmailProof;
   codeHash?: string;
   sessionId?: string;
   /** Signed in with a password (password.ts: an account set up for it, App Store review's): its session one of many
@@ -296,7 +297,7 @@ export class LoginAttempt extends DurableObject<Env> {
         return reply({ pending: true }, 202);
       }
       if (!attempt.identity || !attempt.sessionId) return reply({ error: "invalid_grant" }, 401);
-      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared);
+      const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
       if (result.ok) {
         const tokens = (await result.json()) as Tokens;
         attempt.receipt = await seal(this.env, tokens, nowSeconds() + REFRESH_RETRY_SEC);
@@ -503,13 +504,14 @@ export class LoginAttempt extends DurableObject<Env> {
               name: account.status === "linked" && account.name || identity.name,
               picture: account.status === "linked" && account.picture || identity.picture });
           } else {
-            const { role, ...identity } = await googleIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
+            const { role, proof, ...identity } = await googleIdentity(this.#env, code, attempt.googleVerifier, attempt.nonce, url.origin);
             // Whom the operator's own OpenID provider lets in joins the workspaces open to it (selfhost/setup.ts), with
             // the role it gives them there (OIDC_ROLE_CLAIM).
-            if (identity.sub.startsWith("oi-")) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
+            const oidc = identity.sub.startsWith("oi-");
+            if (oidc) await this.env.DIRECTORY.getByName("primary").joinBySignIn(identity.email, role ?? null);
             // An account that signed up with this email (a code sent to it) is this one too.
             const account = await this.env.DIRECTORY.getByName("primary").accountFor(identity.sub, identity.email);
-            finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub });
+            finish = await this.complete(id, attempt, { ...identity, sub: account?.sub ?? identity.sub }, oidc ? undefined : proof);
           }
           done = true;
         } catch {
@@ -535,9 +537,10 @@ export class LoginAttempt extends DurableObject<Env> {
   }
 
   /** The attempt has proved it is `identity` (Google said so, or the email's code was right): its code is made, and where the browser goes with it. */
-  private async complete(id: string, attempt: Attempt, identity: Identity): Promise<URL> {
+  private async complete(id: string, attempt: Attempt, identity: Identity, proof?: EmailProof): Promise<URL> {
     const finish = this.finish(attempt);
     attempt.identity = identity;
+    attempt.proof = proof;
     const secret = randomSecret();
     if (!attempt.device) attempt.codeHash = await digest(secret);
     attempt.phase = "complete";
@@ -802,7 +805,7 @@ export class LoginAttempt extends DurableObject<Env> {
         } else {
           identity = await this.emailIdentity(attempt.email);
         }
-        const finish = await this.complete(id, attempt, identity);
+        const finish = await this.complete(id, attempt, identity, "code");
         if (attempt.device) finish.searchParams.delete("state");
         return redirect(finish.toString(), cookie(this.#env.PUBLIC_ORIGIN, id, "", 0));
       }
@@ -829,7 +832,7 @@ export class LoginAttempt extends DurableObject<Env> {
         return reply({ error: "invalid_grant" }, 401);
       attempt.phase = "used";
       this.ctx.storage.kv.put("attempt", attempt);
-      return this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared);
+      return this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof);
     }));
   }
 

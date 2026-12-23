@@ -19,6 +19,7 @@ test("a review account signs in with its password and gets a session like any ot
     const answer = await signIn(" review@EXAMPLE.test ", "correct horse battery");
     assert.equal(answer.status, 200);
     const tokens = (await answer.json()) as Tokens;
+    assert.equal(await h.signInProof(tokens.subject), undefined);
     assert.equal(tokens.email, "review@example.test");
     assert.equal(tokens.name, "App Review");
     assert.match(tokens.subject, /^pw-[A-Za-z0-9_-]{32}$/);

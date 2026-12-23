@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { EmailProof } from "./auth";
 import type { DirectoryDb } from "./directory/db";
 import type { Delivery, OrgCaps, OutboxKind, Row } from "./directory/types";
 import type { RigView, Role, WorkspaceOrgRef } from "./types";
@@ -30,7 +31,7 @@ export interface DirectoryEnterprise {
   skipKeepAnOwner(workspace: string): boolean;
   memberTeams(workspace: string, org: string): Teams<Map<string, string[]>>;
   readerTeams(sub: string, orgs: string[]): Teams<string[]>;
-  onUserSignIn(sub: string, email: string): void;
+  onUserSignIn(sub: string, email: string, proof?: EmailProof): void;
   onUserGoneTx(workspace: string, sub: string): boolean;
   onAccountDeleting(sub: string): void;
   onAccountDeletedTx(sub: string, email: string | null): { orgs: string[]; unnamed: string[] };
