@@ -160,6 +160,39 @@ test "parity(accounts-quota): static dispatch, HTTP refusal & Cloudflare block m
   )
   let still_401_s = base_codec::json_stringify(still_401_q)
   debug_assert(usage_calls == 2 && still_401_s.contains("\"state\":\"unavailable\"") && still_401_s.contains("\"signedOut\":true"), "401 after renewal -> signedOut:true: " + still_401_s)
+
+  // 6. Claude usage path and limit-reset parsing through `claude_quota_with_refresh_core` (with and without renewal).
+  debug_assert(claude_usage_path("2.1.332") == "/api/oauth/usage?at_wall=1", "known Claude version asks ?at_wall=1")
+  debug_assert(claude_usage_path("") == "/api/oauth/usage", "unknown Claude version uses plain /api/oauth/usage")
+  let reset_body = "{\"seven_day\":{\"utilization\":16,\"resets_at\":\"2026-12-28T15:00:00+00:00\"},\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"full-reset-2612\",\"resets_total\":1,\"resets_left\":1,\"ends_at\":\"2026-12-25T07:59:00+00:00\",\"paused\":false,\"usable_now\":true,\"type\":\"full\"}]}}"
+  let mut retry_hits = 0
+  let with_resets_q = claude_quota_with_refresh_core(
+    words,
+    now,
+    fn(rej : String) -> Result[String, ClaudeRenewErr] { if rej == "" { Ok("tok-stale") } else { Ok("tok-fresh") } },
+    fn(tok : String) -> Result[(Int, String), String] {
+      retry_hits += 1
+      if tok == "tok-fresh" { Ok((200, reset_body)) } else { Ok((401, "{\"error\":\"expired\"}")) }
+    },
+    with_resets=true,
+  )
+  let with_resets_s = base_codec::json_stringify(with_resets_q)
+  debug_assert(
+    retry_hits == 2 && with_resets_s.contains("\"resetCount\":1") && with_resets_s.contains("\"kind\":\"full\"") && with_resets_s.contains("1798185540000"),
+    "with_resets=true keeps Claude resets across 401 refresh: " + with_resets_s,
+  )
+  let without_resets_q = claude_quota_with_refresh_core(
+    words,
+    now,
+    fn(_rej : String) -> Result[String, ClaudeRenewErr] { Ok("tok-fresh") },
+    fn(_tok : String) -> Result[(Int, String), String] { Ok((200, reset_body)) },
+    with_resets=false,
+  )
+  let without_resets_s = base_codec::json_stringify(without_resets_q)
+  debug_assert(
+    without_resets_s.contains("\"state\":\"ok\"") && !without_resets_s.contains("\"resets\"") && !without_resets_s.contains("\"resetCount\""),
+    "with_resets=false omits Claude resets: " + without_resets_s,
+  )
 }
 
 test "parity(accounts-routes): borrowed pause preservation and manager-only field RBAC" {

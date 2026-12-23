@@ -1107,18 +1107,36 @@ const providers = laneB(async () => {
     usage = (q) => (q.headers.authorization === "Bearer new" ? { status: 200, body: { five_hour: { utilization: 42 } } } : { status: 401, body: {} });
     assert.equal((await quota("cl-ab")).state, "ok");
     assert.ok(!existsSync(stale), "the lock let go once renewed");
-    // The installed Claude Code's version is the User-Agent of the renewal, usage read, and settings check; none made up without it.
+    // The installed Claude Code's version is the User-Agent of the renewal, usage read, and settings check, and gates
+    // asking for and parsing limit resets (`?at_wall=1`); none made up or parsed without it.
     const ua = "claude-cli/2.1.100 (external, cli)";
+    const resetEndsIso = "2026-12-25T07:59:00+00:00";
+    const resetEndsMs = Date.parse(resetEndsIso);
+    usage = (q) => (q.headers.authorization === "Bearer new"
+      ? { status: 200, body: {
+        five_hour: { utilization: 42 },
+        cedar_ember: { eligible: true, grants: [{ id: "full-reset-2612", resets_total: 1, resets_left: 1, ends_at: resetEndsIso, paused: false, usable_now: true, type: "full" }], next_grant_id: "full-reset-2612" },
+      } }
+      : { status: 401, body: {} });
     writeFileSync(join(homeOf("cl-ua"), "version"), "2.1.100 (Claude Code)\n");
     login("cl-ua", credentials(lasting()));
     n = asked.length;
-    assert.equal((await quota("cl-ua")).state, "ok");
+    const uaWithVer = await quota("cl-ua");
+    assert.equal(uaWithVer.state, "ok");
     assert.deepEqual(since(n).map((r) => [r.method, r.headers["user-agent"]]), [["GET", ua], ["POST", ua], ["GET", ua], ["GET", ua]]);
+    assert.deepEqual(since(n).filter((r) => r.url.startsWith("/anth/api/oauth/usage")).map((r) => r.url), ["/anth/api/oauth/usage?at_wall=1", "/anth/api/oauth/usage?at_wall=1"]);
+    assert.equal(uaWithVer.resetCount, 1);
+    assert.deepEqual(uaWithVer.resetExpiries, [resetEndsMs]);
+    assert.deepEqual(uaWithVer.resets, [{ id: "full", kind: "full", left: 1, expiries: [resetEndsMs], usable: true }]);
     rmSync(join(homeOf("cl-ua"), "version"));
     login("cl-ua", credentials(1));
     n = asked.length;
-    assert.equal((await quota("cl-ua")).state, "ok");
+    const uaNoVer = await quota("cl-ua");
+    assert.equal(uaNoVer.state, "ok");
     for (const r of since(n)) assert.ok(!String(r.headers["user-agent"] ?? "").startsWith("claude-cli/"));
+    assert.deepEqual(since(n).filter((r) => r.url.startsWith("/anth/api/oauth/usage")).map((r) => r.url), ["/anth/api/oauth/usage"]);
+    assert.equal(uaNoVer.resetCount, undefined);
+    assert.equal(uaNoVer.resets, undefined);
 
     // ── Codex at ChatGPT's usage endpoint, with its auth.json's tokens.
     let wham: (q: QAsked) => QReply = () => ({ status: 200, body: {} });

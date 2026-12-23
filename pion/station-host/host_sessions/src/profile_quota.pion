@@ -210,6 +210,12 @@ pub fn claude_resets_of(body : base_codec::Json, model : String) -> Array[base_c
   out
 }
 
+/// Path for Claude OAuth usage reads: asks for limit resets (`?at_wall=1`, `claude-reset.ts` `USAGE_PATH`) when the
+/// installed Claude Code version is known (`quota.ts` `claudeUsageResponse`), else plain `/api/oauth/usage`.
+pub fn claude_usage_path(version : String) -> String {
+  if version != "" { CLAUDE_USAGE_PATH } else { "/api/oauth/usage" }
+}
+
 /// Parses Claude `/api/oauth/usage` JSON (`quota.ts` `claudeUsageResponse`).
 pub fn claude_usage_of(body : base_codec::Json, with_resets : Bool, now : Int64) -> base_codec::Json {
   let specs : Array[(String, String, Int, String, String)] = [
@@ -655,6 +661,8 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
         let tok_url = claude_token_url(w)
         // (the installed Claude Code's version, its User-Agent on the renewal and the usage read: quota.ts `claudeVersion`)
         let ver = installed_claude_version(w, stop, home)
+        let has_ver = ver != ""
+        let usage_path = claude_usage_path(ver)
         let grove_key = claude_grove_cache_key(anthropic_origin(w), if is_machine { "" } else { home })
         return claude_quota_with_refresh_core(
           words,
@@ -663,9 +671,8 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
             claude_oauth_token_detailed(w, stop, tok_url, cred_dir, is_machine, rejected, ver, data=data, profile_id=pid)
           },
           fn(tok : String) -> Result[(Int, String), String] {
-            let hdrs = [("authorization", "Bearer " + tok), ("anthropic-beta", "oauth-2025-04-20")]
-            if ver != "" { hdrs.push(("user-agent", "claude-cli/" + ver + " (external, cli)")) }
-            match profile_http_request(w, stop, data, "GET", anthropic_origin(w) + "/api/oauth/usage", hdrs, "", 15000, profile_id=pid) {
+            let hdrs = claude_reset_headers(tok, ver, false)
+            match profile_http_request(w, stop, data, "GET", anthropic_origin(w) + usage_path, hdrs, "", 15000, profile_id=pid) {
               Ok((st, body, _)) => Ok((st, body))
               Err(e) => Err(e)
             }
@@ -679,6 +686,7 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
               }
             }
           },
+          with_resets=has_ver,
         )
       }
       "codex" => {
@@ -709,6 +717,7 @@ fn claude_quota_with_refresh_core(
   get_token : (String) -> Result[String, ClaudeRenewErr],
   ask_usage : (String) -> Result[(Int, String), String],
   on_ok_token : (String) -> Unit = fn(_) { () },
+  with_resets~ : Bool = false,
 ) -> base_codec::Json {
   let token = match get_token("") {
     Ok(t) if t != "" => t
@@ -734,7 +743,7 @@ fn claude_quota_with_refresh_core(
     Ok((st, body)) if st >= 200 && st < 300 => match base_codec::json_parse(body) {
       Ok(j) => {
         on_ok_token(active_token)
-        claude_usage_of(j, false, now)
+        claude_usage_of(j, with_resets, now)
       }
       Err(_) => base_codec::json_obj(make_quota("unavailable", [], Some(words.tr("station.quota.planUnavailable", [])), now))
     }
