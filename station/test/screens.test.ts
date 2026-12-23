@@ -2395,6 +2395,13 @@ test("a view ends when the client finishes, the source goes or has no more, the 
 });
 
 test("a sleeping user tab ends its open view as finished while a discarded tab still ends as gone", async () => {
+  const nextKind = async (frames: FrameIn, kind: number): Promise<Buffer> => {
+    for (;;) {
+      const got = await frames.next();
+      assert.ok(got, `the stream ended before a frame of kind ${kind}`);
+      if (got.kind === kind) return got.payload;
+    }
+  };
   const hub = new ScreenHub();
   let asleep = false;
   const source = Object.assign(new FakeSource("browser:u_0123456789ab"), {
@@ -2406,7 +2413,7 @@ test("a sleeping user tab ends its open view as finished while a discarded tab s
 
   // Sleep triggers hub.changed() and closes the live view: ends cleanly as finished, not gone.
   const a = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
-  await until(a.frames, KIND.video);
+  await nextKind(a.frames, KIND.video);
   asleep = true;
   hub.changed();
   source.views[0]!.close();
@@ -2416,7 +2423,7 @@ test("a sleeping user tab ends its open view as finished while a discarded tab s
   // Even if the live view ends before hub.changed(), sleeping() still ends the view as finished.
   asleep = false;
   const b = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
-  await until(b.frames, KIND.video);
+  await nextKind(b.frames, KIND.video);
   asleep = true;
   source.views[1]!.close();
   assert.deepEqual((await rest(b.frames)).at(-1), { ended: "finished" });
@@ -2425,7 +2432,7 @@ test("a sleeping user tab ends its open view as finished while a discarded tab s
   // Discarding removes the tab from the hub: open views still end as gone.
   asleep = false;
   const c = await open(hub, member, undefined, "/admin/api/screens/browser%3Au_0123456789ab/view");
-  await until(c.frames, KIND.video);
+  await nextKind(c.frames, KIND.video);
   asleep = true;
   remove();
   source.views[2]!.close();
