@@ -8,6 +8,8 @@ test("only Google's signed hosted domain matching the verified address proves co
   const cases: [unknown, string, boolean][] = [
     ["ACME.example", "acme.EXAMPLE", true],
     ["例え.example", "xn--r8jz45g.example", true],
+    ["bu\u0308cher.example", "bücher.example", true],
+    ["café.example", "cafe\u0301.example", true],
     [undefined, "acme.example", false],
     ["other.example", "acme.example", false],
     ["acme.example", "sub.acme.example", false],
@@ -21,6 +23,10 @@ test("only Google's signed hosted domain matching the verified address proves co
   ];
   for (const domain of ["a..example", "-a.example", "a_b.example", "localhost", "127.0.0.1", "a".repeat(64) + ".example"])
     cases.push([domain, domain, false]);
+  for (const mark of ["\u200b", "\u00ad", "\ufe0f", "\u2060", "\u034f", "\u180e", "\u{E0100}"]) {
+    const domain = "ac" + mark + "me.example";
+    cases.push([domain, "acme.example", false], ["acme.example", domain, false]);
+  }
   for (const [i, [hd, domain, accepted]] of cases.entries()) {
     const sub = "user" + i;
     const flow = await h.begin(sub);

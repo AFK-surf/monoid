@@ -294,7 +294,7 @@ export async function unseal(env: Env, value: string): Promise<Tokens> {
 
 function mailDomain(raw: string): string | undefined {
   // Reject URL syntax and characters the URL parser could silently discard before it converts IDNs.
-  if (/[\p{Cc}\s\/:@?#%\\*_]/u.test(raw)) return;
+  if (/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\s\/:@?#%\\*_]/u.test(raw)) return;
   let host: string;
   try {
     host = new URL("https://" + raw).hostname;
