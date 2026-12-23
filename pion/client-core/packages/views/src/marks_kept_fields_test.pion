@@ -22,7 +22,7 @@ fn mkf_said(raw : base_codec::Json, col : Option[Int64], lang : String) -> Strin
   let last = base_codec::json_get(raw, "last").unwrap_or(base_codec::Json::Null)
   let parts : Array[String] = [
     json_is_archived(raw).to_string(), j_bool(raw, "muted").to_string(), is_led_subchat(raw).to_string(),
-    j_bool(raw, "mine").to_string(), row_assigned_deciders(raw).join(","),
+    j_bool(raw, "mine").to_string(), asked_decider_of_row(raw).unwrap_or("-"),
     mkf_int(thread), j_opt_str(raw, "session").unwrap_or("-"),
     mkf_int(marks_change_thread(raw, thread)),
     unread.to_string(), marks_state_what(held, session_state::raw_sessions_of_row(raw), lang),
@@ -70,7 +70,7 @@ fn mkf_records() -> Array[String] {
       ",\"decision\":{\"seq\":5,\"options\":[\"a\"],\"message\":{\"text\":\"Pick one\\nplease\"}},\"need\":{\"seq\":6,\"message\":{\"text\":\"q\"},\"decider\":\"lin@example.com\"}"
     }
     out.push("{\"id\":\"c" + i.to_string() + "\",\"opened\":" + opened + ",\"session\":\"s" + i.to_string() + "\",\"thread\":7,\"title\":\"T\",\"agents\":" + agents +
-      card + ",\"creator\":{\"email\":\"alice@example.com\"},\"answeredBy\":[{\"seq\":3,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\"}}],\"last\":{\"seq\":9,\"text\":\"hi\"},\"lastActiveAt\":12345,\"mine\":" + (i % 2 == 0).to_string() + ",\"unread\":" + (i % 2 == 0).to_string() + "}")
+      card + ",\"creator\":{\"email\":\"alice@example.com\"},\"last\":{\"seq\":9,\"text\":\"hi\"},\"lastActiveAt\":12345,\"mine\":" + (i % 2 == 0).to_string() + ",\"unread\":" + (i % 2 == 0).to_string() + "}")
     out.push("{\"autoTitle\":\" made \",\"agents\":" + agents + ",\"opener\":{\"led\":" + (i == 3).to_string() + "},\"origin\":{\"thread\":44},\"muted\":" +
       (i == 4).to_string() + ",\"archived\":" + (if i == 5 { "{\"at\":1}" } else { "0" }) + ",\"opened\":" + opened + ",\"mine\":" + (i % 2 == 1).to_string() + ",\"unread\":false}")
   }

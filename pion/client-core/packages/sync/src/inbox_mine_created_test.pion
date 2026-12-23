@@ -230,73 +230,97 @@ test "inbox_mine_created: historical !mine kept entry with legacy v1 chat_row.st
     "INSERT OR REPLACE INTO chat_row (station, id, key, state, whole, sent) VALUES (?, 'legacy-other', ?, ?, '', '')",
     params=[base_codec::json_str(station), base_codec::json_str(row_key), base_codec::json_str(v1_state)],
   )
-  // Plant the historical kept entry in inboxState.kept
-  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("legacy-other") + "\",\"seq\":10}")
+  // Plant a historical (pre-fix, assigned:false) kept entry in inboxState.kept as if synced from an older client
+  let sub = core.progress_who(OPS_WS).unwrap_or("u-lin")
+  let hist = inbox_state_copy(None)
+  hist.kept.set(imc_key("legacy-other"), inbox_kept_of_dots([KeptDot::{ actor: "old-dev", counter: 1L, at: 6000L, seq: Some(10L) }]))
+  hist.kept_ctx.set("old-dev", 1L)
+  match core.inbox_take(OPS_WS, sub, hist, None) {
+    Ok(_) => ()
+    Err(e) => panic("plant historical kept: " + e)
+  }
   imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("legacy-other")), "historical kept entry present")
   let marks = imc_marks(core)
   imc_must(!marks.contains("legacy-other"), "historical !mine chat filtered out of workspaceMarks: " + marks)
-  // Flush pending marks rows and verify chat_row.state was rewritten to v2 skipped
+  // Flush pending marks rows and verify chat_row.state was rewritten to v2 with m:0 (and NOT x:1)
   let _ = core.workspace_marks.flush_marks_rows(core.db)
   match core.db.all("SELECT state FROM chat_row WHERE station = ? AND id = 'legacy-other'", params=[base_codec::json_str(station)]) {
     sql::SqlResult::Ok(rows) => {
       imc_must(rows.length() == 1, "row present")
       let st_text = sql::col_opt_text(rows[0], 0).unwrap_or("")
-      imc_must(st_text.contains("\"v\":2") && st_text.contains("\"x\":1"), "rewritten to v2 skipped: " + st_text)
+      imc_must(st_text.contains("\"v\":2") && st_text.contains("\"m\":0"), "rewritten to v2 non-mine: " + st_text)
     }
     sql::SqlResult::Err(e) => panic("query chat_row: " + e.message)
   }
+  // Reclaim quota: on next local inbox write (e.g. clearRead), the stale legacy !mine entry is purged from kept
+  let _ = bp_call(core, 3, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + imc_key("unrelated-dummy") + "\"]}")
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("legacy-other")), "stale legacy !mine entry reclaimed on local write")
   s.dispose()
 }
 
-test "inbox_mine_created: assigned-only !mine viewer keeps read item after mark-read/dismiss/close and across reload" {
+test "inbox_mine_created: real assigned card close (!mine via mineOf) persists assigned:true and survives cardless row and independent second DB" {
   let rt = effect::Runtime::new()
   let (core, _st, s) = imc_open(rt)
+  core.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core.viewer_sub = "u-alice"
   let station = pcs_address(1)
   let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
-  // Real shared row via station_shared_row: mineOf only has alice@example.com -> mine computes to false for lin@example.com,
-  // while card.assignee is lin@example.com.
-  let shared_row = "{\"id\":\"assigned-only\",\"session\":\"assigned-only\",\"thread\":130,\"title\":\"Review Deploy\",\"mineOf\":[{\"email\":\"alice@example.com\"}],\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":7500,\"last\":{\"seq\":14},\"card\":{\"seq\":14,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve deploy?\",\"authorName\":\"agent\"}}}"
-  imc_feed_sse_row(core, shared_row)
-  // Verify station_shared_row stored mine:false
-  match store::get_chat_by_key(core.db, station, 0, "assigned-only") {
-    sql::SqlResult::Ok(Some(rec)) => imc_must(rec.json.contains("\"mine\":false"), "shared row computed mine:false: " + rec.json)
-    _ => panic("missing assigned-only row")
+  // 1. Real shared row via station_shared_row (upsert_chat_shared_in_burst strips mineOf/answeredBy):
+  //    mineOf only has bob@example.com -> mine:false for alice@example.com, card.assignee = alice@example.com.
+  let shared_close = "{\"id\":\"assigned-close\",\"session\":\"assigned-close\",\"thread\":130,\"title\":\"Deploy Approval\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7500,\"last\":{\"seq\":14},\"card\":{\"seq\":14,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve deploy?\",\"authorName\":\"agent\"}}}"
+  imc_feed_sse_row(core, shared_close)
+  let shared_ans_close = "{\"id\":\"assigned-ans-close\",\"session\":\"assigned-ans-close\",\"thread\":131,\"title\":\"Release Gate\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7600,\"last\":{\"seq\":15},\"decision\":{\"seq\":15,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"id\":\"stop\",\"label\":\"Stop\",\"action\":\"close\"}]},\"message\":{\"text\":\"Close release?\",\"authorName\":\"agent\"}}}"
+  imc_feed_sse_row(core, shared_ans_close)
+  match store::get_chat_by_key(core.db, station, 0, "assigned-close") {
+    sql::SqlResult::Ok(Some(rec)) => imc_must(rec.json.contains("\"mine\":false") && !rec.json.contains("\"mineOf\""), "shared row stripped mineOf and computed mine:false")
+    _ => panic("missing assigned-close row")
   }
-  // App marks read: inbox.keep + decision.dismiss + chat.read
-  let _ = bp_call(core, 2, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-only") + "\",\"seq\":14}")
-  let _ = bp_call(core, 3, "decision.dismiss", "{\"station\":\"" + station + "\",\"thread\":130,\"seq\":14}")
-  let _ = bp_call(core, 4, "chat.read", "{\"station\":\"" + station + "\",\"thread\":130,\"seq\":14}")
-  // Station sends updated shared row with card dismissed: true (still mine:false)
-  let dismissed_row = "{\"id\":\"assigned-only\",\"session\":\"assigned-only\",\"thread\":130,\"title\":\"Review Deploy\",\"mineOf\":[{\"email\":\"alice@example.com\"}],\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":7500,\"last\":{\"seq\":14},\"card\":{\"seq\":14,\"dismissed\":true,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\",\"options\":[{\"id\":\"ok\",\"label\":\"OK\"}]},\"message\":{\"text\":\"Approve deploy?\",\"authorName\":\"agent\"}}}"
-  imc_feed_sse_row(core, dismissed_row)
+  // 2. Real decision.close and decision.answer(action: "close") auto-keep with assigned: true
+  let _ = bp_call(core, 2, "decision.close", "{\"station\":\"" + station + "\",\"thread\":130,\"seq\":14,\"option\":\"OK\"}")
+  let _ = bp_call(core, 3, "decision.answer", "{\"station\":\"" + station + "\",\"thread\":131,\"seq\":15,\"option\":\"Stop\"}")
+  let kept1 = core.inbox_state_shown(OPS_WS).kept
+  imc_must(match kept1.get(imc_key("assigned-close")) { Some(e) => e.assigned; None => false }, "decision.close set assigned:true")
+  imc_must(match kept1.get(imc_key("assigned-ans-close")) { Some(e) => e.assigned; None => false }, "decision.answer(close) set assigned:true")
+  // 3. Station sends updated cardless closed rows (no card, no decision, no need, no answeredBy, still mine:false)
+  let closed_row1 = "{\"id\":\"assigned-close\",\"session\":\"assigned-close\",\"thread\":130,\"title\":\"Deploy Approval\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7500,\"last\":{\"seq\":14}}"
+  let closed_row2 = "{\"id\":\"assigned-ans-close\",\"session\":\"assigned-ans-close\",\"thread\":131,\"title\":\"Release Gate\",\"mineOf\":[{\"email\":\"bob@example.com\"}],\"creator\":{\"email\":\"bob@example.com\"},\"lastActiveAt\":7600,\"last\":{\"seq\":15}}"
+  imc_feed_sse_row(core, closed_row1)
+  imc_feed_sse_row(core, closed_row2)
   let marks = imc_marks(core)
-  imc_must(marks.contains("\"session\":\"assigned-only\"") && marks.contains("\"read\":true"), "assigned-only !mine viewer keeps read item after dismiss: " + marks)
-  let _ = core.workspace_marks.flush_marks_rows(core.db)
-
-  // Also verify answeredBy decider on a !mine row whose card was closed
-  imc_put_chat(
-    core,
-    "closed-assigned",
-    131,
-    0,
-    "{\"id\":\"closed-assigned\",\"session\":\"closed-assigned\",\"thread\":131,\"title\":\"Closed Card\",\"mine\":false,\"unread\":false,\"creator\":{\"email\":\"alice@example.com\"},\"lastActiveAt\":7600,\"last\":{\"seq\":15},\"answeredBy\":[{\"seq\":15,\"card\":{\"type\":\"options\",\"assignee\":\"lin@example.com\"}}]}",
-  )
-  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("closed-assigned") + "\",\"seq\":15}")
-  let marks2 = imc_marks(core)
-  imc_must(marks2.contains("\"session\":\"closed-assigned\"") && marks2.contains("\"read\":true"), "answeredBy decider keeps !mine item: " + marks2)
-
-  // Reopen / cross-device reload on same SQLite DB: lin@example.com still sees both items; switching viewer to bob@example.com hides both!
-  let sub = core.progress_who(OPS_WS).unwrap_or("u-lin")
-  let (core2, _st2) = imc_reopen_same_db(rt, core.db, "lin@example.com", sub)
-  let reloaded = imc_marks(core2)
   imc_must(
-    reloaded.contains("\"session\":\"assigned-only\"") && reloaded.contains("\"session\":\"closed-assigned\""),
-    "reloaded viewer keeps assigned items: " + reloaded,
+    marks.contains("\"session\":\"assigned-close\"") && marks.contains("\"session\":\"assigned-ans-close\"") && marks.contains("\"read\":true"),
+    "primary DB keeps closed assigned items after card removed: " + marks,
   )
-  core2.viewer_marks = views::ViewerMarks::new("bob@example.com")
-  core2.viewer_sub = "u-bob"
-  let other_viewer = imc_marks(core2)
-  imc_must(!other_viewer.contains("assigned-only") && !other_viewer.contains("closed-assigned"), "different viewer does not see lin's !mine kept items: " + other_viewer)
+  // Also verify remove + undo (inbox.keep remove:false) on closed cardless !mine row preserves assigned:true
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-close") + "\",\"remove\":true}")
+  imc_must(!imc_marks(core).contains("\"session\":\"assigned-close\""), "removed closed assigned item")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("assigned-close") + "\"}")
+  imc_must(imc_marks(core).contains("\"session\":\"assigned-close\""), "undo restores closed cardless !mine item with assigned:true")
+
+  // 4. Independent second SQLite DB (device B) that ONLY ever receives the closed cardless shared rows + synced /inbox-state JSON
+  let wire_state_json = inbox_state_json(core.inbox_state_shown(OPS_WS))
+  let parsed_wire = match inbox_state_of(wire_state_json) {
+    Ok(st_ok) => st_ok
+    Err(e) => panic("inbox_state_of wire: " + e)
+  }
+  let (core_b, _st_b, s_b) = imc_open(rt)
+  core_b.viewer_marks = views::ViewerMarks::new("alice@example.com")
+  core_b.viewer_sub = "u-alice"
+  let _ = bp_call(core_b, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  imc_feed_sse_row(core_b, closed_row1)
+  imc_feed_sse_row(core_b, closed_row2)
+  let merged_b = inbox_merge(core_b.inbox_state_shown(OPS_WS), parsed_wire, 1000000L)
+  let sub_b = core_b.progress_who(OPS_WS).unwrap_or("u-alice")
+  match core_b.inbox_take(OPS_WS, sub_b, merged_b, None) {
+    Ok(_) => ()
+    Err(e) => panic("core_b inbox_take: " + e)
+  }
+  let marks_b = imc_marks(core_b)
+  imc_must(
+    marks_b.contains("\"session\":\"assigned-close\"") && marks_b.contains("\"session\":\"assigned-ans-close\""),
+    "independent second DB keeps assigned closed items from synced inboxState: " + marks_b,
+  )
+  s_b.dispose()
   s.dispose()
 }
 
@@ -483,5 +507,187 @@ test "inbox_mine_created: newly created chat is not kept when inbox is OFF or wo
   imc_answer_sessions(st, "{\"key\":\"s-muted-1\",\"thread\":{\"id\":211}}")
   let _ = rt.run_ready()
   imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-muted-1")), "muted workspace: not kept")
+  s.dispose()
+}
+
+test "inbox_mine_created: SQL write failures roll back op.inbox_done atomically and preserve DB consistency on reopen" {
+  let rt = effect::Runtime::new()
+  let (core, st, s) = imc_open(rt)
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  // 1. Phase A write failure: make keep_pending fail via SQLite read-only mode
+  let res_a = bp_call(core, 2, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-fail-a\"}")
+  imc_must(cw_key_of(res_a) == "new:mc-fail-a", "phase a created")
+  let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-fail-a\",\"text\":\"hi\"}")
+  core.db.set_read_only(true)
+  let err_a = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-fail-a") + "\",\"remove\":true}")
+  imc_must(err_a.contains("sql_error"), "Phase A removal on read-only DB returns sql_error: " + err_a)
+  match core.local_outbox.pending_of("new:mc-fail-a") {
+    Some(op) => imc_must(!op.inbox_done, "Phase A op.inbox_done rolled back to false on SQL failure")
+    None => panic("missing pending op")
+  }
+  core.db.set_read_only(false)
+
+  // 2. Phase B write failure: inbox_take fails before op.inbox_done is touched
+  let res_b = bp_call(core, 5, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-fail-b\"}")
+  imc_must(cw_key_of(res_b) == "new:mc-fail-b", "phase b created")
+  let _ = bp_call(core, 6, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-fail-b\",\"text\":\"hi b\"}")
+  let _ = rt.run_ready()
+  imc_answer_sessions(st, "{\"key\":\"s-fail-a\",\"thread\":{\"id\":240}}")
+  imc_answer_sessions(st, "{\"key\":\"s-fail-b\",\"thread\":{\"id\":241}}")
+  let _ = rt.run_ready()
+  // Reset op.inbox_done to false to simulate Phase B where inbox_take fails on remove/clearRead
+  match core.local_outbox.pending_of("new:mc-fail-b") {
+    Some(op) => {
+      let _ = core.local_outbox.set_pending_inbox_done(op, false)
+      imc_must(!op.inbox_done, "reset to false")
+    }
+    None => panic("missing pending b")
+  }
+  core.db.set_read_only(true)
+  let err_b1 = bp_call(core, 7, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("s-fail-b") + "\",\"remove\":true}")
+  imc_must(err_b1.contains("sql_error"), "Phase B inbox.keep(remove) fails with sql_error: " + err_b1)
+  let err_b2 = bp_call(core, 8, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + imc_key("s-fail-b") + "\"]}")
+  imc_must(err_b2.contains("sql_error"), "Phase B clearRead fails with sql_error: " + err_b2)
+  match core.local_outbox.pending_of("new:mc-fail-b") {
+    Some(op) => imc_must(!op.inbox_done, "Phase B op.inbox_done untouched when inbox_take fails")
+    None => panic("missing pending b")
+  }
+  core.db.set_read_only(false)
+  let sub = core.progress_who(OPS_WS).unwrap_or("u-lin")
+  let (core2, _st2) = imc_reopen_same_db(rt, core.db, "lin@example.com", sub)
+  match core2.local_outbox.pending_of("new:mc-fail-b") {
+    Some(op) => imc_must(!op.inbox_done, "reopened DB preserves inbox_done=false consistently")
+    None => panic("missing reopened pending b")
+  }
+  s.dispose()
+}
+
+test "inbox_mine_created: temp-key full handoff across Phase A/B/SSE undo, remove, clearRead, and snooze migration" {
+  let rt = effect::Runtime::new()
+  let (core, st, s) = imc_open(rt)
+  let station = pcs_address(1)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = imc_marks(core)
+
+  // 1. Phase A remove -> Phase A undo -> visible again, NO temp key in inboxState.kept -> HTTP keeps real key
+  let _ = bp_call(core, 2, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tk-1\"}")
+  let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tk-1\",\"text\":\"tk1\"}")
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-1") + "\",\"remove\":true}")
+  imc_must(!imc_marks(core).contains("\"new:mc-tk-1\""), "tk1 hidden after Phase A remove")
+  let _ = bp_call(core, 5, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-1") + "\"}")
+  imc_must(imc_marks(core).contains("\"new:mc-tk-1\""), "tk1 reappears after Phase A undo")
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("new:mc-tk-1")), "Phase A undo must NEVER write temp key to inboxState.kept")
+  let _ = rt.run_ready()
+  imc_answer_sessions(st, "{\"key\":\"s-tk-1\",\"thread\":{\"id\":250}}")
+  let _ = rt.run_ready()
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-1")), "tk1 real key kept after HTTP")
+
+  // 2. Phase A remove -> HTTP (Phase B) -> undo with OLD temp key -> restores real key
+  let _ = bp_call(core, 6, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tk-2\"}")
+  let _ = bp_call(core, 7, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tk-2\",\"text\":\"tk2\"}")
+  let _ = bp_call(core, 8, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-2") + "\",\"remove\":true}")
+  let _ = rt.run_ready()
+  imc_answer_sessions(st, "{\"key\":\"s-tk-2\",\"thread\":{\"id\":251}}")
+  let _ = rt.run_ready()
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-2")), "tk2 stayed removed after HTTP")
+  let _ = bp_call(core, 9, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-2") + "\"}")
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-2")), "undo with old temp key in Phase B restores real key")
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("new:mc-tk-2")), "no temp key written in Phase B undo")
+
+  // 3. Phase A remove -> SSE arrives (pending removed from memory) -> undo with OLD temp key -> restores real key via DB mapping
+  let _ = bp_call(core, 10, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tk-3\"}")
+  let _ = bp_call(core, 11, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tk-3\",\"text\":\"tk3\"}")
+  let _ = bp_call(core, 12, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-3") + "\",\"remove\":true}")
+  let _ = rt.run_ready()
+  let row3 = "{\"id\":\"s-tk-3\",\"key\":\"s-tk-3\",\"session\":\"s-tk-3\",\"clientKey\":\"new:mc-tk-3\",\"thread\":252,\"title\":\"TK3\",\"mine\":true,\"unread\":false,\"lastActiveAt\":9000,\"agents\":[],\"last\":{\"seq\":1}}"
+  imc_feed_sse_row(core, row3)
+  imc_must(core.local_outbox.pending_of("new:mc-tk-3").is_none(), "tk3 pending cleaned from memory after SSE")
+  let _ = bp_call(core, 13, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-3") + "\"}")
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-3")), "undo with old temp key after SSE restores real key via DB")
+  imc_answer_sessions(st, "{\"key\":\"s-tk-3\",\"thread\":{\"id\":252}}")
+  let _ = rt.run_ready()
+
+  // 4. Phase A visible -> HTTP arrives -> UI passes OLD temp key to inbox.keep(remove:true) and clearRead -> removes real key
+  let _ = bp_call(core, 14, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tk-4\"}")
+  let _ = bp_call(core, 15, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tk-4\",\"text\":\"tk4\"}")
+  let _ = rt.run_ready()
+  imc_answer_sessions(st, "{\"key\":\"s-tk-4\",\"thread\":{\"id\":253}}")
+  let _ = rt.run_ready()
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-4")), "tk4 real key kept")
+  let _ = bp_call(core, 16, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-4") + "\",\"remove\":true}")
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-4")), "remove with old temp key removes real key")
+  // Restore and test clearRead with old temp key
+  let _ = bp_call(core, 17, "inbox.keep", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-4") + "\"}")
+  imc_must(core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-4")), "tk4 restored")
+  let _ = bp_call(core, 18, "inbox.clearRead", "{\"workspace\":\"" + OPS_WS + "\",\"keys\":[\"" + imc_key("new:mc-tk-4") + "\"]}")
+  imc_must(!core.inbox_state_shown(OPS_WS).kept.contains(imc_key("s-tk-4")), "clearRead with old temp key removes real key")
+
+  // 5. Phase A snooze -> HTTP + SSE -> migrated to real key, stays snoozed, and old temp key until:0 unsnoozes
+  let _ = bp_call(core, 19, "newChat.create", "{\"station\":\"" + station + "\",\"key\":\"new:mc-tk-5\"}")
+  let _ = bp_call(core, 20, "chat.send", "{\"station\":\"" + station + "\",\"session\":\"new:mc-tk-5\",\"text\":\"tk5\"}")
+  let _ = bp_call(core, 21, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-5") + "\",\"until\":2000000}")
+  let _ = rt.run_ready()
+  imc_answer_sessions(st, "{\"key\":\"s-tk-5\",\"thread\":{\"id\":254}}")
+  let _ = rt.run_ready()
+  let snoozed_after = core.inbox_state_shown(OPS_WS).snoozed
+  imc_must(match snoozed_after.get(imc_key("s-tk-5")) { Some(se) => se.until == 2000000L; None => false }, "snooze migrated to real key")
+  imc_must(match snoozed_after.get(imc_key("new:mc-tk-5")) { Some(se) => se.until == 0L; None => true }, "old temp snooze tombstoned")
+  let row5 = "{\"id\":\"s-tk-5\",\"key\":\"s-tk-5\",\"session\":\"s-tk-5\",\"clientKey\":\"new:mc-tk-5\",\"thread\":254,\"title\":\"TK5\",\"mine\":true,\"unread\":false,\"lastActiveAt\":9100,\"agents\":[],\"last\":{\"seq\":1}}"
+  imc_feed_sse_row(core, row5)
+  let snoozed_marks = imc_marks(core)
+  imc_must(snoozed_marks.contains("\"snoozedItems\"") && snoozed_marks.contains("\"s-tk-5\""), "stays snoozed after SSE handoff: " + snoozed_marks)
+  let _ = bp_call(core, 22, "inbox.snooze", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"" + imc_key("new:mc-tk-5") + "\",\"until\":0}")
+  imc_must(match core.inbox_state_shown(OPS_WS).snoozed.get(imc_key("s-tk-5")) { Some(se) => se.until == 0L; None => false }, "unsnooze with old temp key clears real key snooze")
+  s.dispose()
+}
+
+test "inbox_mine_created: cross-workspace isolation prevents workspace A from mutating workspace B pending chat" {
+  let rt = effect::Runtime::new()
+  let (core, _st, s) = imc_open(rt)
+  let ws_a = OPS_WS
+  let ws_b = "01ARZ3NDEKTSV4RRFFQ69G5FB2"
+  let st_b = ws_b + "/st2"
+  let st_b_held = HeldStation::new()
+  let me = mt_make_me("u-alice", "lin@example.com", [(ws_a, "WA", "owner"), (ws_b, "WB", "owner")])
+  let _ = core.commit_cloud_me(me, req_seq=10L)
+  let ws_b_parsed = match parse_cloud_workspace_strict(
+    base_codec::json_obj([
+      ("id", base_codec::json_str(ws_b)),
+      ("name", base_codec::json_str("WB")),
+      ("role", base_codec::json_str("owner")),
+      ("stations", base_codec::json_arr([
+        base_codec::json_obj([
+          ("id", base_codec::json_str("st2")),
+          ("name", base_codec::json_str("Station B")),
+          ("address", base_codec::json_str(st_b)),
+        ]),
+      ])),
+    ]),
+    ws_b,
+  ) {
+    Ok(w) => w
+    Err(e) => panic("ws_b: " + e)
+  }
+  let _ = core.commit_cloud_workspace(ws_b_parsed, req_seq=11L)
+  core.attach_station_transport(st_b, st_b_held.transport(), workspace=ws_b)
+  let ov_b = "{\"profiles\":[{\"id\":\"p2\",\"name\":\"Codex\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"workspaces\":[\"" + ws_b + "\"]}]}"
+  let _ = core.db.run(sql_station_overview_upsert(), params=[base_codec::json_str(st_b), base_codec::json_str(ov_b)])
+  core.invalidate_overview_cache(st_b)
+  let _ = bp_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let _ = bp_call(core, 2, "newChat.create", "{\"station\":\"" + st_b + "\",\"key\":\"new:mc-ws-b\"}")
+  let _ = bp_call(core, 3, "chat.send", "{\"station\":\"" + st_b + "\",\"session\":\"new:mc-ws-b\",\"text\":\"in B\"}")
+  let key_b = "chat:" + st_b + "/new:mc-ws-b"
+  // Try mutating workspace B's pending key through workspace A on all 4 RPCs
+  let _ = bp_call(core, 4, "inbox.keep", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"remove\":true}")
+  let _ = bp_call(core, 5, "inbox.clearRead", "{\"workspace\":\"" + ws_a + "\",\"keys\":[\"" + key_b + "\"]}")
+  let _ = bp_call(core, 6, "inbox.dismiss", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\"}")
+  let _ = bp_call(core, 7, "inbox.snooze", "{\"workspace\":\"" + ws_a + "\",\"key\":\"" + key_b + "\",\"until\":2000000}")
+  match core.local_outbox.pending_of("new:mc-ws-b") {
+    Some(op) => imc_must(!op.inbox_done, "workspace A must NOT mutate workspace B pending op.inbox_done")
+    None => panic("missing ws_b pending op")
+  }
+  let marks = imc_marks(core)
+  imc_must(marks.contains("\"new:mc-ws-b\""), "workspace B pending chat remains visible in workspace B: " + marks)
   s.dispose()
 }

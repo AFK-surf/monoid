@@ -45,6 +45,7 @@ fn inbox_canonical_byte_len(s : InboxState) -> Int64 {
   for k in s.kept.keys() {
     let e = match s.kept.get(k) { Some(v) => v; None => continue }
     n += inbox_json_str_bytes(k) + 8L + inbox_int64_bytes(e.at)
+    if e.assigned { n += 16L } // ,"assigned":true
     match e.seq { Some(q) => n += 7L + inbox_int64_bytes(q); None => () }
     if e.dots.length() > 0 {
       n += 10L + inbox_commas(e.dots.length()) // ,"dots":[]

@@ -83,7 +83,7 @@ test "inbox_kept w161 missing and muted chats share route lookups" {
   for i in 0..<5 {
     let id = "alias" + i.to_string()
     ikb_chat(c, 1, "row" + i.to_string(), id, 60 + i, i.to_double(), extra=",\"muted\":true")
-    state.kept.set(ikb_key(1, id), InboxKept::{ at: 1L, seq: None, dots: [] })
+    state.kept.set(ikb_key(1, id), InboxKept::{ at: 1L, seq: None, dots: [], assigned: false })
   }
   let start = s.ran.length()
   ikb_must(c.inbox_kept_items(OPS_WS, state).length() == 5, "five destinations")
@@ -120,7 +120,7 @@ test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
 }
 
 test "inbox_kept w161 winner compares ordered dots and optional sequences" {
-  let a = InboxKept::{ at: 1L, seq: None, dots: [] }
+  let a = InboxKept::{ at: 1L, seq: None, dots: [], assigned: false }
   let dot = KeptDot::{ actor: "x", counter: 1L, at: 1L, seq: Some(2L) }
   let first = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("a"))])
   let last = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("b"))])

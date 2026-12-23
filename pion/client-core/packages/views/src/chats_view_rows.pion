@@ -278,53 +278,6 @@ pub fn asked_decider_of_row(row : base_codec::Json) -> Option[String] {
   decider_of(card_obj, creator)
 }
 
-/// Deduplicated list of deciders/answerers assigned on `row`: current asked card (including dismissed) plus `answeredBy`
-/// entries' `card` deciders (and `by` identities where present). Empty for led sub-chats.
-pub fn row_assigned_deciders(row : base_codec::Json) -> Array[String] {
-  if is_led_subchat(row) {
-    return []
-  }
-  let out : Array[String] = []
-  let push_unique = fn(who : String) -> Unit {
-    if who.length() > 0 && !out.contains(who) {
-      out.push(who)
-    }
-  }
-  match asked_decider_of_row(row) {
-    Some(who) => push_unique(who)
-    None => ()
-  }
-  let creator = match base_codec::json_get(row, "creator") {
-    Some(c) => c
-    None => base_codec::json_null()
-  }
-  match base_codec::json_get(row, "answeredBy") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for entry in xs {
-        match base_codec::json_get(entry, "card") {
-          Some(c) => match decider_of(c, creator) {
-            Some(who) => push_unique(who)
-            None => ()
-          }
-          None => ()
-        }
-        match base_codec::json_get(entry, "by") {
-          Some(by) => match j_trimmed(base_codec::json_get(by, "email")) {
-            Some(e) => push_unique(e)
-            None => match j_trimmed(base_codec::json_get(by, "id")) {
-              Some(id) => push_unique(id)
-              None => ()
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {
   match o {
     Some(x) => x == s

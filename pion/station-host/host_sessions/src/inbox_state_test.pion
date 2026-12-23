@@ -187,3 +187,37 @@ test "the chats kept: three devices' 256 long keys merge under the body a statio
   if again.status != 200 { panic("PUT after taken: " + again.status.to_string()) }
   if again.body.contains(gone) { panic("the one taken out stays out") }
 }
+
+test "the chats kept: assigned round-trips, merges on live dots only, never resurrects from removed dots, and omits when false" {
+  let parse = fn(text : String) -> InboxState {
+    match base_codec::json_parse(text) {
+      Ok(j) => match inbox_state_of(j) { Ok(s) => s; Err(e) => panic(e) }
+      Err(_) => panic("bad json")
+    }
+  }
+  let plain = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"dots\":[[\"d1\",1,10]]}}}")
+  if ib_kept_text(plain).contains("assigned") { panic("plain must omit assigned") }
+  let asgn = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":true,\"dots\":[[\"d1\",1,10]]}}}")
+  if !ib_kept_text(asgn).contains("\"assigned\":true") { panic("assigned must serialize true") }
+  // Invalid non-boolean assigned rejected
+  match base_codec::json_parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":\"yes\"}}}") {
+    Ok(j) => match inbox_state_of(j) {
+      Ok(_) => panic("non-boolean assigned must be refused")
+      Err(e) => if !e.contains("kept.assigned must be a boolean") { panic("unexpected err: " + e) }
+    }
+    Err(_) => panic("bad json")
+  }
+  // Same dots, one side assigned -> merged has assigned: true
+  let m_same = merge_inbox_state(plain, asgn, 0L)
+  if !ib_kept_text(m_same).contains("\"assigned\":true") { panic("same dots must merge assigned") }
+  // Side A assigned dot (d1,1) observed-removed by side B (keptCtx d1:1) with new dot (d2,1) -> must NOT resurrect assigned
+  let side_a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":10,\"assigned\":true,\"dots\":[[\"d1\",1,10]]}},\"keptCtx\":{\"d1\":1}}")
+  let side_b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"A\":{\"at\":20,\"dots\":[[\"d2\",1,20]]}},\"keptCtx\":{\"d1\":1,\"d2\":1}}")
+  let m_no_res = merge_inbox_state(side_a, side_b, 0L)
+  if ib_kept_text(m_no_res).contains("assigned") { panic("removed dot must not resurrect assigned: " + ib_kept_text(m_no_res)) }
+  // Dotless legacy entries OR assigned
+  let leg_a = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"L\":{\"at\":10,\"assigned\":true}}}")
+  let leg_b = parse("{\"v\":1,\"dismissed\":{},\"snoozed\":{},\"kept\":{\"L\":{\"at\":20}}}")
+  let m_leg = merge_inbox_state(leg_a, leg_b, 0L)
+  if !ib_kept_text(m_leg).contains("\"assigned\":true") { panic("legacy entries must OR assigned: " + ib_kept_text(m_leg)) }
+}

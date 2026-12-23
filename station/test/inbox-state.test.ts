@@ -229,3 +229,33 @@ test("inbox-state route: three devices' 256 long keys kept merge under the body 
     done();
   }
 });
+
+test("inbox-state ORSWOT: kept.assigned round-trips, preserves on surviving dots, never resurrects on observed-removed dots, and omits when false", () => {
+  const plain = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, dots: [["d1", 1, 10]] } } });
+  assert.equal(plain.kept?.["A"]?.assigned, undefined);
+  assert.ok(!canonicalInboxState(plain).includes("assigned"), "omitted when false");
+
+  const asgn = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, assigned: true, dots: [["d1", 1, 10]] } } });
+  assert.equal(asgn.kept?.["A"]?.assigned, true);
+  assert.ok(canonicalInboxState(asgn).includes('"assigned":true'));
+
+  assert.throws(() => inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, assigned: "yes" } } }), /kept\.assigned must be a boolean/);
+
+  // Same dots, one side has assigned: true -> merged keeps assigned: true
+  const mSame = mergeInboxState(plain, asgn, 0);
+  assert.equal(mSame.kept?.["A"]?.assigned, true);
+
+  // Side A had assigned: true with dot (d1, 1), side B observed (d1, 1) and removed it, then re-kept with (d2, 1) without assigned -> must NOT resurrect assigned: true
+  const sideA = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 10, assigned: true, dots: [["d1", 1, 10]] } }, keptCtx: { d1: 1 } });
+  const sideB = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { A: { at: 20, dots: [["d2", 1, 20]] } }, keptCtx: { d1: 1, d2: 1 } });
+  const mNoResurrect = mergeInboxState(sideA, sideB, 0);
+  assert.equal(mNoResurrect.kept?.["A"]?.assigned, undefined, "observed-removed side must not resurrect assigned");
+  assert.equal(mNoResurrect.kept?.["A"]?.at, 20);
+
+  // Dotless legacy entries merge assigned with OR
+  const legA = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { L: { at: 10, assigned: true } } });
+  const legB = inboxStateOf({ v: 1, dismissed: {}, snoozed: {}, kept: { L: { at: 20 } } });
+  const mLeg = mergeInboxState(legA, legB, 0);
+  assert.equal(mLeg.kept?.["L"]?.assigned, true);
+  assert.equal(mLeg.kept?.["L"]?.at, 20);
+});

@@ -508,6 +508,30 @@ fn ClientCore::apply_inbox_phase2_marks(
   } else {
     self.inbox_sys_forget()
   }
+  // Pre-bucket unlisted local pending chats by workspace once per pass (O(P) instead of O(W*P)).
+  let pending_by_ws : Option[Map[String, Array[PendingChatOp]]] = if !summary && inbox_on && self.local_outbox.pending_chat_count() > 0 {
+    let buckets : Map[String, Array[PendingChatOp]] = Map::new()
+    for op in self.local_outbox.pending_chats_all() {
+      if op.listed { continue }
+      if op.ask.is_some() && op.made.is_none() && op.queue.length() == 0 { continue }
+      let eff_st = {
+        let c = self.membership.canonicalize(op.station, fallback_ws=self.workspace)
+        if c.length() > 0 { c } else { op.station }
+      }
+      let op_ws = {
+        let from_addr = choose_scope_of(eff_st)
+        if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(eff_st, fallback_ws=self.workspace) }
+      }
+      if op_ws.length() == 0 { continue }
+      match buckets.get(op_ws) {
+        Some(xs) => xs.push(op)
+        None => buckets.set(op_ws, [op])
+      }
+    }
+    if buckets.length() > 0 { Some(buckets) } else { None }
+  } else {
+    None
+  }
   for i, kv in ws_obj {
     let (ws, mark) = kv
     let state = self.inbox_state_shown(ws)
@@ -516,7 +540,13 @@ fn ClientCore::apply_inbox_phase2_marks(
     // (the chats kept read + local pending created chats, listed in full with the inbox on alone: never read for a summary)
     let kept_items = if !summary && inbox_on {
       let kept_base = self.inbox_kept_items(ws, state)
-      let pending_items = self.inbox_pending_created_items(ws, state, kept_base)
+      let pending_items = match pending_by_ws {
+        Some(buckets) => match buckets.get(ws) {
+          Some(ws_pends) => self.inbox_pending_created_items(ws, state, kept_base, ws_pends)
+          None => INBOX_NO_ITEMS
+        }
+        None => INBOX_NO_ITEMS
+      }
       if pending_items.length() == 0 {
         kept_base
       } else if kept_base.length() == 0 {
@@ -909,11 +939,30 @@ fn ClientCore::inbox_pending_created_items(
   ws : String,
   state : InboxState,
   kept_items : Array[base_codec::Json],
+  pends : Array[PendingChatOp],
 ) -> Array[base_codec::Json] {
-  if self.local_outbox.pending_chat_count() == 0 || !self.inbox_keeps_in(ws) {
+  if pends.length() == 0 || !self.inbox_keeps_in(ws) {
     return INBOX_NO_ITEMS
   }
-  let pends = self.local_outbox.pending_chats_all()
+  // Build O(1) dedup set only when this workspace actually has a Phase B (`made is Some`) op and non-empty `kept_items`.
+  let mut has_phase_b = false
+  if kept_items.length() > 0 {
+    for op in pends {
+      if op.made.is_some() {
+        has_phase_b = true
+        break
+      }
+    }
+  }
+  let kept_set : Option[Map[String, Bool]] = if has_phase_b {
+    let m : Map[String, Bool] = Map::new()
+    for it in kept_items {
+      m.set(im_str(it, "station") + "\u{1}" + im_str(it, "session"), true)
+    }
+    Some(m)
+  } else {
+    None
+  }
   let out : Array[base_codec::Json] = []
   let now = self.choose_now()
   for op in pends {
@@ -949,15 +998,9 @@ fn ClientCore::inbox_pending_created_items(
         } else if inbox_is_dismissed(state, k, "") || inbox_is_dismissed(state, "chat:" + eff_st + "/" + op.client_key, "") {
           continue
         }
-        let mut already = false
-        for it in kept_items {
-          if im_str(it, "station") == eff_st && im_str(it, "session") == ms {
-            already = true
-            break
-          }
-        }
-        if already {
-          continue
+        match kept_set {
+          Some(m) if m.contains(eff_st + "\u{1}" + ms) => continue
+          _ => ()
         }
         (ms, Some(mth), k)
       }
@@ -1000,6 +1043,7 @@ fn ClientCore::inbox_pending_created_items(
 fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxState) -> Array[base_codec::Json] {
   if state.kept.length() == 0 {
     self.inbox_memo.kept.remove(ws)
+    self.inbox_memo.stale_non_mine.remove(ws)
     return INBOX_NO_ITEMS
   }
   let db = self.db
@@ -1034,29 +1078,48 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
     None
   }
   match base {
-    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
+    Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => {
+      if h.stale_non_mine.length() > 0 {
+        self.inbox_memo.stale_non_mine.set(ws, h.stale_non_mine)
+      }
+      return h.items
+    }
     _ => ()
   }
   let keys = state.kept.keys()
   keys.sort()
   let entries : Array[(String, Int64, Option[Int64])] = []
+  let mut assigned_map : Option[Map[String, Bool]] = None
   for key in keys {
     match state.kept.get(key) {
       Some(e) => {
         let had = match base {
           Some(h) => match h.per_key.get(key) {
-            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq
+            Some(one) => !h.dirty_keys.contains(key) && one.at == e.at && one.seq == e.seq && one.assigned == e.assigned
             None => false
           }
           None => false
         }
-        if !had { entries.push((key, e.at, e.seq)) }
+        if !had {
+          entries.push((key, e.at, e.seq))
+          if e.assigned {
+            let m = match assigned_map {
+              Some(existing) => existing
+              None => {
+                let fresh : Map[String, Bool] = Map::new()
+                assigned_map = Some(fresh)
+                fresh
+              }
+            }
+            m.set(key, true)
+          }
+        }
       }
       None => ()
     }
   }
   let me = self.viewer_me_json()
-  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang, me=me) {
+  let resolved = match views::marks_kept_read_items_with_meta(db, self.workspace_marks, ws, entries, self.lang, me=me, assigned_keys=assigned_map) {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(_) => {
       // (a read failed: each chat read alone as ever, one that fails left out, and nothing held)
@@ -1067,7 +1130,44 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   let read : Map[String, base_codec::Json] = Map::new()
   for r in resolved.items { read.set(r.0, r.1) }
   let per_key : Map[String, InboxKeptOne] = Map::new()
-  for e in entries { per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, item: read.get(e.0) }) }
+  for e in entries {
+    let asgn = match assigned_map { Some(m) => m.get(e.0).unwrap_or(false); None => false }
+    per_key.set(e.0, InboxKeptOne::{ archive_dep: resolved.archive_deps.get(e.0), moved_dep: None, at: e.1, seq: e.2, assigned: asgn, item: read.get(e.0) })
+  }
+  // Track stale `!mine` kept keys from both newly resolved entries and still-valid cached keys.
+  let stale_next : Array[(String, Int64)] = []
+  let stale_seen : Map[String, Bool] = Map::new()
+  for sk in resolved.stale_non_mine_keys {
+    match state.kept.get(sk) {
+      Some(e) if !e.assigned && !stale_seen.contains(sk) => {
+        stale_seen.set(sk, true)
+        stale_next.push((sk, e.at))
+      }
+      _ => ()
+    }
+  }
+  match base {
+    Some(h) => {
+      for pair in h.stale_non_mine {
+        let sk = pair.0
+        if !stale_seen.contains(sk) && !per_key.contains(sk) && !h.dirty_keys.contains(sk) {
+          match state.kept.get(sk) {
+            Some(e) if !e.assigned && e.at == pair.1 => {
+              stale_seen.set(sk, true)
+              stale_next.push((sk, e.at))
+            }
+            _ => ()
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  if stale_next.length() > 0 {
+    self.inbox_memo.stale_non_mine.set(ws, stale_next)
+  } else {
+    self.inbox_memo.stale_non_mine.remove(ws)
+  }
   let found : Array[(String, InboxKept, base_codec::Json)] = []
   for key in keys {
     match state.kept.get(key) {
@@ -1077,8 +1177,8 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
           None => {
             // (as it was read before: `entries` left it out only where it is held)
             let o = match base {
-              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None })
-              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, item: None }
+              Some(h) => h.per_key.get(key).unwrap_or(InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: e.assigned, item: None })
+              None => InboxKeptOne::{ archive_dep: None, moved_dep: None, at: e.at, seq: e.seq, assigned: e.assigned, item: None }
             }
             per_key.set(key, o)
             o
@@ -1102,7 +1202,7 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
       }
     }
     let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, viewer_sub: self.viewer_sub, viewer_email: self.viewer_marks.me,
-      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key, stale_non_mine: stale_next,
       dirty_keys: Map::new(), deps: None }
     if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
       self.inbox_memo.kept.set(ws, h)
@@ -1121,7 +1221,7 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
   let me = self.viewer_me_json()
   for key in keys {
     match state.kept.get(key) {
-      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang, me=me) {
+      Some(e) => match views::marks_kept_read_item(self.db, self.workspace_marks, ws, key, e.at, e.seq, self.lang, me=me, assigned=e.assigned) {
         sql::SqlResult::Ok(Some(item)) => found.push((key, e, item))
         _ => ()
       }
@@ -1132,7 +1232,7 @@ fn ClientCore::inbox_kept_items_each(self : ClientCore, ws : String, state : Inb
 }
 
 fn inbox_kept_eq(a : InboxKept, b : InboxKept) -> Bool {
-  a.at == b.at && a.seq == b.seq && inbox_dots_equal(a.dots, b.dots)
+  a.at == b.at && a.seq == b.seq && a.assigned == b.assigned && inbox_dots_equal(a.dots, b.dots)
 }
 
 /// The items of `found` (in their keys' order), one a chat: of two keys of one chat, the one kept later.

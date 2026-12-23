@@ -61,6 +61,7 @@ struct InboxMarkHeld {
 struct InboxKeptOne {
   at : Int64
   seq : Option[Int64]
+  assigned : Bool
   item : Option[base_codec::Json]
   archive_dep : Option[(String, String, String, Option[Int])]
   moved_dep : Option[(String, String, Option[Int])]
@@ -89,6 +90,8 @@ struct InboxKeptHeld {
   items : Array[base_codec::Json]
   /// Each key's item as read, so a state that keeps or lets go of a few chats reads only those again.
   per_key : Map[String, InboxKeptOne]
+  /// Keys whose active SQLite row was skipped solely because `!assigned && !mine && !decider_match`, with their `kept.at`.
+  stale_non_mine : Array[(String, Int64)]
 }
 
 struct InboxRootHeld {
@@ -122,6 +125,8 @@ struct InboxMemo {
   sys_settling : Map[String, (String, base_codec::Json)]
   /// The account's handle what is handled, taken out, seen and answering here is of (`inbox_handled_bind`).
   mut handled_db : Int
+  /// Historical `!mine` kept keys detected during projection, reclaimed on the next local inbox write / clearRead.
+  stale_non_mine : Map[String, Array[(String, Int64)]]
   /// No item: shared, never written.
   no_ats : Array[Int64]
   no_items : Array[base_codec::Json]
@@ -133,6 +138,7 @@ fn InboxMemo::new() -> InboxMemo {
     records: store::DbKeyedCache::new(["workspace_pref"], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
+    stale_non_mine: Map::new(),
     no_ats: [],
     no_items: [],
   }

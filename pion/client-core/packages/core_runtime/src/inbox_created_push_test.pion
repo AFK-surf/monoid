@@ -73,4 +73,6 @@ test "runtime: workspaceMarks subscriber receives incremental pushes for newly c
     None => ""
   }
   must_hold(!final_val.contains("s-rt-created"), "removed chat no longer in workspaceMarks: " + final_val)
+  stop_runtime_session(sess)
+  set_current_session(None)
 }

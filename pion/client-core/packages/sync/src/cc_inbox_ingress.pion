@@ -24,12 +24,14 @@ fn ClientCore::inbox_keeps_in(self : ClientCore, ws : String) -> Bool {
 /// none read or written where the inbox is off, the workspace is not heard of here, or each is kept or dismissed
 /// already; else one read and one write of the record, each new key a dot of this device's next.
 fn ClientCore::inbox_auto_keep_batch(self : ClientCore, ws : String, entries : Array[(String, Option[Int64], Int64)]) -> Unit {
-  let _ = self.inbox_auto_keep_batch_checked(ws, entries)
+  let with_asgn : Array[(String, Option[Int64], Int64, Bool)] = []
+  for e in entries { with_asgn.push((e.0, e.1, e.2, false)) }
+  let _ = self.inbox_auto_keep_batch_checked(ws, with_asgn)
 }
 
 /// Like `inbox_auto_keep_batch`, returning `true` only when `inbox_keeps_in(ws)` holds and every entry is already
 /// kept/dismissed or `inbox_take` succeeded.
-fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, entries : Array[(String, Option[Int64], Int64)]) -> Bool {
+fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, entries : Array[(String, Option[Int64], Int64, Bool)]) -> Bool {
   if entries.length() == 0 || ws.length() == 0 {
     return false
   }
@@ -38,15 +40,15 @@ fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, ent
   }
   // (as `inbox_state_shown` holds it: no record read where each is there already)
   let shown = self.inbox_state_shown(ws)
-  let fresh : Array[(String, Option[Int64], Int64)] = []
+  let fresh : Array[(String, Option[Int64], Int64, Bool)] = []
   for e in entries {
-    let (key, seq, at) = e
+    let (key, seq, at, assigned) = e
     if key.length() == 0 || key.length() > INBOX_KEY_MOST || inbox_is_dismissed(shown, key, "") {
       continue
     }
-    // (kept since as late, and read as far: nothing; a later notice lists it at its time, never earlier)
+    // (kept since as late, read as far, and already assigned if needed: nothing)
     match shown.kept.get(key) {
-      Some(k) if k.at >= at && (match (seq, k.seq) { (Some(s), Some(ks)) => s <= ks; (Some(_), None) => false; _ => true }) => continue
+      Some(k) if (!assigned || k.assigned) && k.at >= at && (match (seq, k.seq) { (Some(s), Some(ks)) => s <= ks; (Some(_), None) => false; _ => true }) => continue
       _ => ()
     }
     // (heard twice in one turn: once, as late and as far as either)
@@ -60,7 +62,7 @@ fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, ent
           (Some(a), None) => Some(a)
           (None, b) => b
         }
-        fresh[i] = (key, further, if f.2 >= at { f.2 } else { at })
+        fresh[i] = (key, further, if f.2 >= at { f.2 } else { at }, f.3 || assigned)
       }
     }
     if !twice { fresh.push(e) }
@@ -81,8 +83,8 @@ fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, ent
   let mut counter = cur.kept_ctx.get(actor).unwrap_or(0L)
   let mut any = false
   for e in fresh {
-    let (key, seq, at) = e
-    let (at, seq) = match cur.kept.get(key) {
+    let (key, seq, at, assigned) = e
+    let (at, seq, eff_assigned) = match cur.kept.get(key) {
       Some(k) => {
         let later = if k.at > at { k.at } else { at }
         let further = match (k.seq, seq) {
@@ -90,15 +92,16 @@ fn ClientCore::inbox_auto_keep_batch_checked(self : ClientCore, ws : String, ent
           (Some(a), None) => Some(a)
           (None, b) => b
         }
-        if later == k.at && further == k.seq {
+        let eff_asgn = assigned || k.assigned
+        if later == k.at && further == k.seq && eff_asgn == k.assigned {
           continue
         }
-        (later, further)
+        (later, further, eff_asgn)
       }
-      None => (at, seq)
+      None => (at, seq, assigned)
     }
     counter += 1L
-    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }]))
+    cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq }], assigned=eff_assigned))
     any = true
   }
   if !any {
@@ -114,7 +117,7 @@ fn ClientCore::inbox_keep_heard(self : ClientCore, added : Array[views::NoticeIt
   if added.length() == 0 || !self.inbox_feature_enabled() {
     return
   }
-  let by_ws : Map[String, Array[(String, Option[Int64], Int64)]] = Map::new()
+  let by_ws : Map[String, Array[(String, Option[Int64], Int64, Bool)]] = Map::new()
   let now = self.choose_now()
   let order : Array[String] = []
   for n in added {
@@ -129,8 +132,10 @@ fn ClientCore::inbox_keep_heard(self : ClientCore, added : Array[views::NoticeIt
       Some(s) if s >= 0 => Some(s.to_int64())
       _ => None
     }
+    let key = "chat:" + n.station + "/" + n.session
+    let assigned = self.inbox_key_is_non_mine(key)
     // (listed at when it was noticed: now, or a later time it says)
-    let entry = ("chat:" + n.station + "/" + n.session, seq, if n.at > now { n.at } else { now })
+    let entry = (key, seq, if n.at > now { n.at } else { now }, assigned)
     match by_ws.get(ws) {
       Some(xs) => xs.push(entry)
       None => {
@@ -141,7 +146,7 @@ fn ClientCore::inbox_keep_heard(self : ClientCore, added : Array[views::NoticeIt
   }
   for ws in order {
     match by_ws.get(ws) {
-      Some(xs) => self.inbox_auto_keep_batch(ws, xs)
+      Some(xs) => { let _ = self.inbox_auto_keep_batch_checked(ws, xs) }
       None => ()
     }
   }
@@ -167,9 +172,17 @@ fn ClientCore::inbox_auto_keep_chat_by_session(self : ClientCore, station : Stri
   }
 }
 
-/// Keep a chat just created on `station` (resolved to `session`) in the inbox immediately (`experimental.inbox` on).
-/// Returns `true` only when the keep succeeded (or was already kept/dismissed) so callers can persist `inboxDone`.
-fn ClientCore::inbox_auto_keep_created(self : ClientCore, station : String, session : String, at~ : Int64 = 0L) -> Bool {
+/// Keep a chat just created on `station` (resolved from `temp_key` to `session`) in the inbox immediately
+/// (`experimental.inbox` on), and migrate any active snooze on `temp_key` to the real session key in the same write.
+/// Returns `true` only when the operation succeeded (or was already settled) so callers can persist `inboxDone`.
+fn ClientCore::inbox_auto_keep_created(
+  self : ClientCore,
+  station : String,
+  temp_key : String,
+  session : String,
+  at~ : Int64 = 0L,
+  keep_chat~ : Bool = true,
+) -> Bool {
   if station.length() == 0 || session.length() == 0 || session.starts_with(PENDING_PREFIX) {
     return false
   }
@@ -181,15 +194,69 @@ fn ClientCore::inbox_auto_keep_created(self : ClientCore, station : String, sess
     let from_addr = choose_scope_of(eff_st)
     if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(eff_st, fallback_ws=self.workspace) }
   }
-  if !self.inbox_keeps_in(ws) {
-    return false
-  }
   let key = "chat:" + eff_st + "/" + session
   if key.length() > INBOX_KEY_MOST {
     return false
   }
-  let ts = if at > 0L { at } else { self.choose_now() }
-  self.inbox_auto_keep_batch_checked(ws, [(key, None, ts)])
+  let now = self.choose_now()
+  let temp_chat_key = if temp_key.length() > 0 { "chat:" + eff_st + "/" + temp_key } else { "" }
+  let shown = self.inbox_state_shown(ws)
+  let active_temp_snooze : Option[InboxSnoozed] = if temp_chat_key.length() > 0 {
+    match shown.snoozed.get(temp_chat_key) {
+      Some(se) if se.until > now => Some(se)
+      _ => None
+    }
+  } else {
+    None
+  }
+  if active_temp_snooze is None {
+    if !keep_chat {
+      return true
+    }
+    if !self.inbox_keeps_in(ws) {
+      return false
+    }
+    let ts = if at > 0L { at } else { now }
+    return self.inbox_auto_keep_batch_checked(ws, [(key, None, ts, false)])
+  }
+  // Migrate active temporary-key snooze (and optionally keep the real chat) in a single atomic `inbox_take`.
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return false
+  }
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
+    Err(_) => return false
+  }
+  let cur = inbox_state_copy(prev.state)
+  let mut held = prev
+  match active_temp_snooze {
+    Some(se) => {
+      let real_at = match cur.snoozed.get(key) {
+        Some(prev_s) if prev_s.at >= se.at => prev_s.at + 1L
+        _ => se.at
+      }
+      cur.snoozed.set(key, InboxSnoozed::{ until: se.until, at: real_at, wake_seq: se.wake_seq })
+      let tomb_at = if se.at + 1L > now { se.at + 1L } else { now }
+      cur.snoozed.set(temp_chat_key, InboxSnoozed::{ until: 0L, at: tomb_at, wake_seq: None })
+    }
+    None => ()
+  }
+  if keep_chat && self.inbox_keeps_in(ws) && !inbox_is_dismissed(cur, key, "") {
+    let ts = if at > 0L { at } else { now }
+    let need_write = match cur.kept.get(key) {
+      Some(k) if k.at >= ts => false
+      _ => true
+    }
+    if need_write {
+      let (actor, with_actor) = self.inbox_actor(held)
+      held = with_actor
+      let counter = cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
+      cur.kept_ctx.set(actor, counter)
+      cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at: ts, seq: None }]))
+    }
+  }
+  self.inbox_take(ws, sub, cur, None, held=held, staged=true) is Ok(_)
 }
 
 /// Core-level auto-keep invariant when `experimental.inbox` is ON: reading an unread chat (including one currently in
@@ -295,11 +362,12 @@ fn ClientCore::inbox_auto_keep_chat_id(
     _ => listed_at
   }
   let active_at = if marked_at > 0L { marked_at } else { self.choose_now() }
+  let need_assigned = !mine && (has_wait || has_alert)
   // Idempotent 0-write short-circuit: already present in `kept`, but where it waits, is unread or was just answered by
-  // an agent since a later time than kept (a notice missed while away), that time kept instead.
+  // an agent since a later time than kept (a notice missed while away), or needs upgrading to `assigned: true`, write it.
   let shown = self.inbox_state_shown(ws)
   match shown.kept.get(key) {
-    Some(e) => if !(mine_unread || has_wait || has_alert || live_agent_entry) || active_at <= e.at { return known_id }
+    Some(e) => if (!(mine_unread || has_wait || has_alert || live_agent_entry) || active_at <= e.at) && (!need_assigned || e.assigned) { return known_id }
     None => ()
   }
   if only_if_marked && !mine_unread && !has_wait && !has_alert && !live_agent_entry {
@@ -318,7 +386,7 @@ fn ClientCore::inbox_auto_keep_chat_id(
       None => None
     }
   }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), defer_marks_push=defer_marks_push, staged=true)
+  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), assigned=need_assigned, defer_marks_push=defer_marks_push, staged=true)
   known_id
 }
 
@@ -483,11 +551,12 @@ fn ClientCore::inbox_record_woken_snoozes(self : ClientCore, now : Int64) -> Uni
     if collected.length() == 0 {
       continue
     }
-    let woken : Array[(String, Option[Int64], Int64)] = []
+    let woken : Array[(String, Option[Int64], Int64, Bool)] = []
     for entry in collected {
-      woken.push((entry.0, None, entry.1))
+      let existing_asgn = match st.kept.get(entry.0) { Some(ke) => ke.assigned; None => false }
+      woken.push((entry.0, None, entry.1, existing_asgn))
     }
-    self.inbox_auto_keep_batch(ws, woken)
+    let _ = self.inbox_auto_keep_batch_checked(ws, woken)
   }
 }
 

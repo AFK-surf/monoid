@@ -37,6 +37,7 @@ struct InboxKept {
   at : Int64
   seq : Option[Int64]
   dots : Array[KeptDot]
+  assigned : Bool
 }
 
 /// `kept` is left out of the record where empty, so a state with none is the bytes it was before.
@@ -59,7 +60,7 @@ fn kept_dot_before(a : KeptDot, b : KeptDot) -> Int {
 
 /// A kept entry of `dots` (`keptOfDots`): by actor then counter, one of each (the later time, the further read), its
 /// `at` and `seq` made of them.
-fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
+fn inbox_kept_of_dots(dots : Array[KeptDot], assigned~ : Bool = false) -> InboxKept {
   let sorted : Array[KeptDot] = []
   for d in dots {
     sorted.push(d)
@@ -91,7 +92,7 @@ fn inbox_kept_of_dots(dots : Array[KeptDot]) -> InboxKept {
     if d.at > at { at = d.at }
     match d.seq { Some(q) => seq = match seq { Some(x) if x >= q => Some(x); _ => Some(q) }; None => () }
   }
-  InboxKept::{at:at,seq:seq,dots:out}
+  InboxKept::{at:at,seq:seq,dots:out,assigned:assigned}
 }
 
 fn inbox_dismissed_json(e : InboxDismissed) -> base_codec::Json {
@@ -118,6 +119,7 @@ fn inbox_kept_json(e : InboxKept) -> base_codec::Json {
     }
     fields.push(("dots",base_codec::json_arr(ds)))
   }
+  if e.assigned { fields.push(("assigned",base_codec::json_bool(true))) }
   base_codec::json_obj(fields)
 }
 
@@ -216,6 +218,11 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState,String] {
           Some(Bool(b)) => b
           Some(_) => return Err("inboxState: kept.deleted must be a boolean")
         }
+        let assigned = match base_codec::json_get(kv.1,"assigned") {
+          None => false
+          Some(Bool(b)) => b
+          Some(_) => return Err("inboxState: kept.assigned must be a boolean")
+        }
         let dots : Option[Array[KeptDot]] = match base_codec::json_get(kv.1,"dots") {
           None => None
           Some(Arr(ds)) if ds.length() > 0 && ds.length() <= INBOX_STATE_DOTS_MOST => {
@@ -245,7 +252,7 @@ fn inbox_state_of(raw : base_codec::Json) -> Result[InboxState,String] {
         }
         // (a tombstone of before is nothing: what is taken out is left out)
         if deleted { continue }
-        kept.push((k,match dots { Some(ds) => inbox_kept_of_dots(ds); None => InboxKept::{at:at,seq:seq,dots:[]} }))
+        kept.push((k,match dots { Some(ds) => inbox_kept_of_dots(ds,assigned=assigned); None => InboxKept::{at:at,seq:seq,dots:[],assigned:assigned} }))
       }
     }
     Some(_) => return Err("inboxState: kept must be an object")
@@ -520,16 +527,23 @@ fn merge_inbox_state(a : InboxState, b : InboxState, now_ms : Int64) -> InboxSta
     let da = match ea { Some(e) => e.dots; None => [] }
     let db = match eb { Some(e) => e.dots; None => [] }
     let live : Array[KeptDot] = []
-    for d in da { if kept_dots_have(db,d) || d.counter > cb.get(d.actor).unwrap_or(0L) { live.push(d) } }
-    for d in db { if kept_dots_have(da,d) || d.counter > ca.get(d.actor).unwrap_or(0L) { live.push(d) } }
+    let mut from_a = false
+    let mut from_b = false
+    for d in da { if kept_dots_have(db,d) || d.counter > cb.get(d.actor).unwrap_or(0L) { live.push(d); from_a = true } }
+    for d in db { if kept_dots_have(da,d) || d.counter > ca.get(d.actor).unwrap_or(0L) { live.push(d); from_b = true } }
     if live.length() > 0 {
-      k_map.set(k,inbox_kept_of_dots(live))
+      let a_asgn = match ea { Some(e) => e.assigned; None => false }
+      let b_asgn = match eb { Some(e) => e.assigned; None => false }
+      k_map.set(k,inbox_kept_of_dots(live,assigned=(from_a && a_asgn) || (from_b && b_asgn)))
       continue
     }
     let la = match ea { Some(e) if e.dots.length() == 0 => Some(e); _ => None }
     let lb = match eb { Some(e) if e.dots.length() == 0 => Some(e); _ => None }
     match (la,lb) {
-      (Some(x),Some(y)) => k_map.set(k,newer_inbox_kept(x,y))
+      (Some(x),Some(y)) => {
+        let w = newer_inbox_kept(x,y)
+        k_map.set(k,InboxKept::{at:w.at,seq:w.seq,dots:[],assigned:x.assigned || y.assigned})
+      }
       (Some(x),None) => k_map.set(k,x)
       (None,Some(y)) => k_map.set(k,y)
       (None,None) => ()

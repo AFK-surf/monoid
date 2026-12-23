@@ -1160,8 +1160,8 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
           self.composer_pending_made(st, want_sess, made_sess)
           // (where it was put by hand in a folder under its client key, it stands under its own id)
           self.folder_order_key_moved(st, want_sess, made_sess)
-          if !op.inbox_done && self.inbox_auto_keep_created(st, made_sess, at=op.created_at) {
-            self.local_outbox.mark_pending_inbox_done(op)
+          if self.inbox_auto_keep_created(st, want_sess, made_sess, at=op.created_at, keep_chat=!op.inbox_done) && !op.inbox_done {
+            let _ = self.local_outbox.set_pending_inbox_done(op, true)
           }
         }
         None => ()
@@ -1174,7 +1174,7 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
             Some((rst, rck, done, at, _)) if rst == st && (rck == ckey || rck == want_sess) => (done, at)
             _ => (false, 0L)
           }
-          if !was_done && self.inbox_auto_keep_created(st, made_sess, at=created_at) {
+          if self.inbox_auto_keep_created(st, want_sess, made_sess, at=created_at, keep_chat=!was_done) && !was_done {
             self.local_outbox.note_reconciled_inbox_done()
           }
         }

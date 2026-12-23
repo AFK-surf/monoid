@@ -27,14 +27,14 @@ test "inbox exact bytes include all escapes, signed extremes, optional fields an
       s.dismissed.set(key, InboxDismissed::{ at: n, deleted: q.is_some() })
       s.snoozed.set("", InboxSnoozed::{ at: n, until: n, wake_seq: q })
       let _ = fast_bytes(s)
-      s.kept.set(key, InboxKept::{ at: n, seq: q, dots: [] })
+      s.kept.set(key, InboxKept::{ at: n, seq: q, dots: [], assigned: q.is_some() })
       let _ = fast_bytes(s)
       s.kept_ctx.set(key, n)
       s.kept_ctx.set("b", 0L)
       s.kept.set("k", InboxKept::{ at: n, seq: q, dots: [
         KeptDot::{ actor: key, counter: n, at: n, seq: q },
         KeptDot::{ actor: "a", counter: 1L, at: 2L, seq: None },
-      ] })
+      ], assigned: q.is_some() })
       let _ = fast_bytes(s)
       s.kept.clear()
       let _ = fast_bytes(s)
@@ -92,7 +92,7 @@ test "inbox byte trim after count, expiry and actor bounds agrees with serializi
 test "inbox tied records keep canonical ordering, non-normal dots are rebuilt and observed dots removed" {
   let d = InboxDismissed::{ at: 1L, deleted: false }
   let z = InboxSnoozed::{ at: 1L, until: 9L, wake_seq: None }
-  let k = InboxKept::{ at: 1L, seq: Some(9L), dots: [] }
+  let k = InboxKept::{ at: 1L, seq: Some(9L), dots: [], assigned: false }
   for other in [d, InboxDismissed::{ at: 1L, deleted: true }] {
     let got = inbox_newer_dismissed(d, other)
     bp_must(!got.deleted, "closing brace sorts after comma")
@@ -102,7 +102,7 @@ test "inbox tied records keep canonical ordering, non-normal dots are rebuilt an
     bp_must(canon(inbox_newer_snoozed(other, z)) == (if canon(z) > canon(other) { canon(z) } else { canon(other) }), "snooze tie")
   }
   for q in [Some(9L), Some(10L), None] {
-    let other = InboxKept::{ at: 1L, seq: q, dots: [] }
+    let other = InboxKept::{ at: 1L, seq: q, dots: [], assigned: false }
     let canon = fn(e : InboxKept) -> String { views::preset_records_canonical(inbox_kept_json(e)) }
     bp_must(canon(inbox_newer_kept(other, k)) == (if canon(k) > canon(other) { canon(k) } else { canon(other) }), "legacy tie")
   }
@@ -111,10 +111,10 @@ test "inbox tied records keep canonical ordering, non-normal dots are rebuilt an
   let a = inbox_empty()
   let b = inbox_empty()
   for e in [
-    InboxKept::{ at: 4L, seq: Some(3L), dots: [y, x] },
-    InboxKept::{ at: 4L, seq: Some(3L), dots: [x, x, y] },
-    InboxKept::{ at: 3L, seq: Some(3L), dots: [x, y] },
-    InboxKept::{ at: 4L, seq: None, dots: [x, y] },
+    InboxKept::{ at: 4L, seq: Some(3L), dots: [y, x], assigned: false },
+    InboxKept::{ at: 4L, seq: Some(3L), dots: [x, x, y], assigned: false },
+    InboxKept::{ at: 3L, seq: Some(3L), dots: [x, y], assigned: false },
+    InboxKept::{ at: 4L, seq: None, dots: [x, y], assigned: false },
   ] {
     a.kept.set("k", e)
     bp_must(!inbox_kept_is_normalized(e), "invalid")
