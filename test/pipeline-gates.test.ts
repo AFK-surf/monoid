@@ -9,6 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import test from "node:test";
+import { gunzipSync } from "node:zlib";
 import { inputsByGit, inputsIn, inputsOf, tree } from "../scripts/native.ts";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
@@ -4005,4 +4006,58 @@ test("darwin-arm64 station-pion builds capture nm symbol maps before strip and u
   assert.equal(symmapUpload?.with?.name, "station-pion-symmap-darwin-arm64-${{ needs.plan.outputs.sha }}");
   assert.equal(symmapUpload?.with?.["retention-days"], 90);
   assert.equal(symmapUpload?.with?.["compression-level"], 0);
+});
+
+test("darwin-arm64 symmap generation is best-effort under set -euo pipefail", (t) => {
+  const buildSh = readFileSync(new URL("../pion/station-host/scripts/build.sh", import.meta.url), "utf8");
+  const startMarker = 'if [ "$target" = "darwin-arm64" ] && { [ -n "${STATION_HOST_SYMMAP:-}" ] || [ -n "${STATION_HOST_SYMMAP_DIR:-}" ]; }; then';
+  const startIdx = buildSh.indexOf(startMarker);
+  assert.ok(startIdx >= 0, "build.sh contains darwin-arm64 symmap block");
+  const endIdx = buildSh.indexOf("\nfi\n", startIdx);
+  assert.ok(endIdx > startIdx, "build.sh closes darwin-arm64 symmap block");
+  const symmapBlock = buildSh.slice(startIdx, endIdx + "\nfi\n".length);
+
+  const dir = mkdtempSync(join(tmpdir(), "symmap-best-effort-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  const fakeOut = join(dir, "stillfail-station-pion");
+  writeFileSync(fakeOut, "binary");
+  const fakeNm = join(binDir, "nm");
+
+  const runCase = (name: string, nmScript: string) => {
+    writeFileSync(fakeNm, nmScript, { mode: 0o755 });
+    const symmapDir = join(dir, name);
+    const script = `set -euo pipefail\ntarget=darwin-arm64\nout="$1"\nSTATION_HOST_SYMMAP_DIR="$2"\n${symmapBlock}\necho "AFTER_SYMMAP"\n`;
+    const res = spawnSync("/usr/bin/env", ["bash", "-c", script, "symmap-test", fakeOut, symmapDir], {
+      env: { PATH: `${binDir}:/usr/bin:/bin`, HOME: dir },
+      encoding: "utf8",
+    });
+    assert.ifError(res.error);
+    return { res, symmapPath: join(symmapDir, "station-pion-darwin-arm64.nm.gz") };
+  };
+
+  // Failure path: nm writes partial output and exits 1; outer script continues with no leftover .tmp or target file.
+  const failed = runCase(
+    "fail",
+    "#!/bin/sh\nprintf '0000000100000000 T _partial\\n'\nexit 1\n",
+  );
+  assert.equal(failed.res.status, 0, failed.res.stderr);
+  assert.match(failed.res.stdout, /AFTER_SYMMAP/);
+  assert.match(failed.res.stderr, /build\.sh: warning: failed to generate symbol map .*station-pion-darwin-arm64\.nm\.gz; continuing build/);
+  assert.equal(existsSync(`${failed.symmapPath}.tmp`), false, "failed symmap leaves no .tmp file");
+  assert.equal(existsSync(failed.symmapPath), false, "failed symmap leaves no truncated target file");
+
+  // Success path: nm emits sample symbols and exits 0; target archive matches and .tmp is cleaned up.
+  const sample = "0000000100001000 T _main\n0000000100002000 T _helper\n";
+  const ok = runCase(
+    "ok",
+    `#!/bin/sh\nprintf '${sample.replace(/\n/g, "\\n")}'\n`,
+  );
+  assert.equal(ok.res.status, 0, ok.res.stderr);
+  assert.match(ok.res.stdout, /AFTER_SYMMAP/);
+  assert.equal(ok.res.stderr, "");
+  assert.equal(existsSync(ok.symmapPath), true, "successful symmap writes target archive");
+  assert.equal(existsSync(`${ok.symmapPath}.tmp`), false, "successful symmap cleans .tmp file");
+  assert.equal(gunzipSync(readFileSync(ok.symmapPath)).toString("utf8"), sample);
 });
