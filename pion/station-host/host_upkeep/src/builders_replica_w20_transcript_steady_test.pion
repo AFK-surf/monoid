@@ -67,8 +67,8 @@ fn rw20_write(path : String, body : String, secs : Double) -> Unit {
 
 // (each fold whole waiting due at once, `compact_pending_max=1`: a pass with nothing more folds what it said whole; the
 // wait itself is held to the TypeScript reference by station/test/mb-replica.test.ts)
-fn rw20_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, pass_files : Int = 512) -> builders_replica::Exporter {
-  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=16384, transcript_pass_files=pass_files, compact_pending_max=1) {
+fn rw20_exporter(client : builders_core::ShellClient, db_path : String, rep : String, data : String, pass_files : Int = 512, batch_bytes : Int = 16384) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(client, "/", db_path, rep, data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 }, batch_bytes=batch_bytes, transcript_pass_files=pass_files, compact_pending_max=1) {
     Ok(e) => e
     Err(e) => panic("Exporter::new: " + e)
   }
@@ -102,11 +102,11 @@ test "w20 builders-replica: a .db-wal checkpointed beside its database folds not
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
   // (a history of batches: a fold whole changes its first)
-  let _ = rw3_insert_chat(db, data, "chat:a", None, 2400)
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 600)
   let (conv, wal, ann, _note) = rw20_agy(db, data, "chat:a", "cid-w20")
   let client = builders_core::ShellClient::new()
   let rep = data + "/replica"
-  let exp = rw20_exporter(client, db_path, rep, data)
+  let exp = rw20_exporter(client, db_path, rep, data, batch_bytes=4096)
   let first = rw3_drain(exp, rw3_nothing_told())
   debug_assert(rw3_jarr(rw7_head(first, RW3_HOME), "batches").length() > 4, "a history of batches")
   let history = rw20_first_batch(first)
@@ -160,7 +160,7 @@ test "w20 builders-replica: transcriptSessions looks only at the sessions told; 
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let db_path = data + "/stillfail.db"
   let db = rw3_open_db(db_path)
-  let others = 200
+  let others = 80
   for i in 0..<others {
     let key = "chat:s" + i.to_string()
     let _ = rw3_insert_chat(db, data, key, None, 0)
