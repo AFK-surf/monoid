@@ -204,7 +204,11 @@ test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects 
     Err(e) => panic("bot name failed: " + e)
   }
   match host_connects::find_slack_connect_cfg(dir, "", "dev bot", "sl-1", "codex", "ws1", "ws1") {
-    Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect wins")
+    Ok(c) => debug_assert(c.id == "sl-2", "a bot asked for goes before the session's own")
+    Err(e) => panic("bot name failed: " + e)
+  }
+  match host_connects::find_slack_connect_cfg(dir, "", "", "sl-1", "codex", "ws1", "ws1") {
+    Ok(c) => debug_assert(c.id == "sl-1", "session own slack connect goes before its runtime's")
     Err(e) => panic("session connect failed: " + e)
   }
   // P2-3: multiple Slack bots with no matching runtime/bot/session MUST error instead of silently picking first.
