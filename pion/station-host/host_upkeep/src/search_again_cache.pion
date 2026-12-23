@@ -373,9 +373,12 @@ fn search_summary_fields(
   more_hits~ : Bool = false,
   idx_eligible~ : Bool = false,
   kind_ms~ : (Int64, Int64, Int64, Int64, Int64, Int64) = (0L, 0L, 0L, 0L, 0L, 0L),
+  extra_cpu_ns~ : Int64 = 0L,
 ) -> Array[(String, base_codec::Json)] {
   let elapsed_us = clock_monotonic_us() - t0_us
   let ms = if elapsed_us > 0L { elapsed_us / 1000L } else { 0L }
+  let main_cpu_ns = sql_db::thread_cpu_ns() - cpu0
+  let total_cpu_ns = (if main_cpu_ns > 0L { main_cpu_ns } else { 0L }) + (if extra_cpu_ns > 0L { extra_cpu_ns } else { 0L })
   let (msg_ms, chat_ms, history_ms, file_ms, job_ms, other_ms) = kind_ms
   let kind_ms_json = base_codec::json_obj([
     ("message", base_codec::json_int64(msg_ms)),
@@ -392,7 +395,7 @@ fn search_summary_fields(
     ("wordCount", base_codec::json_int(words.length())),
     ("minWordBytes", base_codec::json_str(min_word_bytes_bucket(words))),
     ("ms", base_codec::json_int64(ms)),
-    ("cpuMs", sql_db::double_to_json(sql_db::thread_cpu_ms_since(cpu0))),
+    ("cpuMs", sql_db::double_to_json(sql_db::cpu_ms_of_ns(total_cpu_ns))),
     ("cacheHit", base_codec::json_str(cache_hit)),
     ("preempted", base_codec::json_bool(preempted)),
     ("truncated", base_codec::json_bool(truncated)),
