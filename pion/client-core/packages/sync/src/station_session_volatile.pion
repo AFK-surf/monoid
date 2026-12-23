@@ -89,6 +89,15 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
   }
 }
 
+fn summary_card_fields_differ(prev_json : String, incoming : base_codec::Json) -> Bool {
+  let prev = match base_codec::json_parse(prev_json) { base_codec::JsonParseResult::Ok(v) => v; _ => return true }
+  for k in ["lastTurn", "pending"] {
+    let eq = match (base_codec::json_get(prev, k), base_codec::json_get(incoming, k)) { (Some(a), Some(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b); (None, None) => true; _ => false }
+    if !eq { return true }
+  }
+  false
+}
+
 fn summary_transcript_length(summary : base_codec::Json) -> Int {
   tr_u64(base_codec::json_get(summary, "transcriptLength")).unwrap_or(0)
 }

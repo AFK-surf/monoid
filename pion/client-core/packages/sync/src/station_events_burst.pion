@@ -1223,6 +1223,7 @@ fn StationEvents::put_summary_in_burst(
   }
   if unchanged {
     store::session_volatile_clear(b.db, self.station, key=Some(key))
+    self.volatile_keys.remove(key)
   } else {
     let gens = hot_session_gens(b.db)
     let before_sess = b.db.table_generation("session")
@@ -1232,12 +1233,15 @@ fn StationEvents::put_summary_in_burst(
       Some(old) => {
         let moved = session_set_moved(old, written)
         let r = match running_summary_diff(old, written, moved, known.is_some(), summary) {
-          VolatileDiff::VolatileOnly(usage, needs_touch) => match store::session_volatile_put(b.db, self.station, key, listed == 1, raw_json, needs_touch) {
-            Some(prev_dirty) => {
+          VolatileDiff::VolatileOnly(usage, disk_diff) => {
+            let prev_vol = store::session_volatile_get(b.db, self.station, key)
+            if store::session_volatile_put(b.db, self.station, key, listed == 1, raw_json) {
+              let needs_touch = match prev_vol { Some(p) => summary_card_fields_differ(p, summary); None => disk_diff || self.volatile_keys.contains(key) }
+              if disk_diff { self.volatile_keys.set(key, true) } else { self.volatile_keys.remove(key) }
               self.track_session(status)
-              return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage, needs_touch || prev_dirty))
+              return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage, needs_touch))
             }
-            None => ""
+            ""
           }
           VolatileDiff::Durable(r) => r
         }
@@ -1262,6 +1266,7 @@ fn StationEvents::put_summary_in_burst(
         if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.to_bytes().length() + key.to_bytes().length() + raw_json.to_bytes().length()).to_int64()) }
         let delta = summary_owner_delta(existing, listed, ord, prepend_strict, summary)
         store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, delta is store::ListedOwnerDelta::Unchanged, owner_delta=Some(delta))
+        self.volatile_keys.remove(key)
       }
     }
     match known {

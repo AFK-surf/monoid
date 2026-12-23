@@ -124,7 +124,9 @@ fn StationEvents::apply_sse_session_pending(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
       if found is Some(row) {
-        let base_json = store::session_volatile_get(b.db, self.station, key).unwrap_or(row.summary)
+        let prev_vol = store::session_volatile_get(b.db, self.station, key)
+        let had_vol = prev_vol.is_some()
+        let base_json = prev_vol.unwrap_or(row.summary)
         match base_codec::json_parse(base_json) {
           base_codec::JsonParseResult::Ok(held) => {
             let prev_pending = j_opt_u64(held, "pending")
@@ -132,7 +134,9 @@ fn StationEvents::apply_sse_session_pending(
               Some(v) => v == pending
               None => false
             }
-            if !same_pending {
+            if same_pending {
+              if !had_vol && self.volatile_keys.contains(key) { self.volatile_keys.remove(key); pending_events.push(CoreEvent::SessionPendingChanged(self.station, key)) }
+            } else {
               let prev_n = match prev_pending { Some(v) => v; None => 0.to_int64() }
               let taken = pending < prev_n
               let mut now_j = j_set_field(held, "pending", base_codec::json_int64(pending))
@@ -170,7 +174,7 @@ fn StationEvents::apply_sse_session_removed(
   // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
   match self.remove_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => self.volatile_keys.remove(key)
   }
   match store::rows_typed(b.db, "SELECT thread FROM thread_member WHERE station = ? AND session = ?", [sql::SqlParam::Text(self.station), sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> Int { r.col_int(0) }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

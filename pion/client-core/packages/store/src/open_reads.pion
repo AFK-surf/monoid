@@ -11,50 +11,37 @@ let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
 let CACHE_SESSION_JOBS : String = "session_jobs"
 let CACHE_SESSION_JOBS_OVERLAY : String = "session_jobs_overlay"
 let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
-// `session_volatile_summary`: in `db.row_caches`, capped at `ROW_CACHE_MAX`, keyed by `(station, key)`,
-// trusted writable open handles only, gen == `session` gen; ROLLBACK/DELETE/external/snapshot writes clear it.
+// Trusted writable handles only; cleared on ROLLBACK/external/snapshot writes.
 let CACHE_SESSION_VOLATILE_SUMMARY : String = "session_volatile_summary"
 
-fn cur_session_gen(db : sql::Sql) -> Int64 { db.table_generation("session") }
-fn session_volatile_map(db : sql::Sql, cur : Int64) -> Option[Map[String, (Option[Int64], String)]] {
-  if db.is_closed() || !row_cache_trusted(db) { return None }
-  match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => Some(m); _ => None }
-}
-/// Return the unpersisted running summary overlay for `(st, key)`, if still current.
+fn session_volatile_cur(db : sql::Sql) -> Option[Int64] { let g = DbGuard::new(["session"]); if g.settle(db) is DbSettle::Unusable { None } else { Some(g.gens[0]) } }
 pub fn session_volatile_get(db : sql::Sql, st : String, key : String) -> Option[String] {
-  match session_volatile_map(db, cur_session_gen(db)) { Some(m) => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; None => None }
-}
-fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] {
-  match session_volatile_get(db, st, key) { Some(v) => Some(v); None => disk }
-}
-fn session_volatile_advance(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String]) -> Unit {
-  if session_volatile_map(db, before) is Some(m) {
-    for k in keys { m.remove(open_reads_key(st, k)) }
-    db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (after, m))
+  match session_volatile_cur(db) {
+    Some(cur) => match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; _ => None }
+    None => None
   }
 }
-/// Overlay a running summary without touching SQLite; returns `None` when untrusted or full, or `Some(prev_card_changed)`.
-pub fn session_volatile_put(db : sql::Sql, st : String, key : String, listed : Bool, raw_json : String, card_changed : Bool = false) -> Option[Bool] {
-  if db.is_closed() || !row_cache_trusted(db) { return None }
-  let cur = cur_session_gen(db)
+fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] { match session_volatile_get(db, st, key) { Some(v) => Some(v); None => disk } }
+fn session_volatile_advance(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String]) -> Unit {
+  if !DbGuard::new(["session"]).matches_gens(db, [after]) { return }
+  if db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) is Some((g, m)) && g == before { for k in keys { m.remove(open_reads_key(st, k)) }; db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (after, m)) }
+}
+pub fn session_volatile_put(db : sql::Sql, st : String, key : String, listed : Bool, raw_json : String) -> Bool {
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return false }
   let entry = open_reads_key(st, key)
-  let map = session_volatile_map(db, cur).unwrap_or(Map::new())
-  if !map.contains(entry) && map.length() >= ROW_CACHE_MAX { return None }
-  let prev_dirty = match map.get(entry) { Some((Some(1L), _)) => true; _ => false }
-  map.set(entry, (if card_changed { Some(1L) } else { None }, raw_json))
+  let map = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => Map::new() }
+  if !map.contains(entry) && map.length() >= ROW_CACHE_MAX { return false }
+  map.set(entry, (None, raw_json))
   db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (cur, map))
   session_cards_sync(db, cur, cur, st, [key], session_summary_try_update_one(db, cur, st, key, listed, raw_json))
-  Some(prev_dirty)
+  true
 }
-/// Drop one key's (or a whole station's when `key` is `None`) volatile overlay and cached cards.
 pub fn session_volatile_clear(db : sql::Sql, st : String, key : Option[String] = None) -> Unit {
-  let cur = cur_session_gen(db)
-  let m = match session_volatile_map(db, cur) { Some(m) => m; None => return }
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return }
+  let m = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => return }
   let pfx = open_reads_key(st, "")
   let gone : Array[String] = []
-  for e in (match key { Some(k) => [pfx + k]; None => m.keys() }) {
-    if e.starts_with(pfx) && m.contains(e) { m.remove(e); gone.push(e.slice(pfx.length(), e.length())) }
-  }
+  for e in (match key { Some(k) => [pfx + k]; None => m.keys() }) { if e.starts_with(pfx) && m.contains(e) { m.remove(e); gone.push(e.slice(pfx.length(), e.length())) } }
   if !gone.is_empty() { session_cards_sync(db, cur, cur, st, gone, None) }
 }
 
@@ -206,7 +193,7 @@ fn parse_session_jobs_raw(raw : String) -> Option[Array[base_codec::Json]] {
 }
 
 fn keep_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String, raw : Option[String]) -> Unit {
-  if db.is_closed() || !row_cache_trusted(db) || cur_session_gen(db) != sg || jobs_generation(db) != jg { return }
+  if db.is_closed() || !row_cache_trusted(db) || db.table_generation("session") != sg || jobs_generation(db) != jg { return }
   projection_put_pair(db, CACHE_SESSION_JOBS, sg, jg, entry, match raw { Some(t) => "1" + t; None => "0" })
 }
 
@@ -230,7 +217,7 @@ fn cached_jobs(db : sql::Sql, sg : Int64, jg : Int64, entry : String) -> Option[
 fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String] {
   let entry = open_reads_key(st, key)
   let trusted = !db.is_closed() && row_cache_trusted(db)
-  let session_gen = cur_session_gen(db)
+  let session_gen = db.table_generation("session")
   let detail_gen = jobs_generation(db)
   if trusted {
     match cached_jobs(db, session_gen, detail_gen, entry) {
@@ -259,7 +246,7 @@ fn session_jobs_text(db : sql::Sql, st : String, key : String) -> Option[String]
 pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Map[String, Option[Array[base_codec::Json]]] {
   let out : Map[String, Option[Array[base_codec::Json]]] = Map::new()
   let trusted = !db.is_closed() && row_cache_trusted(db)
-  let sg = cur_session_gen(db)
+  let sg = db.table_generation("session")
   let jg = jobs_generation(db)
   let missed : Array[String] = []
   for key in keys {
@@ -337,7 +324,7 @@ pub fn session_jobs_many(db : sql::Sql, st : String, keys : Array[String]) -> Ma
 fn session_detail_no_jobs_hit(db : sql::Sql, st : String, key : String) -> Bool {
   if db.is_closed() || !row_cache_trusted(db) { return false }
   match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
-    Some((gen, map)) if gen == cur_session_gen(db) =>
+    Some((gen, map)) if gen == db.table_generation("session") =>
     map.get("") == Some((Some(db.table_generation("session_detail")), "")) && map.contains(open_reads_key(st, key))
     _ => false
   }
@@ -346,7 +333,7 @@ fn session_detail_no_jobs_hit(db : sql::Sql, st : String, key : String) -> Bool 
 fn session_detail_no_jobs_note(db : sql::Sql, session_gen : Int64, detail_gen : Int64, st : String, key : String) -> Unit {
   // A failed schema probe can fall back to reading the inline detail alone.
   if db.is_closed() || !row_cache_trusted(db) || !db.verified_tables.contains("session_detail") ||
-  cur_session_gen(db) != session_gen || db.table_generation("session_detail") != detail_gen { return }
+  db.table_generation("session") != session_gen || db.table_generation("session_detail") != detail_gen { return }
   let entry = open_reads_key(st, key)
   let map = match db.row_caches.get(CACHE_SESSION_DETAIL_NO_JOBS) {
     Some((gen, m)) if gen == session_gen && m.get("") == Some((Some(detail_gen), "")) => m
@@ -361,7 +348,7 @@ fn session_detail_no_jobs_note(db : sql::Sql, session_gen : Int64, detail_gen : 
 /// Call only after one successful summary upsert or listing update. A delete can drop detail by trigger.
 pub fn session_detail_caches_preserved(db : sql::Sql, before_session_gen : Int64) -> Unit {
   if db.is_closed() || !row_cache_trusted(db) { return }
-  let after = cur_session_gen(db)
+  let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
   for cache in [CACHE_SESSION_DETAIL_NO_JOBS, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY] {
     match db.row_caches.get(cache) {
@@ -415,7 +402,7 @@ fn decode_listed_owners(payload : String) -> Option[Array[(String, Option[String
 }
 
 pub fn session_listed_owners_note(db : sql::Sql, read_gen : Int64, st : String) -> Unit {
-  if !db.is_closed() && row_cache_trusted(db) && cur_session_gen(db) == read_gen {
+  if !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == read_gen {
     projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, "")
   }
 }
@@ -432,7 +419,7 @@ pub fn session_listed_owners_store(
 }
 
 pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int64) -> Bool {
-  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, cur_session_gen(db), cached_gen, st).is_some()
+  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st).is_some()
 }
 
 pub fn session_listed_owners_cached(db : sql::Sql, cur_gen : Int64, st : String) -> Option[(Int64, Array[base_codec::Json])] {
@@ -464,7 +451,7 @@ fn session_listed_owners_cached_at(db : sql::Sql, before_session_gen : Int64, st
 // (`session`'s generation where one write moved it from `before` on a trusted handle, else none)
 fn session_moved_once(db : sql::Sql, before : Int64) -> Option[Int64] {
   if db.is_closed() || !row_cache_trusted(db) { return None }
-  let after = cur_session_gen(db)
+  let after = db.table_generation("session")
   if after == before + 1L { Some(after) } else { None }
 }
 
@@ -683,7 +670,7 @@ fn session_summary_caches_preserve(
 ) -> Unit {
   session_detail_caches_preserved(db, before_session_gen)
   if db.is_closed() || !row_cache_trusted(db) { return }
-  let after = cur_session_gen(db)
+  let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
   session_cards_sync(db, before_session_gen, after, st, keys, updated)
   session_volatile_advance(db, before_session_gen, after, st, keys)
@@ -724,7 +711,7 @@ fn session_detail_no_jobs_on_write(
   key : String,
 ) -> Unit {
   if db.is_closed() || !row_cache_trusted(db) { return }
-  let after_sess = cur_session_gen(db)
+  let after_sess = db.table_generation("session")
   let after_sd = db.table_generation("session_detail")
   if after_sd != before_detail_gen + 1L || after_sess != before_session_gen + expected_sess_delta { return }
   if expected_sess_delta == 1L { session_listed_owners_preserved(db, before_session_gen, None, false) }
@@ -784,7 +771,7 @@ fn preserve_projections(
   jobs : Int64,
 ) -> Unit {
   if db.is_closed() || !row_cache_trusted(db) { return }
-  let after = cur_session_gen(db)
+  let after = db.table_generation("session")
   let detail = db.table_generation("session_detail")
   let total = jobs_generation(db)
   if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }

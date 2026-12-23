@@ -219,7 +219,7 @@ test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, 
   let k2_card = match store::session_agent_cards_many(c.db, TS_ST, ["k2"]).get("k2") { Some(x) => x.summary; None => None }
   w194_must(w194_ended(k2_card) == 1, "0-write snapshot clears stale volatile card")
 
-  // P1 regression: pending 0->1 (touch) -> back to disk pending=0 while trLen 2->3 (MUST still touch) -> trLen 3->4 (MUST NOT touch).
+  // P1-1 regression: pending 0->1 (touch) -> streaming trLen 2->3 while pending=1 (MUST NOT touch) -> back to disk pending=0 with trLen 3->4 (MUST touch) -> trLen 4->5 (MUST NOT touch).
   let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=2))), 1)
   let _ = c.take_transcripts_touched()
   let p1_check = fn(ev : wire::Event, want_touch : Bool, msg : String) -> Unit {
@@ -234,16 +234,51 @@ test "w194: listed 0->1, legacy detail update, pending overlay, revert-to-disk, 
     w194_must(st_touched == want_touch && (chats.length() == 1) == want_touch, msg + " touched")
   }
   p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 1, tr_len=2))), true, "pending 0->1")
-  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=3))), true, "pending 1->0 with trLen 2->3")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 1, tr_len=3))), false, "trLen 2->3 while pending=1")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=4))), true, "pending 1->0 with trLen 3->4")
   w194_must(w194_pend(store::session_summary(c.db, TS_ST, "p1")) == 0, "p1 summary reverted to pending=0")
-  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=4))), false, "trLen 3->4 after clean revert")
+  p1_check(ssp_session(base_codec::json_stringify(w194_sum("p1", 1, 0, tr_len=5))), false, "trLen 4->5 after clean revert")
 
-  // Capacity cap: ROW_CACHE_MAX entries accepted, next returns None (falls back to durable SQL write).
+  // P1-2 regression: silent invalidate_caches() must still emit SessionPendingChanged and needs_touch on recovery.
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v1", 1, 0, tr_len=2))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 1, 0, tr_len=2))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v1", 1, 1, tr_len=2))), 0)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 1, 1, tr_len=2))), 0)
+  let _ = c.take_transcripts_touched()
+  c.db.invalidate_caches()
+  let v1_evs = w194_apply_one(c, sh, ssh_pending("v1", 0), 0)
+  let mut saw_v1_pend = false
+  for e in v1_evs { if e is CoreEvent::SessionPendingChanged(st, k) && st == TS_ST && k == "v1" { saw_v1_pend = true } }
+  w194_must(saw_v1_pend, "P1-2 invalidate_caches + ssh_pending(0) emits SessionPendingChanged")
+  let v2_evs = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("v2", 1, 0, tr_len=3))), 0)
+  let mut saw_v2_touch = false
+  for e in v2_evs {
+    if e is CoreEvent::SessionVolatile(st, k, _, _, t) && st == TS_ST && k == "v2" { saw_v2_touch = t }
+    let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), e)
+  }
+  w194_must(saw_v2_touch && c.take_transcripts_touched().2, "P1-2 invalidate_caches + trLen sets needs_touch=true")
+
+  // P2-2 regression: 0-SQL VolatileOnly followed by failing event in same batch clears volatile overlay.
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("fb", 1, 0, tr_len=2))), 1)
+  let _ = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("boom", 1, 0, tr_len=2))), 1)
+  mt_exec(c.db, "CREATE TRIGGER w194_fail_del BEFORE DELETE ON session WHEN old.key = 'boom' BEGIN SELECT RAISE(ABORT, 'w194_boom'); END")
+  let fb_res = c.events.apply_sse_batch([ssp_session(base_codec::json_stringify(w194_sum("fb", 9, 0, tr_len=2))), ssh_removed("boom")])
+  w194_must(fb_res is sql::SqlResult::Err(_), "P2-2 batch fails")
+  w194_must(store::session_volatile_get(c.db, TS_ST, "fb") is None, "P2-2 failed batch clears volatile overlay")
+  w194_must(w194_ended(store::session_summary(c.db, TS_ST, "fb")) == 1, "P2-2 summary stays at disk endedAt=1")
+  w194_must(c.events.volatile_keys.contains("fb"), "P2-2 keeps volatile_keys for UI recovery")
+  let _ = c.take_transcripts_touched()
+  let fb_rec = w194_apply_one(c, sh, ssp_session(base_codec::json_stringify(w194_sum("fb", 1, 0, tr_len=3))), 0)
+  let mut saw_fb_touch = false
+  for e in fb_rec { if e is CoreEvent::SessionVolatile(st, k, _, _, t) && st == TS_ST && k == "fb" { saw_fb_touch = t } }
+  w194_must(saw_fb_touch && !c.events.volatile_keys.contains("fb"), "P2-2 next matching-disk event refreshes UI and clears volatile_keys")
+
+  // Capacity cap: ROW_CACHE_MAX entries accepted, next returns false (falls back to durable SQL write).
   store::session_volatile_clear(c.db, TS_ST)
   for i in 0..<1024 {
-    w194_must(store::session_volatile_put(c.db, "cap-st", "c" + i.to_string(), true, "{}").is_some(), "cap fill")
+    w194_must(store::session_volatile_put(c.db, "cap-st", "c" + i.to_string(), true, "{}"), "cap fill")
   }
-  w194_must(store::session_volatile_put(c.db, "cap-st", "overflow", true, "{}").is_none(), "cap full returns None")
+  w194_must(!store::session_volatile_put(c.db, "cap-st", "overflow", true, "{}"), "cap full returns false")
   sh.dispose()
 }
 
@@ -256,7 +291,8 @@ test "w194: session_connect_active_set upgrades in place with zero rebuild and g
   mt_exec(db, seed)
   // Downgrade only session_connect_active_set to the unguarded prior DDL.
   mt_exec(db, "DROP TRIGGER session_connect_active_set")
-  mt_exec(db, "CREATE TRIGGER session_connect_active_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN (old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text') OR (new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text') BEGIN DELETE FROM session_connect_active_row WHERE old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text' AND (station, connect_id, active_at, ord, key) = (old.station, json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, old.ord, old.key);INSERT OR REPLACE INTO session_connect_active_row SELECT new.station, json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, new.ord, new.key WHERE new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text'; END")
+  let prior_ddl = "CREATE TRIGGER session_connect_active_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN (old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text') OR (new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text') BEGIN DELETE FROM session_connect_active_row WHERE old.listed = 1 AND json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect') = 'text' AND (station, connect_id, active_at, ord, key) = (old.station, json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(old.summary) THEN old.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, old.ord, old.key);INSERT OR REPLACE INTO session_connect_active_row SELECT new.station, json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect'), CASE WHEN json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') IN ('integer','real') THEN CAST(json_extract(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.lastActiveAt') AS REAL) ELSE 0.0 END, new.ord, new.key WHERE new.listed = 1 AND json_type(CASE WHEN json_valid(new.summary) THEN new.summary END, '$.connect') = 'text'; END"
+  mt_exec(db, prior_ddl)
   db.close()
   let at = sh.ran.length()
   let up = css_real_db(sh, name)
@@ -279,6 +315,45 @@ test "w194: session_connect_active_set upgrades in place with zero rebuild and g
   let c2 = sql::col_int(mt_rows(up2, "SELECT total_changes()")[0], 0)
   w194_must(c2 - c1 > 1, "lastActiveAt change still fires session_connect_active_set")
   w194_must(sql::col_int(mt_rows(up2, "SELECT active_at FROM session_connect_active_row WHERE station='s' AND key='k1'")[0], 0) == 20, "active_at updated to 20")
+  // Reverse downgrade/upgrade: old core rejects new trigger DDL -> rebuilds with prior_ddl -> new core swaps back in place.
+  let guarded_sql = sql::col_text(mt_rows(up2, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_connect_active_set'")[0], 0)
+  w194_must(guarded_sql != prior_ddl, "old core sees mismatch on guarded trigger")
+  mt_exec(up2, "DROP TABLE session_connect_active_row")
+  mt_exec(up2, "DROP TRIGGER session_connect_active_set")
+  mt_exec(up2, "CREATE TABLE session_connect_active_row (station TEXT NOT NULL, connect_id TEXT NOT NULL, active_at REAL NOT NULL, ord REAL NOT NULL, key TEXT NOT NULL, PRIMARY KEY (station, connect_id, active_at DESC, ord, key)) WITHOUT ROWID")
+  mt_exec(up2, "INSERT INTO session_connect_active_row SELECT station, json_extract(summary, '$.connect'), CAST(json_extract(summary, '$.lastActiveAt') AS REAL), ord, key FROM session WHERE listed = 1")
+  mt_exec(up2, prior_ddl)
   up2.close()
+  let at3 = sh.ran.length()
+  let up3 = css_real_db(sh, name)
+  w194_must(co_ran(sh, at3, "DROP TABLE IF EXISTS session_connect_active_row") == 0, "re-upgrade zero rebuild")
+  w194_must(co_ran(sh, at3, "CREATE TABLE IF NOT EXISTS session_connect_active_fill") == 0, "re-upgrade no fill")
+  w194_must(up3.verified_tables.contains("session_connect_active_row"), "re-upgrade verified")
+  w194_must(sql::col_text(mt_rows(up3, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_connect_active_set'")[0], 0).contains("IS NOT"), "re-upgrade back to guarded")
+  w194_must(sql::col_int(mt_rows(up3, "SELECT active_at FROM session_connect_active_row WHERE station='s' AND key='k1'")[0], 0) == 20, "re-upgrade kept active_at=20")
+  // query_only handle opening DB with prior_ddl still marks session_connect_active_row verified and leaves trigger untouched.
+  mt_exec(up3, "DROP TRIGGER session_connect_active_set")
+  mt_exec(up3, prior_ddl)
+  up3.close()
+  let ro = ofo_read_only(rt, sh, name)
+  w194_must(ro.is_read_only() && ro.verified_tables.contains("session_connect_active_row"), "query_only marks session_connect_active_row verified")
+  w194_must(sql::col_text(mt_rows(ro, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_connect_active_set'")[0], 0) == prior_ddl, "query_only leaves prior trigger")
+  ro.close()
+  // Failed trigger swap on writable handle rolls back intact and still marks session_connect_active_row verified (P2-3).
+  let fail_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.exec" && j_str(args, "sql").contains("DROP TRIGGER IF EXISTS session_connect_active_set") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "readonly" })
+      }
+      sh.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { sh.sh.random(n) },
+  )
+  let fb = pcb_ok(store::open_account_db(fail_sh, name)).db
+  w194_must(fb.verified_tables.contains("session_connect_active_row"), "failed swap_set still verifies session_connect_active_row")
+  w194_must(sql::col_text(mt_rows(fb, "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='session_connect_active_set'")[0], 0) == prior_ddl, "failed swap_set kept prior trigger")
+  fb.close()
   sh.dispose()
 }

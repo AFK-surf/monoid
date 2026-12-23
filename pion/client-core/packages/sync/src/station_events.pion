@@ -628,6 +628,7 @@ pub struct StationEvents {
   mut stopped : Bool
   sessions : Map[String, SessionStatus]
   session_order : Array[String]
+  volatile_keys : Map[String, Bool]
   jobs : Map[String, JobStatus]
   job_order : Array[String]
   mut authoritative_jobs_loaded : Bool
@@ -844,6 +845,7 @@ pub fn StationEvents::new(
     stopped: false,
     sessions: Map::new(),
     session_order: [],
+    volatile_keys: Map::new(),
     jobs: Map::new(),
     job_order: [],
     authoritative_jobs_loaded: false,
