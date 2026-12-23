@@ -322,7 +322,7 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
     assert.equal(shown.rigAsk?.chat, reqA.chat);
 
     // Rig snapshots come from the devices actor cache and populate `rig.describe` asynchronously (#14278),
-    // emitting `rig.changed` on `GET /events` when a description or hello lands.
+    // telling `rigs` on `GET /events` when a description or hello lands.
     const evStream = await adminConn.openBi();
     await writeLine(evStream, { method: "GET", path: "/admin/api/events?noping=1", headers: {} });
     await evStream.finish();
@@ -339,22 +339,22 @@ test("R14: client core cardShown+decider (as written above), GET /rigs+log+setti
         return row;
       };
       let sseBuf = "";
-      const nextRigChanged = async () => {
+      const nextRigs = async () => {
         for (;;) {
           let sep;
           while ((sep = sseBuf.indexOf("\n\n")) >= 0) {
             const block = sseBuf.slice(0, sep);
             sseBuf = sseBuf.slice(sep + 2);
-            if (block.split("\n").some((l) => l.replace(/\r$/, "") === "event: rig.changed")) return;
+            if (block.split("\n").some((l) => l.replace(/\r$/, "") === "event: rigs")) return;
           }
           const chunk = await evReader.chunk();
-          if (chunk === null) throw new Error(`GET /events closed before rig.changed; last=${JSON.stringify(rigRow)}`);
+          if (chunk === null) throw new Error(`GET /events closed before rigs; last=${JSON.stringify(rigRow)}`);
           sseBuf += chunk.toString("utf8");
         }
       };
       rigRow = await readRigRow();
       while (rigRow.reached !== true) {
-        await nextRigChanged();
+        await nextRigs();
         rigRow = await readRigRow();
       }
     } finally {
