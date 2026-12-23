@@ -1853,7 +1853,9 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     }
     const other = detachedNatives.has(job)
       ? /\n(\s+)nohup setsid env -u GITHUB_ENV bash -c '\n[\s\S]*?bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$1\/natives-other" [^\n]+ > "\$1\/acq-other\.log" 2>&1 &&\n\s+mkdir -p "\$1\/natives-other" &&\n\s+STILLFAIL_NATIVE_INBOX="\$1\/natives-other" node scripts\/native\.ts ensure ([^>\n]+)> "\$1\/natives-other\.log" 2>&1\n/.exec(body)
-      : /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
+      : buildsHost.has(job)
+        ? /\n(\s+)\(\n\s+set -euo pipefail\n\s+pf_rc=0\n\s+wait_prefetch prefetch-other "prefetch-pipeline-natives" "\$\(\(JOB_END - 25\)\)" \|\| pf_rc=\$\?\n\s+if \[ "\$pf_rc" -eq 124 \]; then\n\s+cat "\$RUNNER_TEMP\/prefetch-other\.log" 2>\/dev\/null \|\| true\n\s+exit 124\n\s+fi\n\s+if \[ "\$pf_rc" -eq 0 \] && STILLFAIL_NATIVE=offline node scripts\/native\.ts fetch-many [^\n]+ > \/dev\/null 2>&1; then\n\s+exit 0\n\s+fi\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body)
+        : /\n(\s+)\(\n\s+set -euo pipefail\n\s+export GH_TOKEN="\$gh_token"( PION_TOKEN="\$pion_token")?\n\s+bash scripts\/acquire-pipeline-natives\.sh linux-x64 70 "\$RUNNER_TEMP\/natives-other" [^\n]+\n\s+mkdir -p "\$RUNNER_TEMP\/natives-other"\n\s+STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-other" \\\n\s+node scripts\/native\.ts ensure ([^>\n]+)> "\$RUNNER_TEMP\/natives-other\.log" 2>&1\n\1\)(?: & p_other=\$!| 9>&-\n\s+st=\$\?\n\s+printf 'other %d\\n' "\$st" >&9\n\s+exit "\$st"\n\s+\) & p_other=\$!)/.exec(body);
     assert.ok(other, `${job}: its other natives are ensured in a subshell of their own (inbox natives-other)`);
     const ensureList = detachedNatives.has(job) ? other[2]! : other[3]!;
     assert.deepEqual(ensureList.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: the parts it ensures beside the build`);
@@ -1895,7 +1897,14 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       const startShell = /id: start-shell\n[\s\S]*?nohup setsid env -u GITHUB_ENV bash -c '[\s\S]*?acquire-shell-station\.sh linux-x64 70/.exec(body);
       assert.ok(startShell, `${job}: start-shell runs detached with GITHUB_ENV unset`);
       assert.ok(startShell.index < tokensAt, `${job}: start-shell starts before the main step`);
-      assert.match(body, /if: always\(\) && (?:\()?steps\.start-shell\.outcome == 'success'/, `${job}: always() cleans up detached shell-station acquire`);
+      const startNatives = /id: start-natives\n[\s\S]*?nohup setsid env -u GITHUB_ENV -u PION_TOKEN bash -c '[\s\S]*?node scripts\/native\.ts fetch-many ([^'\n]+)\n/.exec(body);
+      assert.ok(startNatives, `${job}: start-natives runs detached fetch-many without GITHUB_ENV or PION_TOKEN`);
+      assert.doesNotMatch(startNatives[0], /acquire-pipeline-natives\.sh|native\.ts ensure|\bpionc\b/, `${job}: start-natives never invokes acquire, ensure, or pionc`);
+      assert.deepEqual(startNatives[1]!.trim().split(/\s+/).sort(), parts.map((p) => `${p}:linux-x64`).sort(), `${job}: start-natives prefetches the job's non-link natives`);
+      const pionCasIdx = body.indexOf("id: pion-cas\n");
+      assert.ok(startNatives.index > startShell.index && startNatives.index < pionCasIdx && pionCasIdx < tokensAt, `${job}: start-natives runs before pion-cas and toolchain restores`);
+      assert.match(body, /if: always\(\) && \(steps\.start-shell\.outcome == 'success' \|\| steps\.start-natives\.outcome == 'success'/, `${job}: always() cleans up detached shell-station and natives prefetch`);
+      assert.match(body, /trap '[^']*stop_bg prefetch-other;/, `${job}: EXIT trap stops prefetch-other`);
     } else {
       assert.doesNotMatch(body, /acquire-shell-station\.sh|shell-station:linux-x64/, `${job}: consumes shared host binary instead of shell-station`);
     }
@@ -1903,7 +1912,7 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       const startPnpm = /id: start-pnpm\n        run: \|\n[\s\S]*?nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN bash -c '\n[\s\S]*?pnpm --dir station install/.exec(body);
       assert.ok(startPnpm, `${job}: start-pnpm runs detached without GITHUB_ENV or tokens`);
       assert.ok(startPnpm.index < tokensAt, `${job}: start-pnpm starts before the main step`);
-      assert.match(body, /if: always\(\) && \(steps\.start-shell\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success'\)/, `${job}: always() cleans up detached pnpm install`);
+      assert.match(body, /if: always\(\) && \(steps\.start-shell\.outcome == 'success' \|\| steps\.start-natives\.outcome == 'success' \|\| steps\.start-pnpm\.outcome == 'success'\)/, `${job}: always() cleans up detached pnpm install`);
       assert.doesNotMatch(body.slice(body.indexOf("id: host\n"), tokensAt), /pnpm --dir /, `${job}: main step starts no pnpm before unsetting tokens`);
     } else {
       const pnpmAt = body.search(/pnpm --dir /);
@@ -1949,16 +1958,19 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
       for (const lane of ["shards_lane", "suites_lane"]) {
         assert.match(body, new RegExp(`if \\[ "\\$natives" = ready \\] && [^\\n]+; then\\n\\s+[a-z_]+=1; ${lane} 9>&- & `), `${job}: ${lane} waits for the natives`);
       }
-      // At most two compiles at once: p_other and hub_rig's build start it, and each later one takes a free slot.
-      assert.match(body, /if \[ -n "\$p_other" \]; then slots=\$\(\(slots \+ 1\)\); fi\n\s+launch_slot bhr build_hub_rig; p_bhr=\$!; slots=\$\(\(slots \+ 1\)\)\n/);
+      // At most two compiles at once: p_other and hub_rig's build start it (or build_hub_rig and build_upkeep when
+      // start-natives already prefetched everything), and each later one takes a free slot.
+      assert.match(body, /if \[ -n "\$p_other" \]; then slots=\$\(\(slots \+ 1\)\); else natives=ready; fi\n\s+launch_slot bhr build_hub_rig; p_bhr=\$!; slots=\$\(\(slots \+ 1\)\)\n\s+if \[ "\$slots" -lt 2 \] && \[ -z "\$up" \]; then\n\s+up=building; launch_slot bup build_upkeep; p_bup=\$!; slots=\$\(\(slots \+ 1\)\)\n\s+fi\n/);
       for (const lane of ["launch_slot bup build_upkeep", "launch_slot mesh mesh_lane", "launch_slot contracts contracts_lane"]) {
         const at = body.indexOf(lane);
         assert.ok(at > 0, `${job}: ${lane}`);
         const head = body.slice(body.lastIndexOf("if ", at), at);
         assert.match(head, /^if \[ "\$slots" -lt 2 \] && /, `${job}: ${lane} only into a free slot`);
-        assert.equal(body.split(lane).length, 2, `${job}: ${lane} starts in one place`);
+        assert.equal(body.split(lane).length, lane === "launch_slot bup build_upkeep" ? 3 : 2, `${job}: ${lane} starts in its expected place(s)`);
         assert.match(body.slice(at), /^launch_slot [a-z]+ [a-z_]+; p_[a-z]+=\$!; slots=\$\(\(slots \+ 1\)\)\n/, `${job}: ${lane} counts its slot`);
       }
+    } else if (buildsHost.has(job)) {
+      assert.match(body, /\n\s+wait "\$p_other" \|\| \{ p_other=""; cat "\$RUNNER_TEMP\/prefetch-other\.log" "\$RUNNER_TEMP\/acq-other\.log" "\$RUNNER_TEMP\/natives-other\.log" 2>\/dev\/null; exit 1; \}\n\s+p_other=""\n\s+at "natives ready"\n/, `${job}: waits for p_other before the natives are read`);
     } else {
       assert.match(body, /\n\s+wait "\$p_other" \|\| \{ p_other=""; cat "\$RUNNER_TEMP\/acq-other\.log" "\$RUNNER_TEMP\/natives-other\.log" 2>\/dev\/null; exit 1; \}\n\s+p_other=""\n\s+at "natives ready"\n/, `${job}: waits for p_other before the natives are read`);
     }
@@ -1968,13 +1980,21 @@ test("pion-station-main Linux host jobs ensure their non-link natives beside the
     if (buildsHost.has(job)) {
       assert.match(body, /\n\s+GH_TOKEN="\$gh_token" node scripts\/native\.ts ensure shell-station:linux-x64 > "\$RUNNER_TEMP\/natives-shell\.log" 2>&1 /, `${job}: shell-station alone before the build`);
       const firstBuild = body.search(/pionc build /);
-      assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
+      if (job === "station-host-sessions") {
+        assert.ok(otherAt >= 0 && firstBuild > body.indexOf("id: start-natives\n") && otherAt > firstBuild, `${job}: prefetch starts before the build and miss fallback stays after pion-cas/toolchain`);
+      } else {
+        assert.ok(otherAt >= 0 && firstBuild > otherAt && readyAt > firstBuild, `${job}: the build starts beside the natives, before they are waited for`);
+      }
     } else {
       assert.ok(otherAt >= 0 && readyAt > otherAt, `${job}: natives are waited for after p_other starts`);
     }
     for (const m of body.matchAll(/native\.ts (?:path|file) ([a-z-]+) linux-x64/g)) {
       if (m[1] === "shell-station") continue;
-      assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);
+      if (job === "station-host-sessions") {
+        assert.ok(m.index! > readyAt && m.index! < otherAt, `${job}: ${m[0]} is inside natives_ready, called only once prefetched or p_other ends`);
+      } else {
+        assert.ok(m.index! > readyAt, `${job}: ${m[0]} is read only once the natives are ready`);
+      }
     }
   }
 });
@@ -1993,9 +2013,10 @@ test("pion-station-main station-host-sessions run_lanes holds two compiles at mo
   const fn = lanes[1]!.replace(/^ {10}/gm, "");
   const SLOTS = new Set(["other", "bhr", "bup", "mesh", "contracts"]);
   // order: the natives and builds released in that order; fail: lanes ending 1 (a function's return); exit: lanes
-  // whose function calls exit 1; early: the natives' subshell ended (and said so on fd 9) before run_lanes began.
-  type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean };
-  const run = async ({ order, fail = [], exit = [], early = false }: Case) => {
+  // whose function calls exit 1; early: the natives' subshell ended (and said so on fd 9) before run_lanes began;
+  // prefetched: start-natives already fetched every archive before run_lanes, so p_other is empty.
+  type Case = { order: string[]; fail?: string[]; exit?: string[]; early?: boolean; prefetched?: boolean };
+  const run = async ({ order, fail = [], exit = [], early = false, prefetched = false }: Case) => {
     const dir = mkdtempSync(join(tmpdir(), "run-lanes-"));
     try {
       const end = (n: string) => (exit.includes(n) ? "; exit 1" : "");
@@ -2044,7 +2065,7 @@ contracts_lane() { stub contracts 0; }
 shards_lane() { stub shards 0; }
 suites_lane() { stub suites 0; }
 natives_ready() { echo natives >> "$LOG"; }
-${early ? `( set +e; ( exit ${rc("other")} ) 9>&-; st=$?; echo "start other" >> "$LOG"; echo "end other" >> "$LOG"; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!
+${prefetched ? `natives_ready; p_other=""` : early ? `( set +e; ( exit ${rc("other")} ) 9>&-; st=$?; echo "start other" >> "$LOG"; echo "end other" >> "$LOG"; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!
 wait "$p_other" || true` : `( set +e; ( stub other ${rc("other")} ) 9>&-; st=$?; printf 'other %d\\n' "$st" >&9; exit "$st" ) & p_other=$!`}
 ${fn}eval "orig_$(declare -f launch_slot)"
 launch_slot() { echo "launch $1 $slots" >> "$LOG"; orig_launch_slot "$@"; }
@@ -2072,9 +2093,12 @@ echo "rc $rc" >> "$LOG"
     [{ order: ["other", "bhr", "bup"], fail: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
     [{ order: ["other", "bhr", "bup"], exit: ["bup"] }, (seen, status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
     [{ order: ["other", "bhr", "bup"], fail: ["other"] }, (seen, status) => { assert.equal(status, 1); assert.ok(!seen.has("start shards") && !seen.has("start suites")); }],
+    [{ order: ["bhr", "bup"], prefetched: true }, ok],
+    [{ order: ["bup", "bhr"], prefetched: true }, ok],
+    [{ order: ["bhr", "bup"], prefetched: true, fail: ["bup"] }, (seen, _status, said) => { assert.equal(said, "rc 1"); assert.ok(!seen.has("start contracts") && !seen.has("start suites") && seen.has("start shards")); }],
   ];
   for (const [c, check] of cases) {
-    const name = `${c.early ? "natives first, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
+    const name = `${c.prefetched ? "prefetched, " : c.early ? "natives first, " : ""}${c.order.join("->")}${c.fail?.length ? `, ${c.fail.join(" ")} failing` : ""}${c.exit?.length ? `, ${c.exit.join(" ")} exiting 1` : ""}`;
     const { status, events, stderr } = await run(c);
     const said = `${name} (status ${status}; ${events.join(", ")}; stderr: ${stderr.trim()})`;
     const live = new Set<string>();
