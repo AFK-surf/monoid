@@ -504,27 +504,38 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     sth_push_sys(MESH_WAKE, ptr_null(), 0L)
   }
   if self.outflow_reads.length() > 0 {
-    let cur_home = home_ws_from_disk(self.data)
-    let cur_ver = host_native::home_workspace_gen(self.data)
-    let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] = []
-    for item in self.outflow_reads {
-      let (req, answer, home_before, ver_before) = item
-      match answer.try_recv() {
-        Ok(Some(Ok(text))) => {
-          if cur_ver != ver_before || cur_home != home_before {
-            req.answer(Err("workspace changed"))
-          } else {
-            req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
-          }
-        }
-        Ok(Some(Err(e))) => req.answer(Err(e))
-        Ok(None) => req.answer(Err("station stopping"))
-        Err(_) => waiting.push(item)
-      }
-    }
+    let data = self.data
+    let waiting = answer_outflow_reads(self.outflow_reads, fn() -> (String, Int64) { (home_ws_from_disk(data), host_native::home_workspace_gen(data)) })
     self.outflow_reads.clear()
     for item in waiting { self.outflow_reads.push(item) }
   }
+}
+
+// Answers the other stations' chat and usage reads the index keeper is done with; those it is not are given back. Each
+// is refused where the home workspace is another (`home_now`: it and its generation) than when it was asked, looked at
+// once that read's answer is in: one that changed before the read ended is never missed.
+fn answer_outflow_reads(
+  reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)],
+  home_now : () -> (String, Int64),
+) -> Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] {
+  let waiting : Array[(host_mesh::PeerRequest, Channel[Result[String,String]], String, Int64)] = []
+  for item in reads {
+    let (req, answer, home_before, ver_before) = item
+    match answer.try_recv() {
+      Ok(Some(Ok(text))) => {
+        let (home, ver) = home_now()
+        if ver != ver_before || home != home_before {
+          req.answer(Err("workspace changed"))
+        } else {
+          req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(text.to_bytes().length()))]), Some(text.to_bytes()))))
+        }
+      }
+      Ok(Some(Err(e))) => req.answer(Err(e))
+      Ok(None) => req.answer(Err("station stopping"))
+      Err(_) => waiting.push(item)
+    }
+  }
+  waiting
 }
 
 // A request of another station, admitted by the roster (jobs/remote.ts `answer`; `task.changed`: a task started
