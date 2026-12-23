@@ -155,7 +155,7 @@ fn ago_said(time : codec::Json) -> codec::Json {
 ///|
 /// A station's own login as the pages offering it for a profile are sent it (MachineLogin).
 fn machine_login_said(l : codec::Json) -> codec::Json {
-  fields_dropped(l, ["installed", "loggedIn", "plan", "text"]) |> field_made("quota", quota_said)
+  fields_dropped(l, ["plan", "text", "kinds"]) |> field_made("quota", quota_said)
 }
 
 ///|

@@ -517,7 +517,8 @@ fn check_profile_into(
   // (`station/src/accounts/index.ts:2615-2641`, `codex_catalog.pion`).
   let state = field(check, "state")
   if (state == "ok" || state == "unknown") && !is_borrowed(profile) && resolved_profile_runtimes(profile).contains("codex") {
-    let codex_subscription = field(prop(profile, "access"), "kind") == "subscription" && field(profile, "runtime") == "codex"
+    // (one on the terminal's key lists what its app-server does, as a sign-in's, where its settings name none)
+    let codex_subscription = field(profile, "runtime") == "codex" && (field(prop(profile, "access"), "kind") == "subscription" || on_terminal_key(profile))
     let prev_codex_revoked = match prev_check { Some(p) => prop(p, "codexRevoked") is Bool(true); None => false }
     if codex_subscription && prev_codex_revoked {
       check = preserve_codex_capabilities(check, prev_check, codex_subscription, keep_models=keep_models_on_codex_err)
@@ -905,6 +906,20 @@ fn check_profile_checked(
   // fx's own variables: `fx doctor auth` asks its provider whether the credential works (profiles.ts `checkInner`).
   if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, data, profile, home, words) }
 
+  // The key of this machine's terminal: there or not is all a check says of it, and what it can be asked for
+  // (terminal_models.pion).
+  if on_terminal_key(profile) {
+    let key = match host_upkeep::terminal_key(w, stop, runtime) {
+      Some(k) => k
+      None => return check_result(w, "login", words.tr("station.machine.noKey", [("runtime", machine_runtime_label(runtime))]), None, None)
+    }
+    let models = if runtime == "codex" { codex_terminal_models(key) } else {
+      Some(claude_terminal_models(key, fn(headers : Array[(String, String)]) -> Array[String] {
+        match live_http("GET", anthropic_origin(w) + "/v1/models?limit=100", headers, "", 15000) { Ok((200, body)) => parse_model_ids(body, false, sort_ids=false); _ => [] }
+      }))
+    }
+    return check_result(w, "unknown", words.tr("station.machine.keyUsed", []), models, None)
+  }
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
 }
 

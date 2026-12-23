@@ -26,13 +26,24 @@ let CLAUDE_LOGIN_UNREAD : String = "the Claude login was not read"
 
 let CLAUDE_LOGIN_WAITING : String = "the Claude login is being read; the chat starts once it is"
 
+// The runtimes whose local login `take_login` hands a process: a Claude subscription's token, and the key either has in
+// this machine's terminal.
+fn takes_local_login(runtime : String) -> Bool { host_upkeep::keyed_runtime(runtime) }
+
+// Whether profile `p` runs on the key its runtime has in this machine's terminal (host_upkeep terminal_keys.pion).
+fn on_terminal_key(p : base_codec::Json) -> Bool {
+  prop(p, "machine") is Bool(true) && host_upkeep::keyed_runtime(field(p, "runtime")) && field(prop(p, "access"), "kind") == "env"
+}
+
 // The login a local Claude subscription `profile` runs on: its credentials' directory and whether it is the machine's
-// (None: another runtime, another kind, or one lent here).
+// (None: another runtime, another kind, or one lent here). One on the terminal's key has no directory (""): it is the
+// machine's, and is read on the pool alone (a shell may be asked), as the machine's login is.
 fn local_claude_login(w : World, data : String, profile : String) -> Option[(String, Bool)] {
   let cfg = match disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let entries = match prop(cfg, "profiles") { Arr(e) => e; _ => return None }
   for p in entries {
     if field(p, "id") != profile { continue }
+    if on_terminal_key(p) && !is_borrowed(p) { return Some(("", true)) }
     if field(p, "runtime") != "claude" || is_borrowed(p) || field(prop(p, "access"), "kind") != "subscription" { return None }
     let machine = prop(p, "machine") is Bool(true)
     return Some((if machine { claude_machine_dir(w) } else { home_of_profile(data, p) }, machine))
@@ -88,6 +99,14 @@ pub struct HandedToken {
 // One kept after its renewal was refused is handed as it is and not renewed (agents/claude.ts `open`, `renews =
 // false`): Claude Code is not told the station renews it.
 fn claude_handed_token(w : World, stop : host_runtime::CancelToken, data : String, dir : String, machine : Bool, profile_id~ : String = "") -> Result[HandedToken, String] {
+  if dir == "" {
+    // (never kept long: one changed in the terminal is taken by the next start, `HANDED_FALLBACK_MS`)
+    let runtime = field(profile_entry_json(w, data, profile_id), "runtime")
+    return match host_upkeep::terminal_key(w, stop, runtime) {
+      Some(k) => Ok(HandedToken::{ token: Some(k.to_text()), renews: false, expires_at: 0L, attempted: true })
+      None => Err(host_upkeep::config_lang(w, data).tr("station.machine.noKey", [("runtime", machine_runtime_label(runtime))]))
+    }
+  }
   let expiry = fn() -> Int64 {
     match claude_creds_read(w, stop, dir, machine) { Ok(c) => match claude_access(c) { Some((_, at)) => at; None => 0L }; Err(_) => 0L }
   }
@@ -252,7 +271,7 @@ fn claude_handed_arrived(owner : TurnOwner, profile : String, generation : Int64
 // a delivery and handed to its start (pending_turns.pion `deliver_pending`).
 fn local_claude_login_now(w : World, owner : TurnOwner, row : Map[String,base_codec::Json]) -> Option[ClaudeLogin] {
   let profile = text_column(row, "profile")
-  if text_column(row, "runtime") != "claude" || borrowed_profile(w, owner.data, profile) { return None }
+  if !takes_local_login(text_column(row, "runtime")) || borrowed_profile(w, owner.data, profile) { return None }
   match local_claude_login(w, owner.data, profile) {
     Some((dir, machine)) => Some(owner.borrow.claude_login(w, owner, profile, dir, machine, tui=int_column(row, "tui") == 1L))
     None => None
@@ -262,11 +281,22 @@ fn local_claude_login_now(w : World, owner : TurnOwner, row : Map[String,base_co
 // Whether a start on `profile` waits for its local Claude login being read (not a lent one's): what asks for a
 // process meanwhile is then kept (`park`) and done as the login is read, never failed for it.
 fn local_claude_reading(w : World, owner : TurnOwner, profile : String, runtime : String) -> Bool {
-  if runtime != "claude" || borrowed_profile(w, owner.data, profile) { return false }
+  if !takes_local_login(runtime) || borrowed_profile(w, owner.data, profile) { return false }
   match local_claude_login(w, owner.data, profile) {
     Some((dir, machine)) => owner.borrow.claude_login(w, owner, profile, dir, machine) is LoginWaiting
     None => false
   }
+}
+
+// `profile` as a process of it starts, and the token that is handed apart (`external`): one on the terminal's key takes
+// what `take_login` read of it for its own, and is not started without.
+fn keyed_profile(entry : base_codec::Json, profile : station_drivers::Profile, external : Option[String]) -> Result[(station_drivers::Profile, Option[String]), String] {
+  if !on_terminal_key(entry) { return Ok((profile, external)) }
+  match external {
+    Some(text) => match host_upkeep::terminal_key_of_text(text) { Some(k) => return Ok((host_upkeep::with_terminal_key(profile, k), None)); None => () }
+    None => ()
+  }
+  Err("the key of this machine's terminal was not read for this process")
 }
 
 // A start on `row` whose Kimi sign-in's token is due: its renewal asked on the wait pool, off this actor, and true (the

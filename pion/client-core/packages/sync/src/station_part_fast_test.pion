@@ -72,6 +72,18 @@ test "station part fast: missing, empty, null and duplicate runtime keys use the
   }
 }
 
+test "a station's logins say whether each is installed, signed in and on a key: this device's own first page lists by them" {
+  let c = present::PresentClock::{ now: MM_MINUTE, offset_min: 0, lang: "en", origin: "" }
+  let o = present::cj_with(dk_parse(mm_overview("")),"machineLogins",dk_parse("[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"kinds\":[\"env\",\"subscription\"]},{\"runtime\":\"codex\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"kinds\":[\"subscription\"]},{\"runtime\":\"grok\",\"installed\":false,\"loggedIn\":false,\"usable\":false}]"))
+  let said : Array[String] = []
+  let shown = present::station_part_from_shown(present::decorate_overview(o,c,None),"machineLogins",c)
+  match shown {
+    Arr(ls) => { for l in ls { said.push(present::cj_true(l,"installed").to_string() + present::cj_true(l,"loggedIn").to_string() + present::cj_true(l,"keyed").to_string()) } }
+    _ => ()
+  }
+  ch_must(said.join(",") == "truetruetrue,truetruefalse,falsefalsefalse", "logins: " + base_codec::json_stringify(shown))
+}
+
 test "station part fast: catalog reuse preserves private names, discoveries, ID order and collisions" {
   let c = present::PresentClock::{ now: MM_MINUTE, offset_min: 0, lang: "en", origin: "" }
   let ps = [

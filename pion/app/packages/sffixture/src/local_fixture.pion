@@ -2,12 +2,14 @@ import "codec"
 import "collections"
 import "settings"
 import "sfbase"
+import "signals"
 import "ui"
 
 // This device's own space with nobody signed in (sfbase's local_space.pion), over the made-up core's first workspace:
 // `newchat-local` its agents ready, `-none` none on the machine, `-login` Claude Code installed and signed in to
 // nowhere, `-offered` signed in to but on no profile, `-many` neither Claude Code nor Codex but others installed,
-// `-starting` its station not up yet. The made-up core says `ws1`; here every address of it is the space's own.
+// `-starting` its station not up yet, `-key` its agents ready on the key set up in the terminal.
+// In `-none` a provider picked on the add page is DeepSeek's key form, whose press puts Claude Code there. The made-up core says `ws1`; here every address of it is the space's own.
 
 fn local_said_of(v : codec::Json, from : String, to : String) -> codec::Json {
   match v {
@@ -45,16 +47,37 @@ fn local_sessions() -> codec::Json {
   ]))])
 }
 
+/// DeepSeek's key form on a machine with no agent (`profileFlow`): what is typed in it, and whether Claude Code is on
+/// its way there.
+fn local_key_flow(key : String, installing : Bool) -> codec::Json {
+  let install = if installing {
+    [("runtime", settings::str("claude")), ("state", settings::str("installing")), ("title", settings::str("正在安装 Claude Code")), ("percent", codec::Json::Number(42.0, Option::None))]
+  } else {
+    [("runtime", settings::str("claude")), ("state", settings::str("missing")), ("title", settings::str("未安装 Claude Code")), ("action", settings::str("安装 Claude Code"))]
+  }
+  let flag = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
+  settings::obj([
+    ("step", settings::str("connect")), ("station", settings::str("ws1/st1")), ("title", settings::str("连接 DeepSeek")), ("hint", settings::str("")), ("method", settings::str("key")),
+    ("tile", settings::obj([("id", settings::str("deepseek")), ("name", settings::str("DeepSeek")), ("kind", settings::str("api-provider")), ("runtime", settings::str("")), ("mark", settings::str("deepseek"))])),
+    ("groups", codec::Json::Array([])), ("choices", codec::Json::Array([])), ("showEndpoint", codec::Json::False), ("endpoint", settings::str("")), ("protocols", codec::Json::Array([])),
+    ("showKey", codec::Json::True), ("key", settings::str(key)), ("keyLabel", settings::str("API key")), ("canSubmit", flag(key != "")), ("pending", codec::Json::False), ("submitLabel", settings::str("验证并添加")),
+    ("keyInstall", settings::obj(install)), ("usesLine", settings::str("这里还没有能用它的 agent，添加后会自动装好 Claude Code")),
+  ])
+}
+
 pub fn local_fixture(mode : String) -> sfbase::Source {
   let own = sfbase::local_workspace
   let none = fixture("empty")
   let base = fixture("newchat")
   let made = fn(ws : codec::Json) -> collections::OrderedMap[String, codec::Json] { match local_said_of(ws, own, "ws1") { codec::Json::Object(o) => o; _ => collections::ordered_map_new() } }
+  let picked = signals::signal(false)
+  let typed = signals::signal("")
+  let installing = signals::signal(false)
   let login = fn(rt : String, installed : Bool, signed : Bool) -> codec::Json {
     let on = fn(b : Bool) -> codec::Json { if b { codec::Json::True } else { codec::Json::False } }
-    settings::obj([("runtime", settings::str(rt)), ("installed", on(installed)), ("loggedIn", on(signed)), ("usable", on(signed)), ("offered", codec::Json::False), ("planText", settings::str(""))])
+    settings::obj([("runtime", settings::str(rt)), ("installed", on(installed)), ("loggedIn", on(signed)), ("usable", on(signed)), ("keyed", on(signed && mode == "newchat-local-key")), ("offered", codec::Json::False), ("planText", settings::str(""))])
   }
-  let ready = mode == "newchat-local"
+  let ready = mode == "newchat-local" || mode == "newchat-local-key"
   let account = settings::obj([("sub", settings::str("local")), ("email", settings::str("")), ("name", settings::str(""))])
   sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
@@ -77,6 +100,7 @@ pub fn local_fixture(mode : String) -> sfbase::Source {
         } else {
           v
         })
+        ("profileFlow", _) if picked.get() => Some(local_key_flow(typed.get(), installing.get()))
         ("stationPart", _) if asked.get("part") == Some(settings::str("machineLogins")) =>
         Some(codec::Json::Array(if mode == "newchat-local-many" {
           [login("claude", false, false), login("codex", false, false), login("cursor", true, false), login("copilot", true, false), login("grok", true, false)]
@@ -91,6 +115,21 @@ pub fn local_fixture(mode : String) -> sfbase::Source {
       if name == "machineSessions.list" {
         ui::answered_from_outside(fn() { done(Ok(if ready { local_sessions() } else { settings::obj([("sessions", codec::Json::Array([]))]) })) }, told=true)
         return
+      }
+      if mode == "newchat-local-none" {
+        let input = settings::field(Some(params), "input")
+        match name {
+          "profile.flow.edit" => {
+            if settings::text(input, "provider") != "" { picked.set(true) }
+            if settings::field(input, "key") is Some(_) { typed.set(settings::text(input, "key")) }
+          }
+          "profile.flow.submit" => {
+            done(Ok(settings::obj([("id", settings::str("p1"))])))
+            return
+          }
+          "software.update" => installing.set(true)
+          _ => ()
+        }
       }
       (base.call)(name, local_said_of(params, own, "ws1"), fn(r) {
         match r { Ok(v) => done(Ok(local_said_of(v, "ws1", own))); Err(e) => done(Err(e)) }

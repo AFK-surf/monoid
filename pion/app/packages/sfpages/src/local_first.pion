@@ -84,15 +84,9 @@ fn local_first_sub(on : NewOn) -> String {
     LocalFirst::Offered(rt) => sf::t("web-main.local.sub.offered", args=[machine, ("agent", settings::runtime_label(rt))])
     LocalFirst::Ready => {
       let rt = settings::text((on.view)(), "runtime")
-      let mut own = false
-      for l in local_logins(on).unwrap_or([]) {
-        if settings::text(Some(l), "runtime") == rt && settings::flag(Some(l), "loggedIn") { own = true }
-      }
-      if own {
-        sf::t("web-main.local.sub.login", args=[machine, ("agent", settings::runtime_label(rt))])
-      } else {
-        sf::t("web-main.local.sub.plain", args=[machine])
-      }
+      let own = collections::arr_iter(local_logins(on).unwrap_or([])).filter(fn(l) { settings::text(Some(l), "runtime") == rt && settings::flag(Some(l), "loggedIn") }).to_array()
+      let args = [machine, ("agent", settings::runtime_label(rt))]
+      if own.length() == 0 { sf::t("web-main.local.sub.plain", args=[machine]) } else if settings::flag(Some(own[0]), "keyed") { sf::t("web-main.local.sub.key", args~) } else { sf::t("web-main.local.sub.login", args~) }
     }
   }
 }

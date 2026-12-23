@@ -337,7 +337,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   match kf {
     Some(f) => settings_entries.push(("apiKeyHelper", base_codec::json_str(claude_key_helper(f, opts.os_name))))
-    None => ()
+    None => if opts.profile.key_command != "" { settings_entries.push(("apiKeyHelper", base_codec::json_str(opts.profile.key_command))) }
   }
   match opts.context {
     Some(c) => settings_entries.push(("autoCompactWindow", base_codec::json_int(c)))
@@ -449,6 +449,7 @@ pub fn codex_scrubbed() -> Array[String] {
 pub fn codex_host_args(profile : Profile, sep~ : String = "/", os~ : String = "linux") -> Array[String] {
   let args : Array[String] = ["app-server"]
   let overrides = codex_overrides(profile.access_kind, profile.model, profile_via(profile), key_file_path=key_file(profile, sep), os=os)
+  for kv in profile.terminal_overrides { overrides.push(kv) }
   for i in 0..<overrides.length() {
     let (k, v) = overrides[i]
     args.push("-c")

@@ -66,3 +66,16 @@ test "build_claude_launch: a Kimi sign-in's apiKeyHelper follows the shell of th
   }
   expect(api_key_helper_of(win32_spec) == Some("cmd /c type \"C:\\Users\\kimi\\kimi-code.token\""), "win32 settings apiKeyHelper")
 }
+
+test "a process on this machine's terminal key is given its key command and its settings, as the terminal has them" {
+  let own = Profile::{ ..Profile::default("machine-claude", Some(RuntimeKind::Claude), "/homes/m"), key_command: "cat ~/k" }
+  let spec = match build_claude_launch(test_opts("chat:k-own", own, "/ws", "http://127.0.0.1:9000/mcp", "tok")) { Ok(s) => s; Err(e) => panic(e) }
+  expect(api_key_helper_of(spec) == Some("cat ~/k"), "its key command")
+  let plain = match build_claude_launch(test_opts("chat:k-none", Profile::{ ..own, key_command: "" }, "/ws", "http://127.0.0.1:9000/mcp", "tok")) { Ok(s) => s; Err(e) => panic(e) }
+  expect(api_key_helper_of(plain).is_none(), "a key command of none")
+  let codex = Profile::{ ..Profile::default("machine-codex", Some(RuntimeKind::Codex), "/homes/c"), terminal_overrides: [("model_provider", "\"gw\"")] }
+  let args = codex_host_args(codex)
+  let mut at = -1
+  for i in 0..<args.length() { if args[i] == "model_provider=\"gw\"" { at = i } }
+  expect(at > 0 && args[at - 1] == "-c" && args[args.length() - 2] == "--listen", "its provider: " + args.join(" "))
+}

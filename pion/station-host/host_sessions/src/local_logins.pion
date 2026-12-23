@@ -70,6 +70,55 @@ fn local_logins_due(cfg : base_codec::Json, logins : Array[base_codec::Json]) ->
   out
 }
 
+/// What a profile on `login` runs on: what its terminal does first (host_upkeep's `kinds`; a reading from before says none).
+fn login_kind(login : base_codec::Json) -> String {
+  match string_items(prop(login, "kinds")) { ks if ks.length() > 0 => ks[0]; _ => "subscription" }
+}
+
+/// The `localOnly` machine profiles whose sign-in or key is gone from the terminal while the other is there now, put on
+/// that one: `(id, kind)`. One still there is kept to, whichever the terminal does first, and one given to a workspace is
+/// left as it was given: another's chats never go from a plan to a key by themselves.
+fn local_kinds_moved(cfg : base_codec::Json, logins : Array[base_codec::Json]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for p in values(prop(cfg, "profiles")) {
+    if !(prop(p, "machine") is Bool(true)) || !(prop(p, "localOnly") is Bool(true)) { continue }
+    for l in logins {
+      if field(l, "runtime") != field(p, "runtime") { continue }
+      let kinds = string_items(prop(l, "kinds"))
+      if kinds.length() > 0 && !kinds.contains(field(prop(p, "access"), "kind")) { out.push((field(p, "id"), kinds[0])) }
+    }
+  }
+  out
+}
+
+/// `local_kinds_moved` written; the profiles put on another.
+fn move_local_kinds(w : World, data : String, logins : Array[base_codec::Json]) -> Array[String] {
+  let moved : Array[String] = []
+  if local_kinds_moved(base_codec::json_obj(read_config_obj(w, data)), logins).length() == 0 { return moved }
+  let kept = host_upkeep::update_config(w, data, fn(fs : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let to = local_kinds_moved(base_codec::json_obj(fs), logins)
+    let next : Array[base_codec::Json] = []
+    for p in values(prop(base_codec::json_obj(fs), "profiles")) {
+      let mut now = p
+      for t in to {
+        match p {
+          Obj(kvs) if field(p, "id") == t.0 => {
+            let mine = kvs.copy()
+            base_codec::json_obj_set(mine, "access", base_codec::json_obj([("kind", base_codec::json_str(t.1))]))
+            now = base_codec::json_obj(mine)
+            moved.push(t.0)
+          }
+          _ => ()
+        }
+      }
+      next.push(now)
+    }
+    if to.length() > 0 { base_codec::json_obj_set(fs, "profiles", base_codec::json_arr(next)) }
+    Ok(to.length() > 0)
+  })
+  match kept { Ok(_) => moved; Err(e) => { host_upkeep::station_log_warn(w, "profiles", "this machine's login is not followed", [("error", base_codec::json_str(e))]); [] } }
+}
+
 /// Takes up what is due; the profiles made.
 fn take_local_logins(w : World, data : String, logins : Array[base_codec::Json]) -> Array[String] {
   let made : Array[String] = []

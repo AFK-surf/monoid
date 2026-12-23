@@ -278,7 +278,7 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     }
     // the settings: their list the sidebar's, the page of its first row beside it
     // the settings: their list the sidebar's, the page of its first row beside it
-    .Settings => sfdesk::settings_beside(sfdesk::settings_landing)
+    .Settings => sfdesk::settings_beside(signals::untracked(fn() { sfdesk::settings_landing(src) }))
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     // (on the tape from the page in use: over it, as a phone's is, back coming to it again)
     _ => if sfbase::app.nav.top() != p {

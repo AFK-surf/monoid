@@ -423,7 +423,11 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       None => ""
     }
     if cj_is_obj(l) {
-      out.push(cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text)))
+      // (what its terminal runs on first, host_upkeep terminal_keys.pion; one from before says none: a sign-in)
+      let kinds = cj_arr(l, "kinds")
+      let keyed = kinds.length() > 0 && cj_eq(kinds[0], base_codec::json_str("env"))
+      let said = cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text))
+      out.push(if keyed { cj_with(said, "keyed", base_codec::json_bool(true)) } else { said })
     } else {
       out.push(l)
     }

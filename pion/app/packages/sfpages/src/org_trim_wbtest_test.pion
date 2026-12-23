@@ -51,6 +51,8 @@ test "settings' groups: rows of what an org hid left out, a group left with none
   ot_must(shown == "who:me,workspace work:presets device:general", "org defaults: " + shown)
   ot_must(keys(settings_parts_shown(parts, "")) == keys(parts), "no workspace: as before")
   ot_must(!settings_row_shown("corp", "usage") && settings_row_shown("corp", "general") && settings_row_shown("corp", "security"), "rows")
+  let own = keys(settings_parts_shown(parts, sfbase::local_workspace))
+  ot_must(!own.contains("who:") && own.contains("device:general"), "this device's own space, with no account: " + own)
   sfbase::reset()
 }
 

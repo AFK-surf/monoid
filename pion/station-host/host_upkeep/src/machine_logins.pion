@@ -183,10 +183,11 @@ fn machine_login_json(
   plan : Option[String],
   usable : Bool,
   text : String,
+  kinds~ : Array[String] = [],
 ) -> String {
   let email_j = match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
   let plan_j = match plan { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
-  base_codec::json_stringify(base_codec::json_obj([
+  let fields = [
     ("runtime", base_codec::json_str(runtime)),
     ("installed", base_codec::json_bool(installed)),
     ("loggedIn", base_codec::json_bool(logged_in)),
@@ -195,7 +196,14 @@ fn machine_login_json(
     ("usable", base_codec::json_bool(usable)),
     ("quota", base_codec::json_null()),
     ("text", base_codec::json_str(text)),
-  ]))
+  ]
+  // (what a profile on it can run on, the one its terminal does first: "subscription" a sign-in, "env" a key set there)
+  if kinds.length() > 0 {
+    let said : Array[base_codec::Json] = []
+    for k in kinds { said.push(base_codec::json_str(k)) }
+    fields.push(("kinds", base_codec::json_arr(said)))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
 pub fn codex_auth_email_plan(w : World, codex_home : String) -> (Option[String], Option[String], Bool) {
@@ -415,6 +423,11 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
   let t = self.stopping
   let home = user_home(w)
   if runtime == "claude" {
+    let keyed = claude_keyed_in_settings(w)
+    // (none signed in, or none to read: a key of the terminal's, else as it is)
+    let or_key = fn(as_is : (Bool, String)) -> (Bool, String) {
+      if keyed || terminal_key(w,t,runtime).is_some() { keyed_login(runtime,label,["env"]) } else { as_is }
+    }
     let args : Array[String] = ["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path]
     for kv in station_drivers::claude_privacy_env() {
       if env_of(w, kv.0).is_none() { args.push(kv.0 + "=" + kv.1) }
@@ -425,9 +438,10 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
     match command(w,t,args,CLI_MS) {
       Ok(text) => match base_codec::json_parse(text) {
         Ok(j) => {
-          if !jtrue(j,"loggedIn") { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+          if !jtrue(j,"loggedIn") { return or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))) }
           let email : Option[String] = match base_codec::json_get(j, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
           let usable = claude_creds_usable_for(w, t, station_sys::os_name(), path)
+          if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
           let file_creds = if home != "" { match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_detail(raw); Err(_) => None } } else { None }
           let sub_type = {
             let s = jstr(j, "subscriptionType")
@@ -439,26 +453,30 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
           }
           let plan = claude_plan_normalize(sub_type, rate_tier)
           let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-          (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+          if usable { (true, machine_login_json(runtime, true, true, email, plan, true, line, kinds=["subscription"])) } else { or_key((true, machine_login_json(runtime, true, true, email, plan, false, line))) }
         }
-        Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
+        Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
       }
-      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
+      Err(_) => or_key((false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable")))
     }
   } else if runtime == "codex" {
-    let codex = match env_of(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
+    let codex = codex_machine_home(w)
+    let keyed = terminal_key(w,t,runtime).is_some()
     let args : Array[String] = ["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path]
     for a in codex_status_argv(desktop,windows()) { args.push(a) }
     match command(w,t,args,CLI_MS) {
       Ok(text) => {
         let said = station_common::ascii_lower(text)
-        let ok = said.contains("logged in") && !said.contains("not logged in")
+        // (one of a key, "Logged in using an API key" in an older one, is no sign-in: the terminal's key says it)
+        let ok = said.contains("logged in") && !said.contains("not logged in") && codex_auth_key(text_at(w,codex + "/auth.json")) == ""
+        if !ok && keyed { return keyed_login(runtime,label,["env"]) }
         if !ok { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
         let (email, plan, usable) = codex_auth_email_plan(w, codex)
+        if keyed { return keyed_login(runtime,label,if usable { ["env","subscription"] } else { ["env"] }) }
         let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
-        (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+        (true, machine_login_json(runtime, true, true, email, plan, usable, line, kinds=if usable { ["subscription"] } else { [] }))
       }
-      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
+      Err(_) => if keyed { keyed_login(runtime,label,["env"]) } else { (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
     }
   } else {
     match self.later_login(w,runtime,path) {
@@ -469,6 +487,11 @@ fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String
       None => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
     }
   }
+}
+
+// A runtime set up with a key in the terminal (terminal_keys.pion), told as its login: usable as one, nobody's name on it.
+fn keyed_login(runtime : String, label : String, kinds : Array[String]) -> (Bool, String) {
+  (true, machine_login_json(runtime,true,true,None,None,true,label + " runs on the key set up in the terminal",kinds=kinds))
 }
 
 // `codex login status`, its errors with what it says: `codex` on PATH, or the desktop app's by its path, given to the
@@ -575,17 +598,23 @@ fn user_home(_w : World) -> String {
 }
 
 fn shell_path_argv(shell : String, login : Bool, mark : String, get_env : (String) -> Option[String]) -> Array[String] {
+  shell_argv(shell,login,mark,"STILLFAIL_PATH_SCRIPT",PATH_SCRIPT,get_env)
+}
+
+// `script` run by the user's shell, named `name` in its environment (`more`: what else that is given).
+fn shell_argv(shell : String, login : Bool, mark : String, name : String, script : String, get_env : (String) -> Option[String], more~ : Array[String] = []) -> Array[String] {
   let args : Array[String] = ["env","-i"]
   for k in PROBE_ENV { match get_env(k) { Some(v) => args.push(k + "=" + v); None => () } }
   args.push("STILLFAIL_SHELL_MARK=" + mark)
-  args.push("STILLFAIL_PATH_SCRIPT=" + PATH_SCRIPT)
+  args.push(name + "=" + script)
+  for m in more { args.push(m) }
   args.push(shell)
   args.push("-i")
   if login { args.push("-l") }
   args.push("-c")
   // (its PATH split and each directory resolved by a POSIX sh it starts, whatever shell it is (zsh does not split on
   // IFS), while it still runs: fnm's per-shell link is gone once it ends)
-  args.push("/bin/sh -c \"$STILLFAIL_PATH_SCRIPT\"")
+  args.push("/bin/sh -c \"$" + name + "\"")
   args
 }
 

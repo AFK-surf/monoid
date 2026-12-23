@@ -555,7 +555,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
 /// A plan's sign-in on a station without the runtime it signs in with (InstallStep, the core's `install`), on a card in
 /// node `b`: installing it first, how that stands (a bar as far as it has gone), its button in the card's foot corner
 /// where the viewer may (`software.update`); the sign-in starts once it is.
-fn install_step_node(b : view::View, core : settings::Core, station : String, install : () -> Option[codec::Json]) -> Unit {
+fn install_step_node(b : view::View, core : settings::Core, station : String, install : () -> Option[codec::Json], after~ : () -> String = fn() { sf::t("web-pages.profiles.installThenSignIn") }) -> Unit {
   let runtime = fn() { settings::text(install(), "runtime") }
   let action = fn() { settings::opt_text(install(), "action") }
   b.pick(fn() { action() is Some(_) }, fn(q, footed) {
@@ -566,7 +566,7 @@ fn install_step_node(b : view::View, core : settings::Core, station : String, in
           Option::None =>
           match settings::opt_text(install(), "note") {
             Some(x) => x
-            Option::None => sf::t("web-pages.profiles.installThenSignIn")
+            Option::None => after()
           }
         }
       }, bad=fn() { settings::opt_text(install(), "detail").unwrap_or("") }, loc="src/sfpages/new_profile.pion@stillfail")
@@ -599,7 +599,8 @@ fn install_step_node(b : view::View, core : settings::Core, station : String, in
 /// The form of a key (ConnectForm) in node `b`, as the core's draft says it now (`d`): where the provider is (its
 /// example as the placeholder), its region and protocol where it has a choice, the key (a secret's field: its hint, or
 /// what is wrong with it); 验证并添加, made only if it works (`profile.flow.submit`). What is typed told to the core as
-/// it is typed; each field begins with what the draft holds as the form is made.
+/// it is typed; each field begins with what the draft holds as the form is made. On a station with none of the agents the
+/// key runs, the same press puts one there (the draft's `keyInstall`), its install shown in the form's place until it is.
 fn new_profile_form_node(b : view::View, core : settings::Core, station : String, n : settings::NewProfile, d : () -> Option[codec::Json], edit : (Array[(String, codec::Json)]) -> Unit) -> Unit {
   let form = n.form
   let edit_with = fn(input : Array[(String, codec::Json)], finish : (Bool, Option[Int64]) -> Unit) {
@@ -615,6 +616,17 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   let submitting = fn() { settings::is_doing(core, ["profile.flow.submit"], [("station", station), ("form", form)]) }
   // (why the last submit was refused, as the call said it: let go as it is submitted again or anything is typed)
   let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  // (the profile added, while the agent that runs it is put there)
+  let added : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let agent = fn() { settings::field(d(), "keyInstall") }
+  let lacks = fn() { agent() is Some(codec::Json::Object(_)) }
+  b.reacts(fn() { added.get() != "" && !lacks() }, fn(there) {
+    if there {
+      let id = added.untracked()
+      added.set("")
+      profile_made(core, station, id)
+    }
+  })
   let submit = fn() {
     if settings::flag(signals::untracked(d), "canSubmit") && !signals::untracked(submitting) {
       refused.set("")
@@ -622,7 +634,13 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
         match r {
           Ok(v) => {
             (core.say)(sf::t("web-pages.profiles.verifiedAdded"))
-            profile_made(core, station, settings::text(Some(v), "id"))
+            let id = settings::text(Some(v), "id")
+            let to = signals::untracked(agent)
+            if !signals::untracked(lacks) { profile_made(core, station, id); return }
+            added.set(id)
+            if settings::text(to, "state") != "installing" {
+              settings::act(core, settings::text(to, "action"), "software.update", settings::obj([("station", settings::str(station)), ("id", settings::str(settings::text(to, "runtime")))]))
+            }
           }
           Err(e) => refused.set(settings::error_text(e))
         }
@@ -658,7 +676,11 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   typed(acp_command, "acpCommand")
   typed(acp_args, "acpArgs")
   typed(acp_env, "acpEnv")
-  b.box(fn(f) {
+  b.show(fn() { added.get() != "" }, fn(q) {
+    sf::style_node(q, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
+    install_step_node(q, core, station, agent, after=fn() { sf::t("web-pages.profiles.installThenChat") })
+  }, loc="src/sfpages/new_profile.pion@stillfail")
+  b.show(fn() { added.get() == "" }, fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { settings::flag(d(), "showEndpoint") }, fn(x) {
       sf::field_node(x, fn() { sf::t("common.provider.endpoint") }, hint=fn() { settings::text(d(), "endpointHint") }, fn(c) {
@@ -753,7 +775,6 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
     |> ignore
     f.show(fn() { settings::text(d(), "usesLine") != "" }, fn(u) { sf::words_node(u, fn() { settings::text(d(), "usesLine") }, fn() { pf_muted }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")
   }, loc="src/sfpages/new_profile.pion@stillfail")
-  |> ignore
 }
 
 ///|

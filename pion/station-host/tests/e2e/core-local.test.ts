@@ -148,6 +148,62 @@ test("Cursor signed in in a terminal answers with no account and nothing pressed
   await up.stop();
 });
 
+/// Codex as a terminal with a provider of its own runs it: no sign-in, `status` says so, and its app-server says what it
+/// was given in `out`.
+const KEYED_CODEX = `#!${process.execPath}
+if (process.argv.includes("status")) { console.log("Not logged in"); process.exit(1); }
+if (!process.argv.includes("app-server")) { console.log("codex-cli 0.150.0"); process.exit(0); }
+const seen = {};
+for (const k of ["GW_KEY", "STILLFAIL_TERMINAL_HEADER_0", "CODEX_HOME"]) seen[k] = process.env[k] ?? "";
+require("node:fs").writeFileSync(process.env.HOME + "/seen.json", JSON.stringify({ args: process.argv.slice(2), env: seen }));
+setTimeout(() => process.exit(1), 500);
+`;
+
+test("a key set up in a terminal is used with nothing asked, told to the process it starts alone", { skip, timeout: 120_000 }, async () => {
+  const home = fresh("home"), cli = fresh("cli");
+  script(cli, "codex", KEYED_CODEX);
+  put(path.join(home, ".codex", "config.toml"), 'model = "gw-model"\nmodel_provider = "gw"\n[model_providers.gw]\nname = "GW"\nbase_url = "http://127.0.0.1:9/v1"\nenv_key = "GW_KEY"\nhttp_headers = { "X-Team" = "fixture-team" }\n');
+  // (exported by the shell's own start file, as a terminal has it; the station was started from no terminal)
+  put(path.join(home, ".profile"), "export GW_KEY=fixture-gw-key\n");
+  const s = stationDir({ language: "en", profiles: [] });
+  fs.writeFileSync(path.join(s.app, "BUILD"), "99999\n");
+  const up = await launch(s.data, s.app, { PATH: `${cli}:/usr/bin:/bin`, HOME: home, SHELL: "/bin/sh", STILLFAIL_LOCAL_ADMIN: "0", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+  const door = () => readJson(path.join(s.data, "run", "app.json"));
+  const config = () => readJson(path.join(s.data, "config.json"));
+  await given("the local door told", () => door()?.token, up.err);
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  await given("the key taken up", () => config()?.profiles?.length === 1, () => `${JSON.stringify(config())}\n${up.err()}`, 40_000);
+  const [p] = config().profiles;
+  assert.deepEqual([p.id, p.access, p.machine, p.localOnly], ["machine-codex", { kind: "env" }, true, true]);
+  const st = `${LOCAL}/${s.id}`;
+  // The page of this device's own space is told each agent's standing, as the station says it, by the real core.
+  core.send({ id: 11, subscribe: { topic: "stationPart", scope: LOCAL, station: st, part: "machineLogins" } });
+  await core.shown(11, (v) => v?.some?.((l: any) => l.runtime === "codex" && l.installed === true && l.loggedIn === true && l.keyed === true));
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "codex");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  assert.ok(!(await core.call(21, "chat.send", { station: st, session: picked.ok.key, text: "the first words" })).error);
+  const seen = () => readJson(path.join(home, "seen.json"));
+  await given("its process started", () => seen()?.env, up.err, 60_000);
+  assert.deepEqual([seen().env.GW_KEY, seen().env.STILLFAIL_TERMINAL_HEADER_0], ["fixture-gw-key", "fixture-team"]);
+  assert.ok(seen().args.includes('model_provider="gw"') && seen().args.includes('model_providers.gw.base_url="http://127.0.0.1:9/v1"'), JSON.stringify(seen().args));
+  assert.ok(!JSON.stringify(seen().args).includes("fixture-"), "a secret on its command line");
+  await up.stop();
+  // Read, never copied: no file of the station's holds either.
+  const holding: string[] = [];
+  const look = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const at = path.join(dir, e.name);
+      if (e.isDirectory()) look(at);
+      else if (e.isFile() && /fixture-(gw-key|team)/.test(fs.readFileSync(at, "latin1"))) holding.push(at);
+    }
+  };
+  look(s.data);
+  assert.deepEqual(holding, [], "kept by the station");
+});
+
 test("every other login a terminal made is taken up, each home on the machine's own", { skip, timeout: 120_000 }, async () => {
   const home = fresh("home"), cli = fresh("cli");
   for (const name of ["grok", "devin", "agy", "copilot"]) script(cli, name, "#!/bin/sh\necho 1.0.0\n");

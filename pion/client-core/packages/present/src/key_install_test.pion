@@ -1,0 +1,27 @@
+import "base_codec"
+
+// A key added on a station with none of the agents it runs: the one its press puts there.
+
+fn ki_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(e) => panic(e) }
+}
+
+fn ki_view(updates : String, manages~ : Bool = true, provider~ : String = "anthropic") -> base_codec::Json {
+  let overview = ki_json("{\"apiProviders\":[{\"id\":\"anthropic\"},{\"id\":\"openai\"}],\"profiles\":[],\"updates\":[" + updates + "]}")
+  let d = FormProfile::{ value: fm_profile_blank(), pending: false, rev: 1 }
+  for patch in ["{\"provider\":\"" + provider + "\"}", "{\"method\":\"key\"}"] { let _ = fm_profile_edit(d, overview, ki_json(patch), "en") }
+  fm_profile_view("ws/st", d.value, overview, manages, d.rev, "en")
+}
+
+test "a key's form says the agent it will put there where the station has none that runs it" {
+  let claude = fn(more : String) -> String { "{\"id\":\"claude\",\"name\":\"Claude Code\",\"updatable\":true," + more + "}" }
+  let missing = ki_view(claude("\"installed\":false"))
+  let install = cj_at(missing, "keyInstall")
+  if fm_str(install, "runtime") != "claude" || fm_str(install, "action") == "" { panic("not said: " + base_codec::json_stringify(missing)) }
+  if !fm_str(missing, "usesLine").contains("Claude Code") || fm_str(missing, "usesLine") == fm_str(ki_view(claude("\"installed\":true")), "usesLine") { panic("not said in words: " + fm_str(missing, "usesLine")) }
+  if fm_str(cj_at(ki_view(claude("\"installed\":false,\"state\":\"updating\",\"percent\":40")), "keyInstall"), "state") != "installing" { panic("one on its way not said") }
+  let none = fn(v : base_codec::Json, what : String) -> Unit { if cj_get(v, "keyInstall") is Some(Obj(_)) { panic(what) } }
+  none(ki_view(claude("\"installed\":true")), "one there put there")
+  none(ki_view(claude("\"installed\":false"), manages=false), "put there by who may not")
+  none(ki_view(""), "one the station does not list")
+}

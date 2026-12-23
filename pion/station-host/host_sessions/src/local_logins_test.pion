@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "station_drivers"
 import "station_sys"
 
 fn ll_json(text : String) -> base_codec::Json {
@@ -185,4 +186,42 @@ test "a machine profile's home is linked to the machine's login directory, and o
   if machine_dir_linked(src, dir + "/h2/devin/data", "devin") { panic("a login of its own replaced") }
   let _ = station_sys::unlink(dir + "/h1/devin/data/devin")
   aas_rm(dir)
+}
+
+test "a login of a terminal's key makes a profile on it, and one follows its terminal from a key to a sign-in" (w : World) {
+  let _ = station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-local-keyed-" + clock_monotonic_us().to_string()
+  let _ = station_sys::mkdir_p(dir)
+  let said = fn(kinds : String) -> Array[base_codec::Json] { match ll_json("[{\"runtime\":\"claude\",\"loggedIn\":true,\"usable\":true,\"kinds\":" + kinds + "}]") { Arr(xs) => xs; _ => [] } }
+  let one = fn() -> base_codec::Json { values(prop(base_codec::json_obj(read_config_obj(w, dir)), "profiles"))[0] }
+  let kind = fn() -> String { field(prop(one(), "access"), "kind") }
+  debug_assert(take_local_logins(w, dir, said("[\"env\",\"subscription\"]")) == ["machine-claude"] && kind() == "env", "what its terminal does first: " + kind())
+  debug_assert(on_terminal_key(one()), "not on the terminal's key")
+  debug_assert(local_claude_login(w, dir, "machine-claude") == Some(("", true)), "its login not the key")
+  // Both there: kept to, whichever its terminal does first.
+  debug_assert(move_local_kinds(w, dir, said("[\"subscription\",\"env\"]")).length() == 0 && kind() == "env", "moved with its key there")
+  // A reading that says none (one from before, or signed out) moves nothing.
+  debug_assert(move_local_kinds(w, dir, said("[]")).length() == 0 && kind() == "env", "moved by nothing said")
+  debug_assert(move_local_kinds(w, dir, said("[\"subscription\"]")) == ["machine-claude"] && kind() == "subscription" && !on_terminal_key(one()), "its key gone")
+  debug_assert(prop(one(), "localOnly") is Bool(true) && field(one(), "home") == "homes/machine-claude", "the rest of it changed")
+  // One given to a workspace is that one's: its chats never go to a key by themselves.
+  debug_assert(give_local_login(w, dir, "claude", "01ARZ3NDEKTSV4RRFFQ69G5FAV") == Ok(Some("machine-claude")), "not given")
+  debug_assert(move_local_kinds(w, dir, said("[\"env\"]")).length() == 0 && kind() == "subscription", "a workspace's moved to a key")
+  aas_rm(dir)
+}
+
+test "a process on the terminal's key is given it whole, apart from any token, and none is started without" {
+  let p = station_drivers::Profile::default("machine-claude", Some(station_drivers::RuntimeKind::Claude), "/h")
+  let entry = ll_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"env\"}}")
+  let text = "{\"env\":[[\"ANTHROPIC_API_KEY\",\"k\"]],\"helper\":\"\",\"overrides\":[]}"
+  match keyed_profile(entry, p, Some(text)) {
+    Ok((q, token)) => debug_assert(token.is_none() && q.env == [("ANTHROPIC_API_KEY", "k")], "not its key alone")
+    Err(e) => panic(e)
+  }
+  for none in [None, Some("sk-ant-oat")] { debug_assert(keyed_profile(entry, p, none) is Err(_), "started with no key") }
+  let subscription = ll_json("{\"id\":\"machine-claude\",\"runtime\":\"claude\",\"machine\":true,\"access\":{\"kind\":\"subscription\"}}")
+  match keyed_profile(subscription, p, Some("sk-ant-oat")) {
+    Ok((q, token)) => debug_assert(token == Some("sk-ant-oat") && q.env.length() == 0, "a subscription's token read as a key")
+    Err(e) => panic(e)
+  }
 }

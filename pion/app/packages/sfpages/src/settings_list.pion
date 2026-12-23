@@ -303,9 +303,11 @@ fn settings_parts_shown(parts : Array[SettingsPart], ws : String) -> Array[Setti
 }
 
 ///|
-/// Whether the settings' row `key` shows in workspace `ws`: a row of a feature its org can hide, unless it hid it.
+/// Whether the settings' row `key` shows in workspace `ws`: a row of a feature its org can hide, unless it hid it; in
+/// this device's own space, which has no account, members or lock, none of theirs.
 pub fn settings_row_shown(ws : String, key : String) -> Bool {
   match key {
+    "me" | "workspace" | "security" => !sfbase::local_space_is(ws)
     "vault" | "stations" | "connects" | "profiles" | "tags" | "presets" | "progress" | "memory" | "mcp" | "jobs" | "plugins" | "archiving" | "backup" | "usage" =>
     sfbase::workspace_feature_allowed(ws, key)
     _ => true
