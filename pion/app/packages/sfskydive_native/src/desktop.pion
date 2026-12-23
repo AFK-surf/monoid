@@ -43,7 +43,7 @@ struct SkydiveSlots {
   mut active_helper_id : Int
   mut next_helper_id : Int
   mut pending_launches : Array[SkydiveWorkerLaunch]
-  mut temp_auth_path : String
+  mut temp_auth : SkydiveTempAuthTracker
   mut tracker : Option[skydive_client::SkydiveOverlayTracker]
   mut snapshot_fence : SkydiveSnapshotFence
   mut lease : Option[SkydiveLease]
@@ -56,7 +56,7 @@ let sd_slots : Mutex[SkydiveSlots] = Mutex::new(SkydiveSlots::{
   active_helper_id: 0,
   next_helper_id: 0,
   pending_launches: [],
-  temp_auth_path: "",
+  temp_auth: SkydiveTempAuthTracker::new(),
   tracker: None,
   snapshot_fence: SkydiveSnapshotFence::new(),
   lease: None,
@@ -67,6 +67,8 @@ let sd_running_flag : AtomicInt = AtomicInt::new(0)
 let sd_next_sub_id : AtomicInt = AtomicInt::new(1)
 // monoid-process-global: thread-safe guard shared between main thread and Skydive worker thread so Profile logout deletes cannot wipe standalone Keychain auth.
 let sd_secret_guard : SkydiveSecretGuard = SkydiveSecretGuard::new()
+// monoid-process-global: thread-safe helper_id secret gate shared between main thread and Skydive worker threads so retired standalone workers cannot read, write, or delete Keychain auth after logout or account switch.
+let sd_secret_gate : SkydiveInstanceSecretGate = SkydiveInstanceSecretGate::new()
 
 pub fn is_desktop_native() -> Bool {
   true
@@ -197,17 +199,21 @@ fn post_ev(raw : String) -> Unit {
   let _ = b.length()
 }
 
-fn cleanup_temp_auth() -> Unit {
-  let p = sd_slots.with_lock(fn(st : SkydiveSlots) -> String {
-    let cur = st.temp_auth_path
-    st.temp_auth_path = ""
-    cur
-  })
-  if p != "" {
-    let b = p.to_bytes()
-    pion_skydive_remove_file(bytes_data_ptr(b), b.length().to_int64())
-    let _ = b.length()
+fn remove_temp_auth_files(paths : ImmArray[String]) -> Unit {
+  for p in paths.to_array() {
+    if p != "" {
+      let b = p.to_bytes()
+      pion_skydive_remove_file(bytes_data_ptr(b), b.length().to_int64())
+      let _ = b.length()
+    }
   }
+}
+
+fn cleanup_temp_auth_for(helper_id : Int) -> Unit {
+  let paths = sd_slots.with_lock(fn(st : SkydiveSlots) -> ImmArray[String] {
+    st.temp_auth.take_for_helper(helper_id).to_imm()
+  })
+  remove_temp_auth_files(paths)
 }
 
 fn with_tracker(f : (skydive_client::SkydiveOverlayTracker) -> Unit) -> Unit {
@@ -333,14 +339,21 @@ fn maybe_refresh_profile_lease(force_if_expired : Bool) -> Unit {
   }
 }
 
-fn retire_helper_for_auth_boundary(cur_open : Bool) -> Option[skydive_client::SkydiveChildLink] {
-  let old = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[skydive_client::SkydiveChildLink] {
+fn retire_helper_for_auth_boundary(
+  cur_open : Bool,
+  delete_standalone_key~ : Bool = false,
+) -> Option[skydive_client::SkydiveChildLink] {
+  let (old, next_id, retired_paths) = sd_slots.with_lock(fn(
+    st : SkydiveSlots,
+  ) -> (Option[skydive_client::SkydiveChildLink], Int, ImmArray[String]) {
     st.lease = None
     st.lease_refresh_attempted = false
-    st.next_helper_id = st.next_helper_id + 1
-    st.active_helper_id = st.next_helper_id
+    let next = st.next_helper_id + 1
+    st.next_helper_id = next
+    st.active_helper_id = next
     let prev = st.link
     st.link = None
+    let retired = st.temp_auth.take_retired(next).to_imm()
     sd_running_flag.store(0)
     st.snapshot_fence.on_helper_spawn()
     let tr = match st.tracker {
@@ -349,10 +362,25 @@ fn retire_helper_for_auth_boundary(cur_open : Bool) -> Option[skydive_client::Sk
     }
     tr.reset(open=cur_open, stop=true)
     st.tracker = Some(tr)
-    prev
+    (prev, next, retired)
   })
+  if delete_standalone_key {
+    let _ = sd_secret_gate.retire_and_delete(
+      next_id,
+      native_secret_port(),
+      skydive_client::SKYDIVE_SECRET_KEY,
+    )
+  } else {
+    sd_secret_gate.retire(next_id)
+  }
+  remove_temp_auth_files(retired_paths)
   match old {
-    Some(l) if !l.is_exited() => l.end()
+    Some(l) if !l.is_exited() => {
+      if delete_standalone_key {
+        l.request_logout()
+      }
+      l.end()
+    }
     _ => ()
   }
   old
@@ -374,10 +402,11 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
   let secrets = if launch.profile_mode {
     profile_noop_secret_port()
   } else {
-    profile_aware_secret_port()
+    sd_secret_gate.wrap_for_helper(launch.helper_id, profile_aware_secret_port())
   }
   if !still_active {
     launch.link.finish(secrets, fn(_) { () }, secret_key=skydive_client::SKYDIVE_SECRET_KEY)
+    cleanup_temp_auth_for(launch.helper_id)
     return
   }
   let helper_id_json = codec::Json::Number(launch.helper_id.to_double(), Option::None)
@@ -451,6 +480,7 @@ pub extern "C" fn pion_skydive_worker_entry() -> Unit {
     },
   )
   clear_if_active()
+  cleanup_temp_auth_for(launch.helper_id)
 }
 
 fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
@@ -508,7 +538,13 @@ fn ensure_helper() -> Option[skydive_client::SkydiveChildLink] {
     sd_running_flag.store(1)
     hid
   })
+  if profile_mode {
+    sd_secret_gate.retire(0)
+  } else {
+    sd_secret_gate.set_active(helper_id)
+  }
   if pion_skydive_spawn_worker() == 0 {
+    sd_secret_gate.retire(0)
     sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
       if st.active_helper_id == helper_id {
         sd_running_flag.store(0)
@@ -642,7 +678,7 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
       }
     }
     "auth_state" => {
-      cleanup_temp_auth()
+      cleanup_temp_auth_for(ev_helper_id)
       let status = settings::text(Some(v), "status")
       let email = settings::text(Some(v), "email")
       let err = settings::text(Some(v), "error")
@@ -804,7 +840,7 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
       })
     }
     "missing_binary" => {
-      cleanup_temp_auth()
+      cleanup_temp_auth_for(ev_helper_id)
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
         if st.active_helper_id == ev_helper_id {
           sd_running_flag.store(0)
@@ -816,7 +852,7 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
       })
     }
     "exited" => {
-      cleanup_temp_auth()
+      cleanup_temp_auth_for(ev_helper_id)
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
         if st.active_helper_id == ev_helper_id {
           sd_running_flag.store(0)
@@ -916,9 +952,6 @@ pub fn install(w : World) -> Unit {
       sd_secret_guard.enter_standalone_mode()
       let cur = settings::skydive_state_untracked()
       let _ = retire_helper_for_auth_boundary(cur.capsule_open)
-      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
-        st.temp_auth_path = path
-      })
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{
           ..settings::skydive_reset_session_fields(s),
@@ -928,10 +961,24 @@ pub fn install(w : World) -> Unit {
           auth_profile_id: "",
           auth_profile_label: "",
           auth_expires_at_ms: 0L,
+          auth_status: "signing_in",
+          auth_error: "",
         }
       })
-      if !send_cmd(json_obj([("type", codec::Json::String("auth_import_file")), ("path", codec::Json::String(path))])) {
-        cleanup_temp_auth()
+      if send_cmd(json_obj([("type", codec::Json::String("auth_import_file")), ("path", codec::Json::String(path))])) {
+        let evicted = sd_slots.with_lock(fn(st : SkydiveSlots) -> ImmArray[String] {
+          st.temp_auth.stage(st.active_helper_id, path).to_imm()
+        })
+        remove_temp_auth_files(evicted)
+      } else {
+        remove_temp_auth_files([path].to_imm())
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{
+            ..s,
+            auth_status: "error",
+            auth_error: if s.last_error != "" { s.last_error } else { "Failed to start SkydiveHost" },
+          }
+        })
       }
     },
     auth_apply_lease: fn(access_token : String, account_id : String, sub : String, email : String, expires_at_ms : Int64) {
@@ -995,12 +1042,11 @@ pub fn install(w : World) -> Unit {
       let is_profile = cur.auth_source == "profile"
       if is_profile {
         sd_secret_guard.leave_profile_mode()
+        let _ = retire_helper_for_auth_boundary(cur.capsule_open)
       } else {
         sd_secret_guard.enter_standalone_mode()
-        let secrets = native_secret_port()
-        let _ = (secrets.delete)(skydive_client::SKYDIVE_SECRET_KEY)
+        let _ = retire_helper_for_auth_boundary(cur.capsule_open, delete_standalone_key=true)
       }
-      let _ = retire_helper_for_auth_boundary(cur.capsule_open)
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{
           ..settings::skydive_reset_session_fields(s),
