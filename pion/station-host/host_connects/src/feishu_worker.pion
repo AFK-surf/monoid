@@ -230,7 +230,7 @@ fn feishu_heard(
       }
     }, fallback)
   } else { false }
-  let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh)
+  let thread_ts = feishu_inbound_thread_ts(link.data_dir, cfg.id, parsed.chat_id, parsed.message_id, msg_thread_id, root_id, parsed.p2p, is_topic_group, cfg.feishu_threads, cfg.feishu_direct_threads, parsed.addressed, parsed.fresh, require_mention=cfg.require_mention || parsed.from_bot)
   let ev_item = feishu_build_inbound_event(cfg, tenant, msg, parsed, thread_ts)
   match parsed.parent_id {
     Some(pid) if pid != "" => feishu_record_inbound_parent(cfg.id, parsed.message_id, pid)

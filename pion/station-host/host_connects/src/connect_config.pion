@@ -377,6 +377,53 @@ pub fn apply_connect_config_patch(
       Some(Str(s)) => base_codec::json_obj_set(fs, "workspace", base_codec::json_str(s.trim()))
       _ => ()
     }
+    match base_codec::json_get(patch, "feishu") {
+      Some(Obj(fpatch)) => {
+        let cur_f = match base_codec::json_get(base_codec::json_obj(fs), "feishu") { Some(Obj(ffs)) => ffs; _ => [] }
+        let next_f : Array[(String, base_codec::Json)] = []
+        for pair in cur_f { next_f.push(pair) }
+        let patch_obj = base_codec::json_obj(fpatch)
+        for key in ["appId", "appSecret", "botName", "botImage", "botOpenId", "registration"] {
+          match base_codec::json_get(patch_obj, key) {
+            Some(Str(s)) => {
+              let t = s.trim()
+              if t != "" { base_codec::json_obj_set(next_f, key, base_codec::json_str(t)) }
+            }
+            _ => ()
+          }
+        }
+        match base_codec::json_get(patch_obj, "domain") {
+          Some(Str(d)) if d == "feishu" || d == "lark" => base_codec::json_obj_set(next_f, "domain", base_codec::json_str(d))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "threads") {
+          Some(Bool(b)) => base_codec::json_obj_set(next_f, "threads", base_codec::json_bool(b))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "directThreads") {
+          Some(Bool(b)) => base_codec::json_obj_set(next_f, "directThreads", base_codec::json_bool(b))
+          _ => ()
+        }
+        match base_codec::json_get(patch_obj, "tenant") {
+          Some(Obj(tfs)) => {
+            let tenant_obj = base_codec::json_obj(tfs)
+            match base_codec::json_get(tenant_obj, "key") {
+              Some(Str(k)) => {
+                let tname = match base_codec::json_get(tenant_obj, "name") { Some(Str(n)) => n; _ => "" }
+                base_codec::json_obj_set(next_f, "tenant", base_codec::json_obj([
+                  ("key", base_codec::json_str(k)),
+                  ("name", base_codec::json_str(tname)),
+                ]))
+              }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+        base_codec::json_obj_set(fs, "feishu", base_codec::json_obj(next_f))
+      }
+      _ => ()
+    }
     match base_codec::json_get(patch, "comma") {
       Some(Obj(cpatch)) => {
         let cur_c = match base_codec::json_get(base_codec::json_obj(fs), "comma") { Some(Obj(cfs)) => cfs; _ => [] }

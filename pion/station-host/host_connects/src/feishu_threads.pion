@@ -146,26 +146,28 @@ pub fn feishu_inbound_thread_ts(
   direct_threads : Bool,
   addressed : Bool,
   fresh : Bool,
+  require_mention~ : Bool = true,
 ) -> String {
   if msg_thread_id != "" && !p2p && is_topic_group {
     let root = if root_id != "" { root_id } else { mid }
     let _ = feishu_threads_heard_topic(data, connect, msg_thread_id, root)
     return msg_thread_id
   }
+  let effective_addressed = addressed || !require_mention
   let use_threads = if p2p { direct_threads } else { thread_mode }
   if use_threads {
     let ts = if msg_thread_id != "" { if root_id != "" { root_id } else { mid } } else { mid }
-    if msg_thread_id != "" || addressed { let _ = feishu_threads_heard_topic(data, connect, ts, ts) }
+    if msg_thread_id != "" || effective_addressed { let _ = feishu_threads_heard_topic(data, connect, ts, ts) }
     return ts
   }
   match feishu_threads_current(data, connect, chat_id) {
     None => {
-      if addressed { let _ = feishu_threads_begin(data, connect, chat_id, mid) }
+      if effective_addressed { let _ = feishu_threads_begin(data, connect, chat_id, mid) }
       mid
     }
     Some(cur) => {
       if fresh {
-        if addressed {
+        if effective_addressed {
           let _ = feishu_threads_begin(data, connect, chat_id, mid)
           mid
         } else {

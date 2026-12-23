@@ -942,18 +942,19 @@ fn feishu_working_card_json(body_text : String, summary_text : String = "") -> S
   ]))
 }
 
-fn feishu_send_interactive(w : World, data : String, connect_id : String, want_ws : String, home_ws : String, channel : String, thread_ts : String, content : String) -> String {
-  let cfg = match find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws) { Ok(c) => c; Err(_) => return "" }
-  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" { return "" }
-  let base = feishu_base_url(w, cfg.feishu_domain)
-  let tok = match feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) { Ok(t) => t; Err(_) => return "" }
-  let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
-  if feishu_check_binding(data, connect_id, channel, thread_ts).is_err() { return "" }
+pub fn feishu_interactive_request(
+  data : String,
+  connect_id : String,
+  base : String,
+  channel : String,
+  thread_ts : String,
+  content : String,
+) -> (String, String) {
   let reply_root = match feishu_threads_topic_root(data, connect_id, thread_ts) {
     Some(root) if root != "" => root
     _ => ""
   }
-  let (url, body) = if reply_root != "" {
+  if reply_root != "" {
     (
       base + "/open-apis/im/v1/messages/" + group_url_encode(reply_root) + "/reply",
       base_codec::json_stringify(base_codec::json_obj([
@@ -972,6 +973,16 @@ fn feishu_send_interactive(w : World, data : String, connect_id : String, want_w
       ])),
     )
   }
+}
+
+fn feishu_send_interactive(w : World, data : String, connect_id : String, want_ws : String, home_ws : String, channel : String, thread_ts : String, content : String) -> String {
+  let cfg = match find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws) { Ok(c) => c; Err(_) => return "" }
+  if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" { return "" }
+  let base = feishu_base_url(w, cfg.feishu_domain)
+  let tok = match feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret) { Ok(t) => t; Err(_) => return "" }
+  let hdrs = [("Authorization", "Bearer " + tok), ("Content-Type", "application/json; charset=utf-8")]
+  if feishu_check_binding(data, connect_id, channel, thread_ts).is_err() { return "" }
+  let (url, body) = feishu_interactive_request(data, connect_id, base, channel, thread_ts, content)
   match http_request("POST", url, hdrs, body, 15000) {
     Ok((st, raw, _)) if st >= 200 && st < 300 => match feishu_check_json_response(st, raw, "Feishu working") {
       Ok(j) => match base_codec::json_get(j, "data") { Some(d) => j_str(d, "message_id"); None => "" }
