@@ -17,17 +17,21 @@ on:
       - 'pion/station/TOOLCHAIN'
       - 'pion/station/scripts/ensure-pionc.sh'
       - 'pion/station-host/host_connects/native/**'
+      - 'pion/station-host/host_connects/tests/native/**'
       - 'pion/station-host/host_devices/native/**'
+      - 'pion/station-host/host_main/native/**'
       - 'pion/station-host/host_mesh/native/**'
       - 'pion/station-host/host_native/native/**'
       - 'pion/station-host/host_runtime/native/**'
       - 'pion/station-host/host_sessions/native/**'
       - 'pion/station-host/host_upkeep/native/**'
       - 'pion/station-host/host_vault/native/**'
+      - 'pion/station-host/tests/streams/sockets.c'
       - 'pion/station-host/tmpdir_guard_test.c'
       - 'pion/station-main/packages/station_sys/native/**'
       - 'pion/station/packages/builders_replica/native/**'
       - 'pion/station/packages/footprint/native/**'
+      - 'pion/station/packages/host_shim/native/**'
       - 'pion/station/packages/sqlite_ffi/native/**'
       - '.github/actions/pion-cas/**'
       - '.github/workflows/macos-pion-cache.yml'
@@ -448,7 +452,7 @@ jobs:
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
                 export TMPDIR="$job_tmp"
-                pionc test --json --timings --package host_sessions pion/station-host --jobs 6 --write-reach "$reach_out" & test_pid=$!
+                pionc test --json --timings --package host_sessions pion/station-host --jobs 8 --write-reach "$reach_out" & test_pid=$!
                 rc=0
                 wait "$test_pid" || rc=$?
                 test_pid=

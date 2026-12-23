@@ -438,8 +438,9 @@ test("pipeline: station-host-sessions guards external fixtures and static source
   assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
-  const guardMatch = /if \[ "\$use_aff" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(run);
-  assert.ok(guardMatch, "host-sessions-guards block runs under use_aff == 1");
+  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*if python3 - "\$hs_out" <<'PY'[\s\S]*p\.get\("package"\) == "host_sessions"/, "skipped=0 bypass checks host_sessions package");
+  const guardMatch = /if \[ "\$run_guards" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(run);
+  assert.ok(guardMatch, "host-sessions-guards block runs under run_guards == 1");
   const filters = guardMatch[1]!.match(/--filter "/g) ?? [];
   assert.equal(filters.length, 24, "all 24 static source scanner tests are guarded");
   assert.match(guardMatch[1]!, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
@@ -1520,6 +1521,47 @@ esac
     assert.ok(stale.calls.includes("scripts/native.ts ensure cli:darwin-arm64"), "stale STILLFAIL_CLI triggers cli ensure");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("station-host-sessions, station-host-macos, and station-host-macos-sessions prefetch host tools behind pion-cas and reach setup", () => {
+  for (const name of ["station-host-sessions", "station-host-macos", "station-host-macos-sessions"] as const) {
+    const block = jobBlock(pipeline, name);
+    const isLinux = name === "station-host-sessions";
+    const nodeIdx = block.indexOf("uses: ./.github/actions/node");
+    const prefetchIdx = block.indexOf(isLinux ? "- name: Prefetch Linux host tools" : "- name: Prefetch macOS host tools");
+    const casIdx = block.indexOf("id: pion-cas");
+    const keyIdx = block.indexOf("- name: Resolve host compiler and reach key");
+    const reachIdx = block.indexOf("id: reach-cache");
+    const installIdx = block.indexOf(isLinux ? "- name: Install native Linux station shell and runner" : "- name: Install native Apple station shell and host tools");
+    const testIdx = block.indexOf("id: test");
+    const stopIdx = block.indexOf(isLinux ? "- name: Stop prefetched Linux host tools" : "- name: Stop prefetched macOS host tools");
+    const saveIdx = block.indexOf("mode: save, slot: pipeline-");
+    assert.ok(
+      nodeIdx > 0 && nodeIdx < prefetchIdx && prefetchIdx < casIdx && casIdx < keyIdx && keyIdx < reachIdx && reachIdx < installIdx && installIdx < testIdx && testIdx < stopIdx && stopIdx < saveIdx,
+      `${name}: prefetch lifecycle step order`,
+    );
+    const prefetch = block.slice(prefetchIdx, casIdx);
+    const stop = block.slice(stopIdx, saveIdx);
+    assert.match(prefetch, /perl -MPOSIX -e 'setsid\(\); exec @ARGV'/);
+    assert.match(prefetch, /env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY/);
+    assert.match(prefetch, /STILLFAIL_NATIVE_INBOX="\$prefetch_inbox"/);
+    if (isLinux) {
+      assert.match(prefetch, /PREFETCH_LINUX_TOOLS: \$\{\{ \(needs\.natives-build-linux\.result != 'success' \|\| needs\.plan\.outputs\.branch_manifests == ''\) && '1' \|\| '0' \}\}/);
+      assert.match(stop, /if: always\(\)/);
+      assert.match(stop, /\[ "\$pgid" = "\$pid" \]/);
+      assert.match(stop, /kill -TERM -- "-\$pid"/);
+    } else {
+      assert.match(prefetch, /if: runner\.environment != 'self-hosted'/);
+      assert.match(prefetch, /PREFETCH_SHELL: \$\{\{ needs\.natives-mac-shell-station\.result != 'success' && '1' \|\| '0' \}\}/);
+      assert.match(stop, /if: always\(\) && runner\.environment != 'self-hosted'/);
+      assert.match(stop, /source scripts\/station-host-macos-cleanup\.sh/);
+      assert.match(stop, /stop_tree "\$pid"/);
+      if (name === "station-host-macos-sessions") {
+        assert.match(prefetch, /wait "\$p_cli" \|\| cli_rc=\$\?/);
+        assert.match(prefetch, /cli_rc_file/);
+      }
+    }
   }
 });
 
