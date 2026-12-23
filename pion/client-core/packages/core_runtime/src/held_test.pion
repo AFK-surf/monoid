@@ -532,6 +532,9 @@ test "core.fg omits unknown CPU and sends an empty SQL list when the meter fails
 }
 
 extern "C" fn pion_rt_test_set_csw(packed : Int64) -> Unit
+extern "C" fn pion_rt_test_set_faults(packed : Int64) -> Unit
+extern "C" fn pion_rt_test_set_sched_wait_us(us : Int64) -> Unit
+extern "C" fn pion_rt_test_set_nice(nice : Int) -> Unit
 
 fn held_quiet_shell(rt : effect::Runtime) -> shell::Shell {
   shell::Shell::stood_in(
@@ -1171,4 +1174,157 @@ test "core.fg reports the station map size when the turn closes the window" {
   }
   held_must(told.contains("\"stillfail.stations_n\":2") && told.contains("stillfail.call_by"), told)
   held_must(told.contains("stillfail.call_over16_top") && told.contains("stillfail.call_worst_detail"), told)
+}
+
+test "offcpu faults, sched_wait_delta and nice_known handle wrapping, unknowns and bounds" {
+  let pack = fn(a : Int64, b : Int64) -> Int64 { (a << 31) | b }
+  // faults reuses 2x31-bit wrapping delta.
+  held_must(csw_delta(pack(100L, 2L), pack(145L, 5L)) == Some((45L, 3L)), "faults diff")
+  held_must(csw_delta(-1L, pack(10L, 1L)).is_none() && csw_delta(pack(10L, 1L), -1L).is_none(), "faults unknown")
+  held_must(csw_delta(pack(2147483645L, 2147483647L), pack(2L, 1L)) == Some((5L, 2L)), "faults wrapped")
+  held_must(csw_delta(pion_core_thread_faults(), pion_core_thread_faults()).is_none(), "faults default unknown")
+  pion_rt_test_set_faults(pack(10L, 3L))
+  let f0 = pion_core_thread_faults()
+  pion_rt_test_set_faults(pack(22L, 4L))
+  let f1 = pion_core_thread_faults()
+  pion_rt_test_set_faults(-1L)
+  held_must(f0 >= 0L && csw_delta(f0, f1) == Some((12L, 1L)), "faults host read")
+
+  // sched_wait_delta rejects negative inputs and backwards readings.
+  held_must(sched_wait_delta(1000L, 2500L) == Some(1500L), "sched wait diff")
+  held_must(sched_wait_delta(1000L, 1000L) == Some(0L), "sched wait zero diff")
+  held_must(sched_wait_delta(-1L, 1000L).is_none() && sched_wait_delta(1000L, -1L).is_none(), "sched wait unknown")
+  held_must(sched_wait_delta(2000L, 1999L).is_none(), "sched wait backwards")
+  held_must(pion_core_thread_sched_wait_us() == -1L, "sched wait default unknown")
+  pion_rt_test_set_sched_wait_us(1234L)
+  let w0 = pion_core_thread_sched_wait_us()
+  pion_rt_test_set_sched_wait_us(2734L)
+  let w1 = pion_core_thread_sched_wait_us()
+  pion_rt_test_set_sched_wait_us(-1L)
+  held_must(sched_wait_delta(w0, w1) == Some(1500L), "sched wait host read")
+
+  // nice_known keeps only POSIX -20..19 (including -1) and omits 1000 / out-of-range.
+  held_must(nice_known(-20) == Some(-20), "nice -20")
+  held_must(nice_known(-4) == Some(-4), "nice -4")
+  held_must(nice_known(-1) == Some(-1), "nice -1")
+  held_must(nice_known(0) == Some(0), "nice 0")
+  held_must(nice_known(19) == Some(19), "nice 19")
+  held_must(nice_known(1000).is_none() && nice_known(-21).is_none() && nice_known(20).is_none(), "nice invalid")
+  held_must(nice_known(pion_core_thread_nice()).is_none(), "nice default unknown")
+  pion_rt_test_set_nice(-1)
+  let n_got = nice_known(pion_core_thread_nice())
+  pion_rt_test_set_nice(1000)
+  held_must(n_got == Some(-1), "nice host read -1")
+}
+
+test "core.held overwrites offcpu fields on longer unknown turns, rounds sched_wait_ms, and clears after flush" {
+  let rt = effect::Runtime::new()
+  let sh = held_quiet_shell(rt)
+  let h = HeldTurns::new()
+
+  // Window 1: rounding 1499 us -> 1 ms; all 4 offcpu attrs emitted.
+  let w1 = match held_count(h, sh, 120L, "wake", faults=Some((9L, 2L)), sched_wait_us=Some(1499L), nice=Some(-4)) {
+    Some(a) => a
+    None => panic("w1 not told")
+  }
+  let out1 = base_codec::json_stringify(base_codec::json_obj(w1))
+  held_must(out1.contains("\"stillfail.offcpu.minflt\":9") && out1.contains("\"stillfail.offcpu.majflt\":2"), out1)
+  held_must(out1.contains("\"stillfail.offcpu.sched_wait_ms\":1") && out1.contains("\"stillfail.offcpu.nice\":-4"), out1)
+
+  // Window 2: initial turn sets offcpu fields (1500 us -> 2 ms), then a longer unknown turn overwrites all with None.
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 110L, "wake", faults=Some((1L, 0L)), sched_wait_us=Some(1500L), nice=Some(-1)).is_some(), "w2 begun")
+  held_must(held_count(h, sh, 140L, "wake", faults=Some((8L, 3L)), sched_wait_us=Some(1500L), nice=Some(-4)).is_none(), "w2 mid")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w2 = match held_count(h, sh, 260L, "wake") {
+    Some(a) => a
+    None => panic("w2 not told")
+  }
+  let out2 = base_codec::json_stringify(base_codec::json_obj(w2))
+  held_must(out2.contains("\"stillfail.held_ms\":260"), out2)
+  held_must(!out2.contains("stillfail.offcpu.minflt") && !out2.contains("stillfail.offcpu.majflt"), out2)
+  held_must(!out2.contains("stillfail.offcpu.sched_wait_ms") && !out2.contains("stillfail.offcpu.nice"), out2)
+
+  // Window 3: after flushing a populated turn, the next window starts empty and emits no stale fields.
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  held_must(held_count(h, sh, 150L, "wake", faults=Some((5L, 1L)), sched_wait_us=Some(1500L), nice=Some(0)).is_some(), "w3a begun")
+  rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = match held_count(h, sh, 130L, "wake") {
+    Some(a) => a
+    None => panic("w3 not told")
+  }
+  let out3 = base_codec::json_stringify(base_codec::json_obj(w3))
+  held_must(!out3.contains("stillfail.offcpu.minflt") && !out3.contains("stillfail.offcpu.majflt"), out3)
+  held_must(!out3.contains("stillfail.offcpu.sched_wait_ms") && !out3.contains("stillfail.offcpu.nice"), out3)
+}
+
+test "core.held samples faults, sched_wait_us and nice before sql::turn_top and clears from counters on short turns" {
+  let pack = fn(a : Int64, b : Int64) -> Int64 { (a << 31) | b }
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+
+  // Mutate all counters inside turn_asked (sql::turn_top); reported values must reflect pre-snapshot sampling.
+  let asked = [0]
+  h.turn_asked.push(fn() {
+    asked[0] = asked[0] + 1
+    pion_rt_test_set_csw(pack(90L, 80L))
+    pion_rt_test_set_faults(pack(900L, 70L))
+    pion_rt_test_set_sched_wait_us(99000L)
+    pion_rt_test_set_nice(19)
+  })
+  pion_rt_test_set_csw(pack(3L, 1L))
+  pion_rt_test_set_faults(pack(10L, 2L))
+  pion_rt_test_set_sched_wait_us(4000L)
+  pion_rt_test_set_nice(-1)
+  pion_rt_test_set_mono_us(1000000L)
+  held_begin(sess)
+  pion_rt_test_set_csw(pack(5L, 2L))
+  pion_rt_test_set_faults(pack(17L, 5L))
+  pion_rt_test_set_sched_wait_us(6500L)
+  pion_rt_test_set_mono_us(1150000L)
+  held_turn(sess, None, 1000000L, wake=true)
+  pion_rt_test_set_csw(-1L)
+  pion_rt_test_set_faults(-1L)
+  pion_rt_test_set_sched_wait_us(-1L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(0L)
+  let mut told1 = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told1 = text }
+  }
+  held_must(asked[0] > 0, "turn_top was called")
+  held_must(told1.contains("\"stillfail.offcpu.minflt\":7") && told1.contains("\"stillfail.offcpu.majflt\":3"), told1)
+  held_must(told1.contains("\"stillfail.offcpu.sched_wait_ms\":3") && told1.contains("\"stillfail.offcpu.nice\":-1"), told1)
+
+  // A short (<100ms) turn must consume and reset faults_from and sched_wait_us_from so a subsequent turn does not inherit them.
+  h.turn_asked.clear()
+  pion_rt_test_set_faults(pack(50L, 5L))
+  pion_rt_test_set_sched_wait_us(10000L)
+  pion_rt_test_set_mono_us(2000000L)
+  held_begin(sess)
+  pion_rt_test_set_mono_us(2050000L)
+  held_turn(sess, None, 2000000L, wake=true)
+  // Advance past reporting window and end a slow turn without a fresh held_begin; nice=1000 must also be omitted.
+  sess.held.sent_at = Some(sess.sh.rt.now() - HELD_TOLD_EVERY_MS)
+  pion_rt_test_set_faults(pack(80L, 9L))
+  pion_rt_test_set_sched_wait_us(25000L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(2200000L)
+  held_turn(sess, None, 2000000L, wake=true)
+  pion_rt_test_set_faults(-1L)
+  pion_rt_test_set_sched_wait_us(-1L)
+  pion_rt_test_set_nice(1000)
+  pion_rt_test_set_mono_us(0L)
+  let mut told2 = ""
+  for sp in sess.core.take_client_spans() {
+    let text = base_codec::json_stringify(sp)
+    if text.contains("\"core.held\"") { told2 = text }
+  }
+  held_must(told2.contains("\"core.held\""), "second held span emitted")
+  held_must(!told2.contains("stillfail.offcpu.minflt") && !told2.contains("stillfail.offcpu.majflt"), told2)
+  held_must(!told2.contains("stillfail.offcpu.sched_wait_ms") && !told2.contains("stillfail.offcpu.nice"), told2)
 }

@@ -7,6 +7,7 @@
 #define _GNU_SOURCE // RUSAGE_THREAD
 #endif
 #include "core_former_file.h"
+#include "core_offcpu.h"
 #include "core_worker_slot.h"
 
 #ifdef _MSC_VER
@@ -706,6 +707,21 @@ int64_t pion_core_thread_csw(void) {
 #else
     return -1;
 #endif
+}
+
+// The calling thread's minor and major page faults, 31 bits each as `minflt << 31 | majflt`; -1 where unknown.
+int64_t pion_core_thread_faults(void) {
+    return pion_core_offcpu_faults_raw();
+}
+
+// The calling thread's cumulative run-queue wait time in microseconds from Linux schedstat; -1 where unknown or disabled.
+int64_t pion_core_thread_sched_wait_us(void) {
+    return pion_core_offcpu_sched_wait_us_raw();
+}
+
+// The calling thread's POSIX nice value (-20..19); 1000 (`PION_CORE_NICE_UNKNOWN`) where unknown.
+int32_t pion_core_thread_nice(void) {
+    return pion_core_offcpu_nice_raw();
 }
 
 int32_t pion_core_dscp_supported(void) {
