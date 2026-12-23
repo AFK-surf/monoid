@@ -1,10 +1,10 @@
-// The mesh front is kept across updates (station/native/launcher/src/front.rs): a new release does not restart it, so
-// a fix inside the front program reaches running stations only when `GENERATION` there is raised, which makes the
+// The mesh front is kept across updates (pion/launcher/launcher/src/renew.pion): a new release does not restart it, so
+// a fix inside the front program reaches running stations only when `front_generation` there is raised, which makes the
 // launcher that takes it up replace a front of an older generation once (its devices dial again). Forgetting the raise
 // ships a fix that no kept front ever runs; raising it for nothing drops every device's connection once.
 //
 // So the front's source closure is recorded with the generation it was last judged under (scripts/front-generation.json,
-// one digest per file): a change to the closure must either raise `GENERATION` or say it changes nothing a running
+// one digest per file): a change to the closure must either raise `front_generation` or say it changes nothing a running
 // front does, and either way refresh the record in the same change, where review sees it. The closure:
 //
 //   - Pion: `pion/station/packages/front` and every workspace package it depends on, transitively (each one's
@@ -17,8 +17,8 @@
 // Digests are git's blob ids of the working tree (`git hash-object`, line endings normalized as git stores them), so a
 // check reads what is about to be committed and gives the same answer on every platform.
 //
-//   node scripts/front-generation.ts [--check]                 the record matches the closure and GENERATION
-//   node scripts/front-generation.ts --update                  record them, after raising GENERATION
+//   node scripts/front-generation.ts [--check]                 the record matches the closure and front_generation
+//   node scripts/front-generation.ts --update                  record them, after raising front_generation
 //   node scripts/front-generation.ts --update --same-generation  record them, the change altering nothing a running
 //                                                              front does (say why in the commit message)
 //   --root <dir> works on another checkout (tests).
@@ -27,7 +27,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 
-export const FRONT_RS = "station/native/launcher/src/front.rs";
+export const FRONT_PION = "pion/launcher/launcher/src/renew.pion";
 export const BASELINE = "scripts/front-generation.json";
 const PION_WORKSPACE = "pion/station";
 const PION_ROOT_PACKAGE = "front";
@@ -64,10 +64,10 @@ const PION_EXCLUDED = /(_test\.(pion|c)|\/(AGENTS|CLAUDE|README)\.md)$/;
 
 export type Record = { generation: number; files: { [path: string]: string } };
 
-/// `GENERATION` as front.rs declares it.
-export function generationOf(frontRs: string): number {
-  const m = /^pub const GENERATION: u64 = (\d+);$/m.exec(frontRs);
-  if (!m) throw new Error(`${FRONT_RS}: no \`pub const GENERATION: u64 = <n>;\` line`);
+/// `front_generation` as renew.pion declares it.
+export function generationOf(frontPion: string): number {
+  const m = /^let front_generation\s*:\s*Int\s*=\s*(\d+)\s*$/m.exec(frontPion);
+  if (!m) throw new Error(`${FRONT_PION}: no \`let front_generation : Int = <n>\` line`);
   return Number(m[1]);
 }
 
@@ -165,21 +165,21 @@ function listChanges(c: Changes): string {
   return lines.slice(0, most).join("\n") + (lines.length > most ? `\n  … and ${lines.length - most} more` : "");
 }
 
-/// What the check says of the record against the closure and front.rs's GENERATION: nothing when they agree.
+/// What the check says of the record against the closure and renew.pion's front_generation: nothing when they agree.
 export function judge(record: Record, now: { [path: string]: string }, generation: number): string | undefined {
   const c = changes(record.files, now);
   if (generation < record.generation) {
-    return `${FRONT_RS} GENERATION is ${generation}, below ${record.generation} recorded in ${BASELINE}: a generation never goes back (a front of the higher one would never be replaced by this one's launcher).`;
+    return `${FRONT_PION} front_generation is ${generation}, below ${record.generation} recorded in ${BASELINE}: a generation never goes back (a front of the higher one would never be replaced by this one's launcher).`;
   }
   if (generation > record.generation) {
-    return `${FRONT_RS} GENERATION was raised to ${generation} (${BASELINE} says ${record.generation}). Record it with the closure it was raised for:\n  node scripts/front-generation.ts --update`;
+    return `${FRONT_PION} front_generation was raised to ${generation} (${BASELINE} says ${record.generation}). Record it with the closure it was raised for:\n  node scripts/front-generation.ts --update`;
   }
   if (none(c)) return undefined;
   return [
-    `The mesh front's source closure changed, but ${FRONT_RS} GENERATION is still ${generation}:`,
+    `The mesh front's source closure changed, but ${FRONT_PION} front_generation is still ${generation}:`,
     listChanges(c),
-    `A front is kept across updates, so a running one never takes this change up unless GENERATION is raised. Either:`,
-    `  - raise it to ${generation + 1} in ${FRONT_RS} and pion/launcher/launcher/src/renew.pion (adding to its comment what ${generation + 1} brings), then run`,
+    `A front is kept across updates, so a running one never takes this change up unless front_generation is raised. Either:`,
+    `  - raise it to ${generation + 1} in ${FRONT_PION}, then run`,
     `      node scripts/front-generation.ts --update`,
     `  - or, if the change alters nothing a running front does (comments, code only builders or tests reach), run`,
     `      node scripts/front-generation.ts --update --same-generation`,
@@ -204,13 +204,7 @@ function main(argv: string[]): number {
     else { console.error("usage: node scripts/front-generation.ts [--check | --update [--same-generation]] [--root <dir>]"); return 2; }
   }
   if (same && !update) { console.error("--same-generation goes with --update"); return 2; }
-  const generation = generationOf(readFileSync(join(root, FRONT_RS), "utf8"));
-  const renew = "pion/launcher/launcher/src/renew.pion";
-  const pion = /^let front_generation\s*:\s*Int\s*=\s*(\d+)\s*$/m.exec(readFileSync(join(root, renew), "utf8"));
-  if (Number(pion?.[1]) !== generation) {
-    console.error(`Set front_generation in ${renew} and GENERATION in ${FRONT_RS} to the same value.`);
-    return 1;
-  }
+  const generation = generationOf(readFileSync(join(root, FRONT_PION), "utf8"));
   const now = closure(root);
   const path = join(root, BASELINE);
   const record: Record | undefined = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
@@ -219,7 +213,7 @@ function main(argv: string[]): number {
       if (generation < record.generation) { console.error(judge(record, now, generation)); return 1; }
       const c = changes(record.files, now);
       if (generation === record.generation && !none(c) && !same) { console.error(judge(record, now, generation)); return 1; }
-      if (generation > record.generation && same) { console.error(`--same-generation: GENERATION was raised to ${generation}; leave the flag out.`); return 2; }
+      if (generation > record.generation && same) { console.error(`--same-generation: front_generation was raised to ${generation}; leave the flag out.`); return 2; }
     }
     const next: Record = { generation, files: now };
     mkdirSync(dirname(path), { recursive: true });

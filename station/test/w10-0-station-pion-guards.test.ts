@@ -114,15 +114,8 @@ function keyWithMutatedTree(
 }
 
 function findLauncherBinary(): string | null {
-  const candidates = [
-    process.env.STILLFAIL_LAUNCHER,
-    join(root, "station/native/launcher/target/debug/stillfail-station"),
-    join(root, "station/native/launcher/target/release/stillfail-station"),
-  ].filter((p): p is string => Boolean(p));
-  for (const c of candidates) {
-    if (existsSync(c)) return c;
-  }
-  return null;
+  const c = process.env.STILLFAIL_LAUNCHER;
+  return c && existsSync(c) ? c : null;
 }
 
 test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 checks + exhaustive native inputs)", () => {

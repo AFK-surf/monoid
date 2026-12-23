@@ -161,14 +161,14 @@ test("the runner keys the shared Windows fence and PE check, without Rust or tes
   const fence = "pion/station/packages/host_shim/native/job_memory_fence.h";
   assert.ok(scriptFiles("pion/runner/scripts/build.sh").includes(fence));
   for (const path of [fence, "pion/cli/scripts/pe-imports.py", "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/runner/pion.lock", "pion/runner/scripts/build.sh"]) assert.ok(inKey(path), path);
-  for (const path of ["station/native/runner/src/main.rs", "pion/runner/scripts/test.sh", "pion/runner/tests/native.c", "pion/runner/packages/stillfail_runner/src/main_test.pion"]) assert.ok(!inKey(path), path);
+  for (const path of ["pion/runner/tests/blackbox/tests/runner.rs", "pion/runner/scripts/test.sh", "pion/runner/tests/native.c", "pion/runner/packages/stillfail_runner/src/main_test.pion"]) assert.ok(!inKey(path), path);
 });
 
 test("launcher keys both Windows programs and the pinned toolchain but no Rust or test inputs", () => {
   const inKey = pathspec(inputsOf("launcher"))!;
   for (const f of ["pion/launcher/launcher/csrc/win_hidden.c", "pion/launcher/scripts/build.sh", "pion/launcher/pion.lock",
     "pion/launcher/pion.toml", "pion/cli/scripts/pe-imports.py", "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh"]) assert.ok(inKey(f), f);
-  for (const f of ["station/native/launcher/src/main.rs", "pion/launcher/launcher/src/launcher_test.pion",
+  for (const f of ["pion/launcher/tests/blackbox/tests/launcher.rs", "pion/launcher/launcher/src/launcher_test.pion",
     "pion/launcher/launcher/csrc/unix_test.c", "pion/launcher/tests/unix_test.c", "pion/launcher/scripts/bench.sh",
     "pion/launcher/launcher/README.md", "pion/launcher/launcher/src/AGENTS.md", "pion/launcher/launcher/CLAUDE.md"]) assert.ok(!inKey(f), f);
 });

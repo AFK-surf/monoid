@@ -16,7 +16,6 @@ const REPO = resolve(import.meta.dirname, "..");
 
 const RENEW = "pion/launcher/launcher/src/renew.pion";
 const frontPion = (n: number) => `let front_generation : Int = ${n}\n`;
-const FRONT_RS = (n: number) => `/// The front program's own generation.\npub const GENERATION: u64 = ${n};\n`;
 
 /// A checkout with the closure's shape: front -> builders_core -> host_shim -> base_codec (outside the workspace) ->
 /// base64 (git), a package front does not reach, a shell and the locks.
@@ -24,7 +23,6 @@ function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "front-generation-"));
   const files: { [path: string]: string } = {
     [RENEW]: frontPion(1),
-    "station/native/launcher/src/front.rs": FRONT_RS(1),
     "pion/station/TOOLCHAIN": "abc\n",
     "pion/station/pion.toml": [
       "[workspace]",
@@ -101,10 +99,10 @@ const run = (root: string, ...args: string[]) => {
 
 const edit = (root: string, p: string, f: (s: string) => string) => writeFileSync(join(root, p), f(readFileSync(join(root, p), "utf8")));
 
-test("generationOf reads front.rs's GENERATION and refuses a file without it", () => {
-  assert.equal(generationOf(FRONT_RS(7)), 7);
-  assert.equal(generationOf(readFileSync(join(REPO, "station/native/launcher/src/front.rs"), "utf8")) >= 1, true);
-  assert.throws(() => generationOf("pub const STREAMS: u64 = 8;\n"), /GENERATION/);
+test("generationOf reads renew.pion's front_generation and refuses a file without it", () => {
+  assert.equal(generationOf(frontPion(7)), 7);
+  assert.equal(generationOf(readFileSync(join(REPO, RENEW), "utf8")) >= 1, true);
+  assert.throws(() => generationOf("let streams : Int = 8\n"), /front_generation/);
 });
 
 test("lockBlocks keeps only the named packages, in an order of their own", () => {
@@ -175,18 +173,15 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
     assert.equal(run(root, "--update").status, 0);
     assert.equal(run(root, "--check").status, 0);
 
-    // A fix inside the front, GENERATION forgotten.
+    // A fix inside the front, front_generation forgotten.
     edit(root, "pion/station/packages/builders_core/src/shell_mux.pion", (s) => s + "fn fix() {}\n");
     let r = run(root, "--check");
     assert.equal(r.status, 1);
     assert.match(r.out, /changed  pion\/station\/packages\/builders_core\/src\/shell_mux\.pion/);
-    assert.match(r.out, /raise it to 2 in station\/native\/launcher\/src\/front\.rs/);
+    assert.match(r.out, /raise it to 2 in pion\/launcher\/launcher\/src\/renew\.pion/);
     assert.equal(run(root, "--update").status, 1);
 
     // Raised, but the record not refreshed.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
-    assert.match(run(root, "--check").out, /front_generation/);
-    assert.match(run(root, "--update").out, /front_generation/);
     writeFileSync(join(root, RENEW), frontPion(2));
     r = run(root, "--check");
     assert.equal(r.status, 1);
@@ -218,27 +213,24 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
 
     // Going back is refused, even by --update.
     edit(root, "pion/station/packages/front/pion.toml", (s) => s.replace("sessions = { workspace = true }\n", ""));
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(1));
     writeFileSync(join(root, RENEW), frontPion(1));
     assert.match(run(root, "--check").out, /never goes back/);
     assert.equal(run(root, "--update").status, 1);
 
     // A record checked out with CRLF (core.autocrlf on Windows) is still the record.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
     writeFileSync(join(root, RENEW), frontPion(2));
     assert.equal(run(root, "--check").status, 0);
     edit(root, "scripts/front-generation.json", (s) => s.replace(/\n/g, "\r\n"));
     assert.equal(run(root, "--check").status, 0, run(root, "--check").out);
 
     // A record edited by hand out of --update's form.
-    writeFileSync(join(root, "station/native/launcher/src/front.rs"), FRONT_RS(2));
     writeFileSync(join(root, RENEW), frontPion(2));
     edit(root, "scripts/front-generation.json", (s) => JSON.stringify(JSON.parse(s)));
     assert.match(run(root, "--check").out, /not as --update writes it/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("this checkout's record matches its front closure and GENERATION", () => {
+test("this checkout's record matches its front closure and front_generation", () => {
   const r = run(REPO, "--check");
   assert.equal(r.status, 0, r.out);
 });

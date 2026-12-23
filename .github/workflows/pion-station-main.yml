@@ -54,7 +54,6 @@ on:
       - "client/i18n/catalog/ja/station.refused.json"
       - "client/i18n/catalog/ko/station.refused.json"
       - "client/i18n/brand.ts"
-      - "station/native/launcher/**"
       - "station/test/sessions-host-ops.json"
       - "station/test/w10-0-station-pion-guards.test.ts"
       - "station/test/mb-harness.ts"
@@ -3800,7 +3799,7 @@ jobs:
           }
           launcher() {
             pnpm --dir station install --frozen-lockfile --prefer-offline
-            need_rust_test=true
+            need_node_flags=true
             if [ "${GITHUB_EVENT_NAME:-}" = push ] || [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
               base=""
               if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
@@ -3819,13 +3818,13 @@ jobs:
                 base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
               fi
               if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" HEAD 2>/dev/null)"; then
-                if ! printf '%s\n' "$changed" | grep -Eq '^(station/native/launcher/|station/src/ops/launcher\.ts$|\.node-version$)'; then
-                  need_rust_test=false
+                if ! grep -Eq '^(pion/launcher/|station/src/ops/launcher\.ts$|\.node-version$)' <<< "$changed"; then
+                  need_node_flags=false
                 fi
               fi
             fi
-            if [ "$need_rust_test" = true ]; then
-              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo test --manifest-path station/native/launcher/Cargo.toml --locked
+            if [ "$need_node_flags" = true ]; then
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo test --manifest-path pion/launcher/tests/blackbox/Cargo.toml --locked --test node_flags
             fi
             inbox="$RUNNER_TEMP/launcher-inbox"
             PION_TOKEN="$harness_token" bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$inbox" launcher

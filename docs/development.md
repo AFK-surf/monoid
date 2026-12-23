@@ -118,13 +118,12 @@ The station runs natively on Windows x64 from a checkout. It needs Git for Windo
 ```powershell
 corepack pnpm install --frozen-lockfile --ignore-scripts
 cd station; corepack pnpm install --frozen-lockfile --ignore-scripts
-cd native\runner; cargo build --release; cd ..\launcher; cargo build --release; cd ..\..
 $env:STILLFAIL_MESH_NATIVE = node ..\scripts\native.ts file mesh   # win32-x64 is prebuilt for the desktop app
-$env:STILLFAIL_RUNNER = "$PWD\native\runner\target\release\stillfail-runner.exe"
+$env:STILLFAIL_RUNNER = node ..\scripts\native.ts file runner       # win32-x64 is prebuilt from pion/runner
 node src\main.ts run --app $PWD --data $env:TEMP\stillfail-test
 ```
 
-`cargo test --release` in `native\runner` runs its Windows tests (`tests\windows.rs`); `node --test test\runner-windows.test.ts test\jobs.test.ts test\device-tools.test.ts test\remote.test.ts` the station's that run there. Most other station tests still assume Unix (fifos, `/tmp`, `sh` scripts as commands).
+`STILLFAIL_RUNNER_TEST_BIN=$env:STILLFAIL_RUNNER cargo test --manifest-path ..\pion\runner\tests\blackbox\Cargo.toml --locked --test windows` runs the runner's Windows black-box tests; `node --test test\runner-windows.test.ts test\jobs.test.ts test\device-tools.test.ts test\remote.test.ts` the station's that run there. Most other station tests still assume Unix (fifos, `/tmp`, `sh` scripts as commands).
 
 ## Local desktop packages
 

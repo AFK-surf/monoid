@@ -592,8 +592,6 @@ after(async () => {
 function resolveRunnerBinary(): string | null {
   const fromEnv = process.env.STILLFAIL_RUNNER?.trim();
   if (fromEnv && existsSync(fromEnv)) return fromEnv;
-  const local = join(root, "station/native/runner/target/release/stillfail-runner");
-  if (existsSync(local)) return local;
   const home = process.env.HOME ?? "";
   if (home) {
     const cacheDir = join(home, ".cache/stillfail-native/runner");

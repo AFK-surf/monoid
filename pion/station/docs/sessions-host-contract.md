@@ -192,9 +192,9 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 - **Decision**: **Fail-stop with exit code `70` (`EX_SOFTWARE`)** on unexpected `--sessions` exit (whenever `!host.closing`), matching Node `ActorsProgram.#lost` (`station/src/sessions/mb-actor.ts:133-141`).
 - **Why fail-stop over in-place worker restart**:
   - Actor serial queues, turn epochs, provisional delivery batches, `#jobs` admission queues, `#live` subscriptions, and `#remote` sync lanes live inside `--sessions`. Respawning `--sessions` inside a live host leaves stale `handleOwners`/`stateWriteOwners`, orphaned `/mcp` requests, and split-brain SQLite `turns.running` state.
-  - Exiting `70` triggers immediate clean restart by Rust `launcher/src/lifecycle.rs`, which runs `takeUp`/`recover` to re-adopt live `stillfail-runner` processes via `replayOwn`/`codexReplay` and reconcile SQLite cleanly.
+  - Exiting `70` triggers immediate clean restart by the launcher (`pion/launcher/launcher/src/lifecycle.pion`), which runs `takeUp`/`recover` to re-adopt live `stillfail-runner` processes via `replayOwn`/`codexReplay` and reconcile SQLite cleanly.
 - **Prerequisite dependency (`G6` Launcher circuit-breaker)**:
-  - **Note**: Current `main`'s `station/native/launcher` does **not** yet implement crash-count automatic fallback (`K=3 / 5min` hysteresis back to Node engine). That guard is a **prerequisite delivered in Track `W3-C'`** and MUST land before `W3-A2` default cutover / canary rollout.
+  - **Note**: Handled by the circuit breaker in `pion/launcher/launcher/src/breaker.pion` (`K=3 / 5min` hysteresis).
 - **New Pion host pre-exit teardown requirements** (stricter than current Node `ActorsProgram.#lost`, which immediately invokes `process.exit(70)`):
   1. Reject all in-flight host `call` waiters with `"sessions worker exited"`.
   2. Fail pending `/mcp` `stateForTurn` HTTP requests with `503` (never return `200`).

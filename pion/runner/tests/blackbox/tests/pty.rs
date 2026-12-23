@@ -13,7 +13,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::{Value, json};
 
 fn bin() -> String {
-    std::env::var("STILLFAIL_RUNNER_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_stillfail-runner").into())
+    std::env::var("STILLFAIL_RUNNER_TEST_BIN")
+        .expect("STILLFAIL_RUNNER_TEST_BIN must be set to the stillfail-runner binary")
 }
 
 struct Terminal {

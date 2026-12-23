@@ -1336,7 +1336,7 @@ swap_app() {
 }
 
 # Handed over without stopping: the new release goes where the old one was, and the running station execs it. Only a
-# launcher that becomes the release's own as it hands over (\`renew\`, station/native/launcher/src/run.rs) is handed
+# launcher that becomes the release's own as it hands over (\`renew\`, pion/launcher/launcher/src/renew.pion) is handed
 # over to: one from before would run on, never changed, until the machine's next start; it is restarted once instead.
 handed=""
 if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service; then

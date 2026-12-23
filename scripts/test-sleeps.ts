@@ -17,7 +17,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
@@ -97,6 +97,33 @@ export function sideFiles(sideSh: string, tracked: readonly string[]): Set<strin
 export type Off = { file: string; now: number; allowed: number | undefined };
 export type Raised = { file: string; now: number; was: number };
 
+/// Maps each changed path (`newPath`) to the path to read at `--base` (`oldPath` for renames `R...`,
+/// `newPath` otherwise — copies `C...` stay mapped to `newPath` so copied waits still count as new).
+export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const toks = nulOutput.split("\0");
+  let i = 0;
+  while (i < toks.length) {
+    const status = toks[i++];
+    if (!status) continue;
+    if (status.startsWith("R")) {
+      const oldPath = toks[i++];
+      const newPath = toks[i++];
+      if (oldPath && newPath) {
+        out.set(newPath, SOURCE.test(oldPath) && extname(oldPath) === extname(newPath) ? oldPath : newPath);
+      }
+    } else if (status.startsWith("C")) {
+      i++;
+      const newPath = toks[i++];
+      if (newPath) out.set(newPath, newPath);
+    } else {
+      const path = toks[i++];
+      if (path) out.set(path, path);
+    }
+  }
+  return out;
+}
+
 /// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then.
 export function baseCounts(files: readonly string[], read: (file: string) => string | undefined): Map<string, number> {
   const out = new Map<string, number>();
@@ -147,11 +174,14 @@ if (import.meta.main) {
   let base: Map<string, number> | undefined;
   if (baseRef) {
     // The files in scope the change touched, each counted again as the base had it, by this counter.
-    const touched = execFileSync("git", ["diff", "--name-only", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" }).split("\0")
-      .filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f));
+    // Follow high-similarity renames (-M90%) to their pre-rename path; never map copies (C), which add waits.
+    const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
+    const diffMap = parseDiffBaseMap(diffOut);
+    const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f));
     base = baseCounts(touched, (f) => {
+      const basePath = diffMap.get(f) ?? f;
       try {
-        return execFileSync("git", ["show", `${baseRef}:${f}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
+        return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
       } catch {
         return undefined;
       }

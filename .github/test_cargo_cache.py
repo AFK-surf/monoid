@@ -376,11 +376,11 @@ class CargoCacheTest(unittest.TestCase):
             ends = [i for i in (rest.find("\n  " + c) for c in "abcdefghijklmnopqrstuvwxyz#") if i > 0]
             return text, rest[:min(ends)] if ends else rest
 
-        key = ('k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/launcher/Cargo.toml '
-               'station/native/launcher/Cargo.lock station/native/screen/Cargo.toml station/native/screen/Cargo.lock; }'
+        key = ('k="$({ rustc -vV; echo "test-debug=0;mtimes=1"; cat station/native/screen/Cargo.toml '
+               'station/native/screen/Cargo.lock; }'
                ' | sha256sum | cut -c1-32)"')
         paths = ("          path: |\n            ~/.cargo/registry\n            ~/.cargo/git\n"
-                 "            station/native/launcher/target\n            station/native/screen/target\n"
+                 "            station/native/screen/target\n"
                  "          key: ${{ steps.cargo-key.outputs.key }}\n")
         _, test = job("pipeline.yml", "launcher-windows")
         cache, warm = job("native-cargo-cache.yml", "warm-launcher-windows")
@@ -392,31 +392,28 @@ class CargoCacheTest(unittest.TestCase):
                 self.assertLess(body.index("git config --global core.autocrlf false"), body.index("actions/checkout@v7"))
                 self.assertGreaterEqual(body.count(paths), 2)
                 self.assertLess(
-                    body.index('"$PY" .github/cargo_mtime.py crate-restore station/native/launcher/target station/native/screen/target'),
-                    body.index("--manifest-path station/native/launcher/Cargo.toml --locked"),
+                    body.index('"$PY" .github/cargo_mtime.py crate-restore station/native/screen/target'),
+                    body.index("--manifest-path station/native/screen/Cargo.toml --locked"),
                 )
                 self.assertIn('for py in python3 python; do', body)
-                for manifest in ["launcher", "screen"]:
-                    self.assertLess(body.index(f"cargo fetch --locked --manifest-path station/native/{manifest}/Cargo.toml"),
-                                    body.index(f"--manifest-path station/native/{manifest}/Cargo.toml --locked"))
+                self.assertLess(body.index("cargo fetch --locked --manifest-path station/native/screen/Cargo.toml"),
+                                body.index("--manifest-path station/native/screen/Cargo.toml --locked"))
         self.assertIn("if: github.event_name != 'merge_group' && github.ref != 'refs/heads/main'", test)
         self.assertIn("if: github.event_name == 'merge_group' || github.ref == 'refs/heads/main'", test)
         self.assertIn('if [ "${CACHE_HIT:-}" = "true" ]; then\n            offline=(--offline)', test)
         self.assertIn("${offline[@]+\"${offline[@]}\"}", test)
-        for sparse in [".github", "station/native/launcher", "station/native/screen", "station/src/ops"]:
+        for sparse in [".github", "station/native/screen"]:
             self.assertIn("            " + sparse + "\n", warm)
         self.assertIn("--message-format=json-render-diagnostics", warm)
-        for manifest in ["launcher", "screen"]:
-            self.assertLess(
-                warm.index(f"--manifest-path station/native/{manifest}/Cargo.toml --locked --message-format=json-render-diagnostics"),
-                warm.index(f'"$PY" .github/cargo_mtime.py crate-record station/native/{manifest}/target'),
-            )
+        self.assertLess(
+            warm.index("--manifest-path station/native/screen/Cargo.toml --locked --message-format=json-render-diagnostics"),
+            warm.index('"$PY" .github/cargo_mtime.py crate-record station/native/screen/target'),
+        )
         self.assertIn("actions/cache/save@v6", warm)
         self.assertNotIn("STILLFAIL_CARGO_REPORT", warm)
         push = cache[cache.index("  push:\n"):cache.index("  schedule:\n")]
-        for part in ["launcher", "screen"]:
-            for name in ["Cargo.toml", "Cargo.lock"]:
-                self.assertIn(f"'station/native/{part}/{name}'", push)
+        for name in ["Cargo.toml", "Cargo.lock"]:
+            self.assertIn(f"'station/native/screen/{name}'", push)
         screen = (root.parent / "station/native/screen/Cargo.toml").read_text()
         profile = screen[screen.index("[profile.dev.package.opus-rs]\n"):].split("\n\n")[0]
         self.assertIn("\nopt-level = 3", profile)
@@ -739,7 +736,7 @@ class NativeCargoCachePlanTest(unittest.TestCase):
         wf = (Path(__file__).parent / "workflows/native-cargo-cache.yml").read_text()
         push_block = wf[wf.index("  push:\n"):wf.index("  schedule:\n")]
         patterns = re.findall(r"^\s*-\s*'([^']+)'\s*$", push_block, re.M)
-        self.assertGreaterEqual(len(patterns), 14)
+        self.assertGreaterEqual(len(patterns), 13)
         for pat in patterns:
             with self.subTest(pattern=pat):
                 sample = pat[:-2] + "probe.rs" if pat.endswith("/**") else pat
@@ -761,13 +758,11 @@ class NativeCargoCachePlanTest(unittest.TestCase):
             (["libs/mesh-transport/src/lib.rs"], tc_same, {"shell", "mesh", "warm_mac"}),
             (["vendor/noq-udp/src/lib.rs"], tc_same, {"shell", "mesh", "rescue", "warm_mac"}),
             (["vendor/PermissionFlow/foo.swift"], tc_same, {"shell", "mesh", "rescue", "warm_mac"}),
-            (["station/native/launcher/Cargo.lock"], tc_same, {"launcher_windows"}),
-            (["station/native/launcher/Cargo.toml"], tc_same, {"launcher_windows"}),
             (["station/native/screen/Cargo.lock"], tc_same, {"launcher_windows"}),
             (["station/native/screen/Cargo.toml"], tc_same, {"launcher_windows"}),
             ([".github/actions/setup-native-linux/action.yml"], tc_same, {"shell", "mesh", "rescue"}),
             (["scripts/native.ts"], tc_same, set()),
-            (["scripts/native.ts", "station/native/launcher/Cargo.toml"], tc_same, {"launcher_windows"}),
+            (["scripts/native.ts", "station/native/screen/Cargo.toml"], tc_same, {"launcher_windows"}),
             (["scripts/native.ts"], tc_bump, {"shell", "mesh", "rescue", "warm_mac"}),
             (["scripts/native.ts"], None, {"shell", "mesh", "rescue", "warm_mac"}),
             (["scripts/native.ts"], {"1" * 40: "no pin\n", "2" * 40: 'const TOOLCHAIN = "1.95.0";\n'}, {"shell", "mesh", "rescue", "warm_mac"}),

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the standalone runner against the same VT archive as station/native/runner.
+# Build the standalone runner against the Ghostty VT archive from scripts/native.ts.
 set -euo pipefail
 
 RUNNER_DIR="$(cd "$(dirname "$0")/.." && pwd)"

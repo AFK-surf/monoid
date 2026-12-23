@@ -56,14 +56,7 @@ elif [[ "$target" = linux-* ]]; then
     ps -ef
     "$@"' bash "$(id -u)" "$work/tmp")
 fi
-for runner in rust pion; do
-  runner_env=(env -u STILLFAIL_RUNNER_TEST_BIN)
-  args=()
-  if [ "$runner" = pion ]; then
-    runner_env=(env "STILLFAIL_RUNNER_TEST_BIN=$work/runner")
-    args=(--tests)
-  fi
-  echo "Testing $runner"
-  "${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path station/native/runner/Cargo.toml --locked ${args[@]+"${args[@]}"}
-  "${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path station/native/runner/Cargo.toml --locked --tests -- --ignored
-done
+runner_env=(env "STILLFAIL_RUNNER_TEST_BIN=$work/runner")
+echo "Testing pion"
+"${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests
+"${isolate[@]}" "${runner_env[@]}" cargo test --manifest-path pion/runner/tests/blackbox/Cargo.toml --locked --tests -- --ignored

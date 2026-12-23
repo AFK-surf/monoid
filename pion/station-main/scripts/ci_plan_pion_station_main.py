@@ -363,7 +363,7 @@ def _is_workflow_wide(path: str) -> bool:
 # Extra inputs checked on `push: main` beyond branch diff rules (dependencies, lockfiles, actions, native helpers,
 # and guard scripts). Unmapped non-doc paths also fail open to all work keys on `push: main`.
 MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("station/native/runner/", "station/native/mesh/", "station/native/rescue/", "station/test/archive-rs/"),
+    (("station/native/mesh/", "station/native/rescue/", "station/test/archive-rs/"),
      HOST_RUNTIME_KEYS),
     ((".node-version", "station/package.json", "station/pnpm-lock.yaml",
       ".github/actions/node/", ".github/actions/setup/", ".github/actions/apt/",
@@ -452,6 +452,10 @@ def _is_host_e2e_pr_direct(path: str) -> bool:
     return False
 
 
+def _is_launcher_runtime(path: str) -> bool:
+    return path.startswith("pion/launcher/") and not path.startswith("pion/launcher/tests/blackbox/")
+
+
 def _is_host_portable_pr_direct(path: str) -> bool:
     return (
         path in REAL_E2E_EXACT
@@ -459,9 +463,8 @@ def _is_host_portable_pr_direct(path: str) -> bool:
         or path == "scripts/acquire-pipeline-natives.sh"
         or path == "scripts/ci_mq_native_artifact.py"
         or path == "pion/station-host/scripts/build.sh"
+        or _is_launcher_runtime(path)
         or path.startswith((
-            "station/native/launcher/",
-            "pion/launcher/",
             "client/shell/",
             "libs/mesh-transport/",
         ))
@@ -486,7 +489,8 @@ def _is_host_token_pr_direct(path: str) -> bool:
         path in HOST_TOKEN_TESTS_EXACT
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
-        or path.startswith(("station/native/launcher/", "pion/launcher/", "station/src/vault/"))
+        or _is_launcher_runtime(path)
+        or path.startswith("station/src/vault/")
         or path in (
             "cloud/test/dev.ts",
             "cloud/test/harness.ts",
@@ -505,8 +509,6 @@ def _is_host_token_pr_direct(path: str) -> bool:
 
 
 HOST_ENGINES_DIRECT_PREFIXES = (
-    "pion/launcher/",
-    "station/native/launcher/",
     "pion/station-host/host_sessions/src/move",
     "pion/station-host/host_sessions/src/handover",
     "pion/station-host/host_sessions/src/member_move",
@@ -532,7 +534,11 @@ HOST_ENGINES_DIRECT_PREFIXES = (
 
 
 def _is_host_engines_pr_direct(path: str) -> bool:
-    return path in HOST_ENGINES_TESTS_EXACT or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
+    return (
+        path in HOST_ENGINES_TESTS_EXACT
+        or _is_launcher_runtime(path)
+        or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
+    )
 
 
 # The tmpfs TMPDIR the host's unit tests run in (station-host, station-host-sessions, station-host-upkeep).
@@ -573,7 +579,7 @@ UPKEEP_CONTRACTS = (
     "pion/station-host/tests/hub_rig/",
 )
 
-LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|(?:station/native/launcher|pion/launcher)/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|ci-timeouts\.py|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/src/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/[^/]+\.yml|\.node-version)$")
 
 
 def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> dict[str, bool]:
@@ -683,8 +689,9 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
             continue
 
         if p.startswith("pion/runner/"):
-            for k in HOST_RUNTIME_KEYS:
-                out[k] = True
+            if not p.startswith("pion/runner/tests/blackbox/"):
+                for k in HOST_RUNTIME_KEYS:
+                    out[k] = True
             continue
 
         if p.startswith("pion/cli/"):
@@ -756,11 +763,12 @@ def plan_paths(paths: list[str], force_all: bool = False, pr: bool = False) -> d
                     out[k] = True
             continue
 
-        if p.startswith(("station/native/launcher/", "pion/launcher/")):
-            out["host_portable_x64"] = True
-            out["host_token"] = True
-            out["host_engines"] = True
-            out["host_rows_parity"] = True
+        if p.startswith("pion/launcher/"):
+            if _is_launcher_runtime(p):
+                out["host_portable_x64"] = True
+                out["host_token"] = True
+                out["host_engines"] = True
+                out["host_rows_parity"] = True
             continue
 
         matched_exact = False

@@ -1,7 +1,7 @@
 // scripts/test-sleeps.ts: real waits in the tests are counted by file and held to a list that only falls.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SCOPE, baseCounts, judge, sideFiles, waits } from "../scripts/test-sleeps.ts";
+import { SCOPE, baseCounts, judge, parseDiffBaseMap, sideFiles, waits } from "../scripts/test-sleeps.ts";
 
 test("each way of waiting on the wall is counted, a comment's and a test clock's not", () => {
   assert.equal(waits("await new Promise((r) => setTimeout(r, 50));"), 1);
@@ -81,4 +81,44 @@ test("what scripts/side.sh runs is read from its commands, never its comments", 
     'echo "#station/test/c.test.ts" # a quoted # is no comment',
   ].join("\n");
   assert.deepEqual([...sideFiles(sh, tracked)].sort(), ["e2e/rigs.ts", "station/test/c.test.ts"]);
+});
+
+test("parseDiffBaseMap follows renames (R) to their old path and keeps copies (C) and other statuses on the new path", () => {
+  const nul = [
+    "M", "a.ts",
+    "A", "new.ts",
+    "D", "gone.ts",
+    "R099", "old/moved.rs", "pion/x/tests/moved.rs",
+    "R098", "old/a.rs", "pion/x/tests/a.c",
+    "R099", "docs/a.md", "pion/x/tests/a.ts",
+    "C100", "old/copied.rs", "pion/x/tests/copied.rs",
+    "",
+  ].join("\0");
+  assert.deepEqual(
+    [...parseDiffBaseMap(nul).entries()],
+    [
+      ["a.ts", "a.ts"],
+      ["new.ts", "new.ts"],
+      ["gone.ts", "gone.ts"],
+      ["pion/x/tests/moved.rs", "old/moved.rs"],
+      ["pion/x/tests/a.c", "pion/x/tests/a.c"],
+      ["pion/x/tests/a.ts", "pion/x/tests/a.ts"],
+      ["pion/x/tests/copied.rs", "pion/x/tests/copied.rs"],
+    ],
+  );
+  const diffMap = parseDiffBaseMap("R099\0old/moved.rs\0pion/x/tests/moved.rs\0");
+  const baseFiles = new Map<string, string>([
+    ["old/moved.rs", "fn t() { std::thread::sleep(d); }"],
+  ]);
+  const readBase = (f: string) => baseFiles.get(diffMap.get(f) ?? f);
+  const base = baseCounts([...diffMap.keys()], readBase);
+  assert.deepEqual(base, new Map([["pion/x/tests/moved.rs", 1]]));
+  // Pure rename with unchanged waits passes when allow.json records the migrated baseline.
+  const same = judge(new Map([["pion/x/tests/moved.rs", 1]]), { "pion/x/tests/moved.rs": 1 }, base);
+  assert.deepEqual(same.off, []);
+  assert.deepEqual(same.raised, []);
+  // Adding even one wait during rename still fails `raised`, even if allow.json is raised in lockstep.
+  const plusOne = judge(new Map([["pion/x/tests/moved.rs", 2]]), { "pion/x/tests/moved.rs": 2 }, base);
+  assert.deepEqual(plusOne.off, []);
+  assert.deepEqual(plusOne.raised, [{ file: "pion/x/tests/moved.rs", now: 2, was: 1 }]);
 });

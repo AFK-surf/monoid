@@ -148,7 +148,7 @@ export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefi
 /// How often the old sandbox-name lookup is looked for, to take it down (hub.ts `sweepSandboxes`).
 const SWEEP_MS = 3 * 60_000;
 const CLOUD_PRESSURE_KICK_EVERY_MS = 5 * 60_000;
-/// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`station/native/launcher/src/lifecycle.rs`):
+/// Handover shutdown budgets fitted inside the launcher's 30 s `times.exit` window (`pion/launcher/launcher/src/times.pion`):
 /// `hub.handOver(HANDOVER_SETTLE_MS, closeDoor)` aborts in-flight `node.open` calls and
 /// drains actors before closing the MCP door, with three explicitly bounded steps: `hub.handOver` settling
 /// (`HANDOVER_SETTLE_MS`, 10 s shared across pre- and post-freeze settles), `door.close(DOOR_CLOSE_MS)` (8 s), and

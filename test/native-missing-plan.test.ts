@@ -1703,7 +1703,7 @@ test("pion-station-main runs launcher guards for either launcher's files on PRs 
   for (const args of [["--pr"], []]) {
     for (const [path, expected] of [
       ["pion/launcher/launcher/src/engine.pion", true],
-      ["station/native/launcher/src/main.rs", true],
+      ["pion/launcher/tests/blackbox/tests/launcher.rs", true],
       ["pion/launcher-other/src/main.pion", false],
     ] as const) cases.push(async () => {
       const tmp = mkdtempSync(join(dir, "case-"));
@@ -1716,6 +1716,11 @@ test("pion-station-main runs launcher guards for either launcher's files on PRs 
       const lines = readFileSync(output, "utf8").split("\n");
       assert.ok(lines.includes("test_harness=false"), "exercise the path filter without a forced harness");
       assert.ok(lines.includes(`launcher_guards=${expected}`), `${args[0] ?? "merge_group"}: ${path}`);
+      if (path === "pion/launcher/tests/blackbox/tests/launcher.rs") {
+        for (const flag of ["host_portable_x64", "host_token", "host_engines", "host_rows_parity", "host_unit"]) {
+          assert.ok(lines.includes(`${flag}=false`), `${args[0] ?? "merge_group"}: ${path} must keep ${flag}=false`);
+        }
+      }
     });
   }
   await runCases(cases);
