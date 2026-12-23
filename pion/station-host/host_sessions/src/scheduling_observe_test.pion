@@ -218,20 +218,6 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
   sched_must(sched_num(prop(stats, "evaluated")) == 2.0 && last.length() == 1 && field(last[0], "kind") == "chat" && field(last[0], "actualStation") == "node-z" && field(last[0], "shadowStation") == "node-a", "in shadow alone: " + base_codec::json_stringify(stats))
 }
 
-test "the scheduler's clock: placements and explanations read the sessions actor's, never the process's" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("no checkout") }
-  for f in ["scheduling_door", "scheduling_place", "scheduling_task"] {
-    let path = root + "/pion/station-host/host_sessions/src/" + f + ".pion"
-    let text = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("read " + path) }
-    sched_must(!text.contains("host_shim::wall_ms") && !text.contains("import \"host_shim\"") && text.contains("owner.wall_ms(w)"), f + ": the actor's clock alone")
-  }
-  let connect = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/connect_peer_sched.pion") { Ok(b) => b.to_string(); Err(_) => panic("read") }
-  sched_must(!connect.contains("host_shim::wall_ms") && connect.contains("clock_now_ms(w)"), "a connect's placement: the world's clock")
-  let task = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/scheduling_task.pion") { Ok(b) => b.to_string(); Err(_) => panic("read") }
-  sched_must(!task.contains("sched_live_input(") && !task.contains("usable_accounts(") && !task.contains("read_config_obj("), "a task's world reads no disk and counts no account on the actor")
-}
-
 test "station_task auto: a call placed while the one before it holds the last slot goes where one is free, as pion/sched reads the holds" (w : World) {
   station_sys::set_world(w)
   let rows = [

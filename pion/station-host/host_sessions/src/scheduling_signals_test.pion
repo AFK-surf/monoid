@@ -144,31 +144,3 @@ test "soft: on the sessions actor a signalled account is passed over past the pi
   }
   db.close()
 }
-
-// Every `sched_core::decide_json` (or `decide_json_with_plugins`, `decide_json_with_hooks`) of this package's own sources (not its tests), each file's count: the one in
-// `sched_decide_core`, the two ways' common end, and no other.
-fn soft_decide_calls() -> Array[(String, Int)] {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  let out : Array[(String, Int)] = []
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    let n = text.split("sched_core::decide_json(").length() - 1 + text.split("decide_json_with_plugins(").length() - 1 + text.split("decide_json_with_hooks(").length() - 1
-    if n > 0 { out.push((name, n)) }
-  }
-  out
-}
-
-test "soft: every decision of this package goes through sched_decide_with_plugins or sched_decide_actor_soft" (w : World) {
-  station_sys::set_world(w)
-  let calls = soft_decide_calls()
-  sched_must(calls.length() == 1 && calls[0].0 == "scheduling_door.pion" && calls[0].1 == 1, "decide_json only in sched_decide_core: " + calls.length().to_string() + " files, first " + (if calls.length() > 0 { calls[0].0 } else { "" }))
-  let root = match txg_repo_root() { Some(r) => r; None => panic("root") }
-  let door = match station_sys::read_file_strict(root + "/pion/station-host/host_sessions/src/scheduling_door.pion") { Ok(b) => b.to_string(); Err(_) => panic("door") }
-  let at = door.index_of("fn sched_decide_core(")
-  let call = door.index_of("sched_core::decide_json(")
-  sched_must(at >= 0 && call > at, "inside the two ways' common end")
-  sched_must(door.split("sched_decide_core(").length() - 1 == 3, "called by the two ways alone (and defined)")
-}

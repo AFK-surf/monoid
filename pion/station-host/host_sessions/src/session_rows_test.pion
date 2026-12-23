@@ -9,55 +9,6 @@ import "station_sys"
 // A session's row as both engines make it (session_rows.pion, station_store `insert_session_in`, store.ts
 // `insertSession`): the only maker of one in this host, and what it writes column by column against Node's.
 
-// The lines (from 1) of `text`, a source, that write a sessions row (`… INTO sessions(`, any case), but in a `test` block.
-fn sr_inserts_in(text : String) -> Array[Int] {
-  let out : Array[Int] = []
-  let mut in_test = false
-  let lines = text.split("\n")
-  for i in 0..<lines.length() {
-    let line = lines[i]
-    // (a top-level item begins at the line's start: a `test` block's lines are the test's until the next one)
-    if line.starts_with("test \"") { in_test = true } else if line.starts_with("fn ") || line.starts_with("pub fn ") || line.starts_with("let ") || line.starts_with("pub let ") || line.starts_with("struct ") || line.starts_with("pub struct ") || line.starts_with("enum ") || line.starts_with("pub enum ") { in_test = false }
-    let lower = station_common::ascii_lower(line)
-    if !in_test && (lower.contains("into sessions(") || lower.contains("into sessions (")) { out.push(i + 1) }
-  }
-  out
-}
-
-// Every sessions row the host's own sources (not their tests) write, as `<package>/src/<file>:<line>`, and how many
-// sources were read.
-fn sr_session_inserts() -> (Array[String], Int) {
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let host = root + "/pion/station-host"
-  let packages = match station_sys::read_dir(host) { Some(ns) => ns; None => panic("read_dir " + host) }
-  let out : Array[String] = []
-  let mut read = 0
-  for pkg in packages {
-    if !pkg.starts_with("host_") { continue }
-    let src = host + "/" + pkg + "/src"
-    let names = match station_sys::read_dir(src) { Some(ns) => ns; None => continue }
-    for name in names {
-      if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-      let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-      read = read + 1
-      for n in sr_inserts_in(text) { out.push(pkg + "/src/" + name + ":" + n.to_string()) }
-    }
-  }
-  (out, read)
-}
-
-test "a session's row is made only by station_store's insert_session_in" (w : World) {
-  station_sys::set_world(w)
-  let sample = "fn a() {\n  t.run(\"insert into Sessions (key) VALUES (?1)\", [])\n}\ntest \"t\" {\n  db.run(\"INSERT INTO sessions(key) VALUES(1)\", [])\n}\n"
-  debug_assert(sr_inserts_in(sample) == [2], "a function's write is found, a test's is not")
-  let (found, read) = sr_session_inserts()
-  debug_assert(read > 500, "the host's sources read: " + read.to_string())
-  debug_assert(found.length() == 0, "rows of sessions made apart from insert_session_in: " + found.join(", "))
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let store = match station_sys::read_file_strict(root + "/pion/station-main/packages/station_store/src/store.pion") { Ok(b) => b.to_string(); Err(_) => panic("read store.pion") }
-  debug_assert(store.split("INSERT INTO sessions (").length() - 1 == 1, "store.pion holds the one statement")
-}
-
 fn sr_db() -> sql_db::Db {
   match station_store::Store::open(":memory:", now_ms=1000L) { Ok(s) => s.db; Err(e) => panic(e.message) }
 }

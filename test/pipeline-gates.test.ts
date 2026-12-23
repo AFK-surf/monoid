@@ -423,7 +423,7 @@ test("main pushes skip checks but a failed or cancelled dispatch check holds dep
   }
 });
 
-test("pipeline: station-host-sessions guards external fixtures and static source scanners before --affected-from", () => {
+test("pipeline: station-host-sessions runs host_static_guards unconditionally and station-host-macos-sessions keeps its 18 Darwin guards", () => {
   const job = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-sessions"]!;
   const testStep = job.steps!.find((s) => s.name === "Run Linux host_sessions unit tests")!;
   const budgetStep = job.steps!.find((s) => s.name === "Check host_sessions reach save budget (main / workflow_dispatch)")!;
@@ -435,17 +435,26 @@ test("pipeline: station-host-sessions guards external fixtures and static source
     /\[ -s "\$reach_in" \] && \[ -s "\$ext_in" \] && \[ "\$\(cat "\$ext_in"\)" = "\$ext_now" \]/,
     "affected-from requires both reach.json and matching ext.sha256",
   );
-  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "use_aff is set only with matching ext.sha256");
+  assert.match(run, /reach_args\+=\(--affected-from "\$reach_in"\)/, "affected-from is set only with matching ext.sha256");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
-  assert.match(run, /if \[ "\$use_aff" -eq 1 \]; then[\s\S]*if python3 - "\$hs_out" <<'PY'[\s\S]*p\.get\("package"\) == "host_sessions"/, "skipped=0 bypass checks host_sessions package");
-  const guardMatch = /if \[ "\$run_guards" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(run);
-  assert.ok(guardMatch, "host-sessions-guards block runs under run_guards == 1");
-  const filters = guardMatch[1]!.match(/--filter "/g) ?? [];
-  assert.equal(filters.length, 24, "all 24 static source scanner tests are guarded");
-  assert.match(guardMatch[1]!, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
-  assert.match(guardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 24/, "guard fails closed if fewer than 24 tests run");
-  assert.match(guardMatch[1]!, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
+  assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
+  assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
+  assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
+  assert.match(run, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 26/, "guard fails closed if fewer than 26 tests run");
+  assert.match(run, /assert found, "missing JSON summary line"/, "guard fails closed if JSON summary is missing");
+
+  const macJob = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!;
+  const macStep = macJob.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
+  const macRun = String(macStep.run ?? "");
+  assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
+  assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
+  const macGuardMatch = /if \[ "\$run_guards" -eq 1 \]; then\n([\s\S]*?)\nfi/.exec(macRun);
+  assert.ok(macGuardMatch, "macOS host-sessions-guards block runs under run_guards == 1");
+  const macFilters = macGuardMatch[1]!.match(/--filter "/g) ?? [];
+  assert.equal(macFilters.length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
+  assert.match(macGuardMatch[1]!, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
+  assert.match(macGuardMatch[1]!, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");
 });
 
 test("pipeline: station-host-macos guards external fixtures and static source scanners before --affected-from", () => {

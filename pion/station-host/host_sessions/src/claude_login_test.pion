@@ -149,31 +149,6 @@ test "claude login: a refused renewal is given as kept and not renewed, for a mi
   debug_assert(cl_said(b.claude_login_at(CL_NOW + 1000L, Some(pool), "/d", box, stop, "mc", "/m", true)) == "refused:refused", "the machine's refused: not started")
 }
 
-// "Waiting for the login" is never a failure: its words are said only where a start parks on it.
-test "claude login: waiting for a local login is said only by the one entry and what parks on it" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  let allowed = ["claude_handed.pion", "borrow.pion", "turns.pion", "session_context.pion"]
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    if text.contains("CLAUDE_LOGIN_WAITING") { debug_assert(allowed.contains(name), "CLAUDE_LOGIN_WAITING in " + name) }
-  }
-  let turns = match station_sys::read_file_strict(src + "/turns.pion") { Ok(b) => b.to_string(); Err(_) => panic("turns") }
-  let parts = turns.split("CLAUDE_LOGIN_WAITING")
-  // (each mention in turns.pion keeps what asked, its place held: `park_for_login` or a start held opening follows it)
-  for i in 1..<parts.length() { debug_assert(parts[i].slice(0, 200).contains("park_for_login(") || parts[i].slice(0, 200).contains("wait_login_start("), "turns.pion keeps what waits on it") }
-  // (nothing is kept for a login but with its place held: `Borrowing::park` is called by `park_for_login` alone)
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
-    let n = text.split(".borrow.park(").length() - 1
-    debug_assert(n == (if name == "claude_handed.pion" { 1 } else { 0 }), name + ": kept for a login without its place held")
-  }
-}
-
 test "claude login: the pool full, a read is asked again by the round and its result kept" {
   let b = Borrowing::new(None)
   let box = cl_box()
@@ -278,18 +253,6 @@ test "claude login: a start held for its login, stopped, ends as stopped once; o
   let _ = owner.active.remove("s-open")
   drain()
   debug_assert(settled.length() == 1 && !owner.failover.login_starts.contains("s-open"), "no run of its own: let go of, nothing ended")
-}
-
-// No turn's start is kept outside `active` any more.
-test "claude login: no ParkedStart is kept" (w : World) {
-  station_sys::set_world(w)
-  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
-  let src = root + "/pion/station-host/host_sessions/src"
-  let names = match station_sys::read_dir(src) { Some(ns) => ns; None => panic("read_dir " + src) }
-  for name in names {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
-    debug_assert(!cl_text_of(src + "/" + name).contains("Parked" + "Start"), name + ": a start kept outside active")
-  }
 }
 
 fn cl_text_of(path : String) -> String {

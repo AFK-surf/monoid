@@ -141,26 +141,3 @@ test "apply_pool_egress_to_env_map and pool_cgroup_prepare_spawn enforce zero-pr
     "writable target and common ancestor allowed",
   )
 }
-
-test "static audit: every host_sessions file calling apply_pool_egress_to_env_map pairs with pool_cgroup_prepare_spawn or run_status_cmd" (w : World) {
-  station_sys::set_world(w)
-  let pkg_dir = env_get(w, "PION_TEST_PKG_DIR").unwrap_or("pion/station-host/host_sessions")
-  let src_dir = pkg_dir + "/src"
-  let files = match station_sys::read_dir(src_dir) {
-    Some(xs) => xs
-    None => panic("cannot read " + src_dir)
-  }
-  let mut checked = 0
-  for name in files {
-    if !name.ends_with(".pion") || name.ends_with("_test.pion") || name == "agent_env.pion" { continue }
-    let raw = match station_sys::read_file_strict(src_dir + "/" + name) {
-      Ok(b) => b.to_string()
-      Err(_) => continue
-    }
-    if !raw.contains("apply_pool_egress_to_env_map(") { continue }
-    checked = checked + 1
-    let paired = raw.contains("pool_cgroup_prepare_spawn(") || raw.contains("run_status_cmd(")
-    debug_assert(paired, "host_sessions/src/" + name + " calls apply_pool_egress_to_env_map without pool_cgroup_prepare_spawn or run_status_cmd")
-  }
-  debug_assert(checked >= 6, "audit must inspect at least 6 host_sessions files, saw " + checked.to_string())
-}
