@@ -402,12 +402,30 @@ test("slackApi resolves threadOfMessage across legacy alias surfaces, refuses ex
     ["new@hub.ws_a", { station: HUB_PEER, connectId: "new", described: desc("slack", "ws_a", "New", "U2", "claude") }],
     ["old@st-b", { station: "st-b", described: desc("slack", "ws_a", "Other", "U3", "claude") }],
   ];
+  let peerCalls = 0;
+  const countPeerApi = {
+    botName: () => "Other",
+    api: async () => {
+      peerCalls += 1;
+      return { ok: true };
+    },
+  };
   const pastFallbackHub = fakeHub({
     remote: remoteWithPeer,
+    chats: { "old@st-b": countPeerApi },
     session: { key: "s-past", connect: "old", runtime: "claude", ws: "ws_a" },
   });
   assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", null), /conflicts with a newer route/);
   assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", "old"), /conflicts with a newer route/);
+  assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", "Old"), /conflicts with a newer route/);
+  assert.throws(() => slackConnectOf(pastFallbackHub, "s-past", "OLD"), /conflicts with a newer route/);
+  await assert.rejects(slackApi(pastFallbackHub, "s-past", "chat.postMessage", { channel: "C1", text: "hi" }, null, null), /conflicts with a newer route/);
+  await assert.rejects(slackApi(pastFallbackHub, "s-past", "chat.postMessage", { channel: "C1", text: "hi" }, null, "old"), /conflicts with a newer route/);
+  await assert.rejects(slackApi(pastFallbackHub, "s-past", "chat.postMessage", { channel: "C1", text: "hi" }, null, "Old"), /conflicts with a newer route/);
+  await assert.rejects(slackApi(pastFallbackHub, "s-past", "chat.postMessage", { channel: "C1", text: "hi" }, null, "OLD"), /conflicts with a newer route/);
+  assert.equal(peerCalls, 0, "case variants of a past full id must not fall back to old@st-b");
+  await slackApi(pastFallbackHub, "s-past", "chat.postMessage", { channel: "C1", text: "hi" }, null, "old@st-b");
+  assert.equal(peerCalls, 1, "explicit active full id old@st-b must still work");
 
   // P1-3: Explicit `via` (from `to`) must reject past-only (with active replacement or both conflicted) and non-Slack connects with zero calls.
   const pastViaHub = fakeHub({

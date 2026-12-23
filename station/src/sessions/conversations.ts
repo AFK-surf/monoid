@@ -1261,9 +1261,13 @@ export function pickSlackBot(kept: SlackBot[], bot: string, own: string, session
   const bots = kept.filter((b) => b.ids.length > 0);
   const known = bots.length === 0 ? "none" : slackBotsSaid(bots);
   const isPastExact = (id: string): boolean => kept.some((b) => b.past.some((i) => i[0] === id));
+  const isPastLower = (id: string): boolean => {
+    const wanted = id.toLowerCase();
+    return kept.some((b) => b.past.some((i) => i[0].toLowerCase() === wanted));
+  };
   if (bot !== "") {
     for (const b of bots) for (const i of b.ids) if (i[0] === bot) return b;
-    if (isPastExact(bot)) {
+    if (isPastLower(bot)) {
       throw new Error(`Slack connect ${bot} conflicts with a newer route on this bot and cannot be used: pass one of: ${known}`);
     }
     const wanted = bot.toLowerCase();
