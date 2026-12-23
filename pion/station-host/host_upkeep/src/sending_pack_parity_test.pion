@@ -267,9 +267,20 @@ test "parity(sending-pack): 40 MiB file streams in bounded pieces, compresses <6
   for mb in 0..<40 {
     let blk = Bytes::new(one_mb)
     if mb < 20 {
-      for i in 0..<one_mb {
-        state = state * 6364136223846793005L + 1442695040888963407L
-        blk[i] = ((state >> 24) & 255L).to_int().to_byte()
+      let mut i = 0
+      while i < one_mb {
+        state = state ^ (state << 13)
+        state = state ^ ((state >> 7) & 0x01FFFFFFFFFFFFFFL)
+        state = state ^ (state << 17)
+        blk[i] = (state & 255L).to_int().to_byte()
+        blk[i + 1] = ((state >> 8) & 255L).to_int().to_byte()
+        blk[i + 2] = ((state >> 16) & 255L).to_int().to_byte()
+        blk[i + 3] = ((state >> 24) & 255L).to_int().to_byte()
+        blk[i + 4] = ((state >> 32) & 255L).to_int().to_byte()
+        blk[i + 5] = ((state >> 40) & 255L).to_int().to_byte()
+        blk[i + 6] = ((state >> 48) & 255L).to_int().to_byte()
+        blk[i + 7] = ((state >> 56) & 255L).to_int().to_byte()
+        i = i + 8
       }
     }
     sha.update(blk)

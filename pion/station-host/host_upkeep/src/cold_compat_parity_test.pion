@@ -130,9 +130,29 @@ fn cc_png_bytes() -> Bytes {
 
 fn cc_random_bytes(n : Int) -> Bytes {
   let b = Bytes::new(n)
-  for i in 0..<n {
-    let v = ((i.to_int64() * 2654435761L) >> 24) & 255L
-    b[i] = v.to_int().to_byte()
+  let mut x = 1L
+  let mut i = 0
+  let limit = n - 7
+  while i < limit {
+    x = x ^ (x << 13L)
+    x = x ^ ((x >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17L)
+    b[i] = (x & 255L).to_int().to_byte()
+    b[i + 1] = ((x >> 8L) & 255L).to_int().to_byte()
+    b[i + 2] = ((x >> 16L) & 255L).to_int().to_byte()
+    b[i + 3] = ((x >> 24L) & 255L).to_int().to_byte()
+    b[i + 4] = ((x >> 32L) & 255L).to_int().to_byte()
+    b[i + 5] = ((x >> 40L) & 255L).to_int().to_byte()
+    b[i + 6] = ((x >> 48L) & 255L).to_int().to_byte()
+    b[i + 7] = ((x >> 56L) & 255L).to_int().to_byte()
+    i = i + 8
+  }
+  while i < n {
+    x = x ^ (x << 13L)
+    x = x ^ ((x >> 7L) & 0x01FFFFFFFFFFFFFFL)
+    x = x ^ (x << 17L)
+    b[i] = (x & 255L).to_int().to_byte()
+    i = i + 1
   }
   b
 }
