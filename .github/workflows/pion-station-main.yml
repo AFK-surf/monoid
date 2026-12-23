@@ -455,6 +455,7 @@ jobs:
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
+          at "phase 1 started"
           env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc test --json --timings --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host ${reach_args[@]+"${reach_args[@]}"} & p_test=$!
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           env ${git_auth[@]+"${git_auth[@]}"} pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
@@ -469,9 +470,10 @@ jobs:
           bin_ok=1
           wait "$p_bin" || { echo "FAILED: host_main build rc=$?"; rc=1; bin_ok=0; }
           p_bin=""
+          at "host_main built (ok=$bin_ok)"
           wait "$p_pnpm" || { echo "FAILED: pnpm install rc=$?"; cat "$RUNNER_TEMP/pnpm.log"; rc=1; bin_ok=0; }
           p_pnpm=""
-          at "host_main built"
+          at "pnpm ready"
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
           at "natives ready"
@@ -531,11 +533,13 @@ jobs:
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
                 ${unit_env[@]+"${unit_env[@]}"} STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_PION_READER="$reader_bin" node --test --test-reporter=tap --test-concurrency=2 \
                 "${suite_args[@]}" > "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
+              at "host.tap ended (rc=$rc_cli)"
               if [ "$rc_cli" -eq 0 ]; then
                 acv_dir="${unit_tmp:-$RUNNER_TEMP}/admin-cli-vault-contract"
                 rm -rf "$acv_dir"
                 env ${unit_env[@]+"${unit_env[@]}"} ${git_auth[@]+"${git_auth[@]}"} pionc run pion/station-host/host_vault/tests -- "$acv_dir" admin-cli "$binary" >> "$RUNNER_TEMP/host.tap" 2>&1 || rc_cli=$?
                 rm -rf "$acv_dir"
+                at "admin-cli ended (rc=$rc_cli)"
               fi
               exit "$rc_cli"
             ) & p_cli=$!
@@ -560,15 +564,12 @@ jobs:
               exit "$s_rc"
             ) & p_rig=$!
           fi
-          wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
-          p_codec=""
-          wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
-          p_fmt=""
-          wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rm -f "$reach_out"; rc=1; }
-          p_test=""
-          at "phase 1 done"
           if [ "$bin_ok" -eq 1 ]; then
-            # Start peers after pionc test so its MCP requests avoid the unit-test CPU peak.
+            # Start peers and the non-5s-startup smoke scripts as soon as live-peers ends (freeing 2 vCPUs)
+            # instead of waiting for pionc test. Keep cards.mjs and events.mjs (5s startup watches) clear of pionc test.
+            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
+            p_live=""
+            at "peers started"
             (
               s_rc=0
               lim=$(suite_timeout 65)
@@ -578,12 +579,10 @@ jobs:
               at "peers ended (rc=$s_rc, timeout=${lim}s)"
               exit "$s_rc"
             ) & p_peers=$!
-            # Keep cards' 5s startup window clear of pionc test and the other smoke scripts.
-            # Each script creates its own station directory and binds ephemeral ports.
+            at "smoke-bg started"
             (
               rc_s=0
-              env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_s=1; }
-              smoke=(events uploads slack_cards plugin_mcp)
+              smoke=(uploads slack_cards plugin_mcp)
               pids=()
               for name in "${smoke[@]}"; do
                 limit=()
@@ -598,23 +597,48 @@ jobs:
                 wait "${pids[i]}" || { echo "FAILED: ${smoke[i]}.mjs rc=$?"; rc_s=1; }
                 cat "$RUNNER_TEMP/${smoke[i]}.log"
               done
+              at "smoke-bg ended (rc=$rc_s)"
               exit "$rc_s"
             ) & p_sm=$!
+          fi
+          wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
+          p_codec=""
+          at "codecgen ended"
+          wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
+          p_fmt=""
+          at "fmt ended"
+          wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rm -f "$reach_out"; rc=1; }
+          p_test=""
+          at "phase 1 done"
+          if [ "$bin_ok" -eq 1 ]; then
+            # Keep cards.mjs and events.mjs (each has a 5s startup watch) clear of pionc test and each other.
+            rc_c=0
+            env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_c=1; }
+            at "cards ended (rc=$rc_c)"
+            [ "$rc_c" -eq 0 ] || rc=1
+            rc_e=0
+            env ${unit_env[@]+"${unit_env[@]}"} node pion/station-host/tests/events.mjs "$binary" || { echo "FAILED: events.mjs rc=$?"; rc_e=1; }
+            at "events ended (rc=$rc_e)"
+            [ "$rc_e" -eq 0 ] || rc=1
           fi
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           p_rss=""
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_sm" || { echo "FAILED: smoke (events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+            wait "$p_sm" || { echo "FAILED: smoke (uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+            p_sm=""
             at "smoke ended"
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
+            p_cli=""
             cat "$RUNNER_TEMP/host.tap"
-            wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; [ ! -f "$RUNNER_TEMP/live-peers.tap" ] || { cat "$RUNNER_TEMP/live-peers.tap" && touch "$RUNNER_TEMP/.dumped-live-peers"; }; rc=1; }
             wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
+            p_peers=""
             wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
+            p_rig=""
             # lifecycle.mjs starts and stops stations in two lanes under a deadline of its own. Beside the suites above it
             # took 6 to 20 s, by how much of them ran with it, so it starts once they have all ended.
             at "other suites ended"
             if [ "$rc" -eq 0 ] || [ $(( JOB_END - $(date +%s) )) -ge 25 ]; then
+              at "lifecycle started"
               env ${unit_env[@]+"${unit_env[@]}"} timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_life=$!
               wait "$p_life" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
               p_life=""
@@ -1277,11 +1301,27 @@ jobs:
         with: *station-host-portable-checkout
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
-      - if: matrix.target != 'linux-x64'
-        uses: ./.github/actions/node
+      - uses: ./.github/actions/node
+      - name: Start acquiring shell-station in background
+        id: start-shell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/acq-shell.log" "$RUNNER_TEMP/acq-shell.status" "$RUNNER_TEMP/acq-shell.status.tmp" "$RUNNER_TEMP/acq-shell.pid"
+          # Detach into its own session so the download overlaps setup, toolchain, Zig, sysroot, and pion-cas restores.
+          # Unset GITHUB_ENV in the worker so it never writes step env files asynchronously; build-portable exports STILLFAIL_NATIVE_INBOX.
+          nohup setsid env -u GITHUB_ENV bash -c '
+            rc=0
+            bash scripts/acquire-shell-station.sh "$1" 80 > "$2/acq-shell.log" 2>&1 || rc=$?
+            printf "%s\n" "$rc" > "$2/acq-shell.status.tmp"
+            mv "$2/acq-shell.status.tmp" "$2/acq-shell.status"
+          ' _ "${{ matrix.target }}" "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/acq-shell.pid"
       - if: matrix.target == 'linux-x64'
         uses: ./.github/actions/setup
         with:
+          node: 'false'
           pnpm-save: 'false'
       - name: Restore pinned host compiler
         if: github.ref == 'refs/heads/main'
@@ -1335,10 +1375,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          p_shell="" p_pnpm="" p_e2e_nat="" p_core=""
+          p_pnpm="" p_e2e_nat="" p_core=""
           core_objs="$RUNNER_TEMP/core-e2e-objs"
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_shell:-} ${p_pnpm:-} ${p_e2e_nat:-} ${p_core:-}; rm -rf "$core_objs"' EXIT
-          bash scripts/acquire-shell-station.sh ${{ matrix.target }} 80 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          stop_bg_shell() {
+            if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+              local spid
+              spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+              [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+            fi
+          }
+          trap 'stop_bg_shell; bash pion/client-core/test/ci-node-tmp.sh --leave "" ${p_pnpm:-} ${p_e2e_nat:-} ${p_core:-}; rm -rf "$core_objs"' EXIT
           if [ "${{ matrix.target }}" = "linux-x64" ]; then
             env -u PION_TOKEN -u GH_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bash -euo pipefail -c '
               pnpm --dir station install --frozen-lockfile --prefer-offline
@@ -1370,10 +1416,31 @@ jobs:
                 bash scripts/with-timeout.sh @$((JOB_END - 40)) sh pion/client-core/scripts/build-e2e-stdio.sh --compile-only "$core_objs"
             ) > "$RUNNER_TEMP/core-e2e-build.log" 2>&1 & p_core=$!
           fi
-          wait "$p_shell" || { p_shell=""; cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
-          p_shell=""
+          shell_pid=""
+          [ -f "$RUNNER_TEMP/acq-shell.pid" ] && shell_pid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+          while [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; do
+            if [ "$(date +%s)" -ge "$((JOB_END - 25))" ]; then
+              echo "::error::acquire-shell-station did not finish before build deadline"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 124
+            fi
+            if [ -n "$shell_pid" ] && ! kill -0 "$shell_pid" 2>/dev/null; then
+              [ ! -s "$RUNNER_TEMP/acq-shell.status" ] || break
+              echo "::error::acquire-shell-station exited without status"
+              cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+              exit 1
+            fi
+            sleep 0.2
+          done
+          shell_rc="$(cat "$RUNNER_TEMP/acq-shell.status")"
+          if [ "$shell_rc" != 0 ]; then
+            cat "$RUNNER_TEMP/acq-shell.log" 2>/dev/null || true
+            exit "$shell_rc"
+          fi
+          [ ! -s "$RUNNER_TEMP/acq-shell.log" ] || cat "$RUNNER_TEMP/acq-shell.log"
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           mkdir -p "$STILLFAIL_NATIVE_INBOX"
+          echo "STILLFAIL_NATIVE_INBOX=$STILLFAIL_NATIVE_INBOX" >> "$GITHUB_ENV"
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
           (
             if [ -n "${PION_TOKEN:-}" ]; then
@@ -1403,22 +1470,60 @@ jobs:
             echo "E2E_PION_CORE_BIN=$core_bin" >> "$GITHUB_ENV"
             echo "E2E_PION_SHELL_LIB_DIR=$(printf '%s\n' "$core_out" | sed -n 's/^SHELL_LIB_DIR=//p' | tail -1)" >> "$GITHUB_ENV"
           fi
+      - name: Stop background shell-station acquire if skipped
+        if: always() && steps.start-shell.outcome == 'success' && steps.build-portable.outcome != 'success'
+        run: |
+          if [ -f "$RUNNER_TEMP/acq-shell.pid" ] && [ ! -s "$RUNNER_TEMP/acq-shell.status" ]; then
+            spid="$(cat "$RUNNER_TEMP/acq-shell.pid")"
+            [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
+          fi
       - name: Run real-binary Pion station E2E gate (linux-x64)
+        id: e2e
         if: matrix.target == 'linux-x64'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          p_pack=""
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp"' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pack:-}' EXIT
+          pack_out="$RUNNER_TEMP/mq-pack.out"
+          pack_log="$RUNNER_TEMP/mq-pack.log"
+          rm -f "$pack_out" "$pack_log"
+          if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then
+            (
+              set -euo pipefail
+              bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+              left=$(( JOB_END - $(date +%s) ))
+              if [ "$left" -ge 20 ] && [ -s "$bin" ]; then
+                key="$(node scripts/native.ts key station-pion linux-x64)"
+                python3 scripts/ci_mq_native_artifact.py pack \
+                  --part station-pion \
+                  --target linux-x64 \
+                  --native-key "$key" \
+                  --bin "$bin" \
+                  --out-dir "$RUNNER_TEMP/mq-station-pion-pack" \
+                  --github-output "$pack_out"
+                echo "mq_upload=true" >> "$pack_out"
+              else
+                echo "Skipping merge_group station-pion (linux-x64) artifact upload (${left}s left, 20s reserve required)"
+              fi
+            ) > "$pack_log" 2>&1 & p_pack=$!
+          fi
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           STILLFAIL_NATIVE_INBOX="$RUNNER_TEMP/natives-e2e" \
             bash scripts/with-timeout.sh @$((JOB_END - 12)) env ${unit_env[@]+"${unit_env[@]}"} node scripts/pion-station-e2e-gate.mjs --bin "$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          if [ -n "$p_pack" ]; then
+            wait "$p_pack" || { p_pack=""; cat "$pack_log" 2>/dev/null || true; exit 1; }
+            p_pack=""
+            [ ! -s "$pack_log" ] || cat "$pack_log"
+            [ ! -s "$pack_out" ] || cat "$pack_out" >> "$GITHUB_OUTPUT"
+          fi
       - name: Pack merge_group station-pion artifact
         id: mq-pack
-        if: github.event_name == 'merge_group'
+        if: github.event_name == 'merge_group' && matrix.target != 'linux-x64'
         run: |
           set -euo pipefail
           bin="$RUNNER_TEMP/stillfail-station-host-${{ matrix.target }}"
@@ -1437,12 +1542,12 @@ jobs:
             echo "Skipping merge_group station-pion (${{ matrix.target }}) artifact upload (${left}s left, 20s reserve required)"
           fi
       - name: Upload merge_group station-pion artifact
-        if: github.event_name == 'merge_group' && steps.mq-pack.outputs.mq_upload == 'true'
+        if: github.event_name == 'merge_group' && (steps.e2e.outputs.mq_upload == 'true' || steps.mq-pack.outputs.mq_upload == 'true')
         uses: actions/upload-artifact@v7
         timeout-minutes: 1
         continue-on-error: true
         with:
-          name: ${{ steps.mq-pack.outputs.artifact_name }}
+          name: ${{ steps.e2e.outputs.artifact_name || steps.mq-pack.outputs.artifact_name }}
           path: ${{ runner.temp }}/mq-station-pion-pack
           retention-days: 1
           compression-level: 1
