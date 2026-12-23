@@ -344,6 +344,7 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
     _ => None
   }
   let core = sync::ClientCore::new("", "", dev.core.rt, db, transport, fn() -> Unit {}, shared_auth=Some(dev.core.auth), lang~)
+  core.set_vault_warning(log_runtime_warn)
   core.set_maint_web(runtime_web())
   core.defer_station_wants()
   core.utc_offset_min = dev.core.utc_offset_min

@@ -617,7 +617,10 @@ fn ClientCore::vault_took_station(
   match publish {
     Some(mine) => {
       let spread = fn() -> Unit { if ok() { self.vault_spread_all(ws) } }
-      let sent = self.vault_send(address, "PUT", "/vault/boxes", mine, fn(_s : Int, _b : base_codec::Json) -> Unit { spread() }, may=ok)
+      let sent = self.vault_send(address, "PUT", "/vault/boxes", mine, fn(status : Int, said : base_codec::Json) -> Unit {
+        self.vault_note_refusal(address, "/vault/boxes", status, said)
+        spread()
+      }, may=ok)
       if !sent {
         spread()
       }
@@ -1063,6 +1066,7 @@ fn ClientCore::vault_spread_vault(self : ClientCore, s : VaultSpread, n : Int) -
   match v {
     Some(vv) => {
       let sent = self.vault_send(s.address, "PUT", "/vault/vaults?copy=1", vv, fn(st : Int, said : base_codec::Json) -> Unit {
+        self.vault_note_refusal(s.address, "/vault/vaults?copy=1", st, said)
         if !vault_ok_status(st) || !ok() {
           self.vault_spread_vault(s, n + 1)
           return
@@ -1101,6 +1105,7 @@ fn ClientCore::vault_spread_item(
   }
   let i = items[m]
   let sent = self.vault_send(s.address, "PUT", "/vault/items?copy=1", i, fn(st : Int, said : base_codec::Json) -> Unit {
+    self.vault_note_refusal(s.address, "/vault/items?copy=1", st, said)
     // (said held there only by a receipt that holds the copy sent or later: an empty 2xx or another item holds
     // nothing, so a plain row is never deleted on it)
     if vault_ok_status(st) && ok() {

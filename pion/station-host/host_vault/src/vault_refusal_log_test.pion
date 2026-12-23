@@ -1,0 +1,18 @@
+test "vault refusals include only fixed fields and short identifiers" {
+  for row in [(400, "vault_invalid", "/vaults"), (403, "vault_not_device", "/boxes"), (409, "vault_conflict", "/items")] {
+    let reply = said(row.0, row.1, "secret-sentinel")
+    let copy = row.0 != 403
+    let pairs = if copy { query_pairs("copy=1&title=secret-sentinel") } else { query_pairs("") }
+    let line = vault_refusal_line("PUT", row.2, pairs, reply, !copy, "member01private", "device01private").unwrap_or("")
+    if !line.contains("\"status\":" + row.0.to_string()) || !line.contains(row.1) || !line.contains("/vault" + row.2) ||
+    !line.contains("member01") || !line.contains("device01") || line.contains("private") || line.contains("secret-sentinel") ||
+    !line.contains(if copy { "\"copy\":true" } else { "\"copy\":false" }) ||
+    !line.contains(if copy { "\"personal\":false" } else { "\"personal\":true" }) { panic("unsafe or incomplete refusal") }
+  }
+  let gone = "the box certificate's device is not an app device in the lock"
+  let line = vault_refusal_line("PUT", "/boxes", [], said(400, "vault_invalid", gone), true, "", "").unwrap_or("")
+  if !line.contains(gone) || !line.contains("station.refused.vault.personalKeyDeviceGone") { panic("missing device reason") }
+  let missing = said(404, "vault_unknown", "no such vault here, or not one of yours")
+  if vault_refusal_line("GET", "/items", [], missing, false, "", "").is_some() ||
+  vault_refusal_line("PUT", "/items", [], missing, false, "", "").is_none() { panic("read and write misses") }
+}

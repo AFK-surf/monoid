@@ -1,0 +1,31 @@
+import "base_codec"
+
+fn vault_log_prefix(id : String) -> String {
+  if id.contains("@") { return "" }
+  if id.length() > 8 { id.slice(0, 8) } else { id }
+}
+
+// Log only fixed route names. Unknown paths can contain user data.
+fn vault_refusal_line(method : String, rest : String, query : Array[(String, String)], answer : (Int, String), personal : Bool, sub : String, device : String) -> Option[String] {
+  let status = answer.0
+  if status < 400 || status >= 500 || (method == "GET" && status == 404) { return None }
+  match rest {
+    "/vaults" | "/vaults/latest" | "/items" | "/boxes" | "/discover" | "/asks" | "/joins" | "/joins/dismiss" | "/reset" | "/resets" => ()
+    _ => return None
+  }
+  let body = match base_codec::json_parse(answer.1) { Ok(v) => v; Err(_) => return None }
+  let mut copy = false
+  for pair in query { if pair.0 == "copy" { copy = pair.1 == "1"; break } }
+  let code = field(body, "code")
+  let reason = field(body, "error")
+  let key = match vault_refusal_code(code, reason, personal=personal) {
+    Some(notice) => field(notice, "key")
+    None => ""
+  }
+  Some(base_codec::json_stringify(base_codec::json_obj([
+    ("message", text("vault request refused")), ("method", text(method)), ("path", text("/vault" + rest)),
+    ("status", base_codec::json_int(status)), ("code", text(code)), ("errorKey", text(key)), ("error", text(vault_safe_reason(reason))),
+    ("personal", base_codec::json_bool(personal)), ("copy", base_codec::json_bool(copy)),
+    ("sub", text(vault_log_prefix(sub))), ("device", text(vault_log_prefix(device))),
+  ])))
+}
