@@ -357,7 +357,9 @@ test "an agent's history's 详情 unfolded: the head as it was till all the deta
         // (each frame: its moment from the press, its words, what was heard by then)
         let frames : Array[(Double, Array[String], Int)] = []
         let ways : Array[(Double, String)] = []
-        let n = ((ms * 2.0 + ui::move_most_ms * 2.0) / ui::frame_period_default).ceil().to_int()
+        let horizon = ms * 2.0 + ui::move_most_ms * 2.0
+        let n = (horizon / ui::frame_period_default).ceil().to_int()
+        let mut live_came = -1.0
         for i in 0..=n {
           if i > 0 {
             t.run_for(ui::frame_period_default)
@@ -373,8 +375,21 @@ test "an agent's history's 详情 unfolded: the head as it was till all the deta
             say(at, "+\{dmath::format_double_shortest(dmath::round_half_up(now))} 详情 not shown pressed")
           }
           frames.push((now, words, heard.length()))
+          // Once the details arrived, the longest move has elapsed, and the tree is at rest,
+          // jump to the end of the horizon instead of stepping idle frames one by one.
+          if live_came < 0.0 {
+            if words != before {
+              live_came = now
+            }
+          } else if now >= live_came + ui::move_most_ms && t.at_rest() {
+            break
+          }
         }
-        t.run_for(ui::move_most_ms + 1000.0)
+        let rem = from + horizon - t.time()
+        if rem > 0.0 {
+          t.run_for(rem)
+        }
+        t.run_for(ui::move_most_ms)
         for w in t.ways_set_out() {
           ways.push((w.at - from, "\{w.kind} \{w.made} \{w.part}"))
         }
