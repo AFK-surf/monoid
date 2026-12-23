@@ -324,8 +324,9 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
  * a volume of its own, named as its sandbox: a Linux one at `/var/lib/stillfail`, a macOS one under `/workspace`.
  */
 export async function createServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
-  const size = input.size === undefined ? "standard" : input.size;
   const system = input.system === undefined ? "linux" : input.system;
+  // (macOS boots about twice as fast in the large size's cores; the app's dialog has the same defaults)
+  const size = input.size === undefined ? (system === "macos" ? "large" : "standard") : input.size;
   if (!MANAGED_SIZES.includes(size as ManagedSize) || !MANAGED_SYSTEMS.includes(system as ManagedSystem)) return reply({ error: "invalid_request" }, 400);
   const macos = system === "macos";
   const image = macos ? null : await stationImage(env);

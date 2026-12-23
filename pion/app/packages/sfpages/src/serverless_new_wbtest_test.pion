@@ -1,0 +1,53 @@
+import "codec"
+import "settings"
+import "sfbase"
+import "signals"
+import "ui"
+
+// A new serverless station's size (workspace_l4es.pion open_new_serverless): until a person picks one it is the chosen
+// system's, 大 for macOS and 标准 for Linux; one picked stays as the system changes.
+
+///|
+/// The new station's dialog with `presses` pressed in order, then made at width `w`: the system and size asked for.
+fn serverless_new_asked(w : Double, presses : Array[String]) -> String {
+  let asked = signals::ref_new("")
+  let t = setting_tester(.Stations, w, platform=2, mode="settings-stations-serverless", over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      call: fn(op, params, done) {
+        if op == "workspace.addServerless" {
+          let said = Some(params)
+          asked.v = asked.v + settings::text(said, "system") + " " + settings::text(said, "size")
+        } else {
+          (base.call)(op, params, done)
+        }
+      },
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  t.click(.Link, label="新建无服务器 Station")
+  t.run_for(ui::move_most_ms)
+  for label in presses {
+    t.click(.Radio, label=label)
+    t.run_for(ui::move_most_ms)
+  }
+  t.click(.Button, label="新建")
+  asked.v
+}
+
+///|
+test "a new serverless station is made large on macOS and standard on Linux unless a size is picked" {
+  for w in [390.0, 1200.0] {
+    for case in [
+      ([], "linux standard"),
+      (["macOS"], "macos large"),
+      (["macOS", "Linux"], "linux standard"),
+      (["macOS", "标准"], "macos standard"),
+      (["大", "标准", "macOS"], "macos standard"),
+      (["大", "macOS", "Linux"], "linux large"),
+    ] {
+      let asked = serverless_new_asked(w, case.0)
+      if asked != case.1 { panic("asked for " + asked + ", not " + case.1) }
+    }
+  }
+}

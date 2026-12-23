@@ -174,10 +174,13 @@ fn serverless_why(m : codec::Json) -> String {
 
 ///|
 /// 新建 serverless station: its system (Linux, or macOS on L4ES's macOS image) and size (L4ES's default or its large
-/// one) chosen, then made; it joins as it starts.
+/// one) chosen, then made; it joins as it starts. Until a size is picked it is the system's: large for macOS, which
+/// boots about twice as fast in its cores, L4ES's default for Linux (the cloud's l4es.ts has the same). One picked stays
+/// as the system changes.
 pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : sf::Anchor) -> Unit {
   let macos = signals::signal(false)
-  let large = signals::signal(false)
+  let picked : signals::Signal[Option[Bool]] = signals::signal(None)
+  let large = fn() { match picked.get() { Some(l) => l, None => macos.get() } }
   let busy = fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here.workspace)]) }
   let org = settings::text(settings::field(settings::workspace_view(core, here).value, "l4es"), "org_name")
   sf::panel_nodes(sf::t("web-pages.settings.serverless.add"), from=from, form=true, fn(panel, _close) {
@@ -192,7 +195,7 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
       v.box(fn(line) {
         line.row(.Is(true)) |> ignore
         line.box(fn(slot) {
-          sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, fn() { if large.get() { 1 } else { 0 } }, fn(i) { large.set(i == 1) }, said=sf::t("web-pages.settings.serverless.size"))
+          sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, fn() { if large() { 1 } else { 0 } }, fn(i) { picked.set(Some(i == 1)) }, said=sf::t("web-pages.settings.serverless.size"))
         }) |> ignore
       }) |> ignore
       sf::words_node(v, fn() { sf::t(if macos.get() { "web-pages.settings.serverless.leadMacos" } else { "web-pages.settings.serverless.lead" }, args=[("org", org)]) }, fn() { pf_muted }) |> ignore
@@ -201,7 +204,7 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
     f.box(fn(v) {
       sf::style_node(v, fn() { confirm_foot() })
       sf::button_node(v, fn() { sf::t("web-pages.settings.serverless.create") }, fn() {
-        let size = if signals::untracked(fn() { large.get() }) { "large" } else { "standard" }
+        let size = if signals::untracked(large) { "large" } else { "standard" }
         let system = if signals::untracked(fn() { macos.get() }) { "macos" } else { "linux" }
         settings::act(core, sf::t("web-pages.settings.serverless.add"), "workspace.addServerless", l4es_params(here, [("size", settings::str(size)), ("system", settings::str(system))]), done=sf::t("web-pages.settings.serverless.added"), then=fn(_) { close() })
       }, tone=.Primary, busy=busy, disabled=busy) |> ignore

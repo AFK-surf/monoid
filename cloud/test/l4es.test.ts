@@ -302,6 +302,8 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   // A second station finds the image there and adds nothing.
   const second = await make();
   assert.equal(second.status, 200);
+  // (no size asked for: a Linux one is L4ES's default)
+  assert.ok(!("size" in (JSON.parse(l4es.calls.at(-1)!.body) as object)));
   assert.deepEqual(l4es.calls.filter((c) => c.path.startsWith("/api/workspaces/21/images")).map((c) => c.method).slice(imageCalls), ["GET"]);
   assert.equal((await owner("DELETE", `${root}/serverless-stations/${(await second.json() as { managed: { id: string } }).managed.id}`)).status, 200);
   // The machine enrolls with the minted enrollment: the record names its station, for every member.
@@ -457,14 +459,19 @@ test("A macOS serverless station runs L4ES's macOS image, its data on its own vo
   const made = await make({ system: "macos" });
   assert.equal(made.status, 200);
   const { managed } = await made.json() as { managed: { id: string; name: string } };
-  assert.deepEqual(managed, { id: managed.id, provider: "l4es", name: managed.name, size: "standard", system: "macos", created_at: h.now() });
+  assert.deepEqual(managed, { id: managed.id, provider: "l4es", name: managed.name, size: "large", system: "macos", created_at: h.now() });
   assert.ok(!l4es.calls.some((c) => c.path.startsWith("/api/workspaces/21/images")));
   const sent = JSON.parse(l4es.calls.at(-1)!.body) as { env: Record<string, string>; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   assert.deepEqual(sent, {
-    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
+    name: `monoid-${managed.id}`, volume: `monoid-${managed.id}`, image: "macos-27-tui", size: "large", semi_persistent: true, keep: true, start: true,
     env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" },
     secrets: { STILLFAIL_ENROLL_TOKEN: sent.secrets.STILLFAIL_ENROLL_TOKEN }, required_secrets: [], metadata: { monoid_workspace: (await (await owner("GET", root)).json() as { id: string }).id },
   });
+  // A size asked for is the one made (L4ES's default size is not named to it).
+  const small = await make({ system: "macos", size: "standard" });
+  assert.equal(small.status, 200);
+  assert.equal((await small.json() as { managed: { size: string } }).managed.size, "standard");
+  assert.ok(!("size" in (JSON.parse(l4es.calls.at(-1)!.body) as object)));
   // L4ES refuses an env value with a ' , a backslash or a line break.
   assert.doesNotMatch(sent.env.SBX_XNU_BOOT_COMMAND!, /['\\\r\n]/);
   // The station's data is on that volume, which L4ES shares into macOS at /workspace.
