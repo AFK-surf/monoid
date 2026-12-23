@@ -146,10 +146,10 @@ test "runtime: a connect page and its candidate picker follow the station's sess
   let one = "{\"id\":\"c1\",\"kind\":\"slack\",\"name\":\"one\",\"enabled\":true,\"requireMention\":true,\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"sessions\":0,\"mode\":\"single-session\",\"session\":\"k2\",\"bind\":{\"runtime\":\"claude\"},\"connection\":{\"state\":\"connected\"}}"
   let two = "{\"id\":\"c2\",\"kind\":\"slack\",\"name\":\"two\",\"enabled\":true,\"requireMention\":true,\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"sessions\":0,\"mode\":\"multi-session\",\"bind\":{\"runtime\":\"claude\"},\"connection\":{\"state\":\"connected\"}}"
   h.overviews.set(station, "{\"connectRuntimeChange\":true,\"connects\":[" + one + "," + two + "]}")
-  h.canned.set("SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [
-    base_codec::json_arr([base_codec::json_str("{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0,\"connect\":\"c1\",\"lastActiveAt\":5,\"turns\":2,\"firstText\":\"第一个\"}")]),
-    base_codec::json_arr([base_codec::json_str("{\"key\":\"k2\",\"runtime\":\"claude\",\"pending\":0,\"connect\":\"c2\",\"scope\":\"all\",\"lastActiveAt\":9,\"title\":\"合并的\",\"process\":\"running\",\"boundTo\":[\"c1\",\"c2\"]}")]),
-    base_codec::json_arr([base_codec::json_str("{\"key\":\"k3\",\"runtime\":\"codex\",\"process\":\"cold\",\"pending\":0,\"connect\":\"c1\",\"lastActiveAt\":7}")]),
+  h.canned.set("SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord", [
+    base_codec::json_arr([base_codec::json_str("k1"), base_codec::json_str("{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"cold\",\"pending\":0,\"connect\":\"c1\",\"lastActiveAt\":5,\"turns\":2,\"firstText\":\"第一个\"}")]),
+    base_codec::json_arr([base_codec::json_str("k2"), base_codec::json_str("{\"key\":\"k2\",\"runtime\":\"claude\",\"pending\":0,\"connect\":\"c2\",\"scope\":\"all\",\"lastActiveAt\":9,\"title\":\"合并的\",\"process\":\"running\",\"boundTo\":[\"c1\",\"c2\"]}")]),
+    base_codec::json_arr([base_codec::json_str("k3"), base_codec::json_str("{\"key\":\"k3\",\"runtime\":\"codex\",\"process\":\"cold\",\"pending\":0,\"connect\":\"c1\",\"lastActiveAt\":7}")]),
   ])
   h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
     if stmt.starts_with("SELECT t.id, t.sort_at, t.created_at FROM thread_member AS m CROSS JOIN thread AS t ") {

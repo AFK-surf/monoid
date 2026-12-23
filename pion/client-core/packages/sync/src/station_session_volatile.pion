@@ -3,12 +3,12 @@ import "base_codec"
 enum SummaryPut {
   Skipped
   Written(String, Bool)
-  VolatileOnly(String, Int, Option[base_codec::Json])
+  VolatileOnly(String, Int, Option[base_codec::Json], Bool)
 }
 
 enum VolatileDiff {
   Durable(String)
-  VolatileOnly(Option[base_codec::Json])
+  VolatileOnly(Option[base_codec::Json], Bool)
 }
 
 /// Node reports an active process. Pure Pion can report a cold process with an active run.
@@ -56,25 +56,27 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
       let seen : Map[String, Bool] = Map::new()
       let diffs : Array[String] = []
       let mut only_vol = true
+      let mut needs_touch = false
       let mut usage : Option[base_codec::Json] = None
+      let run_vol = require_old_running && old_run && vol
       for item in after {
         let (k, v) = item
         if seen.contains(k) { return VolatileDiff::Durable(pfx + "dup_key") }
         seen.set(k, true)
         let same = match remaining.get(k) { Some(prev) => base_codec::json_stringify(prev) == base_codec::json_stringify(v); None => false }
         if !same {
-          if k != "transcriptLength" && k != "usage" { only_vol = false }
+          if k == "lastTurn" || k == "pending" { needs_touch = true; if !run_vol { only_vol = false } } else if k != "transcriptLength" && k != "usage" { only_vol = false }
           if k == "usage" { usage = Some(v) }
           diffs.push(summary_diff_key(k))
         }
         remaining.remove(k)
       }
       for k in remaining.keys() {
-        if k != "transcriptLength" && k != "usage" { only_vol = false }
+        if k == "lastTurn" || k == "pending" { needs_touch = true; if !run_vol { only_vol = false } } else if k != "transcriptLength" && k != "usage" { only_vol = false }
         if k == "usage" { usage = Some(base_codec::Json::Null) }
         diffs.push(summary_diff_key(k))
       }
-      if vol && !diffs.is_empty() && only_vol { return VolatileDiff::VolatileOnly(usage) }
+      if vol && !diffs.is_empty() && only_vol { return VolatileDiff::VolatileOnly(usage, needs_touch) }
       diffs.sort()
       let uniq : Array[String] = []
       for k in diffs { if uniq.is_empty() || uniq[uniq.length() - 1] != k { uniq.push(k) } }
@@ -85,6 +87,15 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
     }
     _ => VolatileDiff::Durable(pfx + "non_obj")
   }
+}
+
+fn summary_card_fields_differ(prev_json : String, incoming : base_codec::Json) -> Bool {
+  let prev = match base_codec::json_parse(prev_json) { base_codec::JsonParseResult::Ok(v) => v; _ => return true }
+  for k in ["lastTurn", "pending"] {
+    let eq = match (base_codec::json_get(prev, k), base_codec::json_get(incoming, k)) { (Some(a), Some(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b); (None, None) => true; _ => false }
+    if !eq { return true }
+  }
+  false
 }
 
 fn summary_transcript_length(summary : base_codec::Json) -> Int {

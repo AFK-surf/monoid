@@ -70,7 +70,7 @@ test "session volatile head wakes a watched reader and ignores a repeated length
   let _ = rt.run_ready()
   station.answer(TR_LATEST, 200, tr_page(0, 3, 3))
   let _ = rt.run_ready()
-  let event = CoreEvent::SessionVolatile(tr_st(), "k1", 5, None)
+  let event = CoreEvent::SessionVolatile(tr_st(), "k1", 5, None, false)
   let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
   let _ = rt.run_ready()
   let path = "/sessions/k1/timeline?after=2&before=1000000000000000&limit=200&brief=1"
@@ -161,7 +161,7 @@ test "session volatile usage follows running SSE on card and history until snaps
   check(80, "amber")
   send("running", 5, 95, 0)
   check(95, "red")
-  vs_apply(c, sh, ssh_pending("k", 1), 1)
+  vs_apply(c, sh, ssh_pending("k", 1), 0)
   check(95, "red")
   // Real stations omit `startFailed` when false; pending updates remove it instead of injecting a fake false.
   let full = fn(proc : String, len : Int, n : Int) -> base_codec::Json {
@@ -195,7 +195,7 @@ test "session volatile cold head seeds from the stored length without waking a r
   c.transcripts.running.set(k, 1L)
   let _ = tr_wire(c, "{\"id\":21,\"subscribe\":{\"topic\":\"history\",\"station\":\"ws/a\",\"key\":\"k\"}}")
   c.transcripts.again.remove(k)
-  let event = CoreEvent::SessionVolatile(TS_ST, "k", 5, Some(base_codec::json_int(2)))
+  let event = CoreEvent::SessionVolatile(TS_ST, "k", 5, Some(base_codec::json_int(2)), false)
   let _ = c.tally_station_event(StationTally::new(), ChatTally::new(), event)
   ssp_must(c.transcripts.heads.get(k) == Some(4) && !c.transcripts.again.contains(k), "seeded without bring")
   let before = sh.ran.length()
@@ -279,7 +279,7 @@ test "session volatile pure Pion durable fields clear live usage" {
   let c = csh_core(rt, sh, "cold-fields", [])
   let seed = vs_cold(2, 10, true)
   let live = vs_cold(3, 20, true)
-  for field in ["title", "lastTurn", "pending", "workMs", "context", "watch", "startFailed", "model", "turns", "lastActiveAt"] {
+  for field in ["title", "workMs", "context", "watch", "startFailed", "model", "turns", "lastActiveAt"] {
     vs_apply(c, sh, ssp_session(base_codec::json_stringify(seed)), 1)
     vs_apply(c, sh, ssp_session(base_codec::json_stringify(live)), 0)
     ssp_must(c.transcripts.volatile_usage.contains(tk(TS_ST, "k")), "overlay before " + field)
@@ -312,7 +312,7 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
     mt_run(c.db, "UPDATE session SET summary = '" + bad + "' WHERE key = 'k'")
     send(seed, 1)
   }
-  send(j_set_field(seed, "pending", base_codec::json_int(2)), 1)
+  send(j_set_field(seed, "pending", base_codec::json_int(2)), 0)
   vs_apply(c, sh, ssh_pending("k", 1), 1)
   let resumed = fn(n : Int) -> base_codec::Json {
     j_set_field(vs_cold(n, n, true), "pending", base_codec::json_int(1))
@@ -440,7 +440,7 @@ test "session volatile file WAL benchmark" {
 fn vs_durable_reason(d : VolatileDiff) -> String {
   match d {
     VolatileDiff::Durable(r) => r
-    VolatileDiff::VolatileOnly(_) => panic("expected Durable, got VolatileOnly")
+    VolatileDiff::VolatileOnly(_, _) => panic("expected Durable, got VolatileOnly")
   }
 }
 
@@ -489,7 +489,7 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   ssp_must(vs_durable_reason(running_summary_diff(vs_row("[]"), vs_row(base_run), moved_sum, false, same_run)) == "run:non_obj", "non_obj")
   // VolatileOnly returns VolatileOnly (not Durable).
   let vol_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":2}")
-  ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(vol_j)), moved_sum, false, vol_j) is VolatileDiff::VolatileOnly(_), "volatile only")
+  ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(vol_j)), moved_sum, false, vol_j) is VolatileDiff::VolatileOnly(_, false), "volatile only")
   // Non-d0742af4: moved != ["summary"] or listed changed -> Durable("").
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), ["turns", "summary"], false, work_j)) == "", "multi-col moved")
   ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j), listed=0), moved_sum, false, work_j)) == "", "listed changed")
@@ -516,8 +516,8 @@ test "session summary_diff classifies durable reasons, folds unknown keys to oth
   let want_bytes = (TS_ST.to_bytes().length() + "k".to_bytes().length() + s_work.to_bytes().length()).to_string()
   let got = store::take_session_summary_diffs(c.db)
   ssp_must(got == "run:workMs=1/" + want_bytes, "e2e workMs: " + got + " vs " + want_bytes)
-  // S3: pending update (no startFailed) followed by real station summary (no startFailed) -> 0 writes & 0 diff.
-  vs_apply(c, sh, ssh_pending("k", 1), 1)
+  // S3: pending update (no startFailed) is volatile while running, followed by real station summary -> 0 writes & 0 diff.
+  vs_apply(c, sh, ssh_pending("k", 1), 0)
   let _ = store::take_session_summary_diffs(c.db)
   let s_real = base_codec::json_stringify(j_set_field(j_set_field(j_set_field(vs_summary("running", 4, 9), "turns", base_codec::json_int(5)), "workMs", base_codec::json_int(123)), "pending", base_codec::json_int(1)))
   vs_apply(c, sh, ssp_session(s_real), 0)

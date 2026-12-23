@@ -217,7 +217,7 @@ fn SimAccountDb::tr_answer(self : SimAccountDb, op : String, stmt : String, p : 
         }
         continue
       }
-      rows.push(base_codec::json_arr([base_codec::json_str(f.2)]))
+      rows.push(base_codec::json_arr([base_codec::json_str(f.1), base_codec::json_str(f.2)]))
     }
   } else if stmt_id == queries.q_select_1_from_session_where_station_and_key {
     if self.sessions.get(k).is_some() || self.tr_details.get(k).is_some() {
@@ -1332,7 +1332,7 @@ fn sim_tr_answer_queries() -> SimTrAnswerQueries {
       q_hot_session_many: add(HOT_SESSION_MANY),
       q_select_summary_from_session_where_station_and_key: add("SELECT summary FROM session WHERE station = ? AND key = ?"),
       q_select_summary_from_session_where_station_and_key_2: add("SELECT summary FROM session WHERE station = ? AND key = ? AND listed = 1"),
-      q_select_summary_from_session_where_station_and_listed: add("SELECT summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"),
+      q_select_summary_from_session_where_station_and_listed: add("SELECT key, summary FROM session WHERE station = ? AND listed = 1 ORDER BY ord"),
       q_sql_sessions_listed_owners: add(store::sql_sessions_listed_owners()),
       q_select_1_from_session_where_station_and_key: add("SELECT 1 FROM session WHERE station = ? AND key = ?"),
       q_select_detail_from_session_where_station_and_key: add("SELECT detail FROM session WHERE station = ? AND key = ?"),

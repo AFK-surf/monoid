@@ -70,8 +70,8 @@ fn span_absent(defs : Map[String, String], pairs : Array[(String, String)]) -> B
   true
 }
 
-fn connect_set_upgrade(defs : Map[String, String], whole : Array[(String, String)], fill : Array[(String, String)]) -> Bool {
-  defs.get("session_connect_set") == Some("prior") && span_matches(defs, [whole[0], whole[1], whole[2]]) && span_absent(defs, fill)
+fn connect_set_upgrade(defs : Map[String, String], whole : Array[(String, String)], fill : Array[(String, String)], set_name : String = "session_connect_set") -> Bool {
+  defs.get(set_name) == Some("prior") && span_matches(defs, [whole[0], whole[1], whole[2]]) && span_absent(defs, fill)
 }
 
 /// `entry_span` as an open finds it (`defs`: what `sqlite_master` keeps of every name `entry_span_names` says): read of

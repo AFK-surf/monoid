@@ -1,7 +1,7 @@
 // Keep the same order as the former index. The primary key breaks ties at the page boundary.
 import "sql"
 
-pub let CONNECT_LATEST_ROW : String = "SELECT s.summary FROM session_connect_active_row AS a JOIN session AS s ON s.station = a.station AND s.key = a.key WHERE a.station = ? AND a.connect_id = ? ORDER BY a.active_at DESC, a.ord, a.key LIMIT 12"
+pub let CONNECT_LATEST_ROW : String = "SELECT s.key, s.summary FROM session_connect_active_row AS a JOIN session AS s ON s.station = a.station AND s.key = a.key WHERE a.station = ? AND a.connect_id = ? ORDER BY a.active_at DESC, a.ord, a.key LIMIT 12"
 
 fn active_summary(r : String) -> String {
   // An update can repair or corrupt a summary. Either side can enter the trigger.
@@ -25,7 +25,7 @@ fn active_values(r : String) -> String {
   r + ".station, " + active_owner(r) + ", " + active_time(r) + ", " + r + ".ord, " + r + ".key"
 }
 
-fn connect_active_defs(filling : Bool) -> Array[(String, String)] {
+fn connect_active_defs(filling : Bool, prior~ : Bool = false) -> Array[(String, String)] {
   let name = if filling { "session_connect_active_fill" } else { "session_connect_active" }
   let included = fn(r : String) -> String {
     if filling {
@@ -41,13 +41,16 @@ fn connect_active_defs(filling : Bool) -> Array[(String, String)] {
   } else {
     ("session_connect_active_row", "CREATE TABLE IF NOT EXISTS session_connect_active_row (station TEXT NOT NULL, connect_id TEXT NOT NULL, active_at REAL NOT NULL, ord REAL NOT NULL, key TEXT NOT NULL, PRIMARY KEY (station, connect_id, active_at DESC, ord, key)) WITHOUT ROWID")
   }
+  let when_set = if filling || prior { "(" + was + ") OR (" + now + ")" } else { "((" + was + ") OR (" + now + ")) AND ((" + was + ") IS NOT (" + now + ") OR (" + active_values("old") + ") IS NOT (" + active_values("new") + "))" }
   [
     table,
     (name + "_put", "CREATE TRIGGER IF NOT EXISTS " + name + "_put AFTER INSERT ON session WHEN " + now + " BEGIN " + add + " END"),
     (name + "_drop", "CREATE TRIGGER IF NOT EXISTS " + name + "_drop AFTER DELETE ON session WHEN " + was + " BEGIN " + drop + " END"),
-    (name + "_set", "CREATE TRIGGER IF NOT EXISTS " + name + "_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN (" + was + ") OR (" + now + ") BEGIN " + drop + add + " END"),
+    (name + "_set", "CREATE TRIGGER IF NOT EXISTS " + name + "_set AFTER UPDATE OF station, key, listed, ord, summary ON session WHEN " + when_set + " BEGIN " + drop + add + " END"),
   ]
 }
+
+fn connect_active_prior_set_ddl() -> String { connect_active_defs(false, prior=true)[3].1.replace(" IF NOT EXISTS", "") }
 
 fn connect_active_page(page : String) -> String {
   "INSERT INTO session_connect_active_row SELECT " + active_values("s") + " FROM (SELECT station, key, listed, ord, summary" + page + ") AS s WHERE " + active_listed("s")

@@ -11,6 +11,39 @@ let CACHE_MOVED_BY_THREAD : String = "moved_by_thread"
 let CACHE_SESSION_JOBS : String = "session_jobs"
 let CACHE_SESSION_JOBS_OVERLAY : String = "session_jobs_overlay"
 let CACHE_SESSION_DETAIL_NO_JOBS : String = "session_detail_no_jobs"
+// Trusted writable handles only; cleared on ROLLBACK/external/snapshot writes.
+let CACHE_SESSION_VOLATILE_SUMMARY : String = "session_volatile_summary"
+
+fn session_volatile_cur(db : sql::Sql) -> Option[Int64] { let g = DbGuard::new(["session"]); if g.settle(db) is DbSettle::Unusable { None } else { Some(g.gens[0]) } }
+pub fn session_volatile_get(db : sql::Sql, st : String, key : String) -> Option[String] {
+  match session_volatile_cur(db) {
+    Some(cur) => match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => match m.get(open_reads_key(st, key)) { Some((_, s)) => Some(s); None => None }; _ => None }
+    None => None
+  }
+}
+fn session_volatile_overlay(db : sql::Sql, st : String, key : String, disk : Option[String]) -> Option[String] { match session_volatile_get(db, st, key) { Some(v) => Some(v); None => disk } }
+fn session_volatile_advance(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String]) -> Unit {
+  if !DbGuard::new(["session"]).matches_gens(db, [after]) { return }
+  if db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) is Some((g, m)) && g == before { for k in keys { m.remove(open_reads_key(st, k)) }; db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (after, m)) }
+}
+pub fn session_volatile_put(db : sql::Sql, st : String, key : String, listed : Bool, raw_json : String) -> Bool {
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return false }
+  let entry = open_reads_key(st, key)
+  let map = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => Map::new() }
+  if !map.contains(entry) && map.length() >= ROW_CACHE_MAX { return false }
+  map.set(entry, (None, raw_json))
+  db.row_caches.set(CACHE_SESSION_VOLATILE_SUMMARY, (cur, map))
+  session_cards_sync(db, cur, cur, st, [key], session_summary_try_update_one(db, cur, st, key, listed, raw_json))
+  true
+}
+pub fn session_volatile_clear(db : sql::Sql, st : String, key : Option[String] = None) -> Unit {
+  let cur = match session_volatile_cur(db) { Some(c) => c; None => return }
+  let m = match db.row_caches.get(CACHE_SESSION_VOLATILE_SUMMARY) { Some((g, m)) if g == cur => m; _ => return }
+  let pfx = open_reads_key(st, "")
+  let gone : Array[String] = []
+  for e in (match key { Some(k) => [pfx + k]; None => m.keys() }) { if e.starts_with(pfx) && m.contains(e) { m.remove(e); gone.push(e.slice(pfx.length(), e.length())) } }
+  if !gone.is_empty() { session_cards_sync(db, cur, cur, st, gone, None) }
+}
 
 fn overlay_encode(raw : Option[String]) -> String {
   match raw {
@@ -556,6 +589,7 @@ pub fn session_removed_caches_preserved(db : sql::Sql, before_session_gen : Int6
     None => ()
   }
   session_listed_owners_apply_at(db, before_session_gen, after, st, key, ListedOwnerDelta::Remove)
+  session_volatile_advance(db, before_session_gen, after, st, [key])
 }
 
 // A summary changes both cards, but each card must keep its own jobs.
@@ -604,6 +638,27 @@ fn session_summary_try_update_one(
   })
 }
 
+fn session_cards_sync(db : sql::Sql, before : Int64, after : Int64, st : String, keys : Array[String], updated : Option[SummaryCards]) -> Unit {
+  for cache in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE] {
+    match db.row_caches.get(cache) {
+      Some((gen, map)) if gen == before => {
+        let proj = match updated {
+          Some(u) if cache == CACHE_SESSION_AGENT_CARD => u.full
+          Some(u) if cache == CACHE_SESSION_AGENT_CARD_COMPACT => u.compact
+          Some(u) => if u.full.is_some() { u.full } else { u.compact }
+          None => None
+        }
+        match (updated, proj) {
+          (Some(u), Some(p)) => if map.contains(u.entry) { map.set(u.entry, (None, if cache == CACHE_ELSEWHERE_BASE { p.base } else { p.card })) }
+          _ => { for key in keys { map.remove(open_reads_key(st, key)) } }
+        }
+        db.row_caches.set(cache, (after, map))
+      }
+      _ => ()
+    }
+  }
+}
+
 fn session_summary_caches_preserve(
   db : sql::Sql,
   before_session_gen : Int64,
@@ -617,30 +672,8 @@ fn session_summary_caches_preserve(
   if db.is_closed() || !row_cache_trusted(db) { return }
   let after = db.table_generation("session")
   if after != before_session_gen + 1L { return }
-  for cache in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_ELSEWHERE_BASE] {
-    match db.row_caches.get(cache) {
-      Some((gen, map)) if gen == before_session_gen => {
-        let proj = match updated {
-          Some(u) if cache == CACHE_SESSION_AGENT_CARD => u.full
-          Some(u) if cache == CACHE_SESSION_AGENT_CARD_COMPACT => u.compact
-          Some(u) => if u.full.is_some() { u.full } else { u.compact }
-          None => None
-        }
-        match (updated, proj) {
-          (Some(u), Some(p)) => {
-            if map.contains(u.entry) {
-              map.set(u.entry, (None, if cache == CACHE_ELSEWHERE_BASE { p.base } else { p.card }))
-            }
-          }
-          _ => {
-            for key in keys { map.remove(open_reads_key(st, key)) }
-          }
-        }
-        db.row_caches.set(cache, (after, map))
-      }
-      _ => ()
-    }
-  }
+  session_cards_sync(db, before_session_gen, after, st, keys, updated)
+  session_volatile_advance(db, before_session_gen, after, st, keys)
   match owner_delta {
     Some(d) => session_listed_owners_apply_at(db, before_session_gen, after, st, if keys.length() == 1 { keys[0] } else { "" }, d)
     None => session_listed_owners_preserved(db, before_session_gen, Some(st), !owners_unchanged)
@@ -742,6 +775,7 @@ fn preserve_projections(
   let detail = db.table_generation("session_detail")
   let total = jobs_generation(db)
   if after != sg + sessions || detail != dg + details || total != jg + details + jobs { return }
+  if sessions == 1L { session_volatile_advance(db, sg, after, "", []) }
   let entry = open_reads_key(st, key)
   for name in [CACHE_SESSION_AGENT_CARD, CACHE_SESSION_AGENT_CARD_COMPACT, CACHE_SESSION_JOBS, CACHE_SESSION_JOBS_OVERLAY, CACHE_SESSION_JOBS_HAS_OVERLAY, CACHE_ELSEWHERE_BASE] {
     let base = name == CACHE_ELSEWHERE_BASE

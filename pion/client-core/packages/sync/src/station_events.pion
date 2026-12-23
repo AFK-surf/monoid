@@ -27,7 +27,7 @@ pub enum CoreEvent {
   ChatsChanged(String, Array[String])
   EntryAdded(String, Int, store::Entry, Option[String])
   ThreadReadChanged(String, Int, Int, Int)
-  SessionVolatile(String, String, Int, Option[base_codec::Json])
+  SessionVolatile(String, String, Int, Option[base_codec::Json], Bool)
   SessionPendingChanged(String, String)
   SessionChanged(String, String, Bool)
   JobChanged(String, String, Bool)
@@ -51,7 +51,7 @@ pub fn core_event_scope(ev : CoreEvent) -> (String, String) {
     CoreEvent::OverviewChanged(st, _) | CoreEvent::ChatsChanged(st, _) | CoreEvent::RowsCommitted(st, _, _) => ("", st)
     CoreEvent::EntryAdded(st, _, _, _) => ("", st)
     CoreEvent::ThreadReadChanged(st, _, _, _) => ("", st)
-    CoreEvent::SessionVolatile(st, _, _, _) | CoreEvent::SessionPendingChanged(st, _) => ("", st)
+    CoreEvent::SessionVolatile(st, _, _, _, _) | CoreEvent::SessionPendingChanged(st, _) => ("", st)
     CoreEvent::SessionChanged(st, _, _) => ("", st)
     CoreEvent::JobChanged(st, _, _) => ("", st)
     CoreEvent::ConnectionChanged(st, _) => ("", st)
@@ -628,6 +628,7 @@ pub struct StationEvents {
   mut stopped : Bool
   sessions : Map[String, SessionStatus]
   session_order : Array[String]
+  volatile_keys : Map[String, Bool]
   jobs : Map[String, JobStatus]
   job_order : Array[String]
   mut authoritative_jobs_loaded : Bool
@@ -844,6 +845,7 @@ pub fn StationEvents::new(
     stopped: false,
     sessions: Map::new(),
     session_order: [],
+    volatile_keys: Map::new(),
     jobs: Map::new(),
     job_order: [],
     authoritative_jobs_loaded: false,
