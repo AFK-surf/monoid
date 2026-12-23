@@ -630,5 +630,161 @@ class CargoMtimeTest(unittest.TestCase):
             self.assertEqual(text.count("key: native-cargo-reg-v3-"), len(re.findall(r"path: \|\n(?: +\S.*\n)+? +key: native-cargo-reg-v3-", text)))
         self.assertGreaterEqual(seen, 20)
 
+class NativeCargoCachePlanTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        text = workflow_job("native-cargo-cache.yml", "plan")
+        match = re.search(r"python3 - <<'PY'\n(.*?)\n          PY", text, re.S)
+        assert match is not None, "plan job inline Python script not found"
+        cls.source = "\n".join(line[10:] if line.startswith(" " * 10) else line for line in match.group(1).splitlines()) + "\n"
+        cls.ns = {}
+        exec(compile(cls.source, "native-cargo-cache.yml:plan", "exec"), cls.ns)
+        cls.all_slots = set(cls.ns["ALL_SLOTS"])
+
+    def _completed(self, returncode=0, stdout="", stderr=""):
+        return subprocess.CompletedProcess(["gh", "api"], returncode, stdout=stdout, stderr=stderr)
+
+    def _run_plan(self, event_name, before="1" * 40, after="2" * 40, compare=None, toolchains=None):
+        calls = []
+
+        def fake_gh(endpoint, raw=False):
+            calls.append((endpoint, raw))
+            if raw:
+                if toolchains is None:
+                    return self._completed(returncode=1)
+                ref = endpoint.split("ref=", 1)[1]
+                val = toolchains.get(ref)
+                if val is None:
+                    return self._completed(returncode=1)
+                return self._completed(returncode=0, stdout=val)
+            return compare
+
+        with mock.patch.dict(self.ns, {"gh_api": fake_gh}):
+            return self.ns["plan_slots"](event_name, "AFK-surf/monoid", before, after), calls
+
+    def test_schedule_and_dispatch_always_run_all_slots_without_api(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                slots, calls = self._run_plan(event, before="", after="")
+                self.assertEqual(slots, self.all_slots)
+                self.assertEqual(calls, [])
+
+    def test_push_paths_stay_covered_by_planner(self):
+        wf = (Path(__file__).parent / "workflows/native-cargo-cache.yml").read_text()
+        push_block = wf[wf.index("  push:\n"):wf.index("  schedule:\n")]
+        patterns = re.findall(r"^\s*-\s*'([^']+)'\s*$", push_block, re.M)
+        self.assertGreaterEqual(len(patterns), 14)
+        for pat in patterns:
+            with self.subTest(pattern=pat):
+                sample = pat[:-2] + "probe.rs" if pat.endswith("/**") else pat
+                slots = self.ns["slots_for_paths"]([sample])
+                self.assertTrue(slots, f"pattern {pat!r} mapped to no slots")
+                if pat == ".github/workflows/native-cargo-cache.yml":
+                    self.assertEqual(slots, self.all_slots)
+
+    def test_slot_gating_by_changed_paths(self):
+        tc_same = {"1" * 40: 'const TOOLCHAIN = "1.95.0";\n', "2" * 40: 'const TOOLCHAIN = "1.95.0";\n'}
+        tc_bump = {"1" * 40: 'const TOOLCHAIN = "1.95.0";\n', "2" * 40: 'const TOOLCHAIN = "1.96.0";\n'}
+        cases = [
+            (["client/Cargo.lock"], tc_same, {"shell", "warm_mac"}),
+            (["client/Cargo.toml", "README.md"], tc_same, {"shell", "warm_mac"}),
+            (["station/native/mesh/Cargo.lock", "station/native/mesh/src/lib.rs"], tc_same, {"mesh"}),
+            (["station/native/mesh/Cargo.toml"], tc_same, {"mesh"}),
+            (["station/native/rescue/Cargo.lock"], tc_same, {"rescue"}),
+            (["station/native/rescue/Cargo.toml"], tc_same, {"rescue"}),
+            (["libs/mesh-transport/src/lib.rs"], tc_same, {"shell", "mesh", "warm_mac"}),
+            (["vendor/noq-udp/src/lib.rs"], tc_same, {"shell", "mesh", "rescue", "warm_mac"}),
+            (["vendor/PermissionFlow/foo.swift"], tc_same, {"shell", "mesh", "rescue", "warm_mac"}),
+            (["station/native/launcher/Cargo.lock"], tc_same, {"launcher_windows"}),
+            (["station/native/launcher/Cargo.toml"], tc_same, {"launcher_windows"}),
+            (["station/native/screen/Cargo.lock"], tc_same, {"launcher_windows"}),
+            (["station/native/screen/Cargo.toml"], tc_same, {"launcher_windows"}),
+            ([".github/actions/setup-native-linux/action.yml"], tc_same, {"shell", "mesh", "rescue"}),
+            (["scripts/native.ts"], tc_same, set()),
+            (["scripts/native.ts", "station/native/launcher/Cargo.toml"], tc_same, {"launcher_windows"}),
+            (["scripts/native.ts"], tc_bump, {"shell", "mesh", "rescue", "warm_mac"}),
+            (["scripts/native.ts"], None, {"shell", "mesh", "rescue", "warm_mac"}),
+            (["scripts/native.ts"], {"1" * 40: "no pin\n", "2" * 40: 'const TOOLCHAIN = "1.95.0";\n'}, {"shell", "mesh", "rescue", "warm_mac"}),
+            ([".github/workflows/native-cargo-cache.yml"], tc_same, self.all_slots),
+        ]
+        for paths, toolchains, expected in cases:
+            with self.subTest(paths=paths, bump=toolchains is tc_bump, fail_tc=toolchains is None):
+                payload = json.dumps({"status": "ahead", "files": [{"filename": p} for p in paths]})
+                slots, _ = self._run_plan("push", compare=self._completed(0, stdout=payload), toolchains=toolchains)
+                self.assertEqual(slots, expected)
+
+    def test_rename_checks_previous_filename(self):
+        payload = json.dumps({
+            "status": "ahead",
+            "files": [{"filename": "docs/moved.rs", "previous_filename": "libs/mesh-transport/old.rs"}],
+        })
+        slots, _ = self._run_plan("push", compare=self._completed(0, stdout=payload))
+        self.assertEqual(slots, {"shell", "mesh", "warm_mac"})
+
+    def test_fail_open_conditions_run_all_slots(self):
+        ok_300 = json.dumps({"status": "ahead", "files": [{"filename": f"docs/{i}.md"} for i in range(300)]})
+        cases = [
+            ("zero_before", "0" * 40, "2" * 40, None),
+            ("empty_before", "", "2" * 40, None),
+            ("equal_shas", "2" * 40, "2" * 40, None),
+            ("gh_error", "1" * 40, "2" * 40, self._completed(returncode=1)),
+            ("bad_json", "1" * 40, "2" * 40, self._completed(0, stdout="{not json")),
+            ("diverged", "1" * 40, "2" * 40, self._completed(0, stdout=json.dumps({"status": "diverged", "files": [{"filename": "station/native/mesh/Cargo.lock"}]}))),
+            ("empty_files", "1" * 40, "2" * 40, self._completed(0, stdout=json.dumps({"status": "ahead", "files": []}))),
+            ("truncated_300", "1" * 40, "2" * 40, self._completed(0, stdout=ok_300)),
+        ]
+        for label, before, after, compare in cases:
+            with self.subTest(case=label):
+                slots, _ = self._run_plan("push", before=before, after=after, compare=compare)
+                self.assertEqual(slots, self.all_slots)
+
+    def test_jobs_depend_on_plan_and_script_writes_github_output(self):
+        for job in ("warm", "warm-launcher-windows", "warm-mac"):
+            body = workflow_job("native-cargo-cache.yml", job)
+            self.assertIn("    needs: plan", body.splitlines())
+            self.assertIn("!cancelled() && needs.plan.result == 'success'", body)
+        self.assertIn('needs.plan.outputs.warm_matrix != \'{"include":[]}\'', workflow_job("native-cargo-cache.yml", "warm"))
+        self.assertIn("matrix: ${{ fromJSON(needs.plan.outputs.warm_matrix) }}", workflow_job("native-cargo-cache.yml", "warm"))
+        self.assertIn("needs.plan.outputs.run_launcher_windows == 'true'", workflow_job("native-cargo-cache.yml", "warm-launcher-windows"))
+        self.assertIn("needs.plan.outputs.run_warm_mac == 'true'", workflow_job("native-cargo-cache.yml", "warm-mac"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            gh = fake_bin / "gh"
+            gh.write_text(
+                "#!/bin/sh\n"
+                'printf \'{"status":"ahead","files":[{"filename":"station/native/mesh/Cargo.lock"}]}\'\n'
+            )
+            os.chmod(gh, 0o755)
+            out_file = tmp_path / "github_output"
+            env = dict(
+                os.environ,
+                PATH=f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                EVENT_NAME="push",
+                REPO="AFK-surf/monoid",
+                BEFORE_SHA="1" * 40,
+                AFTER_SHA="2" * 40,
+                GITHUB_OUTPUT=str(out_file),
+            )
+            res = subprocess.run([sys.executable, "-c", self.source], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("slots=['mesh']", res.stderr)
+            kv = dict(line.split("=", 1) for line in out_file.read_text().splitlines())
+            self.assertEqual(kv["run_launcher_windows"], "false")
+            self.assertEqual(kv["run_warm_mac"], "false")
+            matrix = json.loads(kv["warm_matrix"])
+            self.assertEqual(len(matrix["include"]), 4)
+            self.assertEqual({e["slot"] for e in matrix["include"]}, {"mesh"})
+            # Ensure schedule keeps all 13 Linux entries and both extra jobs enabled.
+            out_sched = tmp_path / "github_output_sched"
+            env_sched = dict(env, EVENT_NAME="schedule", GITHUB_OUTPUT=str(out_sched))
+            subprocess.run([sys.executable, "-c", self.source], env=env_sched, capture_output=True, text=True, check=True)
+            kv_s = dict(line.split("=", 1) for line in out_sched.read_text().splitlines())
+            self.assertEqual(kv_s["run_launcher_windows"], "true")
+            self.assertEqual(kv_s["run_warm_mac"], "true")
+            self.assertEqual(len(json.loads(kv_s["warm_matrix"])["include"]), 13)
+
+
 if __name__ == "__main__":
     unittest.main()
