@@ -61,14 +61,27 @@ test "keyed cache: step advances exact single-table delta and fails closed on di
   rc_must(cache.settle(db), "resettle db2")
   cache.put("k", 2)
   rc_must(!cache.step(db2, 0L) && cache.length() == 0 && !cache.is_current(db), "other db")
-  // Rollback count divergence fails closed.
+  // Rollback count divergence: rollback_soon bumps both any_table_gen (+1) and soon_rollback_count (+1).
+  // Passing delta=1L matches the new table generation, so only soon_rollback_count rejects both step calls.
+  let ws_gen_rb = db.table_generation("workspace")
+  let rb_before = db.soon_rollback_count()
   rc_must(cache.settle(db), "resettle rollback")
   cache.put("k", 3)
   let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    b.run("UPDATE workspace SET id = id WHERE 0", [])
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
   })
   db.rollback_soon()
-  rc_must(db.soon_rollback_count() == 1L && !cache.step(db, 1L) && cache.length() == 0 && !cache.is_current(db), "rollback")
+  rc_must(db.table_generation("workspace") == ws_gen_rb + 1L && db.soon_rollback_count() == rb_before + 1L, "rollback bumped gen and loss count")
+  rc_must(!cache.step(db, 1L) && cache.length() == 0 && !cache.is_current(db), "rollback-matching delta=1 rejected by cache")
+  // Also verify DbGuard::step(db, 1L) directly fails closed on rollback-only divergence.
+  let g_rb = DbGuard::new(["workspace"])
+  rc_must(g_rb.settle(db) is DbSettle::Reset, "g_rb settle")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(db.table_generation("workspace") == ws_gen_rb + 2L && db.soon_rollback_count() == rb_before + 2L, "second rollback bumped gen and loss count")
+  rc_must(!g_rb.step(db, 1L) && !g_rb.is_valid(), "rollback-matching delta=1 rejected by guard")
   // Read-only and untrusted handles fail closed.
   rc_must(cache.settle(db), "resettle ro")
   cache.put("k", 4)

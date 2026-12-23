@@ -94,11 +94,19 @@ pub fn DbGuard::expect_span(self : DbGuard, first : Int64, last : Int64) -> Bool
   true
 }
 
+/// Advance a single-table guard by our own exact write delta; clears on mismatch.
 pub fn DbGuard::step(self : DbGuard, db : sql::Sql, delta : Int64) -> Bool {
-  if !self.valid || self.gens.length() != 1 || delta < 0L { self.clear(); return false }
+  if !self.valid || self.gens.length() != 1 || delta < 0L {
+    self.clear()
+    return false
+  }
   let next = [self.gens[0] + delta]
-  if !self.same_db(db) || self.losses != db.soon_rollback_count() || !self.matches_gens(db, next) { self.clear(); return false }
-  self.gens[0] = next[0]; true
+  if !self.same_db(db) || self.losses != db.soon_rollback_count() || !self.matches_gens(db, next) {
+    self.clear()
+    return false
+  }
+  self.gens[0] = next[0]
+  true
 }
 
 pub struct DbKeyedCache[V] {
@@ -140,8 +148,11 @@ pub fn DbKeyedCache::advance[V](self : DbKeyedCache[V], db : sql::Sql, before : 
   false
 }
 
+/// Advance a single-table cache guard by our own exact write delta; drops entries on mismatch.
 pub fn DbKeyedCache::step[V](self : DbKeyedCache[V], db : sql::Sql, delta : Int64) -> Bool {
-  if self.guard_.step(db, delta) { true } else { self.drop_entries(); false }
+  if self.guard_.step(db, delta) { return true }
+  self.drop_entries()
+  false
 }
 
 pub fn DbKeyedCache::is_current[V](self : DbKeyedCache[V], db : sql::Sql) -> Bool {

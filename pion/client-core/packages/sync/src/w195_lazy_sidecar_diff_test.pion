@@ -169,6 +169,14 @@ test "w195 chat.json_diff: f542-only, allowlist and last subkeys, 32-bucket cap,
   let _ = csb_burst(core, [wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d4\",\"thread\":101,\"session\":\"c0\",\"title\":\"Chat c0\",\"lastActiveAt\":1797200001000,\"summary\":\"s2\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}],\"secretToken\":\"tok-123\",\"last\":{\"seq\":1,\"text\":\"b\",\"secretFoo\":\"x\"}}" }])
   let _ = csb_burst(core, [wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d5\",\"thread\":101,\"session\":\"c0\",\"title\":\"Chat c0\",\"lastActiveAt\":1797200001000,\"summary\":\"s2\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}],\"secretToken\":\"tok-123\",\"last\":{\"seq\":2,\"text\":\"c\",\"secretFoo\":\"x\"}}" }])
   let _ = csb_burst(core, [wire::Event::{ name: "chat-shared", id: None, data: "{\"id\":\"c0\",\"mineOf\":[],\"digest\":\"d6\",\"thread\":101,\"session\":\"c0\",\"title\":\"Chat c0\",\"lastActiveAt\":1797200001000,\"summary\":\"s2\",\"agents\":[{\"key\":\"a\",\"process\":\"running\"}],\"secretToken\":\"tok-123\",\"last\":{\"seq\":3,\"text\":\"d\",\"at\":99,\"secretFoo\":\"x\"}}" }])
+  // Direct label checks: unparsed, same, sorted 2-key pair, 3-key multi, and duplicate unknown collapsing.
+  w195_must(chat_json_diff_label(None, cue_json("{\"summary\":\"s\"}")) == "unparsed", "prev None must be unparsed")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"summary\":\"a\"}")), cue_json("{\"summary\":\"a\"}")) == "same", "identical is same")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"title\":\"a\",\"summary\":\"b\"}")), cue_json("{\"title\":\"c\",\"summary\":\"d\"}")) == "summary+title", "2-key sorted")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"a\":1,\"b\":2}")), cue_json("{\"a\":3,\"b\":4}")) == "other", "duplicate unknown collapses")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"title\":\"a\",\"summary\":\"b\",\"tone\":\"c\"}")), cue_json("{\"title\":\"x\",\"summary\":\"y\",\"tone\":\"z\"}")) == "multi", "3-key is multi")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"last\":{\"seq\":1,\"text\":\"a\"}}")), cue_json("{\"last\":{\"seq\":1,\"text\":\"a\"}}")) == "same", "last identical")
+  w195_must(chat_json_diff_label(Some(cue_json("{\"last\":{\"seq\":1,\"text\":\"a\"}}")), cue_json("{\"last\":{\"seq\":2,\"text\":\"b\",\"at\":3}}")) == "last:multi", "last multi")
   // HotChatRows::clear() must preserve json_diffs.
   core.events.rd.hot_chats.clear()
   let out = take_chat_json_diffs_all([core])
