@@ -548,6 +548,9 @@ const driving = new Set<ViewSession>();
 
 class ViewSession {
   #closed = false;
+  #openedAt = 0;
+  #endedAt: number | null = null;
+  readonly #ending = new AbortController();
   #done!: () => void;
   readonly #over = new Promise<void>((resolve) => (this.#done = resolve));
   /// Writes, in order; one that fails breaks the view. None goes before its client is answered and its first state
@@ -748,6 +751,7 @@ class ViewSession {
   #stop(reason: string | null, eof = false) {
     if (this.#closed) return;
     this.#closed = true;
+    this.#ending.abort();
     this.#unclip();
     this.#unlock();
     this.#unmic();
@@ -863,8 +867,10 @@ class ViewSession {
     const video = this.view.video?.();
     const opening = { title: this.#title, control: this.control, ...(this.#site ? { site: this.#site } : {}), ...(this.#address ? { address: this.#address } : {}), ...(this.source.openUrl ? { openUrl: true } : {}), ...(this.source.userTab ? { userTab: true } : {}), ...(this.took.length > 0 ? { took: this.took } : {}), ...(this.access ? { access: this.access } : {}), ...(video ? { video } : {}) };
     // (first, ahead of what was said of it while its client was being answered)
+    this.#openedAt = this.#now();
     const opened = this.stream.write(frame(KIND.state, Buffer.from(JSON.stringify(opening))));
-    void opened.then(this.#answered, () => (this.#answered(), this.#stop(null)));
+    void opened.then(() => { this.#openedAt = this.#now(); this.#answered(); }, () => (this.#answered(), this.#stop(null)));
+    if (this.view.ended) void this.view.ended.then(() => { if (this.#endedAt === null) this.#endedAt = this.#now(); });
     this.enlist();
     // (ended meanwhile: what it was told goes, and nothing more)
     if (this.#closed) return this.#over;
@@ -1154,6 +1160,21 @@ class ViewSession {
           const said = this.view.why?.() ?? "";
           log.warn("screens", "a view's capture ended again and again", { screen: this.id, why: said });
           return this.#stop(tr(this.#lang, "station.screen.failed", { said: said || "the capture ended" }));
+        }
+        // A source that checks itself on capture end decides gone vs reopen vs failed.
+        if (this.source.reopenAfter) {
+          const endedAt = this.#endedAt ?? this.#now();
+          const verdict = await this.source.reopenAfter(endedAt, this.#openedAt, this.#ending.signal);
+          if (this.#closed) return;
+          if (this.hub.get(this.id) !== this.source) return this.#stop("gone");
+          if (verdict === "gone") return this.#stop("gone");
+          if (verdict === "reopen") {
+            log.info("screens", "a view's capture ended; the client opens it again", { screen: this.id, why: this.view.why?.() ?? "" });
+            return this.#stop(null, true);
+          }
+          const said = verdict.failed || this.view.why?.() || "the capture ended";
+          log.warn("screens", "a simulator's capture ended", { screen: this.id, why: said });
+          return this.#stop(tr(this.#lang, "station.screen.failed", { said }));
         }
         if (this.source.kind !== "desktop") return this.#stop("gone");
         // A desktop does not go while its station runs, so its capture ending (a Linux desktop's ffmpeg or portal helper

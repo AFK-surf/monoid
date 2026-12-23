@@ -27,6 +27,7 @@ pub struct SimulatorScreen {
 struct SimulatorEntry {
   screen : SimulatorScreen
   stop : host_runtime::CancelToken
+  strikes : Mutex[AndroidStrikes]
 }
 
 pub struct SimulatorScreens {
@@ -41,13 +42,14 @@ pub struct SimulatorScreens {
   began : AtomicInt
   done : AtomicInt
   last_ok : AtomicInt
+  good : AtomicInt // the last read that set the list, by its number in `began` (stored in the lock of `entries`)
   entries : Mutex[ImmArray[SimulatorEntry]]
 }
 
 pub fn SimulatorScreens::new(views : ScreenViews, debug : Option[SimulatorDebug], types : Mutex[Map[String,SimDeviceType]], simctl : String = SIMCTL, devices_dir : String = "", darwin : Bool = station_sys::os_name() == "darwin", list_timeout_ms : Int = 5000) -> SimulatorScreens {
   let home = station_sys::env_homedir()
   let dir = if devices_dir != "" { devices_dir } else if home == "" { "" } else { home + "/Library/Developer/CoreSimulator/Devices" }
-  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),entries:Mutex::new([])}
+  SimulatorScreens::{views,debug,types,simctl,devices_dir:dir,darwin,list_timeout_ms,refresh_mu:Mutex::new(()),began:AtomicInt::new(0),done:AtomicInt::new(0),last_ok:AtomicInt::new(0),good:AtomicInt::new(0),entries:Mutex::new([])}
 }
 
 fn SimulatorScreens::cached(self : SimulatorScreens) -> Array[SimulatorScreen] {
@@ -101,20 +103,36 @@ fn simulator_retry_at(now : Int64, fails : Int) -> Int64 {
 /// The last read failed: a simulator the list lacks may still be there.
 fn SimulatorScreens::unread(self : SimulatorScreens) -> Bool { self.done.load() != 0 && self.last_ok.load() == 0 }
 
-fn SimulatorScreens::forget(self : SimulatorScreens, id : String) -> Unit {
+fn SimulatorScreens::forget_unlocked(self : SimulatorScreens, id : String, asked : Option[Int] = None) -> Option[SimulatorEntry] {
   let mut removed : Option[SimulatorEntry] = None
-  self.refresh_mu.with_lock(fn(_) {
-    self.entries.with_lock(fn(prev) {
-      let next : Array[SimulatorEntry] = []
-      for entry in prev { if entry.screen.id == id { removed = Some(entry) } else { next.push(entry) } }
-      if removed.is_some() { self.entries.set(next.to_imm()) }
-    })
+  self.entries.with_lock(fn(prev) {
+    if let Some(at) = asked { if self.good.load() > at { return () } }
+    let next : Array[SimulatorEntry] = []
+    for entry in prev { if entry.screen.id == id { removed = Some(entry) } else { next.push(entry) } }
+    // (cancelled in the lock: another view's read that finds it gone from the list sees why)
+    if let Some(old) = removed { self.entries.set(next.to_imm()); host_runtime::cancel(old.stop) }
   })
+  removed
+}
+
+fn SimulatorScreens::finish_forget(self : SimulatorScreens, removed : Option[SimulatorEntry]) -> Unit {
   if let Some(old) = removed {
-    host_runtime::cancel(old.stop)
     if let Some(debug) = self.debug { debug.forget_logs(old.screen.udid); debug.forget_recording(old.screen.udid) }
     self.views.changed()
   }
+}
+
+fn SimulatorScreens::forget(self : SimulatorScreens, id : String) -> Unit {
+  let mut removed : Option[SimulatorEntry] = None
+  self.refresh_mu.with_lock(fn(_) { removed = self.forget_unlocked(id) })
+  self.finish_forget(removed)
+}
+
+// A view's own read, asked when `began` was `asked`, did not list this one: let go of without `refresh_mu`, unless a read
+// that began later set the list since (it may have started again). An earlier one in flight may add it back; the folders'
+// watch reads again then.
+fn SimulatorScreens::drop_entry(self : SimulatorScreens, id : String, asked : Int) -> Unit {
+  self.finish_forget(self.forget_unlocked(id,asked=Some(asked)))
 }
 
 fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_runtime::CancelToken, need_fresh : Bool = true, timeout_ms : Int = -1) -> Bool {
@@ -157,14 +175,15 @@ fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_run
         if seen.contains(screen.id) { continue }
         seen.set(screen.id,true)
         match prev_map.get(screen.id) {
-          Some(old) => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { old.screen.since }},stop:old.stop})
-          None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new()})
+          Some(old) => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { old.screen.since }},stop:old.stop,strikes:old.strikes})
+          None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())})
         }
       }
       for old in prev { if !seen.contains(old.screen.id) { host_runtime::cancel(old.stop); removed.push(old) } }
       let next_imm = next.to_imm()
       changed = simulator_shown_key(prev) != simulator_shown_key(next_imm)
       self.entries.set(next_imm)
+      self.good.store(seq)
     })
     self.last_ok.store(1)
     self.done.store(seq)
@@ -175,13 +194,6 @@ fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_run
   }
   if changed { self.views.changed() }
   ok
-}
-
-fn simulator_confirmed_gone(w : World, stop : host_runtime::CancelToken, simulators : Option[SimulatorScreens], entry : Option[SimulatorEntry]) -> Bool {
-  match (simulators,entry) {
-    (Some(sims),Some(sim)) => { if !host_runtime::cancelled(sim.stop) { let _ = sims.refresh(w,stop) }; !host_runtime::cancelled(stop) && host_runtime::cancelled(sim.stop) }
-    _ => false
-  }
 }
 
 fn simulator_watch_dirs(w : World, devices_dir : String) -> Array[String] {

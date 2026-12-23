@@ -1,0 +1,131 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+
+let SIMULATOR_END_WAIT_US : Int64 = 5000000L
+
+// `ended_at` is noted when prefetch fails or the frame loop returns (before the writer drains); if the frame loop is
+// blocked writing to the client (up to 10 s), helper EOF is only observed once that write returns.
+struct ViewTiming {
+  mut started : Bool
+  mut opened_at : Int64
+  mut ended_at : Int64
+  writer_failed : AtomicInt
+}
+
+fn ViewTiming::new() -> ViewTiming {
+  ViewTiming::{started:false,opened_at:0L,ended_at:0L,writer_failed:AtomicInt::new(0)}
+}
+
+fn ViewTiming::note_end(self : ViewTiming) -> Unit {
+  if self.ended_at == 0L { self.ended_at = clock_monotonic_us() }
+}
+
+fn ViewTiming::begin(self : ViewTiming) -> Unit {
+  self.started = true
+  self.opened_at = clock_monotonic_us()
+}
+
+enum SimulatorProbe {
+  ProbeGone
+  ProbeThere
+  ProbeUnknown(String)
+}
+
+enum SimulatorEnd {
+  EndQuiet
+  EndGone
+  EndAgain
+  EndSaid(String)
+}
+
+fn simulator_probe_state(w : World, stop : host_runtime::CancelToken, sims : SimulatorScreens, sim : SimulatorEntry, by_us : Int64) -> SimulatorProbe {
+  if host_runtime::cancelled(sim.stop) { return SimulatorProbe::ProbeGone }
+  let left_ms = ((by_us-clock_monotonic_us()+999L)/1000L).to_int()
+  if left_ms <= 0 { return SimulatorProbe::ProbeUnknown("simctl did not list the simulators in time") }
+  let asked = sims.began.load()
+  let result = simulator_screens_from(w,stop,sims.simctl,sims.darwin,left_ms)
+  if host_runtime::cancelled(stop) { return SimulatorProbe::ProbeUnknown("") }
+  if host_runtime::cancelled(sim.stop) { return SimulatorProbe::ProbeGone }
+  if clock_monotonic_us() >= by_us { return SimulatorProbe::ProbeUnknown("simctl did not list the simulators in time") }
+  let found = match result { Ok(screens) => screens; Err(_) => return SimulatorProbe::ProbeUnknown("simctl did not list the simulators") }
+  for screen in found { if screen.id == sim.screen.id { return SimulatorProbe::ProbeThere } }
+  sims.drop_entry(sim.screen.id,asked)
+  if host_runtime::cancelled(sim.stop) { SimulatorProbe::ProbeGone } else { SimulatorProbe::ProbeThere }
+}
+
+fn simulator_end_reason(raw : String) -> String {
+  let (_, msg) = linux_split_reason(raw)
+  let trimmed = msg.trim()
+  if trimmed == "" { "the capture ended" } else { trimmed }
+}
+
+fn simulator_view_end(w : World, stop : host_runtime::CancelToken, sims : SimulatorScreens, sim : SimulatorEntry, opened_at : Int64, ended_at : Int64, err : String = "", by_us : Int64 = 0L) -> SimulatorEnd {
+  // timer: one 5 s deadline from when the simctl check starts (`ended_at` is only for strike counting).
+  let deadline = if by_us > 0L { by_us } else { clock_monotonic_us() + SIMULATOR_END_WAIT_US }
+  let probe = simulator_probe_state(w,stop,sims,sim,deadline)
+  if host_runtime::cancelled(stop) { return SimulatorEnd::EndQuiet }
+  match probe {
+    ProbeGone => SimulatorEnd::EndGone
+    ProbeUnknown(why) => SimulatorEnd::EndSaid(why)
+    ProbeThere => if capture_strike(sim.strikes,ended_at,opened_at,ended_at-opened_at) { SimulatorEnd::EndAgain } else { SimulatorEnd::EndSaid(simulator_end_reason(err)) }
+  }
+}
+
+fn watch_link_eof(w : World, fd : Int, stop : host_runtime::CancelToken, done : host_runtime::CancelToken, left : host_runtime::CancelToken) -> Unit {
+  let watch_stop = host_runtime::CancelToken::any(stop,done)
+  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,watch_stop)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => { host_upkeep::station_log_warn(w,"screens","cannot watch simulator client link during capture-end check",[("error",base_codec::json_str(e))]); return () }
+  }
+  if reactor.add(w,fd,0,net::EV_READ) {
+    let link = SocketStream::{fd,reactor,stream:host_runtime::Stream::new(fd),stop:watch_stop,received:"",eof:false}
+    while !host_runtime::cancelled(watch_stop) {
+      let r = link.wait_input(w,-1)
+      link.received = ""
+      if link.eof { host_runtime::cancel(left); break }
+      if r.is_err() { break }
+    }
+  }
+  reactor.close(w)
+}
+
+fn simulator_finish_view(w : World, link : SocketStream, simulators : Option[SimulatorScreens], entry : Option[SimulatorEntry], words : host_upkeep::Words, err : String, timing : ViewTiming, by_us : Int64 = 0L) -> Result[Unit,String] {
+  match (simulators,entry) {
+    (Some(sims),Some(sim)) => {
+      let broken = host_runtime::cancelled(link.stop) || link.eof || timing.writer_failed.load() > 0
+      if broken { return Err(err) }
+      let done = host_runtime::CancelToken::new()
+      let left = host_runtime::CancelToken::new()
+      let read_stop = host_runtime::CancelToken::any(link.stop,left)
+      let fd = link.fd
+      let stop = link.stop
+      let mut end = SimulatorEnd::EndQuiet
+      scope(w,fn(s : Scope) -> Unit {
+        spawn(s,fn() -> Unit { watch_link_eof(w,fd,stop,done,left) })
+        let at = if timing.ended_at > 0L { timing.ended_at } else { clock_monotonic_us() }
+        end = simulator_view_end(w,read_stop,sims,sim,timing.opened_at,at,err=err,by_us=by_us)
+        host_runtime::cancel(done)
+      })
+      if host_runtime::cancelled(read_stop) { return Err(err) }
+      match end {
+        EndQuiet => Err(err)
+        EndGone => link.write(w,screen_ended("gone"))
+        EndAgain => {
+          host_upkeep::station_log_info(w,"screens","a simulator view's capture ended; the client opens it again",[("screen",base_codec::json_str(sim.screen.id)),("why",base_codec::json_str(simulator_end_reason(err)))])
+          Ok(())
+        }
+        EndSaid(said) => {
+          host_upkeep::station_log_warn(w,"screens","a simulator view's capture ended",[("screen",base_codec::json_str(sim.screen.id)),("why",base_codec::json_str(said))])
+          link.write(w,screen_ended(words.tr("station.screen.failed",[("said",said)])))
+        }
+      }
+    }
+    _ => {
+      let (_, msg) = linux_split_reason(err)
+      link.write(w,screen_ended(if msg == "" { "gone" } else { msg }))
+    }
+  }
+}

@@ -504,6 +504,8 @@ export class HelperView implements ScreenView {
   #sentRegion: Region | null = null;
   #regions = false;
   #ended = false;
+  #resolveEnded!: () => void;
+  readonly ended = new Promise<void>((resolve) => (this.#resolveEnded = resolve));
   /// Its connection ended or broke: nothing more reaches the helper.
   #cut = false;
   #settle!: { resolve: (v: { width: number; height: number }) => void; reject: (e: Error) => void };
@@ -951,6 +953,7 @@ export class HelperView implements ScreenView {
     // What its person holds down is let go of on the machine, else it stays held after them (x11-desktop.ts the same).
     if (!this.#cut) for (const op of this.#input.release?.() ?? []) this.#send(TO_HELPER.input, Buffer.from(JSON.stringify(op)));
     this.#ended = true;
+    this.#resolveEnded();
     this.#bodyParts.length = 0;
     this.#socket.destroy();
     for (const resolve of this.#waiting.splice(0)) resolve(null);

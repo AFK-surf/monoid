@@ -18,7 +18,7 @@ test "CoreSimulator lookup matches percent-encoded and canonical simulator scree
   let raw = "{\"devices\":{\"com.apple.CoreSimulator.SimRuntime.iOS-18-2\":[{\"udid\":\"01234567-89AB-CDEF-0000-123456789ABC\",\"state\":\"Booted\",\"name\":\"iPhone 16\"}]}}"
   let found = decode_simulator_screens(raw,123L)
   let sims = SimulatorScreens::new(ScreenViews::new(),None,Mutex::new(Map::new()))
-  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new()}])
+  sims.entries.set([SimulatorEntry::{screen:found[0],stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())}])
   let upper = sims.lookup("simulator%3A01234567-89AB-CDEF-0000-123456789ABC")
   let lower = sims.lookup("simulator%3a01234567-89AB-CDEF-0000-123456789ABC")
   let plain = sims.lookup("simulator:01234567-89AB-CDEF-0000-123456789ABC")
@@ -678,23 +678,4 @@ test "CoreSimulator shutdown ends view and preview with complete gone frame whil
   debug_assert(has_gone(run_case(false, false)), "shutdown sends complete gone frame to view")
   debug_assert(has_gone(run_case(false, true)), "shutdown sends complete gone frame to preview")
   debug_assert(!has_gone(run_case(true, false)), "station stop never sends gone frame")
-  let dir = make_temp_dir("sim-drop")
-  let (simctl, mode, log) = sim_test_fake_simctl(dir)
-  let udid = "33333333-3333-3333-3333-333333333333"
-  let id = "simulator:" + udid
-  let sims = SimulatorScreens::new(ScreenViews::new(), None, Mutex::new(Map::new()), simctl=simctl, devices_dir=dir, darwin=true, list_timeout_ms=60000)
-  let stop = host_runtime::CancelToken::new()
-  sim_test_set_reply(dir, "ok", sim_test_booted_json(udid, "Sim"))
-  debug_assert(sims.refresh(w, stop), "initial boot succeeds")
-  let entry = sims.lookup(id)
-  let tok = match entry { Some(e) => e.stop; None => panic("missing device") }
-  debug_assert(!simulator_confirmed_gone(w, stop, Some(sims), entry), "still booted keeps existing error")
-  sim_test_set_reply(dir, "fail", "")
-  debug_assert(!simulator_confirmed_gone(w, stop, Some(sims), entry), "failed refresh keeps existing error")
-  let stopped = host_runtime::CancelToken::new()
-  host_runtime::cancel(stopped)
-  sim_test_set_reply(dir, "empty", "")
-  debug_assert(!simulator_confirmed_gone(w, stopped, Some(sims), entry), "station stop never confirms gone")
-  debug_assert(simulator_confirmed_gone(w, stop, Some(sims), entry) && host_runtime::cancelled(tok), "confirmed shutdown reports gone")
-  sim_test_rm_files([simctl, mode, log, dir + "/reply.json"], [dir])
 }

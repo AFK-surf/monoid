@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
 import { makeScreens } from "../src/screens/source.ts";
 import { ScreenRefused } from "../src/screens/hub.ts";
-import { type Adb, AndroidScreen, AndroidScreens, AndroidInput, AndroidView, CaptureStrikes, RESTARTS_MOST, STEADY, TOGETHER, tailOf, trackBlocks, wordsOf, KEYCODES, emulatorStart, startOf, PEEKS_MOST, PEEK_BITRATE, PEEK_FPS, PeekCount, bitrateOf, viewArgs, ScrcpyStream, adbEnv, avcCOf, avccOf, devicesOf, metaOf, nalsOf, panelsOf, shownDevice, sideOf, sizeOf, volumeOf } from "../src/screens/android.ts";
+import { type Adb, AndroidScreen, AndroidScreens, AndroidInput, AndroidView, tailOf, trackBlocks, wordsOf, KEYCODES, emulatorStart, startOf, PEEKS_MOST, PEEK_BITRATE, PEEK_FPS, PeekCount, bitrateOf, viewArgs, ScrcpyStream, adbEnv, avcCOf, avccOf, devicesOf, metaOf, nalsOf, panelsOf, shownDevice, sideOf, sizeOf, volumeOf } from "../src/screens/android.ts";
+import { CaptureStrikes, RESTARTS_MOST, STEADY, TOGETHER } from "../src/screens/capture-strikes.ts";
 
 const size = { width: 1000, height: 2000 };
 
