@@ -54,11 +54,11 @@ test "session volatile summaries advance running heads and persist the reconnect
 test "session volatile comparison fails open on ambiguous rows and durable changes" {
   let live = cue_json("{\"key\":\"k\",\"usage\":2}")
   for old in ["[]", "null", "{}", "{\"key\":\"k\",\"key\":\"k\"}", "{\"key\":\"k\",\"title\":null}"] {
-    ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable, old)
+    ssp_must(summary_volatile_diff(old, live) is VolatileDiff::Durable(_), old)
   }
   for field in ["pending", "title", "workMs", "lastTurn", "model", "turns", "process", "lastActiveAt"] {
     let changed = j_set_field(live, field, base_codec::Json::Null)
-    ssp_must(summary_volatile_diff("{\"key\":\"k\"}", changed) is VolatileDiff::Durable, field)
+    ssp_must(summary_volatile_diff("{\"key\":\"k\"}", changed) is VolatileDiff::Durable(_), field)
   }
 }
 
@@ -163,9 +163,9 @@ test "session volatile usage follows running SSE on card and history until snaps
   check(95, "red")
   vs_apply(c, sh, ssh_pending("k", 1), 1)
   check(95, "red")
-  // Keep the pending-only fields exactly as the station row has them.
+  // Real stations omit `startFailed` when false; pending updates remove it instead of injecting a fake false.
   let full = fn(proc : String, len : Int, n : Int) -> base_codec::Json {
-    j_set_field(vs_summary(proc, len, n, pending=1), "startFailed", base_codec::json_bool(false))
+    vs_summary(proc, len, n, pending=1)
   }
   let after_pending = fn(proc : String, len : Int, n : Int, writes : Int) -> Unit {
     vs_apply(c, sh, ssp_session(base_codec::json_stringify(full(proc, len, n))), writes)
@@ -307,7 +307,7 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
   let seed = vs_cold(3, 3, true)
   send(seed, 1)
   let raw = base_codec::json_stringify(seed)
-  ssp_must(summary_volatile_diff_inner("{", seed, true, Some("cold")) is VolatileDiff::Durable, "broken JSON")
+  ssp_must(summary_volatile_diff_inner("{", seed, true, Some("cold")) is VolatileDiff::Durable(_), "broken JSON")
   for bad in ["[]", "{\"running\":true," + raw.slice(1, raw.length())] {
     mt_run(c.db, "UPDATE session SET summary = '" + bad + "' WHERE key = 'k'")
     send(seed, 1)
@@ -315,7 +315,7 @@ test "session volatile pure Pion ambiguous rows and pending converge before skip
   send(j_set_field(seed, "pending", base_codec::json_int(2)), 1)
   vs_apply(c, sh, ssh_pending("k", 1), 1)
   let resumed = fn(n : Int) -> base_codec::Json {
-    j_set_field(j_set_field(vs_cold(n, n, true), "pending", base_codec::json_int(1)), "startFailed", base_codec::json_bool(false))
+    j_set_field(vs_cold(n, n, true), "pending", base_codec::json_int(1))
   }
   send(resumed(4), 1)
   send(resumed(5), 0)
@@ -435,4 +435,92 @@ test "session volatile file WAL benchmark" {
   vs_measure("pure_pion_80pct_volatile_mixed", 200, false, true, true)
   for n in [100, 400] { vs_measure("node_station_control", n, true, true, false) }
   vs_measure("pure_pion_idle_control", 100, false, false, false)
+}
+
+fn vs_durable_reason(d : VolatileDiff) -> String {
+  match d {
+    VolatileDiff::Durable(r) => r
+    VolatileDiff::VolatileOnly(_) => panic("expected Durable, got VolatileOnly")
+  }
+}
+
+fn vs_row(summary : String, listed : Int = 1, process : Option[String] = Some("running")) -> HotSessionRow {
+  HotSessionRow::written(0.0, summary, listed, None, process, None, None, None)
+}
+
+test "session summary_diff classifies durable reasons, folds unknown keys to other, and omits non-d0742af4 writes" {
+  let base_run = "{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1}"
+  let base_idle = "{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":1,\"usage\":1}"
+  let old_run = vs_row(base_run)
+  let old_idle = vs_row(base_idle, process=Some("idle"))
+  let moved_sum = ["summary"]
+
+  // snap:
+  let snap_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":3}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(snap_j)), moved_sum, true, snap_j)) == "snap:transcriptLength+usage", "snap reason")
+  // idle:transcriptLength+usage
+  let idle_j = cue_json("{\"key\":\"k\",\"process\":\"idle\",\"transcriptLength\":2,\"usage\":3}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(idle_j), process=Some("idle")), moved_sum, false, idle_j)) == "idle:transcriptLength+usage", "idle reason")
+  // run:workMs and run:lastTurn+workMs
+  let work_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"workMs\":99}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), moved_sum, false, work_j)) == "run:workMs", "run:workMs")
+  let lt_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"workMs\":99,\"lastTurn\":5}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(lt_j)), moved_sum, false, lt_j)) == "run:lastTurn+workMs", "run:lastTurn+workMs")
+  // start: (cold/idle -> running)
+  let start_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":1}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_idle, vs_row(base_codec::json_stringify(start_j)), moved_sum, false, start_j)) == "start:process+transcriptLength", "start reason")
+  // run:key_order (same keys/values, different key order)
+  let reord_j = cue_json("{\"usage\":1,\"transcriptLength\":1,\"process\":\"running\",\"key\":\"k\"}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(reord_j)), moved_sum, false, reord_j)) == "run:key_order", "key_order")
+  // >3 keys truncation -> +<remaining>
+  let many_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"workMs\":2,\"title\":\"t\",\"lastTurn\":3,\"context\":4,\"effort\":\"high\"}")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(many_j)), moved_sum, false, many_j)) == "run:context+effort+lastTurn+2", ">3 truncation")
+  // Unknown keys fold to "other" and deduplicate.
+  let unk_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":1,\"usage\":1,\"secretA\":1,\"secretB\":2}")
+  let unk_r = vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(unk_j)), moved_sum, false, unk_j))
+  ssp_must(unk_r == "run:other" && !unk_r.contains("secret"), "unknown folded/deduped: " + unk_r)
+  // Exception branches: bad_json, raw_diff, dup_key, non_obj.
+  let same_run = cue_json(base_run)
+  ssp_must(vs_durable_reason(running_summary_diff(vs_row("{"), vs_row(base_run), moved_sum, false, same_run)) == "run:bad_json", "bad_json")
+  ssp_must(vs_durable_reason(running_summary_diff(vs_row("{ \"key\":\"k\",\"process\":\"running\" }"), vs_row(base_run), moved_sum, false, same_run)) == "run:raw_diff", "raw_diff")
+  ssp_must(vs_durable_reason(running_summary_diff(vs_row("{\"key\":\"k\",\"key\":\"k\",\"process\":\"running\"}"), vs_row(base_run), moved_sum, false, same_run)) == "run:raw_diff", "dup_key old folds to raw_diff after json_parse dedup")
+  let dup_in = base_codec::json_obj([("key", base_codec::json_str("k")), ("key", base_codec::json_str("k")), ("process", base_codec::json_str("running"))])
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(dup_in)), moved_sum, false, dup_in)) == "run:dup_key", "dup_key incoming")
+  ssp_must(vs_durable_reason(running_summary_diff(vs_row("[]"), vs_row(base_run), moved_sum, false, same_run)) == "run:non_obj", "non_obj")
+  // VolatileOnly returns VolatileOnly (not Durable).
+  let vol_j = cue_json("{\"key\":\"k\",\"process\":\"running\",\"transcriptLength\":2,\"usage\":2}")
+  ssp_must(running_summary_diff(old_run, vs_row(base_codec::json_stringify(vol_j)), moved_sum, false, vol_j) is VolatileDiff::VolatileOnly(_), "volatile only")
+  // Non-d0742af4: moved != ["summary"] or listed changed -> Durable("").
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j)), ["turns", "summary"], false, work_j)) == "", "multi-col moved")
+  ssp_must(vs_durable_reason(running_summary_diff(old_run, vs_row(base_codec::json_stringify(work_j), listed=0), moved_sum, false, work_j)) == "", "listed changed")
+
+  // End-to-end through client core + SQLite.
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let c = csh_core(rt, sh, "summary-diff-e2e", [])
+  let _ = store::take_session_summary_diffs(c.db)
+  let s1 = base_codec::json_stringify(vs_summary("running", 2, 1))
+  vs_apply(c, sh, ssp_session(s1), 1)
+  ssp_must(store::take_session_summary_diffs(c.db) == "", "initial insert omitted")
+  // VolatileOnly does not record.
+  let s_vol = base_codec::json_stringify(vs_summary("running", 3, 2))
+  vs_apply(c, sh, ssp_session(s_vol), 0)
+  ssp_must(store::take_session_summary_diffs(c.db) == "", "volatile only omitted")
+  // Multi-column moved (turns changes too) does not record.
+  let s_turns = base_codec::json_stringify(j_set_field(vs_summary("running", 2, 1), "turns", base_codec::json_int(5)))
+  vs_apply(c, sh, ssp_session(s_turns), 1)
+  ssp_must(store::take_session_summary_diffs(c.db) == "", "multi-column moved omitted")
+  // Single-column summary write (workMs) records exact bytes (station + key + raw_json).
+  let s_work = base_codec::json_stringify(j_set_field(j_set_field(vs_summary("running", 2, 1), "turns", base_codec::json_int(5)), "workMs", base_codec::json_int(123)))
+  vs_apply(c, sh, ssp_session(s_work), 1)
+  let want_bytes = (TS_ST.to_bytes().length() + "k".to_bytes().length() + s_work.to_bytes().length()).to_string()
+  let got = store::take_session_summary_diffs(c.db)
+  ssp_must(got == "run:workMs=1/" + want_bytes, "e2e workMs: " + got + " vs " + want_bytes)
+  // S3: pending update (no startFailed) followed by real station summary (no startFailed) -> 0 writes & 0 diff.
+  vs_apply(c, sh, ssh_pending("k", 1), 1)
+  let _ = store::take_session_summary_diffs(c.db)
+  let s_real = base_codec::json_stringify(j_set_field(j_set_field(j_set_field(vs_summary("running", 4, 9), "turns", base_codec::json_int(5)), "workMs", base_codec::json_int(123)), "pending", base_codec::json_int(1)))
+  vs_apply(c, sh, ssp_session(s_real), 0)
+  ssp_must(store::take_session_summary_diffs(c.db) == "", "S3 pending -> real station summary writes nothing")
+  sh.dispose()
 }

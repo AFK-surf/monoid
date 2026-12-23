@@ -1220,16 +1220,16 @@ fn StationEvents::put_summary_in_burst(
     let before_sess = b.db.table_generation("session")
     // (each column bound as its type: the row reads as `written` says however few the statement sets)
     let written = HotSessionRow::written(ord, raw_json, listed, last_active, process, connect, archived_at, turns)
-    let stmt = match existing {
+    let (stmt, diff_reason) = match existing {
       Some(old) => {
         let moved = session_set_moved(old, written)
-        if running_summary_diff(old, written, moved, known.is_some(), summary) is VolatileDiff::VolatileOnly(usage) {
-          self.track_session(status)
-          return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage))
+        let r = match running_summary_diff(old, written, moved, known.is_some(), summary) {
+          VolatileDiff::VolatileOnly(usage) => { self.track_session(status); return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage)) }
+          VolatileDiff::Durable(r) => r
         }
-        sql_session_put(moved)
+        (sql_session_put(moved), r)
       }
-      None => sql_session_upsert()
+      None => (sql_session_upsert(), "")
     }
     match b.run_typed(stmt, params=[
       sql::SqlParam::Text(self.station),
@@ -1245,6 +1245,7 @@ fn StationEvents::put_summary_in_burst(
     ]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
+        if diff_reason != "" { store::note_session_summary_diff(b.db, diff_reason, (self.station.to_bytes().length() + key.to_bytes().length() + raw_json.to_bytes().length()).to_int64()) }
         let delta = summary_owner_delta(existing, listed, ord, prepend_strict, summary)
         store::session_summary_caches_preserved_one(b.db, before_sess, self.station, key, listed == 1, raw_json, delta is store::ListedOwnerDelta::Unchanged, owner_delta=Some(delta))
       }

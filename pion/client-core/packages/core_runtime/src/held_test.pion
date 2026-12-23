@@ -1051,6 +1051,41 @@ test "core.held reports stillfail.pref.write_top after workspace_pref writes and
   held_must(w3.length() > 0 && !w3.contains("stillfail.pref.write_top"), "window 3 should clear pref.write_top: " + w3)
 }
 
+test "core.held reports stillfail.session.summary_diff, sanitizes dirty keys, and clears next window" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  let _ = store::take_session_summary_diffs(sess.core.db)
+  let run_held = fn() -> String {
+    pion_rt_test_set_mono_us(1000000L)
+    held_begin(sess)
+    pion_rt_test_set_mono_us(1150000L)
+    held_turn(sess, None, 1000000L, wake=true)
+    pion_rt_test_set_mono_us(0L)
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  let w1 = run_held()
+  held_must(w1.length() > 0 && !w1.contains("stillfail.session.summary_diff"), "window 1 should omit summary_diff: " + w1)
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  store::note_session_summary_diff(sess.core.db, "run:workMs", 120L)
+  sess.core.db.session_summary_diffs.set("dirty=key,99", (2, 30L))
+  let w2 = run_held()
+  held_must(
+    w2.contains("\"stillfail.session.summary_diff\":\"run:workMs=1/120,other=2/30\"") && !w2.contains("dirty=key"),
+    "window 2 should report sanitized summary_diff: " + w2,
+  )
+  h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  let w3 = run_held()
+  held_must(w3.length() > 0 && !w3.contains("stillfail.session.summary_diff"), "window 3 should clear summary_diff: " + w3)
+}
+
 test "core.fg pairs empty call name, trims oversized slow call into other, and folds literal call:other" {
   // 1) 24 high-count fast calls + 1 slow empty-string call (`{"call":""}` -> "call:" pairs with `""`).
   let h1 = HeldTurns::new()

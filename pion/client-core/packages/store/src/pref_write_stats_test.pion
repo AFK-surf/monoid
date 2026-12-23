@@ -205,3 +205,70 @@ test "take_pref_writes orders by bytes desc, rows desc, key asc and keeps top 6"
   )
   db.close()
 }
+
+test "note_session_summary_diff caps at 32 folding overflow to other, skips read_only/closed, orders top 6, and sanitizes drain" {
+  let mock = RowCacheMockDb::new()
+  let db = rc_open(mock)
+  // 35 distinct valid keys -> length stays 32 (31 direct + 4 folded into "other").
+  for i in 0..<35 {
+    let k = if i < 10 { "run:k0" + i.to_string() } else { "run:k" + i.to_string() }
+    note_session_summary_diff(db, k, (10 + i).to_int64())
+  }
+  pws_must(db.session_summary_diffs.length() == 32, "capped at 32: " + db.session_summary_diffs.length().to_string())
+  let (other_r, other_b) = db.session_summary_diffs.get("other").unwrap_or((0, 0L))
+  pws_must(other_r == 4 && other_b == (41L + 42L + 43L + 44L), "overflow folded into other: " + other_r.to_string() + "/" + other_b.to_string())
+  let cap_out = take_session_summary_diffs(db)
+  pws_must(cap_out.starts_with("other=4/170,") && db.session_summary_diffs.length() == 0 && take_session_summary_diffs(db) == "", "drained and cleared: " + cap_out)
+
+  // Hard cap when 32 synthetic keys without "other" are directly populated.
+  for i in 0..<32 {
+    db.session_summary_diffs.set("d" + i.to_string(), (1, 1L))
+  }
+  note_session_summary_diff(db, "run:workMs", 5L)
+  pws_must(db.session_summary_diffs.length() == 32 && !db.session_summary_diffs.contains("run:workMs"), "hard cap at 32")
+  let _ = take_session_summary_diffs(db)
+
+  // Top 6 ordering: bytes desc, rows desc, key asc.
+  note_session_summary_diff(db, "run:b", 50L)
+  note_session_summary_diff(db, "run:a", 50L)
+  note_session_summary_diff(db, "run:c", 20L)
+  note_session_summary_diff(db, "run:c", 30L)
+  note_session_summary_diff(db, "snap:z", 10L)
+  note_session_summary_diff(db, "idle:y", 10L)
+  note_session_summary_diff(db, "run:top", 99L)
+  note_session_summary_diff(db, "run:drop", 1L)
+  let top = take_session_summary_diffs(db)
+  pws_must(
+    top == "run:top=1/99,run:c=2/50,run:a=1/50,run:b=1/50,idle:y=1/10,snap:z=1/10",
+    "summary diff top6: " + top,
+  )
+
+  // Dirty-key defense on drain (direct writes) and note, plus 64-byte valid boundary.
+  let ok64 = "run:" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+  let ok64_exact = ok64.slice(0, 64)
+  let bad65 = ok64_exact + "a"
+  db.session_summary_diffs.set(ok64_exact, (1, 500L))
+  db.session_summary_diffs.set("", (1, 10L))
+  db.session_summary_diffs.set(bad65, (1, 20L))
+  db.session_summary_diffs.set("a=1", (1, 30L))
+  db.session_summary_diffs.set("a,b", (1, 40L))
+  db.session_summary_diffs.set("a/b", (1, 50L))
+  db.session_summary_diffs.set("a b", (1, 60L))
+  db.session_summary_diffs.set("run:中文", (1, 70L))
+  db.session_summary_diffs.set("run:bad!", (1, 80L))
+  note_session_summary_diff(db, "secret=9,x", 9L)
+  let safe = take_session_summary_diffs(db)
+  pws_must(
+    safe == ok64_exact + "=1/500,other=9/369" && !safe.contains("secret") && !safe.contains("中文") && !safe.contains("bad!"),
+    "sanitized drain: " + safe,
+  )
+
+  // Read-only and closed handles skip accounting.
+  db.set_read_only(true)
+  note_session_summary_diff(db, "run:workMs", 10L)
+  pws_must(db.session_summary_diffs.length() == 0, "read-only skipped")
+  db.set_read_only(false)
+  db.close()
+  note_session_summary_diff(db, "run:workMs", 10L)
+  pws_must(db.session_summary_diffs.length() == 0, "closed skipped")
+}

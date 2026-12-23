@@ -173,7 +173,7 @@ test "session archive batch: a pending count told reads the session's row once" 
   sabt_must(reads == 1, "the row read once: " + reads.to_string())
   sabt_must(events.length() == 1, "the session told changed")
   let row = sabt_rows(core.db, "SELECT listed, ord, json_extract(summary, '$.pending'), json_extract(summary, '$.startFailed') FROM session WHERE station = ? AND key = 'h2'")
-  sabt_must(row == "[[1,-2,3,0]]", "kept in its place, its count written: " + row)
+  sabt_must(row == "[[1,-2,3,null]]", "kept in its place, its count written without fake startFailed: " + row)
   // (told again as it is: read of what the live bursts hold, nothing written)
   let again = sh.ran.length()
   match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) {
@@ -183,6 +183,18 @@ test "session archive batch: a pending count told reads the session's row once" 
     sql::SqlResult::Ok(_) => ()
   }
   sabt_must(sabt_count(sh.ran, again, sabt_session_read) == 0 && events.length() == 1, "the same count read of what is held, told nothing")
+  // (a row with startFailed:true has the key removed instead of rewritten as false)
+  let failed_sum = base_codec::json_stringify(j_set_field(sabt_summary("h3", 103, "idle", false), "startFailed", base_codec::json_bool(true)))
+  mt_run(core.db, "UPDATE session SET summary = ? WHERE station = ? AND key = 'h3'", params=[base_codec::json_str(failed_sum), base_codec::json_str(TS_ST)])
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) {
+    core.events.apply_sse_session_pending(b, base_codec::json_obj([("key", base_codec::json_str("h3")), ("pending", base_codec::json_int(2))]), events)
+  }) {
+    sql::SqlResult::Err(e) => panic("session archive batch: pending clears startFailed: " + e.message)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let cleared = sabt_rows(core.db, "SELECT listed, ord, json_extract(summary, '$.pending'), json_extract(summary, '$.startFailed') FROM session WHERE station = ? AND key = 'h3'")
+  let raw_h3 = sabt_rows(core.db, "SELECT summary FROM session WHERE station = ? AND key = 'h3'")
+  sabt_must(cleared == "[[1,-3,2,null]]" && !raw_h3.contains("startFailed"), "startFailed key removed: " + cleared + " " + raw_h3)
   sh.dispose()
 }
 

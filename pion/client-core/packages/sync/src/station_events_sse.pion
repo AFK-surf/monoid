@@ -138,7 +138,7 @@ fn StationEvents::apply_sse_session_pending(
               if taken {
                 now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
               }
-              now_j = j_set_field(now_j, "startFailed", base_codec::json_bool(false))
+              now_j = j_without_keys(now_j, ["startFailed"])
               // (its row as just read, where the summary names it)
               let held_row = if j_opt_str(now_j, "key") == Some(key) { Some(found) } else { None }
               match self.put_summary_in_burst(b, now_j, held=held_row, hot=true) {
